@@ -492,6 +492,66 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     return;
                 }
             }
+            // Ring 0 Surgeon Phase A: a CPL0 fault while servicing a
+            // task kills that task instead of the machine — the Linux
+            // oops-in-process-context trade. IRQ/boot/recursion or an
+            // integrity exception still halts for the dump below.
+            if !user_fault {
+                // Recursion is judged BEFORE raising the guard —
+                // otherwise the guard would always see itself.
+                let triage = if crate::surgeon::in_surgeon() {
+                    Err(crate::surgeon::Deny::Recursion)
+                } else {
+                    crate::surgeon::enter();
+                    crate::surgeon::triage(f.vec, f.err)
+                };
+                match triage {
+                    Ok(()) => {
+                        let tn = crate::user::cur_exe();
+                        match crate::surgeon::decode_at(f.rip, f.vec, f.err) {
+                            Some(rep) => {
+                                let mut hb = [0u8; 64];
+                                let hexs = crate::surgeon::fmt_bytes(&mut hb, &rep.bytes, rep.len as usize);
+                                let _ = writeln!(
+                                    u,
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} insn[{}]={} class={:?} lock={} rip-rel={} -- KILL_TASK",
+                                    name, tn, f.rip, f.err, cr2, rep.len, hexs, rep.class, rep.has_lock, rep.rip_relative
+                                );
+                                crate::log::printk(format_args!(
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} insn[{}]={} class={:?} -- KILL_TASK",
+                                    name, tn, f.rip, f.err, cr2, rep.len, hexs, rep.class
+                                ));
+                            }
+                            None => {
+                                let _ = writeln!(
+                                    u,
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} insn undecodable -- KILL_TASK",
+                                    name, tn, f.rip, f.err, cr2
+                                );
+                                crate::log::printk(format_args!(
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} -- KILL_TASK",
+                                    name, tn, f.rip, f.err, cr2
+                                ));
+                            }
+                        }
+                        crate::log::drain_task();
+                        crate::surgeon::leave();
+                        // Diverges: the dead task never resumes, the
+                        // scheduler picks the next one and the kernel
+                        // survives. exit_status SIGKILL — the fault was
+                        // the kernel's bug, not a catchable user signal.
+                        crate::user::surgeon_kill_task();
+                    }
+                    Err(deny) => {
+                        let _ = writeln!(
+                            u,
+                            "rustux: surgeon: kernel fault vec={:#x} rip={:#x} UNSURVIVABLE ({:?}) -- halting",
+                            f.vec, f.rip, deny
+                        );
+                        crate::surgeon::leave();
+                    }
+                }
+            }
             let _ = writeln!(
                 u,
                 "rustux: cpu: EXCEPTION {} (vec={:#x}) rip={:#x} err={:#x} cs={:#x} cr2={:#x} rsp={:#x} fl={:#x} f={:p} -- halting",
@@ -705,8 +765,11 @@ extern "C" fn sched_dispatch() -> ! {
 extern "win64" fn sched_tick_frame(
     f: &mut crate::user::UCtx,
 ) -> *const crate::user::UCtx {
+    crate::surgeon::irq_enter();
     crate::apic::timer_tick();
-    crate::user::tick(f)
+    let r = crate::user::tick(f);
+    crate::surgeon::irq_exit();
+    r
 }
 
 stub!(stub_irq_pit, "0xf1");

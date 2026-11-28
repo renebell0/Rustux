@@ -46760,3 +46760,36 @@ pub fn reap_all() {
     }
     unsafe { *core::ptr::addr_of_mut!(CUR_I) = usize::MAX };
 }
+
+/// Ring 0 Surgeon Phase A: is there a live task context a kernel fault
+/// could be blamed on? False in boot/idle (CUR_I unset) and when the
+/// current task is already Exited — re-killing a corpse would rerun
+/// exit bookkeeping and corrupt the zombie/wait4 ledger.
+pub(crate) fn surgeon_cur_task_alive() -> bool {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    if cur == usize::MAX {
+        return false;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    match tasks.get(cur).and_then(|s| s.as_ref()) {
+        Some(t) => t.state != TaskState::Exited,
+        None => false,
+    }
+}
+
+/// Ring 0 Surgeon Phase A: kill the current task as the answer to a
+/// kernel fault triaged as survivable. SIGKILL because the death is
+/// kernel-forced and uncatchable — the task did nothing catchable
+/// wrong. Diverges into the scheduler exactly like fault_signal's
+/// default-fatal path; the faulting kernel frame is abandoned on the
+/// dead task's stack, which the reaper frees.
+pub(crate) fn surgeon_kill_task() -> ! {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            t.exit_status = 9; // SIGKILL
+        }
+    }
+    task_exit_inner()
+}

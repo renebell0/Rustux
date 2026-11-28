@@ -1,0 +1,154 @@
+//! Ring 0 Surgeon — Phase A: kernel fault capture + kill-task recovery.
+//!
+//! Concept: `docs/ring0-surgeon.md`. A CPL0 fault while servicing a task
+//! is a kernel bug, but on a single-CPU cooperative kernel the honest
+//! recovery is the one Linux's oops-in-process-context makes: kill the
+//! task whose syscall hit the bug, keep the kernel alive for everyone
+//! else. Faults in IRQ context, in boot/idle context, inside the surgeon
+//! itself, or against an already-dying task cannot be survived — those
+//! halt for a dump exactly like before.
+//!
+//! The faulting instruction is decoded with klib::x86dec purely for
+//! diagnostics in Phase A: the report names the class/length/bytes so a
+//! crash log carries what the surgeon would have had to work with.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// IRQ nesting depth: nonzero means the faulting context is an interrupt
+/// handler, where killing "the current task" would shoot a bystander —
+/// the interrupted task did nothing wrong. Incremented on every IRQ
+/// handler entry, decremented on exit (both the LAPIC-timer scheduler
+/// path and the apic device-IRQ path).
+static IRQ_DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+/// Surgeon recursion guard: nonzero while the surgeon itself is decoding,
+/// classifying or logging. A fault inside that window means the crash
+/// data itself is hostile or the decoder hit a bug — halt rather than
+/// spiral. Cleared immediately before the diverging kill.
+static IN_SURGEON: AtomicUsize = AtomicUsize::new(0);
+
+pub fn in_surgeon() -> bool {
+    IN_SURGEON.load(Ordering::Relaxed) != 0
+}
+
+pub fn irq_enter() {
+    IRQ_DEPTH.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn irq_exit() {
+    IRQ_DEPTH.fetch_sub(1, Ordering::Relaxed);
+}
+
+pub fn in_irq() -> bool {
+    IRQ_DEPTH.load(Ordering::Relaxed) != 0
+}
+
+/// Why a kernel fault cannot be survived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deny {
+    /// Fault inside the surgeon's own decode/report path.
+    Recursion,
+    /// Fault inside an interrupt handler.
+    Irq,
+    /// No live task context (boot, idle, or already-dying task).
+    NoTask,
+    /// Kernel integrity exception — never survivable regardless of
+    /// context: double fault, machine check, control-protection, NMI.
+    Integrity,
+}
+
+/// Decide whether a CPL0 fault at (`vec`, `err`, `rip`) may kill the
+/// current task instead of halting. `Some(deny)` explains the refusal.
+pub fn triage(vec: u64, err: u64) -> Result<(), Deny> {
+    // #DF(8)/#MC(18)/#CP(21)/NMI(2): machine state is untrustworthy —
+    // a task teardown is not a meaningful answer to a double fault.
+    if matches!(vec, 2 | 8 | 18 | 21) {
+        return Err(Deny::Integrity);
+    }
+    if in_irq() {
+        return Err(Deny::Irq);
+    }
+    if !crate::user::surgeon_cur_task_alive() {
+        return Err(Deny::NoTask);
+    }
+    let _ = err;
+    Ok(())
+}
+
+/// Borrowed view of the faulting instruction for logging.
+pub struct InsnReport {
+    pub len: u8,
+    pub class: klib::x86dec::InsnClass,
+    pub rip_relative: bool,
+    pub has_lock: bool,
+    pub bytes: [u8; 15],
+}
+
+/// Decode the instruction at `rip` for the crash report. Returns None
+/// when decoding is unsafe or impossible: instruction-fetch page faults
+/// (#PF err bit 4) mean the rip page itself may not be present, so even
+/// reading the bytes could re-fault; truncated/invalid encodings also
+/// yield None (the report then carries raw bytes only).
+pub fn decode_at(rip: u64, vec: u64, err: u64) -> Option<InsnReport> {
+    if vec == 14 && err & 0x10 != 0 {
+        return None;
+    }
+    if rip < 0x1000 {
+        return None;
+    }
+    let mut bytes = [0u8; 15];
+    // Never let the probe cross a page boundary: the instruction itself
+    // is present, but the NEXT page may not be, and a probe fault is a
+    // recursion halt. Truncated input just yields a shorter decode.
+    let to_end = 0x1000 - (rip as usize & 0xfff);
+    let probe = to_end.min(15);
+    // SAFETY: rip is the faulting kernel instruction pointer. For every
+    // vector except instruction-fetch #PF (excluded above) the CPU has
+    // already fetched/decoded these bytes, so the pages up to the end
+    // of the instruction are present; the read stays within the page
+    // containing rip and cannot fault.
+    unsafe {
+        core::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), probe);
+    }
+    let dec = klib::x86dec::decode(&bytes).ok()?;
+    Some(InsnReport {
+        len: dec.len,
+        class: dec.class,
+        rip_relative: dec.rip_relative,
+        has_lock: dec.has_lock,
+        bytes,
+    })
+}
+
+/// Hex-dump helper for the report: formats the first `len` bytes.
+pub fn fmt_bytes<'a>(buf: &'a mut [u8; 64], bytes: &[u8; 15], len: usize) -> &'a str {
+    let mut pos = 0usize;
+    for b in bytes.iter().take(len.min(15)) {
+        let hi = b >> 4;
+        let lo = b & 0xf;
+        let h = |n: u8| if n < 10 { b'0' + n } else { b'a' + n - 10 };
+        if pos + 3 >= buf.len() {
+            break;
+        }
+        if pos != 0 {
+            buf[pos] = b' ';
+            pos += 1;
+        }
+        buf[pos] = h(hi);
+        buf[pos + 1] = h(lo);
+        pos += 2;
+    }
+    core::str::from_utf8(&buf[..pos]).unwrap_or("")
+}
+
+/// Enter the surgeon's critical section (recursion guard).
+pub fn enter() {
+    IN_SURGEON.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Leave the surgeon's critical section — called immediately before the
+/// diverging task kill so a subsequent unrelated fault is not mistaken
+/// for recursion.
+pub fn leave() {
+    IN_SURGEON.store(0, Ordering::Relaxed);
+}

@@ -122,6 +122,12 @@ pub fn timer_tick() {
 /// IRQ vector -> action, called from cpu::report_frame for the vectors
 /// with real IRQ stubs. Returns without printing so ticks stay cheap.
 pub fn irq_dispatch(vec: u64) {
+    crate::surgeon::irq_enter();
+    irq_dispatch_inner(vec);
+    crate::surgeon::irq_exit();
+}
+
+fn irq_dispatch_inner(vec: u64) {
     match vec {
         IRQ_PIT => {
             PIT_TICKS.fetch_add(1, Ordering::Relaxed);
