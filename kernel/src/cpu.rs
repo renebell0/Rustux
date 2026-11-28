@@ -508,18 +508,65 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                 match triage {
                     Ok(()) => {
                         let tn = crate::user::cur_exe();
-                        match crate::surgeon::decode_at(f.rip, f.vec, f.err) {
-                            Some(rep) => {
-                                let mut hb = [0u8; 64];
-                                let hexs = crate::surgeon::fmt_bytes(&mut hb, &rep.bytes, rep.len as usize);
+                        let rep = crate::surgeon::decode_at(f.rip, f.vec, f.err);
+                        let action = crate::surgeon::decide(rep.as_ref());
+                        let mut hb = [0u8; 64];
+                        let hexs = match &rep {
+                            Some(r) => crate::surgeon::fmt_bytes(&mut hb, &r.bytes, r.len as usize),
+                            None => "",
+                        };
+                        match action {
+                            crate::surgeon::Action::Skip => {
+                                let r = rep.as_ref().unwrap();
+                                let _ = writeln!(
+                                    u,
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} class={:?} -- SKIP +{}B",
+                                    name, tn, f.rip, cr2, r.len, hexs, r.class, r.len
+                                );
+                                crate::log::printk(format_args!(
+                                    "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} -- SKIP",
+                                    name, tn, f.rip, cr2, r.len, hexs
+                                ));
+                                crate::log::drain_task();
+                                crate::surgeon::leave();
+                                // Resume past the faulting instruction —
+                                // same mechanism as the #UD boot proof.
+                                f.rip += r.len as u64;
+                                return;
+                            }
+                            crate::surgeon::Action::Patch => {
+                                let r = rep.as_ref().unwrap();
+                                if crate::surgeon::patch_nops(f.rip, r.len as usize) {
+                                    let _ = writeln!(
+                                        u,
+                                        "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} class={:?} -- PATCH {}B nop sled",
+                                        name, tn, f.rip, cr2, r.len, hexs, r.class, r.len
+                                    );
+                                    crate::log::printk(format_args!(
+                                        "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} -- PATCH",
+                                        name, tn, f.rip, cr2, r.len, hexs
+                                    ));
+                                    crate::log::drain_task();
+                                    crate::surgeon::leave();
+                                    // Resume INTO the sled: rip unchanged,
+                                    // execution slides through the NOPs.
+                                    return;
+                                }
+                                // Patch implausible — fall through to kill.
+                                let _ = writeln!(u, "rustux: surgeon: patch refused, falling back to KILL_TASK");
+                            }
+                            crate::surgeon::Action::KillTask => {}
+                        }
+                        match &rep {
+                            Some(r) => {
                                 let _ = writeln!(
                                     u,
                                     "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} insn[{}]={} class={:?} lock={} rip-rel={} -- KILL_TASK",
-                                    name, tn, f.rip, f.err, cr2, rep.len, hexs, rep.class, rep.has_lock, rep.rip_relative
+                                    name, tn, f.rip, f.err, cr2, r.len, hexs, r.class, r.has_lock, r.rip_relative
                                 );
                                 crate::log::printk(format_args!(
                                     "rustux: surgeon: kernel fault {} task={} rip={:#x} err={:#x} cr2={:#x} insn[{}]={} class={:?} -- KILL_TASK",
-                                    name, tn, f.rip, f.err, cr2, rep.len, hexs, rep.class
+                                    name, tn, f.rip, f.err, cr2, r.len, hexs, r.class
                                 ));
                             }
                             None => {

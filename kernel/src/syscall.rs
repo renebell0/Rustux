@@ -603,7 +603,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // number): uid-0 + double magic only. Deliberately faults the
         // kernel mid-syscall so the surgeon's KILL_TASK recovery can be
         // exercised end to end — the death is always self-directed.
-        445 => sys_surgeon_inject(a1, a2),
+        445 => sys_surgeon_inject(a1, a2, a3),
         NR_GETGID => user::sys_getgid(),
         NR_GETEUID => user::sys_geteuid(),
         NR_GETEGID => user::sys_getegid(),
@@ -2691,7 +2691,7 @@ fn sys_writev(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
 /// ever maps, so this is a guaranteed not-present #PF in kernel mode
 /// (CPL0) — exactly the surgeon's Phase A input. Never returns on a
 /// correct kernel: the surgeon kills the task mid-fault.
-fn sys_surgeon_inject(magic1: u64, magic2: u64) -> u64 {
+fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     if user::sys_getuid() != 0 {
@@ -2699,6 +2699,15 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64) -> u64 {
     }
     if magic1 != 0x5075_e0e0 || magic2 != 0xdead_beef {
         return EINVAL;
+    }
+    // rdx mode: 0 plain (KILL_TASK default), 1 arm one-shot SKIP,
+    // 2 arm one-shot PATCH. Anything else is EINVAL — the surgeon
+    // must never take an undefined action even under test.
+    match mode {
+        0 => crate::surgeon::arm_mode(0),
+        1 => crate::surgeon::arm_mode(1),
+        2 => crate::surgeon::arm_mode(2),
+        _ => return EINVAL,
     }
     log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
     // SAFETY: deliberately dereferencing an unmapped address IS the

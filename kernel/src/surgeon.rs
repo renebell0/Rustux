@@ -43,6 +43,109 @@ pub fn in_irq() -> bool {
     IRQ_DEPTH.load(Ordering::Relaxed) != 0
 }
 
+/// Recovery action chosen for a survivable CPL0 fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Kill the faulting task (default — preserves every invariant).
+    KillTask,
+    /// Advance rip past the faulting instruction (zero text writes).
+    Skip,
+    /// Overwrite the faulting instruction with an exact-length NOP
+    /// sled and resume into it — permanent, self-healing.
+    Patch,
+}
+
+/// Surgeon self-surgery mode: 0 = KILL_TASK only (production default),
+/// 1 = SKIP whitelisted stores, 2 = PATCH whitelisted stores.
+/// One-shot: consuming the mode for a decision resets it to 0, so a
+/// test-armed kernel falls back to safe defaults after one fault.
+static MODE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn arm_mode(mode: usize) {
+    MODE.store(mode, Ordering::Relaxed);
+}
+
+fn take_mode() -> usize {
+    MODE.swap(0, Ordering::Relaxed)
+}
+
+/// Conservative memory-store detection from the decoded opcode and the
+/// instruction bytes. True only for plain stores whose skip drops
+/// nothing but the write itself: no register writeback, no flags
+/// dependency chain, no rsp involvement (class/LOCK checks happen
+/// before this is consulted).
+pub fn is_store(bytes: &[u8; 15], len: usize) -> bool {
+    // Locate the opcode byte: skip prefixes (legacy + REX).
+    let mut i = 0usize;
+    while i < len.min(15) {
+        match bytes[i] {
+            0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 | 0xF0 | 0xF2 | 0xF3
+            | 0x40..=0x4F => i += 1,
+            _ => break,
+        }
+    }
+    let Some(&op) = bytes.get(i) else { return false };
+    let modrm = bytes.get(i + 1).copied().unwrap_or(0xC0);
+    let mod_bits = modrm >> 6;
+    match op {
+        // mov r8/r32/64 -> r/m (mod != 3 means memory destination).
+        0x88 | 0x89 => mod_bits != 3,
+        // mov imm -> r/m (Grp11 /0 only; mod != 3 memory destination).
+        0xC6 | 0xC7 => mod_bits != 3 && ((modrm >> 3) & 7) == 0,
+        // mov rax/eax -> moffs.
+        0xA2 | 0xA3 => true,
+        _ => false,
+    }
+}
+
+/// Decide the recovery action for a triage-passed fault. `rep` is the
+/// decode report; the one-shot mode gates self-surgery: without an
+/// armed mode every fault is KILL_TASK, the documented safe default.
+pub fn decide(rep: Option<&InsnReport>) -> Action {
+    let mode = take_mode();
+    if mode == 0 {
+        return Action::KillTask;
+    }
+    let Some(r) = rep else {
+        return Action::KillTask;
+    };
+    // Whitelist: plain memory stores only, never locked — skipping or
+    // nop-ing anything else propagates corruption. Class must be
+    // General (no control flow, no stack, no privileged op).
+    if r.class != klib::x86dec::InsnClass::General || r.has_lock {
+        return Action::KillTask;
+    }
+    if !is_store(&r.bytes, r.len as usize) {
+        return Action::KillTask;
+    }
+    match mode {
+        1 => Action::Skip,
+        2 => Action::Patch,
+        _ => Action::KillTask,
+    }
+}
+
+/// PATCH: overwrite `len` bytes at `rip` with canonical NOPs. Returns
+/// false without writing if the length is implausible — the caller
+/// falls back to KILL_TASK.
+pub fn patch_nops(rip: u64, len: usize) -> bool {
+    if len == 0 || len > 15 {
+        return false;
+    }
+    let mut sled = [0x90u8; 15];
+    klib::x86dec::fill_nops(&mut sled[..len]);
+    // SAFETY: rip is the faulting instruction in kernel .text, which
+    // the boot map carries P|RW (no W^X split yet). len == the decoded
+    // instruction length verified by x86dec, so the sled covers exactly
+    // the faulting instruction and nothing beyond it. Single-CPU
+    // cooperative: no concurrent thread can be mid-execution inside
+    // these bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(sled.as_ptr(), rip as *mut u8, len);
+    }
+    true
+}
+
 /// Why a kernel fault cannot be survived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deny {
