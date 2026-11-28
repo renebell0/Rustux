@@ -10701,3 +10701,9 @@ scope.
   NoTask -> halt; concurrent session's in-flight feature,
   unrelated to this diff). nettest 0 failures incl. all six
   strand checks.
+## run-97 — full-coverage cross-site fuzz + frame-relative exclusion
+- campaign v1 (unfiltered): kernel died at site 106 — mov [rsp+0x40],rcx spill elided, reload garbage propagated as pointer, non-canonical #GP in INTERRUPT context (NoTask, UNSURVIVABLE). Byte-exact disassembly: sites 103-108 all rsp-relative spills in one hot function
+- all-at-once variant tried+rejected: NOPs stores the storm machinery itself depends on — self-defeating, no signal
+- fix: frame_relative() modrm/sib analysis (rsp base incl SIB base4, rbp base, rip-relative mod0rm5 KEPT as the production-relevant global class) — applied to BOTH fuzz scan and production decide() whitelist
+- refined campaign: 256/256 sites, 255 clean + 1 degraded + 0 post-restore-incoherent, zero leak, exit 33
+- production-whitelist needs_validation (carried since run-89) CLOSED with positive evidence on core paths; net/block-path stores remain thinner coverage (storm doesn't hit them)
