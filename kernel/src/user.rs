@@ -440,13 +440,18 @@ enum WaitOn {
     /// nanosleep(): pure deadline wait — wait_deadline bounds it,
     /// the return is always 0.
     Timer,
-    /// connect() awaiting SYN-ACK; wait_deadline bounds it.
-    TcpConn(usize),
-    /// accept() awaiting an established child on the listener.
-    TcpAccept(usize),
+    /// connect() awaiting SYN-ACK; wait_deadline bounds it. The
+    /// generation tags the sock slot so a close+reuse can't
+    /// resolve or dead-mark an unrelated connection.
+    TcpConn(usize, u64),
+    /// accept() awaiting an established child on the listener;
+    /// wait_deadline bounds it. The generation tags the sock
+    /// slot like TcpConn.
+    TcpAccept(usize, u64),
     /// recv/read on an empty TCP stream: `wait_ptr/len` the buffer,
-    /// `wait_ptr2` the optional peer sockaddr out ptr.
-    TcpRecv(usize),
+    /// `wait_ptr2` the optional peer sockaddr out ptr; the
+    /// generation tags the sock slot like TcpConn.
+    TcpRecv(usize, u64),
     /// read() on an empty tty input queue: `wait_ptr/len` is the
     /// user buffer — the waker copies through the sleeper's tables
     /// and deposits the count in ctx.rax, like PipeRead.
@@ -1293,7 +1298,7 @@ fn wait_restartable(w: &WaitOn) -> bool {
         | WaitOn::UnixRecvM(..) | WaitOn::UnixRecv(..)
         | WaitOn::UnixSend(..) | WaitOn::UnixSendK(..)
         | WaitOn::NlRecv(_) | WaitOn::NlRecvM(_)
-        | WaitOn::TcpAccept(_) | WaitOn::TcpRecv(_)
+        | WaitOn::TcpAccept(..) | WaitOn::TcpRecv(..)
         | WaitOn::MqRcv(_) | WaitOn::MqSnd(_)
         | WaitOn::FLock | WaitOn::Kmsg(_)
         // Host-verified: untimed __futex_wait answers -ERESTARTSYS
@@ -30353,12 +30358,16 @@ fn poll_expire() {
                     t.ctx.rax = 0;
                     psel_restore(t);
                 }
-                WaitOn::TcpConn(si) => {
+                WaitOn::TcpConn(si, g) => {
                     // connect() timed out: EAGAIN when the user
                     // SO_SNDTIMEO lapsed first, ETIMEDOUT when the
                     // internal SYN bound did (stashed in wait_len).
+                    // The gen gate keeps a close+reused slot from
+                    // answering for — or dead-marking — an
+                    // unrelated connection (run-365).
                     let sto = tcp_socks()[si]
                         .as_ref()
+                        .filter(|k| k.gen == g)
                         .map(|k| k.sndtimeo)
                         .unwrap_or(0);
                     let user_to = sto != 0 && now < t.wait_len;
@@ -30369,7 +30378,9 @@ fn poll_expire() {
                         // a user sndtimeo answers EAGAIN and the
                         // handshake keeps running (Linux's
                         // sock_sndtimeo only bounds the wait).
-                        if let Some(k) = tcp_socks()[si].as_mut() {
+                        if let Some(k) =
+                            tcp_socks()[si].as_mut().filter(|k| k.gen == g)
+                        {
                             k.dead = true;
                             k.state = TcpState::Closed;
                         }
@@ -30451,8 +30462,8 @@ fn poll_expire() {
                 | WaitOn::UnixSend(..)
                 | WaitOn::UnixConn(..)
                 | WaitOn::UnixAccept(_)
-                | WaitOn::TcpRecv(_)
-                | WaitOn::TcpAccept(_) => t.ctx.rax = (-11i64) as u64,
+                | WaitOn::TcpRecv(..)
+                | WaitOn::TcpAccept(..) => t.ctx.rax = (-11i64) as u64,
                 _ => continue,
             }
             t.wait_on = WaitOn::None;
@@ -34777,6 +34788,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             rxl: 0,
             rcvtimeo: 0,
             sndtimeo: 0,
+            gen: tcp_sock_next_gen(),
         });
         tcp_rxb(si).fill(0);
         FdKind::Tcp(si)
@@ -40160,6 +40172,9 @@ struct TcpSock {
     /// SO_RCVTIMEO/SO_SNDTIMEO usec, 0 = infinite.
     rcvtimeo: u64,
     sndtimeo: u64,
+    /// Mint generation — a freed+reused slot fails the gen
+    /// check in every wait-key consumer.
+    gen: u64,
 }
 
 /// Per-connection stream buffers, separate from the socket struct so
@@ -40174,8 +40189,44 @@ fn tcp_rxb(i: usize) -> &'static mut [u8; TCP_RX_CAP] {
 
 static mut TCPSOCKS: [Option<TcpSock>; MAX_TCPS] = [const { None }; MAX_TCPS];
 
+static mut TCPSOCK_GEN: u64 = 0;
+
+fn tcp_sock_next_gen() -> u64 {
+    let g = unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCK_GEN) };
+    *g += 1;
+    *g
+}
+
 fn tcp_socks() -> &'static mut [Option<TcpSock>; MAX_TCPS] {
     unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCKS) }
+}
+
+/// A slot free sweeps every waiter armed on this tcp index —
+/// TcpConn/TcpAccept/TcpRecv — with EBADF, the tcp twin of the
+/// unix own-fd sweep: a parked syscall whose sock died under it
+/// (shared-table close, orphan teardown, RST) resolves instead
+/// of stranding or meeting a reused slot.
+fn tcp_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        let hit = match t.wait_on {
+            WaitOn::TcpConn(i, _)
+            | WaitOn::TcpAccept(i, _)
+            | WaitOn::TcpRecv(i, _) => i == si,
+            _ => false,
+        };
+        if hit {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
 }
 
 /// Predictable-ISN rejection: SipHash of the 4-tuple + a timestamp
@@ -40283,10 +40334,16 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
 /// A connection reached Estab or died — wake a blocked accept() on
 /// listener `li` by minting its fd inside the sleeper's table.
 fn wake_accept(li: usize) {
+    let lgen = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }[li]
+        .as_ref()
+        .map(|k| k.gen)
+        .unwrap_or(0);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state == TaskState::Blocked && t.wait_on == WaitOn::TcpAccept(li) {
+        if t.state == TaskState::Blocked
+            && t.wait_on == WaitOn::TcpAccept(li, lgen)
+        {
             let socks = tcp_socks();
             let Some(k) = socks[li].as_mut() else { return };
             if k.blen == 0 {
@@ -40329,10 +40386,16 @@ fn wake_accept(li: usize) {
 /// data, matching what a re-run recv() would return.
 fn wake_tcp_recv(ci: usize) {
     const ECONNRESET: u64 = (-104i64) as u64;
+    let cgen = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }[ci]
+        .as_ref()
+        .map(|k| k.gen)
+        .unwrap_or(0);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state == TaskState::Blocked && t.wait_on == WaitOn::TcpRecv(ci) {
+        if t.state == TaskState::Blocked
+            && t.wait_on == WaitOn::TcpRecv(ci, cgen)
+        {
             let socks = tcp_socks();
             let Some(k) = socks[ci].as_mut() else { return };
             if k.dead {
@@ -40373,6 +40436,7 @@ fn wake_tcp_recv(ci: usize) {
 
 /// Free a connection slot, unlinking it from a listener backlog.
 fn tcp_free(ci: usize) {
+    tcp_sweep_waiters(ci);
     let socks = tcp_socks();
     let parent = socks[ci].as_ref().map_or(usize::MAX, |k| k.parent);
     socks[ci] = None;
@@ -40413,7 +40477,7 @@ fn tcp_rx_conn(
             tcp_free(ci); // nothing else references it
             return;
         }
-        wake_waiter(WaitOn::TcpConn(ci), (-111i64) as u64); // ECONNREFUSED
+        wake_waiter(WaitOn::TcpConn(ci, k.gen), (-111i64) as u64); // ECONNREFUSED
         wake_tcp_recv(ci);
         epoll_edge(&FdKind::Tcp(ci));
         wake_pollers();
@@ -40428,7 +40492,7 @@ fn tcp_rx_conn(
                 k.rcv_nxt = seq.wrapping_add(1);
                 k.state = TcpState::Estab;
                 let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
-                wake_waiter(WaitOn::TcpConn(ci), 0);
+                wake_waiter(WaitOn::TcpConn(ci, k.gen), 0);
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
             }
@@ -40616,6 +40680,7 @@ pub fn tcp_rx(
             rxl: 0,
             rcvtimeo: lrcv,
             sndtimeo: lsnd,
+            gen: tcp_sock_next_gen(),
         });
         tcp_rxb(ci).fill(0);
         // SYN-ACK from the child: seq=isn, ack=their seq+1.
@@ -40746,7 +40811,10 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
     if deliverable(t) {
         return EINTR_;
     }
-    t.wait_on = WaitOn::TcpConn(si);
+    t.wait_on = WaitOn::TcpConn(
+        si,
+        tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0),
+    );
     // SO_SNDTIMEO bounds connect() (Linux sk_sndtimeo) but the
     // internal SYN bound still lapses underneath — the wait dies
     // at whichever fires first; wait_len stashes the internal
@@ -41099,7 +41167,10 @@ pub fn fd_accept(ctx: &mut UCtx, fd: u64, sa: u64, _alen: u64, flags: u64) -> u6
     if deliverable(t) {
         return EINTR_;
     }
-    t.wait_on = WaitOn::TcpAccept(li);
+    t.wait_on = WaitOn::TcpAccept(
+        li,
+        tcp_socks()[li].as_ref().map(|k| k.gen).unwrap_or(0),
+    );
     t.wait_ptr2 = sa;
     t.wait_len = flags; // accept4's SOCK_CLOEXEC rides the wake
     t.wait_deadline = sock_deadline(tcp_timeo(li, false));
@@ -41173,7 +41244,10 @@ fn tcp_recv_or_block(
     if deliverable(t) {
         return EINTR_;
     }
-    t.wait_on = WaitOn::TcpRecv(si);
+    t.wait_on = WaitOn::TcpRecv(
+        si,
+        tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0),
+    );
     t.wait_ptr = buf;
     t.wait_len = len.min(TCP_RX_CAP as u64);
     t.wait_ptr2 = sa;
@@ -41409,7 +41483,10 @@ fn tcp_sock_close(si: usize) {
         _ => A::Free,
     };
     match act {
-        A::Free => socks[si] = None,
+        A::Free => {
+            tcp_sweep_waiters(si);
+            socks[si] = None;
+        }
         A::Orphan | A::Fin(_) => {
             // The last fd is gone — arm the close clock so a stalled
             // handshake can't pin the slot (see tcp_retx).

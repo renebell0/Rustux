@@ -8,13 +8,40 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
+#include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int fails;
+
+/* Shared-close stranding probe (run-365): a thread parked in
+   recv/accept/connect on a fd whose table entry dies through
+   the shared CLONE_FILES table must resolve EBADF — never
+   strand, never meet a reused slot. */
+static volatile int sfd, sop, sdone, sarm;
+static volatile long sres;
+static struct sockaddr_in saddr;
+static int strand_thr(void *p) {
+    (void)p;
+    long r;
+    sarm = 1; /* at the syscall boundary — parent may act */
+    if (sop == 4) {
+        r = connect(sfd, (struct sockaddr *)&saddr, sizeof(saddr));
+    } else if (sop == 5) {
+        r = accept(sfd, NULL, NULL);
+    } else {
+        char one;
+        r = recv(sfd, &one, 1, 0);
+    }
+    sres = r < 0 ? errno : r;
+    sdone = 1;
+    return 0;
+}
 
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
@@ -155,6 +182,91 @@ int main(void) {
     if (eol) *eol = 0;
     snprintf(lb, sizeof(lb), "nettest: %.60s\n", resp);
     say(lb);
+
+    /* --- TCP wait-key sweep (run-365): a parked waiter whose
+       sock dies under a shared CLONE_FILES table resolves
+       EBADF instead of stranding or meeting a reused slot. */
+    static char sstk[3][8192] __attribute__((aligned(16)));
+    /* parked connect on a blackholed SYN: the close sweeps
+       the TcpConn waiter with EBADF (ECONNREFUSED accepted —
+       slirp may RST the SYN before the close lands). */
+    int bc = socket(AF_INET, SOCK_STREAM, 0);
+    check(bc >= 0, "strand conn sock");
+    saddr.sin_family = AF_INET;
+    saddr.sin_port = htons(9);
+    saddr.sin_addr.s_addr = htonl(0x0affff01); /* 10.255.255.1 */
+    sfd = bc; sop = 4; sres = -7; sdone = 0; sarm = 0;
+    int tc = clone(strand_thr, sstk[0] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand conn clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(bc) == 0, "strand conn close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && (sres == EBADF || sres == ECONNREFUSED),
+              "parked connect EBADF");
+    }
+    /* parked accept on a loopback listener: Listen close is
+       A::Free — the sweep resolves the waiter the same way. */
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in la = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4321),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    check(ls >= 0 &&
+          bind(ls, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls, 4) == 0,
+          "strand accept listener");
+    sfd = ls; sop = 5; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[1] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand accept clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(ls) == 0, "strand accept close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && (sres == EBADF || sres == EOPNOTSUPP),
+              "parked accept EBADF");
+    }
+    /* parked recv on an established loopback conn: the close
+       orphans the sock — the waiter resolves when the FIN
+       teardown frees the slot (EBADF/reset/EOF all prove
+       no-strand). */
+    int ls2 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4322);
+    check(ls2 >= 0 &&
+          bind(ls2, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls2, 4) == 0,
+          "strand recv listener");
+    int cc = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in d2 = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4322),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    check(cc >= 0 &&
+          connect(cc, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+          "strand recv connect");
+    int as = accept(ls2, NULL, NULL);
+    check(as >= 0, "strand recv accept");
+    sfd = cc; sop = 1; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[2] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand recv clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        close(cc);          /* orphan the conn under the park */
+        close(as);          /* peer death drives the teardown */
+        for (int i = 0; i < 600 && !sdone; i++) usleep(5000);
+        check(sdone == 1 &&
+              (sres == EBADF || sres == ECONNRESET || sres == 0),
+              "parked recv resolves");
+    }
+    close(ls2);
 
     close(c);
     close(u);
