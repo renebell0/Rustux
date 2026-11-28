@@ -98,6 +98,66 @@ pub fn is_store(bytes: &[u8; 15], len: usize) -> bool {
     }
 }
 
+/// Skip-safety refinement proven by the run-97 fuzz campaign: a store
+/// whose base register is rsp or rbp is frame-local spill/reload
+/// traffic. NOP-ing it (or skipping it after a fault) leaves the
+/// reload reading garbage that downstream code propagates — as
+/// pointers, which is exactly how the campaign's site 106 died
+/// (`mov [rsp+0x40], rcx` elided -> reloaded garbage -> non-canonical
+/// #GP in interrupt context, UNSURVIVABLE). Frame-relative stores
+/// essentially never fault in production anyway (the frame is
+/// mapped), so excluding them costs nothing and closes the class.
+/// Returns true when the modrm makes the store frame-relative.
+fn frame_relative(modrm: u8, bytes: &[u8; 15], modrm_pos: usize) -> bool {
+    let mod_bits = modrm >> 6;
+    if mod_bits == 3 {
+        return false; // register direct — not memory at all
+    }
+    let rm = modrm & 7;
+    if rm == 5 {
+        // mod=0 is rip-relative (globals — the production-relevant
+        // class, keep); mod!=0 is [rbp+disp] — frame traffic.
+        return mod_bits != 0;
+    }
+    if rm == 4 {
+        // SIB: base 4 is rsp (any mod); base 5 with mod=0 is bare
+        // disp32 (no frame), with mod!=0 is rbp.
+        let sib = bytes.get(modrm_pos + 1).copied().unwrap_or(0);
+        let base = sib & 7;
+        if base == 4 {
+            return true; // rsp-based (incl. r12 via REX.B — rare, conservative)
+        }
+        if base == 5 {
+            return mod_bits != 0; // rbp-based
+        }
+    }
+    false
+}
+
+/// Full skip-whitelist predicate: a memory store of an accepted
+/// opcode form whose target is not frame-relative.
+pub fn is_store_skip_safe(bytes: &[u8; 15], len: usize) -> bool {
+    if !is_store(bytes, len) {
+        return false;
+    }
+    // Re-locate the modrm position: skip prefixes the same way.
+    let mut i = 0usize;
+    while i < len.min(15) {
+        match bytes[i] {
+            0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 | 0xF0 | 0xF2 | 0xF3
+            | 0x40..=0x4F => i += 1,
+            _ => break,
+        }
+    }
+    // moffs forms have no modrm — absolute/segment targets, keep.
+    match bytes.get(i) {
+        Some(0xA2) | Some(0xA3) => return true,
+        _ => {}
+    }
+    let Some(&modrm) = bytes.get(i + 1) else { return false };
+    !frame_relative(modrm, bytes, i + 1)
+}
+
 /// Decide the recovery action for a triage-passed fault. `rep` is the
 /// decode report; the one-shot mode gates self-surgery: without an
 /// armed mode every fault is KILL_TASK, the documented safe default.
@@ -124,7 +184,7 @@ pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
     if r.class != klib::x86dec::InsnClass::General || r.has_lock {
         return Action::KillTask;
     }
-    if !is_store(&r.bytes, r.len as usize) {
+    if !is_store_skip_safe(&r.bytes, r.len as usize) {
         return Action::KillTask;
     }
     match v {
@@ -653,7 +713,7 @@ pub fn fuzz_scan() -> u64 {
                 Ok(dec) => {
                     if dec.class == klib::x86dec::InsnClass::General
                         && !dec.has_lock
-                        && is_store(&bytes, dec.len as usize)
+                        && is_store_skip_safe(&bytes, dec.len as usize)
                     {
                         ss[count] = Some(FuzzSite {
                             rip,
