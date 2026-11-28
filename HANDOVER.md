@@ -10533,3 +10533,71 @@ scope.
 - Verified: isolated QEMU exit 33; loads refused x2 (8b 00), LOCK store refused (f0 83 00 01 lock=true), ifetch refused x2 (rip=0xdeadbeef0000 undecodable); PATCH sled still permanent; surgeontest 0 failures; frames 208204->208204 zero leak.
 - Audit: run-90, 0 confirmed, 1 needs_validation (production whitelist narrowed to positive direction); validators PASS. cve-now: CVE-2022-48923/CVE-2022-48986/CVE-2026-64052 (Linux non-canonical #GP panic class — Rustux reduces to KILL_TASK).
 - Commit: d95ad8e.
+## run-365 — TCP parked-waiter generation tags + close-time waiter sweep (V-5)
+
+- The logged V-5 residual: TCP parked waiters keyed on raw
+  TCPSOCKS slot indices — WaitOn::TcpConn(si) /
+  TcpAccept(li) / TcpRecv(ci). A shared CLONE_FILES close
+  (or orphan free) could drop the sock under the park, the
+  slot free+reused, and a later wake — or the TcpConn
+  tick-expiry arm — would resolve/dead-mark an UNRELATED
+  socket (wrong-party; the run-361/363 class).
+- Fix, two layers: (a) tcp_sweep_waiters resolves every
+  parked Tcp* waiter keyed on a freed index with EBADF —
+  called from tcp_free (before socks[ci]=None) and the
+  close-side A::Free arm, the only two slot-clear sites;
+  (b) the three WaitOn variants + TcpSock.gen carry a u64
+  generation minted by tcp_sock_next_gen() at both sock
+  literals (fd_socket, SYN-backlog child) so wakes match
+  (index,gen) — defense-in-depth for any free path that
+  ever bypasses the sweep.
+- Wake/arm sites: wake_accept/wake_tcp_recv snapshot
+  lgen/cgen before the TASKS scan and match (idx,gen);
+  wake_waiter(TcpConn) reads the live k.gen; arm sites
+  (connect/accept/recv) record the current gen; the
+  poll_expire TcpConn arm gen-gates the sndtimeo read +
+  dead-mark but still resolves the waiter (no strand).
+- Semantics: EBADF on the sweep mirrors the unix own-fd
+  sweep + TunRecv precedents — not Linux-faithful (Linux
+  pins the file for in-flight syscalls; Rustux has no
+  per-syscall ofd pin) but codebase-consistent and
+  documented. A::Fin/A::Orphan deliberately don't sweep —
+  a parked recv on an orphaned conn still gets
+  data/EOF/ECONNRESET via wake_tcp_recv.
+- Tests (nettest, ~14 checks): unixtest-style strand_thr
+  clone scaffold grafted (CLONE_FILES|CLONE_VM|SIGCHLD,
+  per-case stacks, sarm/sdone handshake) + three strand
+  cases — parked connect on a blackholed SYN then shared
+  close (EBADF; ECONNREFUSED accepted — slirp may RST the
+  SYN first); parked accept on a 127.0.0.1 listener then
+  close (EBADF; EOPNOTSUPP accepted — pre-park close hits
+  fd_accept's missing-fd arm); parked recv on an
+  established loopback conn then both-ends close
+  (EBADF/ECONNRESET/0 — resolves via wake_tcp_recv EOF or
+  the teardown free, no strand).
+- cve-now sweep: TCP close-side race class — CVE-2026-64045
+  (ovpn tcp_close re-deref after RCU release; class-
+  adjacent, no OVPN/RCU here). None map.
+- Audit (scoped quick, run-365): hunter PASS — 3 LOW test
+  folds landed (slirp-RST tolerance, per-case clone stacks,
+  shared-TLS errno note) + INFOs; critic PASS — complete
+  consumer/producer/free-path coverage, doc-asymmetry nit
+  folded; verifier PASS — 3 LOW test-discrimination notes
+  (accept-case EOPNOTSUPP edge folded; the recv/connect
+  cases can't isolate the sweep from the EOF/RST resolve —
+  inherent on loopback). No confirmed defects.
+- Logged residuals (adjacent, pre-existing): UdpRecv /
+  PktRecv / NlRecv / NlRecvM waiters have NO sweep and NO
+  gen — same V-5 class under CLONE_FILES (ofd_release frees
+  UDPSOCKS/PKTSOCKS/NLSOCKS outright; "blocker's own fd
+  pins it" assumption false) — next-rung candidate;
+  fd_accept/fd_connect arm->Blocked missed-IRQ-wake window
+  (no post-arm recheck unlike tcp_recv_or_block);
+  fd_shutdown RD side doesn't wake parked recv; Estab
+  backlog children of a closed listener pin a TCPSOCKS
+  slot until the peer FINs/RSTs.
+- Verified: gate PASS 128 tasks, frames 207266->207266 zero
+  leak, zero FAIL (365c/365e; 365b/365d show only the
+  documented hvctest feeder-starve flake while the
+  concurrent surgeon session's own QEMU saturated the
+  host). unixtest/nettest all green.
