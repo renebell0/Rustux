@@ -10713,3 +10713,7 @@ scope.
 - move_mount retags on attach; open_tree clone inherits source ns; propagation loop same-ns only
 - mntnstest 0 failures live (root-ns isolation, fork-share, copy independence)
 - needs_validation: mnt_copy_tree silently truncates at table-full — should ENOMEM; low risk (64 slots vs 3 seed mounts)
+
+## run-99 — PID namespaces slice 1 (8c7afb1)
+
+CLONE_NEWPID in unshare/clone/clone3; global pids stay internal keys, PidTab mints vpids; unshare arms next child as ns-init vpid 1 (caller never migrates — Linux semantics); translation at getpid/getppid/gettid, kill/tgkill scoping, wait4 input+output incl. the wake-path rax write (the one non-obvious site); flat-only, nesting EINVALs. pidnstest proofs: ns-init getpid 1/getppid 0, grandchild vpid 2 visible to init, wait4 vpid both paths, kill visibility ESRCH scoping, root reaps by global pid — 0 failures, frames zero-leak, QEMU exit 33. Slice-2 gaps documented in audit run-99: /proc visibility unscoped (info leak), reparent-to-ns-init, ns-init death semantics, group-signal selectors, sigqueue translation. NOTE: test binaries must link -static-pie not -static (spawn FAILED otherwise); QEMU needs -m 1G not 512M.
