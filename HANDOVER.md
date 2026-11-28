@@ -10622,3 +10622,8 @@ scope.
 - What: separate userspace daemon process autonomously installs byte-exact SKIP rules from CrashRecords; parent survives unarmed fault. Zero kernel changes.
 - Architecture note: daemon deliberately dumb — kernel whitelist is the enforcement boundary; the correct trust shape for a future model-driven daemon.
 - Verified: isolated QEMU 0 failures, frames zero leak, exit 33. Audit run-93: 0 confirmed, validators PASS. Commit: (this rung).
+## run-94 — cross-site fault-injection fuzzing
+- fuzz_scan op (syscall 445, high-byte mode 4): scans kernel .text for whitelisted-store sites using trusted in-memory PE section table (image span captured in main.rs before exit_boot_services — pe::parse rejected kernel image due to userspace size cap, replaced with minimal trusted finder)
+- test: stride-13 sweep, NOP each store, storm fork/pipe/mmap syscalls, restore byte-exact, verify coherence
+- result: 16/16 sites stormed+restored, surgeontest 0 failures, frames 208200 -> 208200 zero leak, qemu exit 33
+- first positive evidence toward production arming; broader subsystem coverage (net/block) still open
