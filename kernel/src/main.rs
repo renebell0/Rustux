@@ -43,6 +43,7 @@ mod pci;
 mod pio;
 mod rand;
 mod rtc;
+mod surgeon;
 mod syscall;
 mod uart;
 mod user;
