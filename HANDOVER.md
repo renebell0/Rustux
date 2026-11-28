@@ -10389,3 +10389,99 @@ scope.
   against af_unix.c); N-2 doc nit folded (cleared-pin errno
   wording); N-3 INFO stale-pin getpeername divergence
   logged as defensible (lazy, never unpinning).
+
+## run-364 — unix sk_err soft-error latch (ECONNRESET semantics)
+
+- The run-363 verifier's logged residual: a dgram whose mutual
+  peer died got no error signal at all — no POLLERR, no
+  one-shot ECONNRESET, stale pin discovered lazily only at
+  send. The fix is Linux's sk_err model, which after
+  source-verifying af_unix.c v6.16 turned out to latch on
+  DISCONNECT, not close: an early version of this rung
+  latched on close and the coverage critic caught it —
+  unix_release_sock's dgram arm is wake-only and the
+  upstream selftest states "SOCK_DGRAM does not return
+  ECONNRESET when the peer closes".
+- `UnixSock.err: u16` is the sk_err analog — set by events
+  below, xchg-consumed by recv/SO_ERROR/parked-waiter
+  resolution exactly like sock_error().
+- `unix_dgram_disconnected(si, old_pin)` ports the namesake:
+  purge the disconnector's OWN receive queue (scm_release
+  queued rights), then — only when datagrams were actually
+  LOST (Linux's !skb_queue_empty outer gate — verifier-1
+  F-1) — if the old pin is live AND pins back with matching
+  gen (mutual pipe), latch ECONNRESET on it + epoll_edge +
+  wake_pollers + resolve its first parked receiver -104 and
+  clear the latch (xchg-for-the-rest).
+- Call sites: connect() AF_UNSPEC (sa_family==0 && len>=2
+  drops the pin — POSIX 1003.1g; non-dgram answers EINVAL,
+  unix_validate_addr's family gate — verifier-1 F-3) and
+  connect() peer-swap where other != old_peer (source-verified
+  guard — a same-{si,gen} re-pin skips; verifier-2's
+  unconditional-reconnect claim rejected against af_unix.c:
+  1948). The dead-pin send arm calls it for the purge only —
+  notify no-ops on a dead sock (Linux's !SOCK_DEAD).
+- unix_sock_close: dgram arm notifies NOBODY (close is
+  silent — queued data drains, pin found stale at next
+  send). Stream/seqpacket arm latches the SURVIVOR's err=104
+  when the dying side's incoming ring held unread
+  survivor-sent data (Linux's skb||embrion ->
+  skpair->sk_err=ECONNRESET). Listen arm latches connectors'
+  embryo ECONNRESET on backlog release.
+- Consume points match sock_error placement: dgram dequeue
+  heads (unix_recv_dgram, fd_recvmsg) take() err BEFORE the
+  queue pop so the error preempts queued datagrams; stream
+  drains first — ECONNRESET once at the empty-queue arm,
+  then EOF (POSIX order) at unix_stream_take,
+  unix_recv_stream, and the UnixRecv waker arm (verifier-1
+  F-2 — it resolved EOF over the latch); SO_ERROR
+  returns+consumes only for optname==4 on unix fds — also
+  fixing the pre-existing bug where it echoed the socket
+  type; ofd_revents reports POLLERR while err is set (dgram
+  AND stream arms); unix_dgram_push lets a latched error
+  preempt the first parked waiter (err_checked one-shot);
+  seqpacket sends consume err at head — send AND sendmsg
+  (unix_seqpacket_sendmsg's sock_error head; stream sends
+  never check — verifier-1 F-4 + verifier-2 fold).
+- Errno fidelity on the connect path: len<2 -> EINVAL (was
+  EFAULT; unix_dgram_connect's offsetofend gate), len<3 +
+  AF_UNIX -> EINVAL (no sun_path).
+- Tests (unixtest ~35 checks): close-silent trio; mutual
+  disconnect with lost datagram -> peer POLLERR + one-shot
+  ECONNRESET that preempts its queued 'M' then drains;
+  disconnector's own queue purged; empty-queue mutual
+  disconnect latches nothing (the F-1 negative); SO_ERROR
+  consume-once + SO_TYPE still dgram + healthy-0 (type-echo
+  regression); parked dgram recv wakes -104; one-directional
+  gets nothing — with AND without a lost datagram (the
+  back-pin gate needs a seeded queue to prove itself:
+  third-sock sendto seeds the disconnector by name);
+  stream drain-then-err POSIX order; parked stream read
+  reports ECONNRESET before EOF; seqpacket send ->
+  ECONNRESET once then EPIPE; stream AF_UNSPEC EINVAL; lc
+  connector ECONNRESET-then-EOF.
+- cve-now sweep: unix sk_err/ECONNRESET class — only the
+  already-logged af_unix GC race (CVE-2024-26923; no cycle
+  collector here). None map.
+- Audit (scoped quick, run-122): hunter PASS (zero defects —
+  LOW-1 consumer-wins interleaving legal, INFOs
+  pre-existing); critic FIX — the design latched on the
+  WRONG EVENT (close vs disconnect) plus missing
+  stream/embryo arms, all corrected against fetched
+  af_unix.c v6.16 + datagram.c + sock.c; verifier-1 FIX —
+  F-1 MED lost-queue outer gate (unconditional latch
+  over-reported), F-2 MED parked UnixRecv resolved EOF over
+  the latch, F-3/F-5 LOW errno (EAFNOSUPPORT->EINVAL,
+  EFAULT->EINVAL), F-4 LOW seqpacket send consume;
+  verifier-2 PASS — folded seqpacket-sendmsg consume +
+  the back-pin-with-loss test; its unconditional-reconnect
+  INFO rejected (source shows other != old_peer gate).
+- Gate caveat (foreign, not this diff): an uncommitted Ring
+  0 Surgeon fault-injection feature (surgeon.rs +
+  surgeontest.c, untracked, + syscall-445 hook wiring in
+  cpu.rs/apic.rs/main.rs/syscall.rs/Makefile) entered the
+  initrd at 22:05 — the injected CPL0 fault trips the
+  surgeon's own recursion guard -> UNSURVIVABLE halt at
+  ~2.9s. Gate verified on a member-identical initrd minus
+  that one test: 127 tasks, frames equal, zero FAIL,
+  QEMU_EXIT=33 (364f).
