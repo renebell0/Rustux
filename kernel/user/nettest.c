@@ -14,8 +14,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/epoll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <linux/netlink.h>
+#include <linux/if_packet.h>
+#include <linux/if_ether.h>
 
 static int fails;
 
@@ -23,7 +27,7 @@ static int fails;
    recv/accept/connect on a fd whose table entry dies through
    the shared CLONE_FILES table must resolve EBADF — never
    strand, never meet a reused slot. */
-static volatile int sfd, sop, sdone, sarm;
+static volatile int sfd, sop, sdone, sarm, srevents;
 static volatile long sres;
 static struct sockaddr_in saddr;
 static int strand_thr(void *p) {
@@ -34,6 +38,23 @@ static int strand_thr(void *p) {
         r = connect(sfd, (struct sockaddr *)&saddr, sizeof(saddr));
     } else if (sop == 5) {
         r = accept(sfd, NULL, NULL);
+    } else if (sop == 11) {
+        struct epoll_event ev;
+        r = epoll_wait(sfd, &ev, 1, -1);
+    } else if (sop == 10) {
+        struct pollfd p = { sfd, POLLIN, 0 };
+        r = poll(&p, 1, -1);
+        srevents = p.revents;
+    } else if (sop == 9) {
+        char one;
+        struct iovec iov = { &one, 1 };
+        struct msghdr mh = { 0 };
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        r = recvmsg(sfd, &mh, 0);
+    } else if (sop >= 6) {
+        char one;
+        r = recvfrom(sfd, &one, 1, 0, NULL, NULL);
     } else {
         char one;
         r = recv(sfd, &one, 1, 0);
@@ -186,7 +207,7 @@ int main(void) {
     /* --- TCP wait-key sweep (run-365): a parked waiter whose
        sock dies under a shared CLONE_FILES table resolves
        EBADF instead of stranding or meeting a reused slot. */
-    static char sstk[3][8192] __attribute__((aligned(16)));
+    static char sstk[7][8192] __attribute__((aligned(16)));
     /* parked connect on a blackholed SYN: the close sweeps
        the TcpConn waiter with EBADF (ECONNREFUSED accepted —
        slirp may RST the SYN before the close lands). */
@@ -267,6 +288,102 @@ int main(void) {
               "parked recv resolves");
     }
     close(ls2);
+
+    /* --- run-366: the same shared-close sweep for the
+       datagram-family waiters — UdpRecv/PktRecv/NlRecv/NlRecvM
+       keyed raw slot indices freed outright by ofd_release.
+       Every case resolves EBADF — a dead fd recvfrom can't
+       produce anything else. */
+    int us = socket(AF_INET, SOCK_DGRAM, 0);
+    check(us >= 0, "strand udp sock");
+    sfd = us; sop = 6; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[3] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand udp clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(us) == 0, "strand udp close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == EBADF, "parked udp EBADF");
+    }
+    /* bogus ethertype: nothing on the wire can match, so the
+       park is guaranteed (ETH_P_ALL would flake on transit
+       traffic — audit-caught). */
+    int ps = socket(AF_PACKET, SOCK_RAW, htons(0x88b5));
+    check(ps >= 0, "strand pkt sock");
+    if (ps >= 0) {
+        sfd = ps; sop = 7; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[4] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand pkt clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(ps) == 0, "strand pkt close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF,
+                  "parked pkt EBADF");
+        }
+    }
+    int ns = socket(AF_NETLINK, SOCK_RAW, 0);
+    check(ns >= 0, "strand nl sock");
+    sfd = ns; sop = 8; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[5] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand nl clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(ns) == 0, "strand nl close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == EBADF, "parked nl EBADF");
+    }
+    int nm = socket(AF_NETLINK, SOCK_RAW, 0);
+    check(nm >= 0, "strand nlm sock");
+    sfd = nm; sop = 9; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[6] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand nlm clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(nm) == 0, "strand nlm close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == EBADF, "parked nlm EBADF");
+    }
+    /* the same close must wake a poll(-1) parked on the fd —
+       the re-scan sees POLLNVAL (ofd_release's wake_pollers). */
+    int ps2 = socket(AF_INET, SOCK_DGRAM, 0);
+    check(ps2 >= 0, "strand poll sock");
+    sfd = ps2; sop = 10; sres = -7; srevents = 0; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[3] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand poll clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(ps2) == 0, "strand poll close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 1 && (srevents & POLLNVAL),
+              "parked poll POLLNVAL");
+    }
+    /* and an epoll_wait(-1) parked on the instance fd itself —
+       the dead instance can't rescan, so ofd_release sweeps it
+       EBADF (critic F-1). */
+    int ep = epoll_create1(0);
+    check(ep >= 0, "strand epoll fd");
+    sfd = ep; sop = 11; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[4] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "strand epoll clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(close(ep) == 0, "strand epoll close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == EBADF, "parked epoll EBADF");
+    }
 
     close(c);
     close(u);

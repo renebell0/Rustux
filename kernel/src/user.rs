@@ -404,10 +404,12 @@ enum WaitOn {
     Poll,
     /// recvfrom() on an empty UDP socket: `wait_ptr` is the user
     /// buffer, `wait_len` its cap, `wait_ptr2` the sockaddr out ptr.
-    UdpRecv(usize),
+    /// The generation tags the sock slot like TcpConn — a
+    /// shared-table close can't strand us on a reused index.
+    UdpRecv(usize, u64),
     /// recvfrom() on an empty packet-capture socket — same
-    /// buffer/sockaddr-out shape as UdpRecv.
-    PktRecv(usize),
+    /// buffer/sockaddr-out shape as UdpRecv; same generation tag.
+    PktRecv(usize, u64),
     /// accept() on an empty AF_UNIX listener — wait_len carries
     /// accept4's flags like TcpAccept.
     UnixAccept(usize),
@@ -431,10 +433,12 @@ enum WaitOn {
     /// the user VA is gone by then.
     UnixSendK(usize, u8),
     /// recv on an empty netlink reply queue — wait_ptr/wait_len
-    /// buf, wait_ptr2 name.
-    NlRecv(usize),
-    /// recvmsg on an empty netlink queue — wait_ptr msghdr.
-    NlRecvM(usize),
+    /// buf, wait_ptr2 name; the generation tags the sock slot
+    /// like TcpConn.
+    NlRecv(usize, u64),
+    /// recvmsg on an empty netlink queue — wait_ptr msghdr; same
+    /// generation tag.
+    NlRecvM(usize, u64),
     /// read() on an empty tun/tap queue — wait_ptr/wait_len is
     /// the user buffer like PipeRead.
     TunRecv(usize),
@@ -1294,11 +1298,11 @@ fn wait_restartable(w: &WaitOn) -> bool {
         | WaitOn::Stdin | WaitOn::Evdev | WaitOn::TunRecv(_)
         | WaitOn::Inotify(_) | WaitOn::Fano(_) | WaitOn::UffdRead(_)
         | WaitOn::EventfdR(_) | WaitOn::EventfdW(_) | WaitOn::Timerfd(_)
-        | WaitOn::UdpRecv(_) | WaitOn::PktRecv(_) | WaitOn::UnixAccept(_)
+        | WaitOn::UdpRecv(..) | WaitOn::PktRecv(..) | WaitOn::UnixAccept(_)
         | WaitOn::UnixDgram(_) | WaitOn::UnixDgramM(_)
         | WaitOn::UnixRecvM(..) | WaitOn::UnixRecv(..)
         | WaitOn::UnixSend(..) | WaitOn::UnixSendK(..)
-        | WaitOn::NlRecv(_) | WaitOn::NlRecvM(_)
+        | WaitOn::NlRecv(..) | WaitOn::NlRecvM(..)
         | WaitOn::TcpAccept(..) | WaitOn::TcpRecv(..)
         | WaitOn::MqRcv(_) | WaitOn::MqSnd(_)
         | WaitOn::FLock | WaitOn::Kmsg(_)
@@ -29054,19 +29058,22 @@ pub fn fd_dup2(old: u64, new: u64) -> u64 {
     // Release whatever `new` held, then point it at old's OFD. The
     // displaced fd is a close for lock purposes — POSIX records on
     // that file die with it (tag resolved before the OFD goes).
+    // The release runs AFTER the re-point: a shared-table poller
+    // must never rescan `new` while the slot sits empty.
     let prev_tag = ofd(t, new).and_then(|o| ofd_lock_tag(o));
-    if let Some(prev) = fdt(t).fds[new as usize].take() {
-        ofd_release(prev as usize);
-        if let Some(tag) = prev_tag {
-            flock_close_sweep(tag, t.tgid);
-        }
-    }
+    let prev = fdt(t).fds[new as usize].take();
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
     if let Some(o) = ofds.get_mut(oi as usize).and_then(|s| s.as_mut()) {
         o.refs += 1;
     }
     fdt(t).fds[new as usize] = Some(oi);
     cloexec_set(t, new as usize, false);
+    if let Some(prev) = prev {
+        ofd_release(prev as usize);
+        if let Some(tag) = prev_tag {
+            flock_close_sweep(tag, t.tgid);
+        }
+    }
     new
 }
 
@@ -29173,6 +29180,13 @@ fn ofd_release(oi: usize) {
         return;
     };
     o.refs -= 1;
+    // Wake BEFORE the refs gate: the fd SLOT died regardless of
+    // whether this OFD survives (dup'd elsewhere) — a poller
+    // parked on the dead slot rescans it to POLLNVAL; a poller
+    // parked on the dying fd (shared CLONE_FILES table) resolves
+    // the same way. Without this both would strand like the recv
+    // waiters did before the sweeps.
+    wake_pollers();
     if o.refs > 0 {
         return;
     }
@@ -29197,6 +29211,22 @@ fn ofd_release(oi: usize) {
         }
     }
     if let FdKind::Epoll(i) = kind {
+        // An epoll_wait(-1) parked on THIS instance (shared-table
+        // close) can't resolve via rescan — the instance is dead —
+        // so sweep it EBADF like the dgram waiters.
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for s in tasks.iter_mut() {
+            let Some(t) = s.as_mut() else { continue };
+            if t.state == TaskState::Blocked
+                && matches!(t.wait_on, WaitOn::Epoll(i2) if i2 == i)
+            {
+                t.ctx.rax = (-9i64) as u64; // EBADF
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                psel_restore(t);
+                t.state = TaskState::Runnable;
+            }
+        }
         unsafe { (*core::ptr::addr_of_mut!(EPOLLS))[i] = None };
     }
     if let FdKind::Eventfd(i) = kind {
@@ -29326,21 +29356,25 @@ fn ofd_release(oi: usize) {
     }
     if let FdKind::Udp(i) = kind {
         // The endpoint dies with its last fd — queued dgrams free
-        // with it. A blocked recvfrom on this socket can't exist:
-        // the blocker's own fd pins the endpoint alive.
+        // with it. A parked recvfrom CAN exist under CLONE_FILES
+        // (a sibling shared-table close leaves the waiter's fd
+        // slot dead), so sweep it before the slot frees.
+        udp_sweep_waiters(i);
         unsafe { (*core::ptr::addr_of_mut!(UDPSOCKS))[i] = None };
     }
     if let FdKind::Packet(i) = kind {
         // The capture dies with its last fd — queued frames free
-        // with it; a blocked recv can't exist (its fd pins us).
+        // with it; same CLONE_FILES parked-recv sweep as UDP.
+        pkt_sweep_waiters(i);
         unsafe { (*core::ptr::addr_of_mut!(PKTSOCKS))[i] = None };
     }
     if let FdKind::Unix(i) = kind {
         unix_sock_close(i);
     }
     if let FdKind::Nl(i) = kind {
-        // Replies queued for the endpoint die with it; a blocked
-        // recv can't exist (its fd pins the sock).
+        // Replies queued for the endpoint die with it; same
+        // CLONE_FILES parked-recv sweep as UDP.
+        nl_sweep_waiters(i);
         unsafe { (*core::ptr::addr_of_mut!(NLSOCKS))[i] = None };
         for slot in nl_q(i).iter_mut() {
             *slot = None;
@@ -30673,10 +30707,10 @@ fn poll_expire() {
                 }
                 // SO_RCVTIMEO/SO_SNDTIMEO expiry: every socket wait
                 // answers -EAGAIN like Linux's sock_wait_err.
-                WaitOn::UdpRecv(_)
-                | WaitOn::PktRecv(_)
-                | WaitOn::NlRecv(_)
-                | WaitOn::NlRecvM(_)
+                WaitOn::UdpRecv(..)
+                | WaitOn::PktRecv(..)
+                | WaitOn::NlRecv(..)
+                | WaitOn::NlRecvM(..)
                 | WaitOn::UnixDgram(_)
                 | WaitOn::UnixDgramM(_)
                 | WaitOn::UnixRecv(..)
@@ -34686,6 +34720,9 @@ struct UdpSock {
     rcvtimeo: u64,
     /// SO_SNDTIMEO usec, 0 = infinite.
     sndtimeo: u64,
+    /// Slot generation — wait keys carry it so a free+reuse
+    /// can't resolve a stale parked recv on the wrong sock.
+    gen: u64,
 }
 
 static mut UDPSOCKS: [Option<UdpSock>; MAX_SOCKS] = [const { None }; MAX_SOCKS];
@@ -34750,11 +34787,15 @@ pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8]) {
     UDP_RX_HIT.fetch_add(1, Relaxed);
     // A blocked receiver first: payload + sockaddr straight through
     // the sleeper's tables, count into its rax — same wake shape as
-    // the pipe paths.
+    // the pipe paths. The gen tag keeps a stale waiter parked on a
+    // freed index from meeting the new slot occupant.
+    let g = socks[si].as_ref().map(|k| k.gen).unwrap_or(0);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state == TaskState::Blocked && t.wait_on == WaitOn::UdpRecv(si) {
+        if t.state == TaskState::Blocked
+            && t.wait_on == WaitOn::UdpRecv(si, g)
+        {
             let n = core::cmp::min(p.len(), t.wait_len as usize);
             write_task_bytes(t.pml4, t.wait_ptr, &p[..n]);
             if t.wait_ptr2 != 0 {
@@ -34854,7 +34895,7 @@ fn udp_recv_or_block(
     if deliverable(t) {
         return EINTR_; // a signal landed before we slept
     }
-    t.wait_on = WaitOn::UdpRecv(si);
+    t.wait_on = WaitOn::UdpRecv(si, udp_gen(si));
     t.wait_ptr = buf;
     t.wait_len = len.min(MAX_DGRAM as u64);
     t.wait_ptr2 = sa;
@@ -34955,6 +34996,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             raw: base == 3,
             rcvtimeo: 0,
             sndtimeo: 0,
+            gen: sock_next_gen(),
         });
         FdKind::Nl(si)
     } else if domain == 17 {
@@ -34972,6 +35014,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             q: [PKT_EMPTY; PKT_QCAP],
             rcvtimeo: 0,
             sndtimeo: 0,
+            gen: sock_next_gen(),
         });
         FdKind::Packet(si)
     } else if base == 2 {
@@ -34985,6 +35028,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             q: None,
             rcvtimeo: 0,
             sndtimeo: 0,
+            gen: sock_next_gen(),
         });
         FdKind::Udp(si)
     } else {
@@ -35738,7 +35782,7 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             if deliverable(t) {
                 return EINTR_;
             }
-            t.wait_on = WaitOn::NlRecvM(ni);
+            t.wait_on = WaitOn::NlRecvM(ni, nl_gen(ni));
             t.wait_ptr = msg;
             t.wait_len = flags;
             t.wait_deadline = sock_deadline(nl_timeo(ni, false));
@@ -38874,6 +38918,8 @@ struct NlSock {
     /// SO_RCVTIMEO/SO_SNDTIMEO usec, 0 = infinite.
     rcvtimeo: u64,
     sndtimeo: u64,
+    /// Slot generation — same wait-key tagging as UdpSock.
+    gen: u64,
 }
 
 /// A queued reply datagram — one producer blob.
@@ -39116,10 +39162,11 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
 /// Deliver a reply blob: a blocked receiver takes it straight
 /// through its tables; otherwise the sock queue holds it.
 fn nl_deliver(si: usize, blob: &[u8]) -> bool {
+    let g = nl_gen(si);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for t in tasks.iter_mut().flatten() {
         if t.state == TaskState::Blocked
-            && t.wait_on == WaitOn::NlRecv(si)
+            && t.wait_on == WaitOn::NlRecv(si, g)
         {
             let n = core::cmp::min(blob.len(), t.wait_len as usize);
             write_task_bytes(t.pml4, t.wait_ptr, &blob[..n]);
@@ -39138,7 +39185,7 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
             return true;
         }
         if t.state == TaskState::Blocked
-            && t.wait_on == WaitOn::NlRecvM(si)
+            && t.wait_on == WaitOn::NlRecvM(si, g)
         {
             t.ctx.rax =
                 nl_msg_deliver(t, t.wait_ptr, t.wait_len, blob);
@@ -39280,7 +39327,7 @@ fn nl_recv_buf(
     if deliverable(t) {
         return EINTR_;
     }
-    t.wait_on = WaitOn::NlRecv(si);
+    t.wait_on = WaitOn::NlRecv(si, nl_gen(si));
     t.wait_ptr = buf;
     t.wait_len = len;
     t.wait_ptr2 = sa;
@@ -40050,6 +40097,8 @@ struct PktSock {
     /// SO_RCVTIMEO/SO_SNDTIMEO usec, 0 = infinite.
     rcvtimeo: u64,
     sndtimeo: u64,
+    /// Slot generation — same wait-key tagging as UdpSock.
+    gen: u64,
 }
 
 static mut PKTSOCKS: [Option<PktSock>; MAX_PKTS] =
@@ -40115,12 +40164,13 @@ pub fn pkt_tap(fr: &[u8], ifindex: u8, outgoing: bool) {
             continue;
         }
         let cooked = k.cooked;
+        let kg = k.gen;
         // A blocked receiver first — same fast path as udp_rx.
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         let mut woke = false;
         for t in tasks.iter_mut().flatten() {
             if t.state == TaskState::Blocked
-                && t.wait_on == WaitOn::PktRecv(si)
+                && t.wait_on == WaitOn::PktRecv(si, kg)
             {
                 let body = if cooked { &fr[14..] } else { fr };
                 let n =
@@ -40237,7 +40287,7 @@ fn pkt_recv_or_block(
     if deliverable(t) {
         return EINTR_;
     }
-    t.wait_on = WaitOn::PktRecv(si);
+    t.wait_on = WaitOn::PktRecv(si, pkt_gen(si));
     t.wait_ptr = buf;
     t.wait_len = len.min(PKT_FRAME as u64);
     t.wait_ptr2 = sa;
@@ -40419,6 +40469,98 @@ fn tcp_sock_next_gen() -> u64 {
     let g = unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCK_GEN) };
     *g += 1;
     *g
+}
+
+static mut SOCK_GEN: u64 = 0;
+
+/// Slot generations for the UDP/Packet/Netlink tables — one
+/// shared counter; wait keys only need uniqueness per slot
+/// lifetime, not per family.
+fn sock_next_gen() -> u64 {
+    let g = unsafe { &mut *core::ptr::addr_of_mut!(SOCK_GEN) };
+    *g += 1;
+    *g
+}
+
+fn udp_socks() -> &'static mut [Option<UdpSock>; MAX_SOCKS] {
+    unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) }
+}
+
+fn udp_gen(si: usize) -> u64 {
+    udp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0)
+}
+
+fn pkt_gen(si: usize) -> u64 {
+    let socks = unsafe { &mut *core::ptr::addr_of_mut!(PKTSOCKS) };
+    socks[si].as_ref().map(|k| k.gen).unwrap_or(0)
+}
+
+fn nl_gen(si: usize) -> u64 {
+    let socks = unsafe { &mut *core::ptr::addr_of_mut!(NLSOCKS) };
+    socks[si].as_ref().map(|k| k.gen).unwrap_or(0)
+}
+
+/// A slot free sweeps every waiter armed on this UDP index —
+/// the udp twin of tcp_sweep_waiters. The "a blocked recv's own
+/// fd pins the endpoint" assumption is false under CLONE_FILES:
+/// a parked syscall whose table entry died under it resolves
+/// EBADF instead of stranding or meeting a reused slot.
+fn udp_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        if matches!(t.wait_on, WaitOn::UdpRecv(i, _) if i == si) {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// Packet-capture twin of udp_sweep_waiters.
+fn pkt_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        if matches!(t.wait_on, WaitOn::PktRecv(i, _) if i == si) {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// Netlink twin of udp_sweep_waiters — covers both the
+/// recvfrom and the recvmsg park shapes.
+fn nl_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        let hit = matches!(
+            t.wait_on,
+            WaitOn::NlRecv(i, _) | WaitOn::NlRecvM(i, _) if i == si
+        );
+        if hit {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
 }
 
 fn tcp_socks() -> &'static mut [Option<TcpSock>; MAX_TCPS] {
