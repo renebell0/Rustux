@@ -23379,6 +23379,14 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 _ => {}
             }
             match v.rdev {
+                // /dev/surgeon — oldest unread CrashRecord, fixed
+                // 128-byte binary protocol (surgeon.rs).
+                0xafa => {
+                    if len > 0 && !range_ok_w(buf, len) {
+                        return EFAULT;
+                    }
+                    crate::surgeon::channel_read(buf as *mut u8, len as usize)
+                }
                 // /dev/null reads EOF.
                 0x103 => 0,
                 // /dev/zero and /dev/full both read zeroes.
@@ -23823,6 +23831,14 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         }
         const ENOSPC_: u64 = (-28i64) as u64;
         return match v.rdev {
+            // /dev/surgeon — policy rule commands, fixed 16-byte
+            // binary protocol (surgeon.rs).
+            0xafa => {
+                if len > 0 && !range_ok(buf, len) {
+                    return EFAULT;
+                }
+                crate::surgeon::channel_write(buf as *const u8, len as usize)
+            }
             // /dev/full is the one dev that answers a write —
             // ENOSPC on every byte, like a full disk.
             0x107 => ENOSPC_,
@@ -25129,6 +25145,10 @@ pub fn dev_init() {
         (b"dev/fb0", 0x1d00, 0o660),
         (b"dev/input/event0", 0xd40, 0o660),
         (b"dev/net/tun", 0xac8, 0o600),
+        // /dev/surgeon — the Ring 0 Surgeon verdict channel (misc
+        // major 10, minor 250): CrashRecords out, policy rules in.
+        // Root-only like the whole surgeon surface.
+        (b"dev/surgeon", 0xafa, 0o600),
     ] {
         let r = vfile_create(name);
         if (r as i64) < 0 {

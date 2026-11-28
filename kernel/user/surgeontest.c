@@ -17,6 +17,9 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdint.h>
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -83,6 +86,53 @@ int main(void) {
     check(child_dies_sigkill(1, 2), "policy: locked store refuses SKIP");
     check(child_dies_sigkill(1, 3), "policy: ifetch fault refuses SKIP");
     check(child_dies_sigkill(2, 3), "policy: ifetch fault refuses PATCH");
+
+    // Phase C verdict channel: /dev/surgeon. A sacrificial child
+    // dies in kill mode and publishes a CrashRecord; the parent
+    // reads it, extracts the faulting rip (the type-0 store site,
+    // insn[0] == 0xc7), installs a policy rule rip->SKIP, then
+    // injects the SAME fault with NO mode armed — the userspace
+    // policy verdict must skip it and the parent survives. This is
+    // the channel's reason to exist: decisions in userspace,
+    // mechanism in kernel, fail-safe default without blocking.
+    int fd = open("/dev/surgeon", O_RDWR);
+    check(fd >= 0, "channel: /dev/surgeon opens");
+    if (fd >= 0) {
+        check(child_dies_sigkill(0, 0), "channel: kill-mode victim publishes record");
+        uint8_t rec[128];
+        long rip = 0;
+        for (;;) {
+            long n = read(fd, rec, sizeof rec);
+            if (n < 0) break; // EAGAIN — ring drained
+            check(n == 128, "channel: record is exactly 128 bytes");
+            uint32_t magic;
+            memcpy(&magic, rec, 4);
+            check(magic == 0x53555247, "channel: SURG magic present");
+            // insn bytes at offset 60; store site insn[0] == 0xc7
+            if (rec[60] == 0xc7) {
+                memcpy(&rip, rec + 32, 8);
+            }
+        }
+        check(rip != 0, "channel: faulting rip recovered from CrashRecord");
+        if (rip) {
+            uint8_t cmd[16] = {0};
+            cmd[0] = 1; // add rule
+            cmd[1] = 1; // action SKIP
+            memcpy(cmd + 8, &rip, 8);
+            long w = write(fd, cmd, sizeof cmd);
+            check(w == 16, "channel: policy rule write accepted");
+            errno = 0;
+            r = inject(0); // NO armed mode — userspace verdict alone
+            check(r == 0x5396, "channel: userspace SKIP verdict survived the fault");
+            // clear all rules; the default must revert to KILL_TASK
+            memset(cmd, 0, sizeof cmd);
+            cmd[0] = 2;
+            w = write(fd, cmd, sizeof cmd);
+            check(w == 16, "channel: clear-all accepted");
+            check(child_dies_sigkill(0, 0), "channel: cleared policy reverts to KILL_TASK");
+        }
+        close(fd);
+    }
 
     // mode 2 PATCH — first call faults+patched+resumes (0x5396);
     // second call slides through the NOP sled — no fault at all,

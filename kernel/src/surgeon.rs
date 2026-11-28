@@ -101,11 +101,20 @@ pub fn is_store(bytes: &[u8; 15], len: usize) -> bool {
 /// Decide the recovery action for a triage-passed fault. `rep` is the
 /// decode report; the one-shot mode gates self-surgery: without an
 /// armed mode every fault is KILL_TASK, the documented safe default.
-pub fn decide(rep: Option<&InsnReport>) -> Action {
+pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
     let mode = take_mode();
-    if mode == 0 {
+    // Verdict source: an armed one-shot test mode wins; otherwise the
+    // daemon-installed policy rule for this exact rip. Either way the
+    // whitelist below applies unchanged — a verdict can never unlock
+    // an action the instruction class forbids.
+    let verdict = if mode != 0 {
+        Some(mode as u8)
+    } else {
+        policy_action(rip)
+    };
+    let Some(v) = verdict else {
         return Action::KillTask;
-    }
+    };
     let Some(r) = rep else {
         return Action::KillTask;
     };
@@ -118,7 +127,7 @@ pub fn decide(rep: Option<&InsnReport>) -> Action {
     if !is_store(&r.bytes, r.len as usize) {
         return Action::KillTask;
     }
-    match mode {
+    match v {
         1 => Action::Skip,
         2 => Action::Patch,
         _ => Action::KillTask,
@@ -266,4 +275,210 @@ pub fn enter() {
 /// for recursion.
 pub fn leave() {
     IN_SURGEON.store(0, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------------
+// Phase C — verdict channel (/dev/surgeon)
+//
+// Architecture: policy-driven, never interactive. A privileged
+// userspace daemon reads CrashRecords (every surgeon fault publishes
+// one) and writes policy rules (rip -> action); decide() consults the
+// policy table synchronously in the fault path. The kernel NEVER
+// blocks a faulting task on userspace — the fail-safe default stays
+// KILL_TASK and policy can only ever select actions that pass the
+// same store/class/LOCK whitelist as the test-armed modes. Reactive
+// recovery still works: first fault at a site kills the guilty task,
+// the daemon reads the report, installs a rule, and the NEXT fault at
+// the same site is skipped or patched — with zero kernel-side
+// blocking and zero new failure modes inside the exception path.
+// ------------------------------------------------------------------
+
+/// Fixed-size crash record, binary protocol version 1 (128 bytes).
+/// Layout (little-endian):
+///   0  u32 magic 0x53555247 ("SURG")
+///   4  u16 version = 1
+///   6  u16 len = 128
+///   8  u64 seq
+///  16  u64 vec
+///  24  u64 err
+///  32  u64 rip
+///  40  u64 cr2
+///  48  u64 pid
+///  56  u8  action (0 kill, 1 skip, 2 patch)
+///  57  u8  insn_len
+///  58  u8  class (x86dec InsnClass as u8)
+///  59  u8  flags (bit0 lock, bit1 rip-relative)
+///  60  [u8; 15] insn bytes
+///  75  [u8; 16] comm (NUL-truncated task name)
+///  91..128 reserved zero
+pub const RECORD_LEN: usize = 128;
+pub const RECORD_MAGIC: u32 = 0x5355_5247;
+const RING: usize = 8;
+
+static mut RECORDS: [[u8; RECORD_LEN]; RING] = [[0u8; RECORD_LEN]; RING];
+static mut REC_HEAD: usize = 0; // next write slot
+static mut REC_TAIL: usize = 0; // next read slot
+static mut REC_SEQ: u64 = 0;
+static mut REC_DROPPED: u64 = 0;
+
+/// Publish one crash record. Called in the exception path, so this is
+/// fixed-size memory movement only — no allocation, no locking, no
+/// blocking. Overwrites the oldest record when the ring is full and
+/// counts the drop.
+#[allow(clippy::too_many_arguments)]
+pub fn publish(
+    vec: u64,
+    err: u64,
+    rip: u64,
+    cr2: u64,
+    pid: u64,
+    action: u8,
+    rep: Option<&InsnReport>,
+    comm: &str,
+) {
+    unsafe {
+        let rs = &mut *core::ptr::addr_of_mut!(RECORDS);
+        let head = *core::ptr::addr_of!(REC_HEAD);
+        let tail = *core::ptr::addr_of!(REC_TAIL);
+        if head.wrapping_sub(tail) >= RING {
+            // Full: overwrite the oldest.
+            *core::ptr::addr_of_mut!(REC_TAIL) = (tail + 1) % RING;
+            *core::ptr::addr_of_mut!(REC_DROPPED) += 1;
+        }
+        let r = &mut rs[head];
+        for b in r.iter_mut() {
+            *b = 0;
+        }
+        let seq = *core::ptr::addr_of!(REC_SEQ) + 1;
+        *core::ptr::addr_of_mut!(REC_SEQ) = seq;
+        r[0..4].copy_from_slice(&RECORD_MAGIC.to_le_bytes());
+        r[4..6].copy_from_slice(&1u16.to_le_bytes());
+        r[6..8].copy_from_slice(&(RECORD_LEN as u16).to_le_bytes());
+        r[8..16].copy_from_slice(&seq.to_le_bytes());
+        r[16..24].copy_from_slice(&vec.to_le_bytes());
+        r[24..32].copy_from_slice(&err.to_le_bytes());
+        r[32..40].copy_from_slice(&rip.to_le_bytes());
+        r[40..48].copy_from_slice(&cr2.to_le_bytes());
+        r[48..56].copy_from_slice(&pid.to_le_bytes());
+        r[56] = action;
+        if let Some(rep) = rep {
+            r[57] = rep.len;
+            r[58] = rep.class as u8;
+            r[59] = (rep.has_lock as u8) | ((rep.rip_relative as u8) << 1);
+            let n = (rep.len as usize).min(15);
+            r[60..60 + n].copy_from_slice(&rep.bytes[..n]);
+        }
+        let cb = comm.as_bytes();
+        let cn = cb.len().min(15);
+        r[75..75 + cn].copy_from_slice(&cb[..cn]);
+        *core::ptr::addr_of_mut!(REC_HEAD) = (head + 1) % RING;
+    }
+}
+
+/// Copy the oldest unread record into `dst` (already-validated user
+/// window). Returns the record length, 0 when the ring is empty, or a
+/// negated errno-ish small value when dst is too small — the user.rs
+/// dispatch arm translates.
+pub fn channel_read(dst: *mut u8, len: usize) -> u64 {
+    if len < RECORD_LEN {
+        return (-22i64) as u64; // EINVAL — fixed-size protocol
+    }
+    unsafe {
+        let head = *core::ptr::addr_of!(REC_HEAD);
+        let tail = *core::ptr::addr_of!(REC_TAIL);
+        if head == tail {
+            return (-11i64) as u64; // EAGAIN — nonblocking empty
+        }
+        let rs = &*core::ptr::addr_of!(RECORDS);
+        // SAFETY: dst validated user-writable by the caller; copies
+        // exactly one fixed-size record.
+        core::ptr::copy_nonoverlapping(rs[tail].as_ptr(), dst, RECORD_LEN);
+        *core::ptr::addr_of_mut!(REC_TAIL) = (tail + 1) % RING;
+    }
+    RECORD_LEN as u64
+}
+
+// Policy table: exact-rip rules installed by the daemon. 16 slots —
+// small on purpose, the whitelist does the heavy lifting.
+const POLICY_SLOTS: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Policy {
+    rip: u64,
+    action: u8, // 1 skip, 2 patch
+    hits: u64,
+}
+
+static mut POLICIES: [Option<Policy>; POLICY_SLOTS] = [None; POLICY_SLOTS];
+
+fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
+    unsafe {
+        let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
+        ps.iter_mut().flatten().find(|p| p.rip == rip)
+    }
+}
+
+/// Verdict-channel write protocol: fixed 16-byte commands.
+///   [0] op: 1 = add/replace rule, 2 = clear all, 3 = remove one
+///   [1] action (for add: 1 skip, 2 patch)
+///   [8..16] rip u64 LE
+/// Returns bytes consumed or a negated errno.
+pub fn channel_write(src: *const u8, len: usize) -> u64 {
+    if len == 0 || len % 16 != 0 || len > 16 * 64 {
+        return (-22i64) as u64; // EINVAL — whole commands only
+    }
+    let mut off = 0usize;
+    while off < len {
+        let mut cmd = [0u8; 16];
+        // SAFETY: src validated user-readable by the caller.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), 16);
+        }
+        let op = cmd[0];
+        let action = cmd[1];
+        let rip = u64::from_le_bytes(cmd[8..16].try_into().unwrap());
+        match op {
+            1 => {
+                if action != 1 && action != 2 {
+                    return (-22i64) as u64;
+                }
+                unsafe {
+                    let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
+                    if let Some(p) = ps.iter_mut().flatten().find(|p| p.rip == rip) {
+                        p.action = action;
+                    } else if let Some(slot) = ps.iter_mut().find(|s| s.is_none()) {
+                        *slot = Some(Policy { rip, action, hits: 0 });
+                    } else {
+                        return (-28i64) as u64; // ENOSPC — table full
+                    }
+                }
+            }
+            2 => unsafe {
+                let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
+                for s in ps.iter_mut() {
+                    *s = None;
+                }
+            },
+            3 => unsafe {
+                let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
+                for s in ps.iter_mut() {
+                    if s.is_some_and(|p| p.rip == rip) {
+                        *s = None;
+                    }
+                }
+            },
+            _ => return (-22i64) as u64,
+        }
+        off += 16;
+    }
+    len as u64
+}
+
+/// Policy-driven verdict: consulted by decide() when no one-shot test
+/// mode is armed. Returns the rule's action only — every other gate
+/// (whitelist, class, LOCK) applies exactly as for test-armed modes.
+pub fn policy_action(rip: u64) -> Option<u8> {
+    let p = policy_lookup(rip)?;
+    p.hits += 1;
+    Some(p.action)
 }

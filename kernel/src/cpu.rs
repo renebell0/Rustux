@@ -509,7 +509,21 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     Ok(()) => {
                         let tn = crate::user::cur_exe();
                         let rep = crate::surgeon::decode_at(f.rip, f.vec, f.err);
-                        let action = crate::surgeon::decide(rep.as_ref());
+                        let action = crate::surgeon::decide(rep.as_ref(), f.rip);
+                        crate::surgeon::publish(
+                            f.vec,
+                            f.err,
+                            f.rip,
+                            cr2,
+                            crate::user::getpid(),
+                            match action {
+                                crate::surgeon::Action::KillTask => 0,
+                                crate::surgeon::Action::Skip => 1,
+                                crate::surgeon::Action::Patch => 2,
+                            },
+                            rep.as_ref(),
+                            tn,
+                        );
                         let mut hb = [0u8; 64];
                         let hexs = match &rep {
                             Some(r) => crate::surgeon::fmt_bytes(&mut hb, &r.bytes, r.len as usize),
