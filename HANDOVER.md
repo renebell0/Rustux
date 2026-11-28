@@ -10223,3 +10223,107 @@ scope.
   lc listener-close EOF/EPIPE; dead-connector
   accept; wake-poll-on-data. Gates: 127 tasks,
   frames equal, zero FAIL.
+
+## run-362 — unix credential passing: SO_PEERCRED + SO_PASSCRED + SCM_CREDENTIALS
+
+- The dbus/journald-class ABI was absent entirely: no
+  SO_PEERCRED getsockopt, no SO_PASSCRED, no SCM_CREDENTIALS
+  cmsg parsing or emission.
+- Data model: `UCred {pid,uid,gid}` (u32s; ucred.pid stamps
+  t.tgid — Linux task_tgid_vnr, not the thread's t.pid —
+  so cloned threads pass their process pid); UnixSock gains
+  `passcred` flag + `spid/suid` (creator tgid/uid at mint);
+  UnixConn gains `cred: [UCred;2]` (per-side CREATOR creds
+  at conn mint — peercred = cred[1-s], a snapshot that
+  survives peer death like Linux sk_peer_pid) and
+  `cr: [[Option<CredAttach>;4];2]` cred anchors mirroring
+  the fp SCM_RIGHTS machinery (anchor binds a cred to a
+  byte-range landing position `at`); UDgram gains `cred`.
+- Staged UnixSendK record tail extended: `[u16 dlen][ring
+  image][u8 n][u16 ofd*8]` then a flat `[12B ucred]` — cred
+  zone at z+17, z = p+2+dlen (no flag byte; staged creds are
+  data, always present); the waker attaches the staged cred
+  at the real landing `at` alongside staged_fp.
+- scm_parse now parses SCM_CREDENTIALS (SOL_SOCKET, type 2)
+  alongside SCM_RIGHTS: a non-privileged sender's claimed
+  pid/uid/gid is overwritten with real sender creds per
+  Linux scm_check_cred (uid-0 may claim others; a sender
+  may always claim its own real values — c.pid == t.tgid).
+- Emit path: unix_stream_take reads the RECEIVER's passcred
+  (recv-time flag, Linux sk->sk_passcred semantics) and
+  emits a 16B cmsg hdr + 12B ucred inline after
+  unix_fp_emit from the consumed anchor's cred — every send
+  path anchors unconditionally (plain sends too), so a
+  cred cmsg only goes missing if the 4-slot list wedges
+  (same drop policy as fp anchors; a zero-len send parks an
+  anchor at the current tail that then rides the next
+  send's byte range — INFO-class smear, same-uid claims
+  only for non-root). unix_msg_deliver takes a cred
+  param (None for the plain-read sites). Dgram: sender cred
+  rides UDgram.cred, emitted at recvmsg dequeue gated on
+  receiver passcred; a parked UnixDgramM receiver gets it
+  directly.
+- Anchor lifecycle: plain read() consumes rings without
+  recvmsg — consumed cred anchors must retire or the 4-slot
+  list wedges and later recvmsgs emit STALE creds; added
+  unix_cr_take(conn, side, new_head) at all consume sites
+  (unix_recv_stream x2, UnixRecv waker x2) mirroring the
+  fp_take convention; anchors die with the conn.
+- Sockopts: SO_PEERCRED(17)/SO_PASSCRED(16) get is the
+  generic sock_getsockopt answer for EVERY socket family —
+  no peer -> ucred{0,0,0} + success (systemd maps pid 0 to
+  ENODATA in userspace; the kernel never errors), non-sock
+  fds ENOTSOCK; PASSCRED get answers the stored flag (0 on
+  non-unix). PEERCRED resolves conn.cred[1-s] on streams or
+  the pin-time pcred snapshot on dgrams.
+- Tests (unixtest +29 checks): peercred socketpair/accept
+  (connector sees listener creds, listener sees connector
+  creds) + zero-ucred unconn (fresh unix, non-unix socket,
+  non-sock ENOTSOCK); passcred set/get roundtrip;
+  SCM_CREDENTIALS stream + dgram delivery (optioned send
+  emits claimed-then-checked ucred, unoptioned+passcred
+  emits peercred); forged-ucred overwrite by real sender;
+  no-passcred -> no cmsg (stale-buffer byte check);
+  parked sendmsg (SCM_RIGHTS cmsg parked, cred riding the
+  unconditional staged tail): CLONE_THREAD parker validates
+  staged-cred-tail delivery AND that ucred.pid is the TGID
+  (child tid 567 vs parent 82 — real tgid semantics bug
+  caught by the check).
+- cve-now sweep: unix credential class — only zbus_polkit
+  CVE-2026-78422/RUSTSEC-2026-0278 (a userspace D-Bus type
+  bug, not kernel); no applicable kernel CVEs.
+- Audit (scoped quick, run-120): hunter FIX — F-1 LOW
+  the t.tgid sweep over-reached into waitid_report (si_pid
+  is the CHILD's own pid not its tgid — reverted); F-2 LOW
+  dgram SO_PEERCRED live-resolved the pinned peer's sock
+  index -> dead slot ENOTCONN'd and a REUSED slot answered
+  a different socket's creds (fixed: pcred snapshot field
+  stamped at socketpair mint + dgram connect, matching
+  Linux's sk_peer_pid pin; new regression check); F-5 INFO
+  getsockopt arm split ENOPROTOOPT (non-unix sockets) vs
+  ENOTSOCK (non-socket fds); F-3/F-4 INFO documented —
+  parked plain-send creds stamp at wake not send time, and
+  the anchor model fires at first-byte vs Linux last-byte
+  (consistent with the established fp model). Hunter PASS
+  on: staged-tail bounds math, scm_parse claim rules,
+  anchor retire at every consume site, disarm-first,
+  recv-time passcred gating, MSG_PEEK exclusion.
+  Verifier PASS — all fixes re-verified end-to-end; doc
+  nits folded. Residual logged for a follow-up rung:
+  UnixPeer::Sock live-resolves at dgram SEND too — a dead
+  slot answers EAGAIN (Linux EPIPE) and a REUSED slot
+  delivers to an unrelated socket (same slot-reuse class
+  F2 closed for peercred; data-path pin is pre-existing).
+  Critic FIX — C-1 LOW errno fidelity: unconnected
+  PEERCRED answered ENOTCONN and non-unix ENOPROTOOPT;
+  Linux's generic sock_getsockopt arm answers ucred{0,0,0}
+  + success on every family (ENODATA only covers
+  PEERPIDFD/PEERGROUPS) — fixed + 3 regression checks
+  (zero-ucred, non-unix zero, non-sock ENOTSOCK).
+  C-2 INFO extends the F-4 smear: zero-len write()/bare
+  sendmsg park a tail anchor too (folded into the doc
+  note). C-3 INFO pre-existing: unix_msg_deliver never
+  writes back msg_controllen (predates the diff, same
+  for SCM_RIGHTS — logged, out of scope). C-4 INFO doc
+  nits (has_cred flag / peercred fallback overclaimed —
+  corrected above). All seven coverage classes PASS.

@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**503 unique CVEs recorded.**
+**504 unique CVEs recorded.**
 
 ## klib ports
 
@@ -720,6 +720,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-77763 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
 | CVE-2026-78409 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-78409 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
+| CVE-2026-78422 | unix credential passing — SO_PEERCRED(17) / SO_PASSCRED(16) / SCM_CREDENTIALS(2). UCred{p… | audit run-120 scoped quick (security-audit skill): hunter FIX — F-1 LOW waitid_report si_pid tgid-sweep overreach (reverted), F-2 LOW dgram peercred live-resolve wrong-party (fixe… |
 | CVE-2026-79918 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2026-79918 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2026-80560 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… | audit run-102 scoped quick (security-audit skill): 2 confirmed, both fixed in-run — (1) restart_apply consumed the arm before its gates ran, so a nested handler's sigreturn ate th… |
