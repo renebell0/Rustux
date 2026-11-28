@@ -2700,22 +2700,58 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
     if magic1 != 0x5075_e0e0 || magic2 != 0xdead_beef {
         return EINVAL;
     }
-    // rdx mode: 0 plain (KILL_TASK default), 1 arm one-shot SKIP,
-    // 2 arm one-shot PATCH. Anything else is EINVAL — the surgeon
-    // must never take an undefined action even under test.
-    match mode {
+    // rdx: low byte mode (0 KILL default, 1 arm one-shot SKIP, 2 arm
+    // one-shot PATCH), second byte fault type. Undefined values are
+    // EINVAL — the surgeon must never take an undefined action even
+    // under test.
+    let ftype = (mode >> 8) & 0xff;
+    match mode & 0xff {
         0 => crate::surgeon::arm_mode(0),
         1 => crate::surgeon::arm_mode(1),
         2 => crate::surgeon::arm_mode(2),
         _ => return EINVAL,
     }
-    log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
-    // SAFETY: deliberately dereferencing an unmapped address IS the
-    // test — this instruction is supposed to fault.
-    unsafe {
-        core::ptr::write_volatile(0x0000_dead_beef_0000usize as *mut u32, 0xdead_beef);
+    if ftype > 3 {
+        return EINVAL;
     }
-    // A correct surgeon never lets control reach here.
+    log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
+    match ftype {
+        // type 0: plain store to unmapped memory — SKIP/PATCH eligible.
+        0 => unsafe {
+            // SAFETY: deliberately dereferencing an unmapped address IS
+            // the test — this instruction is supposed to fault.
+            core::ptr::write_volatile(0x0000_dead_beef_0000usize as *mut u32, 0xdead_beef);
+        },
+        // type 1: LOAD from unmapped memory — a correct surgeon REFUSES
+        // skip/patch (stale destination register = corruption) and
+        // kills the task. Control must never reach the return.
+        1 => unsafe {
+            // SAFETY: same deliberate-fault contract as type 0.
+            let v = core::ptr::read_volatile(0x0000_dead_beef_0000usize as *const u32);
+            // Survival means the policy is broken — make it visible.
+            return 0x5397 + v as u64;
+        },
+        // type 2: LOCK-prefixed RMW store to unmapped memory — the
+        // has_lock gate must force KILL_TASK regardless of store class.
+        2 => unsafe {
+            // SAFETY: deliberate fault; asm keeps the lock prefix exact.
+            core::arch::asm!(
+                "lock add dword ptr [{a}], 1",
+                a = in(reg) 0x0000_dead_beef_0000usize,
+                options(nostack)
+            );
+        },
+        // type 3: instruction-fetch fault — call into unmapped memory.
+        // decode_at refuses ifetch faults (the rip page may not exist),
+        // so even an armed mode must fall back to KILL_TASK.
+        _ => unsafe {
+            // SAFETY: deliberately calling unmapped memory IS the test.
+            let f: extern "C" fn() = core::mem::transmute(0x0000_dead_beef_0000usize);
+            f();
+        },
+    }
+    // A correct surgeon never lets control reach here (except type 0
+    // skip/patch, which resumes past the patched or skipped store).
     0x5396
 }
 

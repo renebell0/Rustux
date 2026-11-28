@@ -7,7 +7,9 @@
 //   mode 2: PATCH — the surgeon NOPs the faulting instruction in
 //           .text; the task survives AND a second invocation slides
 //           through the sled, returning the never-reached 0x5396
-// then a 50-iteration SKIP fuzz loop proving repeated recovery.
+// plus policy validation: loads, locked stores and
+// instruction-fetch faults must REFUSE self-surgery even when armed.
+// Then a 50-iteration SKIP fuzz loop proving repeated recovery.
 // check() convention, exit = failures.
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -21,8 +23,22 @@ static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n", what); fails++; }
 }
 
+static long inject_t(long mode, long type) {
+    return syscall(445, 0x5075e0e0, 0xdeadbeef, mode | (type << 8));
+}
 static long inject(long mode) {
-    return syscall(445, 0x5075e0e0, 0xdeadbeef, mode);
+    return inject_t(mode, 0);
+}
+// sacrificial child runs inject_t; parent asserts the policy verdict.
+static int child_dies_sigkill(long mode, long type) {
+    pid_t c = fork();
+    if (c == 0) {
+        inject_t(mode, type);
+        _exit(42); // survival past the fault — visible as wrong verdict
+    }
+    int st = 0;
+    waitpid(c, &st, 0);
+    return WIFSIGNALED(st) && WTERMSIG(st) == 9;
 }
 
 int main(void) {
@@ -58,6 +74,15 @@ int main(void) {
         if (inject(1) == 0x5396) survived++;
     }
     check(survived == 50, "skip fuzz x50 all resumed");
+
+    // Policy validation: dangerous fault classes must REFUSE
+    // skip/patch even when armed — every one of these children must
+    // die SIGKILL. A survivor means the surgeon propagated corruption.
+    check(child_dies_sigkill(1, 1), "policy: load fault refuses SKIP");
+    check(child_dies_sigkill(2, 1), "policy: load fault refuses PATCH");
+    check(child_dies_sigkill(1, 2), "policy: locked store refuses SKIP");
+    check(child_dies_sigkill(1, 3), "policy: ifetch fault refuses SKIP");
+    check(child_dies_sigkill(2, 3), "policy: ifetch fault refuses PATCH");
 
     // mode 2 PATCH — first call faults+patched+resumes (0x5396);
     // second call slides through the NOP sled — no fault at all,

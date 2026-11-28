@@ -196,6 +196,19 @@ pub fn decode_at(rip: u64, vec: u64, err: u64) -> Option<InsnReport> {
     if vec == 14 && err & 0x10 != 0 {
         return None;
     }
+    // Canonicality is load-bearing, not hygiene: a control-flow fault
+    // (#GP on a jump/call/ret to a non-canonical target) reports rip =
+    // the wild TARGET — bytes the CPU never executed — and probing
+    // there re-faults inside the surgeon itself (observed: type-3
+    // fuzz test, recursive #GP in decode_at's copy, recursion halt).
+    // The full safety argument: any fault whose rip page is absent is
+    // either an instruction-fetch #PF (excluded above) or a
+    // non-canonical-target #GP (excluded here); everything else means
+    // the CPU genuinely executed the instruction at rip, so its page
+    // is present by construction.
+    if rip != (((rip << 16) as i64) >> 16) as u64 {
+        return None;
+    }
     if rip < 0x1000 {
         return None;
     }
@@ -205,10 +218,9 @@ pub fn decode_at(rip: u64, vec: u64, err: u64) -> Option<InsnReport> {
     // recursion halt. Truncated input just yields a shorter decode.
     let to_end = 0x1000 - (rip as usize & 0xfff);
     let probe = to_end.min(15);
-    // SAFETY: rip is the faulting kernel instruction pointer. For every
-    // vector except instruction-fetch #PF (excluded above) the CPU has
-    // already fetched/decoded these bytes, so the pages up to the end
-    // of the instruction are present; the read stays within the page
+    // SAFETY: per the argument above, the CPU has already
+    // fetched/decoded these bytes, so the pages up to the end of the
+    // instruction are present; the read stays within the page
     // containing rip and cannot fault.
     unsafe {
         core::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), probe);
