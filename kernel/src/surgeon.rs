@@ -485,6 +485,26 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
                     }
                 }
             },
+            // Fuzz harness: op 4 scan .text, op 5 patch site, op 6
+            // restore site. The site index rides the rip field.
+            4 => {
+                let r = fuzz_scan();
+                if (r as i64) < 0 {
+                    return r;
+                }
+            }
+            5 => {
+                let r = fuzz_patch(rip as usize);
+                if r != 0 {
+                    return r as u64;
+                }
+            }
+            6 => {
+                let r = fuzz_restore(rip as usize);
+                if r != 0 {
+                    return r as u64;
+                }
+            }
             _ => return (-22i64) as u64,
         }
         off += 32;
@@ -510,4 +530,190 @@ pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
     }
     p.hits += 1;
     Some(p.action)
+}
+
+// ------------------------------------------------------------------
+// Cross-site fuzzing harness (test-only, channel-gated)
+//
+// The production-arming question: does eliding a memory store at a
+// REAL syscall site leave the kernel coherent? Fault injection is
+// unnecessary for the answer — PATCH already replaces stores with
+// exact-length NOP sleds, so the harness NOPs real .text stores,
+// exercises syscalls, and restores them. Survival evidence plus the
+// final frame-accounting equality is the coherence measurement.
+//
+// Sites are kernel-discovered, never user-supplied: the scan parses
+// the loaded PE image's own section table, walks only the .text
+// section with x86dec, and collects instructions passing the same
+// store/class/LOCK whitelist as surgery verdicts. Userspace refers
+// to sites by index — no arbitrary kernel-write primitive exists.
+// ------------------------------------------------------------------
+
+/// Runtime span of the loaded kernel image, captured at boot from the
+/// UEFI LoadedImage protocol (same source as reserve_kernel_span).
+static mut IMAGE_BASE: u64 = 0;
+static mut IMAGE_SIZE: u64 = 0;
+
+pub fn set_image_span(base: u64, size: u64) {
+    unsafe {
+        *core::ptr::addr_of_mut!(IMAGE_BASE) = base;
+        *core::ptr::addr_of_mut!(IMAGE_SIZE) = size;
+    }
+}
+
+const FUZZ_SITES: usize = 256;
+
+#[derive(Clone, Copy)]
+struct FuzzSite {
+    rip: u64,
+    len: u8,
+    orig: [u8; 15],
+    patched: bool,
+}
+
+static mut SITES: [Option<FuzzSite>; FUZZ_SITES] = [None; FUZZ_SITES];
+static mut SITE_COUNT: usize = 0;
+
+/// Scan kernel .text for whitelisted store instructions. Returns the
+/// number of sites discovered. Idempotent: re-scanning rebuilds the
+/// table (and refuses while any site is still patched — restore
+/// first, or the original bytes would be lost).
+pub fn fuzz_scan() -> u64 {
+    unsafe {
+        if (*core::ptr::addr_of!(SITES))
+            .iter()
+            .flatten()
+            .any(|s| s.patched)
+        {
+            return (-16i64) as u64; // EBUSY — restore first
+        }
+        let base = *core::ptr::addr_of!(IMAGE_BASE);
+        let size = *core::ptr::addr_of!(IMAGE_SIZE);
+        *core::ptr::addr_of_mut!(SITE_COUNT) = 0;
+        let ss = &mut *core::ptr::addr_of_mut!(SITES);
+        for s in ss.iter_mut() {
+            *s = None;
+        }
+        if base == 0 || size == 0 || size > (64 << 20) {
+            return (-22i64) as u64;
+        }
+        // Locate .text in our own loaded image. pe::parse is for
+        // UNTRUSTED userspace binaries and rejects the kernel image
+        // on a userspace-centric size cap — so this is a minimal
+        // trusted walk of the section table instead. The headers are
+        // part of the loaded image (boot map present).
+        let hdr = core::slice::from_raw_parts(base as *const u8, 4096);
+        let rd16 = |off: usize| -> u64 {
+            u16::from_le_bytes([hdr[off], hdr[off + 1]]) as u64
+        };
+        let rd32 = |off: usize| -> u64 {
+            u32::from_le_bytes([hdr[off], hdr[off + 1], hdr[off + 2], hdr[off + 3]]) as u64
+        };
+        if rd16(0) != 0x5a4d {
+            return (-5i64) as u64; // not our image
+        }
+        let peoff = rd32(0x3c) as usize;
+        let coff = peoff + 4;
+        let nsec = rd16(coff + 2) as usize;
+        let opt_size = rd16(coff + 16) as usize;
+        let stab = coff + 20 + opt_size;
+        if stab + nsec * 40 > 4096 {
+            return (-5i64) as u64; // section table past the window
+        }
+        let mut text_lo = 0u64;
+        let mut text_hi = 0u64;
+        for i in 0..nsec {
+            let o = stab + i * 40;
+            let vsize = rd32(o + 8);
+            let va = rd32(o + 12);
+            let raw_len = rd32(o + 16);
+            let chars = rd32(o + 36);
+            // IMAGE_SCN_MEM_EXECUTE — the code section.
+            if chars & 0x2000_0000 != 0 {
+                text_lo = base + va;
+                text_hi = text_lo + raw_len.max(vsize);
+                break;
+            }
+        }
+        if text_lo == 0 {
+            return (-6i64) as u64;
+        }
+        let mut count = 0usize;
+        let mut rip = text_lo;
+        while rip < text_hi && count < FUZZ_SITES {
+            let mut bytes = [0u8; 15];
+            let page_left = 0x1000 - (rip as usize & 0xfff);
+            let probe = page_left.min(15).min((text_hi - rip) as usize);
+            if probe == 0 {
+                break;
+            }
+            // SAFETY: rip inside the loaded image's .text — present.
+            core::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), probe);
+            match klib::x86dec::decode(&bytes) {
+                Ok(dec) => {
+                    if dec.class == klib::x86dec::InsnClass::General
+                        && !dec.has_lock
+                        && is_store(&bytes, dec.len as usize)
+                    {
+                        ss[count] = Some(FuzzSite {
+                            rip,
+                            len: dec.len,
+                            orig: bytes,
+                            patched: false,
+                        });
+                        count += 1;
+                    }
+                    rip += dec.len.max(1) as u64;
+                }
+                Err(_) => {
+                    // Undecodable — alignment padding or data inside
+                    // the section; step one byte and resync.
+                    rip += 1;
+                }
+            }
+        }
+        *core::ptr::addr_of_mut!(SITE_COUNT) = count;
+        count as u64
+    }
+}
+
+/// NOP out site `idx` (exact-length sled, original bytes already
+/// saved by the scan). Returns 0 or a negated errno.
+pub fn fuzz_patch(idx: usize) -> i64 {
+    unsafe {
+        let ss = &mut *core::ptr::addr_of_mut!(SITES);
+        let Some(Some(s)) = ss.get_mut(idx) else {
+            return -22; // EINVAL — past the scanned count
+        };
+        if s.patched {
+            return -16; // EBUSY
+        }
+        if !patch_nops(s.rip, s.len as usize) {
+            return -22;
+        }
+        s.patched = true;
+        0
+    }
+}
+
+/// Restore site `idx`'s original bytes. Returns 0 or a negated errno.
+pub fn fuzz_restore(idx: usize) -> i64 {
+    unsafe {
+        let ss = &mut *core::ptr::addr_of_mut!(SITES);
+        let Some(Some(s)) = ss.get_mut(idx) else {
+            return -22;
+        };
+        if !s.patched {
+            return 0; // already clean — idempotent
+        }
+        // SAFETY: s.rip is a scanned .text store site; the write is
+        // exactly the bytes the scan read there, exact-length.
+        core::ptr::copy_nonoverlapping(
+            s.orig.as_ptr(),
+            s.rip as *mut u8,
+            s.len as usize,
+        );
+        s.patched = false;
+        0
+    }
 }

@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <signal.h>
+#include <sys/mman.h>
 
 static int fails;
 static void checkw(long w, const char *what) {
@@ -219,6 +220,61 @@ int main(void) {
             if (write(cfd, clr, sizeof clr) != 32) check(0, "daemon: post-scrub clear");
             close(cfd);
         }
+    }
+
+    // Cross-site fuzz: the production-arming question — does eliding
+    // a store at a REAL .text site leave the kernel coherent? Scan
+    // the kernel image for whitelisted stores, then stride across
+    // the table: NOP a site, run a syscall storm, restore. Survival
+    // of the storm plus the boot-end frame equality is the evidence.
+    // Sites are kernel-discovered by index — no arbitrary write
+    // primitive exists.
+    int fd2 = open("/dev/surgeon", O_RDWR);
+    check(fd2 >= 0, "fuzz: channel opens");
+    if (fd2 >= 0) {
+        uint8_t cmd[32] = {0};
+        cmd[0] = 4; // scan .text
+        long w = write(fd2, cmd, 32);
+        check(w == 32, "fuzz: scan accepted");
+        int sites = 0;
+        for (int i = 0; i < 16; i++) {
+            long v = (long)i * 13; // stride for spread across .text
+            memset(cmd, 0, 32);
+            cmd[0] = 5; // patch site idx
+            memcpy(cmd + 8, &v, 8);
+            w = write(fd2, cmd, 32);
+            if (w != 32) break; // past the scanned count
+            // syscall storm: fork/wait, pipe, mmap while the store
+            // is a NOP — the elision-coherence probe.
+            for (int j = 0; j < 8; j++) {
+                pid_t c2 = fork();
+                if (c2 == 0) _exit(0);
+                waitpid(c2, 0, 0);
+                int p[2];
+                if (pipe(p) == 0) {
+                    if (write(p[1], "x", 1) == 1) {
+                        char b;
+                        if (read(p[0], &b, 1) != 1) check(0, "fuzz: storm pipe read");
+                    }
+                    close(p[0]);
+                    close(p[1]);
+                }
+                void *m = mmap(0, 4096, 3, 0x22, -1, 0);
+                if (m != (void *)-1) {
+                    *(char *)m = 1;
+                    munmap(m, 4096);
+                }
+            }
+            memset(cmd, 0, 32);
+            cmd[0] = 6; // restore site idx
+            memcpy(cmd + 8, &v, 8);
+            w = write(fd2, cmd, 32);
+            if (w != 32) check(0, "fuzz: restore accepted");
+            sites++;
+        }
+        printf("surgeontest: cross-site fuzz %d sites stormed+restored\n", sites);
+        check(sites >= 8, "fuzz: at least 8 sites exercised");
+        close(fd2);
     }
 
     // mode 2 PATCH — first call faults+patched+resumes (0x5396);

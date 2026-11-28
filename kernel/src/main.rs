@@ -395,6 +395,7 @@ fn main() -> Status {
     {
         let (base, size) = img.info();
         user::reserve_kernel_span(base as u64, base as u64 + size);
+        surgeon::set_image_span(base as u64, size as u64);
     }
 
     kprintln!(con, "rustux: exiting boot services...");
