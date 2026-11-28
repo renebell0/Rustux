@@ -10485,3 +10485,31 @@ scope.
   ~2.9s. Gate verified on a member-identical initrd minus
   that one test: 127 tasks, frames equal, zero FAIL,
   QEMU_EXIT=33 (364f).
+
+## run-86-ahci — command-header PRDTL root cause + driver hardening
+- Root-caused the flaky CI ide_dma_cb assert: CH DW0 bit31 misuse
+  advertised PRDTL=0x8001; dma_memory_map clipped near top-of-RAM.
+  CH_PREFETCH correct bit, PRDTL exact, leak-free PortMem::alloc,
+  firmware DMA-after-EBS port parking, PxSERR/CLO/IS_ERR recovery.
+- Verified: isolated QEMU gate PASS, blktest/sgtest 0 failures,
+  frames zero leak. Audit run-86: 0 confirmed, 1 needs_validation.
+
+## run-87-x86dec — instruction decoder + patch verifier
+- klib::x86dec: full x86-64 length/class decoder (VEX/EVEX/REX/
+  ModR-M/immediates/15B cap), no_std + forbid(unsafe). verify_patch
+  whitelist gate (NOPs + xor-zeroing only). objdump differential
+  100% length agreement over >1000 real ELF instructions.
+- 331 klib tests pass, clippy clean. Audit run-87: 0 confirmed,
+  1 needs_validation (touches_rsp_dest conservative coverage).
+
+## run-88-surgeon — Ring 0 Surgeon Phase A (kill-task recovery)
+- CPL0 fault in task context no longer halts the machine: triage
+  (recursion/IRQ-depth/no-task/integrity refuse -> halt-for-dump),
+  x86dec decode of the faulting insn for the report, SIGKILL the
+  faulting task via diverging task_exit_inner. Syscall 445
+  fault-injection hook (uid0 + double magic, self-directed).
+- Verified end-to-end in QEMU: surgeon fired on the injected
+  fault, decoded mov [rax],0xdeadbeef live, killed only
+  surgeontest, 128 tasks ran, frames zero leak, exit 33.
+- Audit run-88: 0 confirmed, 1 needs_validation (half-updated
+  shared state recovery quality — Phase B fuzzing scope).
