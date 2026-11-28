@@ -10609,3 +10609,10 @@ scope.
 - Verified: isolated QEMU exit 33 — victim publishes record, parent installs rule from the recovered rip, survives the same fault with no mode armed, clear-all reverts to kill; surgeontest 0 failures; frames zero leak.
 - Audit: run-91, 0 confirmed, 1 new needs_validation (rip-only rule keying — expected-bytes hardening planned), 1 carried; validators PASS.
 - Commit: 31879cc. user.rs staged via hash-object/update-index maneuver — parallel session's working tree untouched.
+
+## run-92 — verdict-channel v2 byte-exact rules (surgeon.rs / surgeontest.c)
+
+- What: v2 32-byte command protocol; rules carry expected insn bytes and fire only on byte-exact decode match.
+- Catch of the rung: v1 stride (off += 16) survived the protocol widening — phantom trailing command EINVALed every write; found via live-boot channel_write instrumentation.
+- Closes: run-91 needs_validation (rip-only rule keying). Verified: mismatch negative dies, exact-match survives, clear-all reverts; 0 failures; frames zero leak.
+- Audit: run-92, 0 confirmed, 1 carried; validators PASS. Commit: 77d6892.
