@@ -38,4 +38,5 @@ pub mod sha;
 pub mod sort;
 pub mod string;
 pub mod string_helpers;
+pub mod x86dec;
 pub mod xarray;
