@@ -2894,6 +2894,7 @@ pub struct Task {
     fsi: u8,
     utsi: u8,
     ipci: u8,
+    mnti: u8,
     /// Thread-group id: the leader's pid. getpid() reports tgid,
     /// gettid() reports pid; a non-leader thread has tgid != pid.
     tgid: u64,
@@ -3584,6 +3585,66 @@ fn ipc_cur() -> u8 {
     match cur_mut() {
         Some(t) => t.ipci,
         None => ipc_root(),
+    }
+}
+
+/// mount namespace table — CLONE_NEWNS. Identity-only like IPC:
+/// Mount entries tag the owning namespace slot; unshare copies
+/// the visible tree retagged to the fresh identity. Same
+/// users-counted discipline; slot 0 pinned boot namespace.
+struct MntTab {
+    users: u8,
+}
+const MNT_EMPTY: MntTab = MntTab { users: 0 };
+const MAX_MNTTABS: usize = MAX_TASKS;
+const MNTI_NONE: u8 = u8::MAX;
+static mut MNTTABS: [MntTab; MAX_MNTTABS] = [MNT_EMPTY; MAX_MNTTABS];
+
+fn mnt_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
+    if ts[0].users == 0 {
+        ts[0].users = 1;
+    }
+    0
+}
+
+fn mnttab_alloc() -> Option<u8> {
+    mnt_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = MNT_EMPTY;
+        ts[i].users = 1;
+        i as u8
+    })
+}
+
+/// unshare/CLONE_NEWNS: a fresh identity; the tree copy happens
+/// in sys_unshare/clone paths where the mount table is in scope.
+fn mnttab_dup(_src: u8) -> Option<u8> {
+    mnttab_alloc()
+}
+
+fn mnttab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(MNTTABS))[i as usize].users += 1 };
+}
+
+fn mnttab_release(i: u8) {
+    if i == MNTI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = MNT_EMPTY;
+    }
+}
+
+/// Current task's mount namespace slot — root as fallback.
+fn mnt_cur() -> u8 {
+    match cur_mut() {
+        Some(t) => t.mnti,
+        None => mnt_root(),
     }
 }
 
@@ -4285,6 +4346,12 @@ impl Task {
         ipctab_release(i);
     }
 
+    fn release_mnt(&mut self) {
+        let i = self.mnti;
+        self.mnti = MNTI_NONE;
+        mnttab_release(i);
+    }
+
     fn release_secfilt(&mut self) {
         let m = self.filtmask;
         self.filtmask = 0;
@@ -4309,6 +4376,7 @@ impl Task {
         self.release_fstab();
         self.release_uts();
         self.release_ipc();
+        self.release_mnt();
         aio_release_tgid(self.tgid);
         iop_release_tgid(self.tgid);
         ptrace_release_tracer(self.pid);
@@ -9151,6 +9219,8 @@ fn load(img: &[u8]) -> Option<Task> {
     utstab_share(utsi);
     let ipci = ipc_root();
     ipctab_share(ipci);
+    let mnti = mnt_root();
+    mnttab_share(mnti);
     let mut t = Task {
         pml4,
         fdi,
@@ -9158,6 +9228,7 @@ fn load(img: &[u8]) -> Option<Task> {
         fsi,
         utsi,
         ipci,
+        mnti,
         tgid: 0, // spawn() sets tgid = pid once the pid exists
         entry,
         stack_top: 0,
@@ -12014,6 +12085,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_SYSVSEM: u64 = 0x0004_0000;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
     const CLONE_NEWIPC: u64 = 0x0800_0000;
+    const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000
         | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
     const KNOWN: u64 = CLONE_FILES
@@ -12024,6 +12096,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         | CLONE_SYSVSEM
         | CLONE_NEWUTS
         | CLONE_NEWIPC
+        | CLONE_NEWNS
         | CLONE_NEW;
     if flags & !KNOWN != 0
         || flags & (CLONE_VM | CLONE_THREAD | CLONE_NEW) != 0
@@ -12055,6 +12128,12 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let Some(n) = ipctab_dup(t.ipci) else { return ENOMEM_ };
         let old = core::mem::replace(&mut t.ipci, n);
         ipctab_release(old);
+    }
+    if flags & CLONE_NEWNS != 0 {
+        let Some(n) = mnttab_dup(t.mnti) else { return ENOMEM_ };
+        let old = core::mem::replace(&mut t.mnti, n);
+        mnt_copy_tree(old, n);
+        mnttab_release(old);
     }
     0
 }
@@ -15917,6 +15996,7 @@ pub fn sys_clone(
     const SIGMASK: u64 = 0xff;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
     const CLONE_NEWIPC: u64 = 0x0800_0000;
+    const CLONE_NEWNS: u64 = 0x0002_0000;
     const KNOWN: u64 = SIGMASK
         | CLONE_FILES
         | CLONE_SIGHAND
@@ -15927,6 +16007,7 @@ pub fn sys_clone(
         | CLONE_SETTLS
         | CLONE_NEWUTS
         | CLONE_NEWIPC
+        | CLONE_NEWNS
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID;
@@ -15974,9 +16055,10 @@ pub fn sys_clone(
             fs,
             flags & CLONE_NEWUTS != 0,
             flags & CLONE_NEWIPC != 0,
+            flags & CLONE_NEWNS != 0,
         )
     } else {
-        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0, flags & CLONE_NEWIPC != 0)
+        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0, flags & CLONE_NEWIPC != 0, flags & CLONE_NEWNS != 0)
     };
     if (child as i64) < 0 {
         return child;
@@ -16019,7 +16101,7 @@ pub fn sys_clone(
 /// stack is safe: the parent is suspended, so the child pushing
 /// below its rsp cannot corrupt anything the parent still needs.
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
-    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false, false);
+    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false);
     if (child as i64) < 0 {
         return child;
     }
@@ -16064,6 +16146,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0008_0000 // CLONE_SETTLS
         | 0x0400_0000 // CLONE_NEWUTS
         | 0x0800_0000 // CLONE_NEWIPC
+        | 0x0002_0000 // CLONE_NEWNS
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
@@ -17246,9 +17329,12 @@ struct Mount {
     /// UNBINDABLE stored for statmount to report (no sharing
     /// mechanics exist).
     prop: u64,
+    /// Owning mount namespace slot — coverage resolution, /proc/mounts
+    /// and mount/umount all filter on the caller's namespace.
+    ns: u8,
 }
 
-const MAX_MOUNTS: usize = 16;
+const MAX_MOUNTS: usize = 64;
 static mut MOUNTS: [Option<Mount>; MAX_MOUNTS] =
     [const { None }; MAX_MOUNTS];
 static mut MOUNT_ID: u32 = 4;
@@ -17269,6 +17355,7 @@ fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
                 flags: fl,
                 detached: false,
                 prop: 0,
+                ns: 0,
             };
             m.path[..p.len()].copy_from_slice(p);
             m.n = p.len() as u8;
@@ -17287,13 +17374,41 @@ fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
     ms
 }
 
-/// Longest mount-point prefix containing cpath ("" covers all).
+/// Copy every non-detached mount visible in `src` into fresh slots
+/// tagged `dst` — the unshare(CLONE_NEWNS)/clone tree copy. ids are
+/// preserved: Linux copies share the underlying superblock identity,
+/// and our ids key nothing namespace-visible. Slots exhausted mid-copy
+/// silently truncate — the table is 4x the pre-namespace worst case.
+fn mnt_copy_tree(src: u8, dst: u8) {
+    let ms = mounts();
+    let mut clean = [const { None }; MAX_MOUNTS];
+    let mut n = 0usize;
+    for m in ms.iter().flatten() {
+        if m.ns == src && !m.detached {
+            if n >= MAX_MOUNTS {
+                break;
+            }
+            clean[n] = Some(m.clone());
+            n += 1;
+        }
+    }
+    for c in clean.iter().flatten() {
+        let mut c = c.clone();
+        c.ns = dst;
+        let Some(slot) = ms.iter().position(Option::is_none) else { return };
+        ms[slot] = Some(c);
+    }
+}
+
+/// Longest mount-point prefix containing cpath ("" covers all) in
+/// the caller's mount namespace.
 fn mount_i(cpath: &[u8]) -> Option<usize> {
     let ms = mounts();
+    let ns = mnt_cur();
     let mut best: Option<usize> = None;
     for (i, m) in ms.iter().enumerate() {
         let Some(m) = m else { continue };
-        if m.detached {
+        if m.detached || m.ns != ns {
             continue;
         }
         let p = &m.path[..m.n as usize];
@@ -17318,10 +17433,11 @@ fn mount_by_id(id: usize) -> Option<usize> {
 }
 
 fn mount_exact(cpath: &[u8]) -> Option<usize> {
+    let ns = mnt_cur();
     mounts()
         .iter()
         .position(|m| m.as_ref().is_some_and(|m| {
-            !m.detached && &m.path[..m.n as usize] == cpath
+            !m.detached && m.ns == ns && &m.path[..m.n as usize] == cpath
         }))
 }
 
@@ -17406,6 +17522,7 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
         flags: flags as u32,
         detached: false,
         prop: 0,
+        ns: mnt_cur(),
     };
     m.path[..p.len()].copy_from_slice(p);
     m.fstype[..5].copy_from_slice(b"tmpfs");
@@ -17620,13 +17737,14 @@ pub fn sys_listmount(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
     if rsize < 24 || rspare != 0 {
         return EINVAL_;
     }
+    let ns = mnt_cur();
     let want = if mid == LSMT_ROOT {
-        mounts()[0].as_ref().map(|m| m.id as u64).unwrap_or(1)
+        mount_exact(b"").and_then(|i| mounts()[i].as_ref().map(|m| m.id as u64)).unwrap_or(1)
     } else {
         mid
     };
     let ms = mounts();
-    if !ms.iter().flatten().any(|m| !m.detached && m.id as u64 == want)
+    if !ms.iter().flatten().any(|m| !m.detached && m.ns == ns && m.id as u64 == want)
     {
         return ENOENT_;
     }
@@ -17636,7 +17754,7 @@ pub fn sys_listmount(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
     let mut kids: [u64; MAX_MOUNTS] = [0; MAX_MOUNTS];
     let mut nkids = 0usize;
     for m in ms.iter().flatten() {
-        if m.detached {
+        if m.detached || m.ns != ns {
             continue;
         }
         let m_id = m.id as u64;
@@ -17964,6 +18082,7 @@ pub fn sys_move_mount(
     m.path[..tp.len()].copy_from_slice(tp);
     m.n = tp.len() as u8;
     m.detached = false;
+    m.ns = mnt_cur();
     0
 }
 
@@ -18105,8 +18224,9 @@ pub fn sys_mount_setattr(
             (b, m.n as usize)
         };
         let (rb, rn) = root;
+        let prop_ns = mnt_cur();
         for m in mounts().iter_mut().flatten() {
-            if m.detached {
+            if m.detached || m.ns != prop_ns {
                 continue;
             }
             let p = &m.path[..m.n as usize];
@@ -18350,6 +18470,7 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
         flags: c.attr | (msflags as u32),
         detached: true,
         prop: 0,
+        ns: mnt_cur(),
     };
     m.fstype[..c.fnlen as usize]
         .copy_from_slice(&c.fstype[..c.fnlen as usize]);
@@ -22037,6 +22158,10 @@ pub fn nt_thread_create(
         ipci: {
             ipctab_share(p.ipci);
             p.ipci
+        },
+        mnti: {
+            mnttab_share(p.mnti);
+            p.mnti
         },
         tgid: p.tgid,
         ctx: {
@@ -26130,8 +26255,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 }
             }
             b"mounts" => {
+                let ns = mnt_cur();
                 for m in mounts().iter().flatten() {
-                    if m.detached {
+                    if m.detached || m.ns != ns {
                         continue;
                     }
                     s.putmem(&m.source[..m.slen as usize]);
@@ -42976,6 +43102,7 @@ fn exit_bookkeeping(n: usize) {
         t.release_fstab();
         t.release_uts();
         t.release_ipc();
+        t.release_mnt();
     }
     // CHILD_CLEARTID: zero *ctid through the dying task's tables and
     // futex-wake whoever sleeps on it — this is exactly pthread_join's
@@ -43644,7 +43771,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
 /// address-space copy, copied fd table pointing at the SAME global
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
-pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool) -> u64 {
+pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, newns: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43716,6 +43843,25 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool) -
         ipctab_share(p.ipci);
         p.ipci
     };
+    let cmnti = if newns {
+        match mnttab_dup(p.mnti) {
+            Some(i) => i,
+            None => {
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        mnttab_share(p.mnti);
+        p.mnti
+    };
+    if newns {
+        mnt_copy_tree(p.mnti, cmnti);
+    }
     let mut c = Task {
         pml4: match kalloc::alloc_frame() {
             Some(f) => f,
@@ -43741,6 +43887,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool) -
         fsi: cfsi,
         utsi: cutsi,
         ipci: cipci,
+        mnti: cmnti,
         tgid: 0, // set to cpid below once known
         ctx: {
             let mut x = *ctx;
@@ -43883,7 +44030,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool) -
 /// and SETTLS wiring when asked. The task is still a distinct
 /// process for wait4 (no CLONE_THREAD group semantics yet).
 #[allow(clippy::too_many_arguments)]
-fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool) -> u64 {
+fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool, newns: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43982,6 +44129,27 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         ipctab_share(p.ipci);
         p.ipci
     };
+    let cmnti = if newns {
+        match mnttab_dup(p.mnti) {
+            Some(i) => i,
+            None => {
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                unsafe { kalloc::kfree(ks as *mut u8) };
+                return ENOMEM;
+            }
+        }
+    } else {
+        mnttab_share(p.mnti);
+        p.mnti
+    };
+    if newns {
+        mnt_copy_tree(p.mnti, cmnti);
+    }
     let mut c = Task {
         pml4: p.pml4, // SHARED — freed by the last mm user at reap
         entry: p.entry,
@@ -44002,6 +44170,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         fsi: cfsi,
         utsi: cutsi,
         ipci: cipci,
+        mnti: cmnti,
         // A CLONE_THREAD member reports the leader's group id and
         // shares the leader's parent; a VM-only clone is its own
         // process — wait4-visible, tgid = own pid.
