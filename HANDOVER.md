@@ -10616,3 +10616,9 @@ scope.
 - Catch of the rung: v1 stride (off += 16) survived the protocol widening — phantom trailing command EINVALed every write; found via live-boot channel_write instrumentation.
 - Closes: run-91 needs_validation (rip-only rule keying). Verified: mismatch negative dies, exact-match survives, clear-all reverts; 0 failures; frames zero leak.
 - Audit: run-92, 0 confirmed, 1 carried; validators PASS. Commit: 77d6892.
+
+## run-93 — surgeon Phase D dumb-daemon proof (surgeontest.c only)
+
+- What: separate userspace daemon process autonomously installs byte-exact SKIP rules from CrashRecords; parent survives unarmed fault. Zero kernel changes.
+- Architecture note: daemon deliberately dumb — kernel whitelist is the enforcement boundary; the correct trust shape for a future model-driven daemon.
+- Verified: isolated QEMU 0 failures, frames zero leak, exit 33. Audit run-93: 0 confirmed, validators PASS. Commit: (this rung).
