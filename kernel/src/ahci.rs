@@ -18,9 +18,15 @@ use crate::pci;
 // HBA registers.
 const CAP: u64 = 0x00;
 const GHC: u64 = 0x04;
+const IS: u64 = 0x08;
 const PI: u64 = 0x0c;
 const PORT_BASE: u64 = 0x100;
 const PORT_STRIDE: u64 = 0x80;
+
+const CAP_SCLO: u32 = 1 << 24;
+const CAP_S64A: u32 = 1 << 31;
+const GHC_IE: u32 = 1 << 1;
+const GHC_AE: u32 = 1 << 31;
 
 // Port registers.
 const PXCLB: u64 = 0x00;
@@ -31,6 +37,7 @@ const PXCMD: u64 = 0x18;
 const PXTFD: u64 = 0x20;
 const PXSIG: u64 = 0x24;
 const PXSSTS: u64 = 0x28;
+const PXSERR: u64 = 0x30;
 const PXCI: u64 = 0x38;
 
 const SIG_ATA: u32 = 0x0000_0101;
@@ -39,21 +46,28 @@ const SIG_ATA: u32 = 0x0000_0101;
 const SIG_ATAPI: u32 = 0xeb14_0101;
 /// The SATA port the CD-ROM sat on at scan time (u32::MAX = none).
 static ATAPI_PORT: AtomicU32 = AtomicU32::new(u32::MAX);
-/// Scratch for the ATAPI path — same shape as PortMem but the
-/// data buffer is a full 4KiB (TOC replies and cooked 2KiB reads
-/// don't fit the disk path's 512B buf).
+/// Scratch for the ATAPI path — same shape as PortMem (4KiB buf
+/// covers TOC replies and cooked 2KiB sector reads).
 static mut ATAPI_MEM: Option<PortMem> = None;
 const CMD_ST: u32 = 1 << 0;
+const CMD_CLO: u32 = 1 << 3;
 const CMD_FRE: u32 = 1 << 4;
 const CMD_FR: u32 = 1 << 14;
 const CMD_CR: u32 = 1 << 15;
 const TFD_ERR: u32 = 1 << 0;
 const TFD_DRQ: u32 = 1 << 3;
 const TFD_BSY: u32 = 1 << 7;
-/// PxIS.TFES — task file error status, set on error completions.
-/// Errored commands never clear PxCI, so this is how a failure is
-/// detected before the poll budget runs out.
+/// Fatal PxIS error mask: TFES (bit 30, taskfile error) + HBFS
+/// (bit 29, host bus fatal) + HBDS (bit 28, host bus data) + IFS
+/// (bit 27, interface fatal). Errored commands never clear PxCI,
+/// so polling this mask detects failures immediately.
 const IS_TFES: u32 = 1 << 30;
+const IS_ERR: u32 = IS_TFES | (1 << 29) | (1 << 28) | (1 << 27);
+
+// Command Header DW0 option bits (bits 15:0; bits 31:16 are PRDTL).
+const CH_ATAPI: u32 = 1 << 5;
+const CH_WRITE: u32 = 1 << 6;
+const CH_PREFETCH: u32 = 1 << 7;
 
 /// ATA commands we issue.
 const ATA_IDENTIFY: u8 = 0xec;
@@ -131,41 +145,73 @@ fn find_controller() -> Option<(u8, u8, u8)> {
 }
 
 /// One port's scratch memory: command list (1 KiB), FIS (256 B) and
-/// one command table (256 B) plus a data buffer. All frames come from
-/// the physical allocator, so the HBA can DMA into them.
+/// one command table (256 B) plus a 4 KiB data buffer. All frames come
+/// from the physical allocator, so the HBA can DMA into them.
 struct PortMem {
-    cl: u64,   // command list phys
-    fis: u64,  // FIS phys
-    ct: u64,   // command table phys
-    buf: u64,  // 512-byte data buffer phys
+    cl: u64,  // command list phys
+    fis: u64, // FIS phys
+    ct: u64,  // command table phys
+    buf: u64, // 4 KiB data buffer phys
 }
 
-/// Cached scratch per disk. Allocating per command leaked four frames
-/// every 4 KiB (a 64 KiB write cost 64 frames) and starved the
-/// allocator mid-install.
+fn alloc_dma_frame(s64a: bool) -> Option<u64> {
+    let p = kalloc::alloc_frame()?;
+    if !s64a && (p >> 32) != 0 {
+        kalloc::free_frame(p);
+        return None;
+    }
+    Some(p)
+}
+
+impl PortMem {
+    fn alloc(s64a: bool) -> Option<Self> {
+        let cl = alloc_dma_frame(s64a)?;
+        let Some(fis) = alloc_dma_frame(s64a) else {
+            kalloc::free_frame(cl);
+            return None;
+        };
+        let Some(ct) = alloc_dma_frame(s64a) else {
+            kalloc::free_frame(fis);
+            kalloc::free_frame(cl);
+            return None;
+        };
+        let Some(buf) = alloc_dma_frame(s64a) else {
+            kalloc::free_frame(ct);
+            kalloc::free_frame(fis);
+            kalloc::free_frame(cl);
+            return None;
+        };
+        Some(Self { cl, fis, ct, buf })
+    }
+
+    fn free(self) {
+        kalloc::free_frame(self.buf);
+        kalloc::free_frame(self.ct);
+        kalloc::free_frame(self.fis);
+        kalloc::free_frame(self.cl);
+    }
+}
+
+/// Cached scratch per disk. Populated at init so no runtime I/O
+/// leaks frames or shifts the post-boot frame-leak baseline.
 static mut MEM: [Option<PortMem>; MAX_DISKS] = [
     None, None, None, None, None, None, None, None,
 ];
 
 fn mem_for(i: usize) -> Option<&'static PortMem> {
-    // SAFETY: single-threaded syscall context, like the rest of the
-    // driver's statics.
+    if ABAR.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    // SAFETY: single-threaded init/syscall context, like the rest of
+    // the driver's statics.
     unsafe {
         let slot = &mut *core::ptr::addr_of_mut!(MEM);
         if slot[i].is_none() {
-            slot[i] = port_mem();
+            let s64a = r32(CAP) & CAP_S64A != 0;
+            slot[i] = PortMem::alloc(s64a);
         }
         slot[i].as_ref()
     }
-}
-
-fn port_mem() -> Option<PortMem> {
-    Some(PortMem {
-        cl: kalloc::alloc_frame()?,
-        fis: kalloc::alloc_frame()?,
-        ct: kalloc::alloc_frame()?,
-        buf: kalloc::alloc_frame()?,
-    })
 }
 
 fn phys_ptr(p: u64) -> *mut u8 {
@@ -173,11 +219,16 @@ fn phys_ptr(p: u64) -> *mut u8 {
 }
 
 fn zero(p: u64, n: usize) {
-    // SAFETY: p is a frame we just allocated.
+    // SAFETY: p is a frame we own and the engine is stopped.
     unsafe { core::ptr::write_bytes(phys_ptr(p), 0, n) }
 }
 
-/// Bring one port out of reset and park it idle.
+fn port_clear_err(p: usize) {
+    w32(port_reg(p, PXSERR), 0xffff_ffff);
+    w32(port_reg(p, PXIS), 0xffff_ffff);
+}
+
+/// Bring one port's DMA engines to an idle stop (AHCI §10.3.1).
 fn port_stop(p: usize) -> bool {
     let cmd = port_reg(p, PXCMD);
     // Spec §10.3.1 order: clear ST and drain CR first, then clear
@@ -203,19 +254,119 @@ fn port_stop(p: usize) -> bool {
     false
 }
 
-/// Issue one ATA command and wait for it to finish. `write` selects
-/// the direction for the DMA setup.
+/// Park a port and sever any stale firmware/probed base addresses so
+/// reclaimed frames can never receive stray HBA DMA. Returns whether
+/// the engine cleanly stopped (callers must NOT free DMA frames when
+/// false).
+fn port_detach(p: usize) -> bool {
+    w32(port_reg(p, PXIE), 0);
+    let stopped = port_stop(p);
+    port_clear_err(p);
+    if stopped {
+        w32(port_reg(p, PXCLB), 0);
+        w32(port_reg(p, PXCLB) + 4, 0);
+        w32(port_reg(p, PXFB), 0);
+        w32(port_reg(p, PXFB) + 4, 0);
+    }
+    stopped
+}
+
+/// AHCI §3.3.7 / §6.2.2.1 Command List Override: clear stuck BSY|DRQ
+/// in PxTFD prior to setting PxCMD.ST when the HBA supports CAP.SCLO.
+fn port_clo(p: usize) {
+    if r32(CAP) & CAP_SCLO == 0 {
+        return;
+    }
+    let cmd = port_reg(p, PXCMD);
+    w32(cmd, r32(cmd) | CMD_CLO);
+    for _ in 0..100_000u32 {
+        if r32(cmd) & CMD_CLO == 0 {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    w32(cmd, r32(cmd) & !CMD_CLO);
+}
+
+/// Program base registers on an already-stopped port, start FRE/ST
+/// (recovering stuck BSY|DRQ via CLO if needed), ring slot 0, and
+/// poll to completion. Stops the engine before returning on any error
+/// or timeout so no aborted transfer remains live against `m`.
+fn run_slot0(p: usize, m: &PortMem) -> bool {
+    let cmd_r = port_reg(p, PXCMD);
+    let tfd_r = port_reg(p, PXTFD);
+    let ci_r = port_reg(p, PXCI);
+    let is_r = port_reg(p, PXIS);
+
+    w32(port_reg(p, PXCLB), m.cl as u32);
+    w32(port_reg(p, PXCLB) + 4, (m.cl >> 32) as u32);
+    w32(port_reg(p, PXFB), m.fis as u32);
+    w32(port_reg(p, PXFB) + 4, (m.fis >> 32) as u32);
+    port_clear_err(p);
+
+    // Enable FIS RX first while ST is still 0 so CLO (if needed)
+    // runs in the spec-mandated ST==0 state.
+    w32(cmd_r, r32(cmd_r) | CMD_FRE);
+    if r32(tfd_r) & (TFD_BSY | TFD_DRQ) != 0 {
+        port_clo(p);
+    }
+    let mut ready = false;
+    for _ in 0..100_000u32 {
+        if r32(tfd_r) & (TFD_BSY | TFD_DRQ) == 0 {
+            ready = true;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    if !ready {
+        let _ = port_stop(p);
+        port_clear_err(p);
+        return false;
+    }
+
+    port_clear_err(p);
+    w32(cmd_r, r32(cmd_r) | CMD_FRE | CMD_ST);
+    w32(ci_r, 1);
+
+    // Wait for slot 0 to retire (PxCI bit 0 clear). Errored commands
+    // never clear PxCI, so watch PxIS fatal error bits in parallel.
+    for _ in 0..2_000_000u32 {
+        if r32(is_r) & IS_ERR != 0 {
+            let _ = port_stop(p);
+            port_clear_err(p);
+            return false;
+        }
+        if r32(ci_r) & 1 == 0 {
+            if r32(tfd_r) & TFD_ERR != 0 {
+                let _ = port_stop(p);
+                port_clear_err(p);
+                return false;
+            }
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    let _ = port_stop(p);
+    port_clear_err(p);
+    false
+}
+
+/// Issue one ATA command and wait for it to finish. `count == 0`
+/// selects a non-data command (PRDTL=0); `write` selects the DMA
+/// direction when `count > 0`.
 fn issue(p: usize, m: &PortMem, cmd: u8, lba: u64, count: u16, write: bool) -> bool {
     // Stop the engine BEFORE touching the command structures — while
     // ST/FRE are set the HBA owns the command list and receive-FIS
-    // buffer (D2H FIS writes into m.fis land asynchronously), so the
-    // old order could zero/fill them under a still-draining engine.
+    // buffer (D2H FIS writes into m.fis land asynchronously).
     if !port_stop(p) {
         return false;
     }
     zero(m.cl, 1024);
     zero(m.fis, 256);
     zero(m.ct, 256);
+    if count > 0 && !write {
+        zero(m.buf, (count as usize) * 512);
+    }
 
     // Register H2D FIS: type, flags (C=1), command, LBA48 fields.
     // SAFETY: m.fis is our frame.
@@ -235,17 +386,21 @@ fn issue(p: usize, m: &PortMem, cmd: u8, lba: u64, count: u16, write: bool) -> b
         *f.add(13) = ((count >> 8) & 0xff) as u8;
     }
 
-    // Command list entry 0: CFL=5 dwords, one PRDT entry, prefetch.
+    // Command list entry 0: CFL=5 dwords, W (bit 6) for host->device,
+    // P (bit 7 — NOT bit 31, which is PRDTL[15] and previously turned
+    // PRDTL=1 into 0x8001 = 32,769 SG entries, reading 512 KiB past
+    // m.ct and tripping QEMU's ide_dma_cb prep_size assert whenever
+    // m.ct sat within 512 KiB of top-of-RAM).
     // SAFETY: m.cl is our frame.
     unsafe {
         let cl = phys_ptr(m.cl) as *mut u32;
-        // DW0: CFL=5 dwords, PRDTL=1, P=1, and W (bit 6) for a
-        // host->device transfer. Bit 5 is A (ATAPI) — setting that
-        // instead marked every write as an ATAPI packet command, which
-        // is why IDENTIFY (W=0, A=0) worked while every write silently
-        // transferred nothing.
-        let w_bit = if write { 1 << 6 } else { 0 };
-        cl.write_volatile(5 | w_bit | (1 << 16) | (1 << 31));
+        let w_bit = if write { CH_WRITE } else { 0 };
+        let (prdtl, p_bit) = if count == 0 {
+            (0, 0)
+        } else {
+            (1 << 16, CH_PREFETCH)
+        };
+        cl.write_volatile(5 | w_bit | p_bit | prdtl);
         cl.add(1).write_volatile(0);
         cl.add(2).write_volatile(m.ct as u32);
         cl.add(3).write_volatile((m.ct >> 32) as u32);
@@ -256,60 +411,22 @@ fn issue(p: usize, m: &PortMem, cmd: u8, lba: u64, count: u16, write: bool) -> b
     unsafe {
         let ct = phys_ptr(m.ct);
         core::ptr::copy_nonoverlapping(phys_ptr(m.fis), ct, 20);
-        let prdt = ct.add(0x80) as *mut u32;
-        prdt.write_volatile(m.buf as u32);
-        prdt.add(1).write_volatile((m.buf >> 32) as u32);
-        prdt.add(2).write_volatile(0);
-        prdt.add(3).write_volatile(((count as u32) * 512 - 1) & 0x3f_ffff);
+        if count > 0 {
+            let prdt = ct.add(0x80) as *mut u32;
+            prdt.write_volatile(m.buf as u32);
+            prdt.add(1).write_volatile((m.buf >> 32) as u32);
+            prdt.add(2).write_volatile(0);
+            prdt.add(3).write_volatile(((count as u32) * 512 - 1) & 0x3f_ffff);
+        }
     }
 
-    // Per spec the command-list and FIS base registers may only be
-    // written while the port is STOPPED (PxCMD.ST = 0 and CR clear);
-    // writes while ST is set are ignored — port_stop above already
-    // drained CR. Program the bases, then start once.
-    let cmd_r = port_reg(p, PXCMD);
-    w32(port_reg(p, PXCLB), m.cl as u32);
-    w32(port_reg(p, PXCLB) + 4, (m.cl >> 32) as u32);
-    w32(port_reg(p, PXFB), m.fis as u32);
-    w32(port_reg(p, PXFB) + 4, (m.fis >> 32) as u32);
-    w32(cmd_r, r32(cmd_r) | CMD_FRE | CMD_ST);
-    // Clear pending status, wait BSY|DRQ clear per spec, then ring
-    // the doorbell for slot 0.
-    w32(port_reg(p, PXIS), 0xffff_ffff);
-    let tfd_r = port_reg(p, PXTFD);
-    for _ in 0..100_000u32 {
-        if r32(tfd_r) & (TFD_BSY | TFD_DRQ) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
-    }
-    w32(port_reg(p, PXCI), 1);
-
-    // Wait for the command to retire (PxCI bit 0 clear). PxTFD.STS is
-    // only final once the D2H register FIS posts — reading ERR while
-    // in flight can see the PREVIOUS command's sticky error bit.
-    // Errors never clear PxCI, so watch PxIS.TFES instead.
-    let ci_r = port_reg(p, PXCI);
-    let is_r = port_reg(p, PXIS);
-    for _ in 0..2_000_000u32 {
-        if r32(is_r) & IS_TFES != 0 {
-            return false;
-        }
-        if r32(ci_r) & 1 == 0 {
-            return r32(tfd_r) & TFD_ERR == 0;
-        }
-        core::hint::spin_loop();
-    }
-    false
+    run_slot0(p, m)
 }
 
-/// IDENTIFY a port's disk and return its LBA48 sector count.
-fn identify(p: usize) -> Option<u32> {
-    let m = port_mem()?;
-    if !port_stop(p) {
-        return None;
-    }
-    if !issue(p, &m, ATA_IDENTIFY, 0, 1, false) {
+/// IDENTIFY a port's disk using caller-supplied DMA scratch and return
+/// its LBA48 sector count.
+fn identify(p: usize, m: &PortMem) -> Option<u32> {
+    if !issue(p, m, ATA_IDENTIFY, 0, 1, false) {
         return None;
     }
     // Words 100..103 hold the LBA48 sector count.
@@ -333,55 +450,66 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
     };
     pci::command_or(bus, dev, fun, pci::CMD_MEM_SPACE | pci::CMD_BUS_MASTER);
     let bar = pci::bar_raw(bus, dev, fun, 5);
-    if bar & 1 != 0 {
-        return 0; // I/O-space BAR — not an AHCI controller
+    // AHCI §2.1.11: ABAR (BAR5) is a 32-bit memory BAR (bits 2:0 == 0).
+    if bar & 0x7 != 0 {
+        return 0;
     }
     let base = (bar & !0xf) as u64;
     if base == 0 || !is_mmio(base, 0x1100) {
         return 0;
     }
     ABAR.store(base, Ordering::Relaxed);
-    // AE: enable AHCI mode.
+    // Enable AHCI mode with global interrupts masked (polled driver)
+    // and clear any firmware-latched top-level IS bits.
     let ghc = r32(GHC);
-    w32(GHC, ghc | (1 << 31));
+    w32(GHC, (ghc | GHC_AE) & !GHC_IE);
+    w32(IS, 0xffff_ffff);
 
+    let s64a = r32(CAP) & CAP_S64A != 0;
     let pi = r32(PI);
     let mut n = 0usize;
     for p in 0..32usize {
-        if pi & (1 << p) == 0 || n >= MAX_DISKS {
+        if pi & (1 << p) == 0 {
+            continue;
+        }
+        // Always park firmware-started engines (OVMF leaves PxCLB/PxFB
+        // pointing into BootServicesData RAM that our buddy reclaims).
+        if !port_detach(p) {
             continue;
         }
         let ssts = r32(port_reg(p, PXSSTS));
         if ssts & 0xf != 3 {
-            continue; // no device, or not established
+            continue; // no device, or link not established
         }
         let sig = r32(port_reg(p, PXSIG));
         if sig == SIG_ATAPI {
-            ATAPI_PORT.store(p as u32, Ordering::Relaxed);
-            // Port memory now, not lazily at first atapi_cmd — same
-            // lifetime as the disk MEM[] slots so the frames fall
-            // inside the leak-check baseline.
+            // Allocate once during init so the frames sit inside the
+            // boot leak-check baseline, only publishing ATAPI_PORT if
+            // scratch allocation succeeded.
             let slot = unsafe { &mut *core::ptr::addr_of_mut!(ATAPI_MEM) };
-            *slot = match (
-                kalloc::alloc_frame(),
-                kalloc::alloc_frame(),
-                kalloc::alloc_frame(),
-                kalloc::alloc_frames(1),
-            ) {
-                (Some(cl), Some(fis), Some(ct), Some(buf)) => {
-                    Some(PortMem { cl, fis, ct, buf })
+            if slot.is_none() {
+                if let Some(m) = PortMem::alloc(s64a) {
+                    *slot = Some(m);
+                    ATAPI_PORT.store(p as u32, Ordering::Relaxed);
                 }
-                _ => None,
-            };
-            continue; // packet device — atapi_cmd drives it
+            }
+            continue;
         }
-        if sig != SIG_ATA {
-            continue; // port multiplier — not a disk we DMA to
+        if sig != SIG_ATA || n >= MAX_DISKS {
+            continue;
         }
-        if let Some(secs) = identify(p) {
+        let Some(m) = PortMem::alloc(s64a) else {
+            continue;
+        };
+        if let Some(secs) = identify(p, &m) {
+            // Reuse the IDENTIFY scratch as this disk's permanent MEM
+            // slot instead of leaking 4 frames per probed port.
+            unsafe { (*core::ptr::addr_of_mut!(MEM))[n] = Some(m) };
             DISK_PORT[n].store(p as u32, Ordering::Relaxed);
             DISK_SECTORS[n].store(secs, Ordering::Relaxed);
             n += 1;
+        } else if port_detach(p) {
+            m.free();
         }
     }
     NDISKS.store(n as u32, Ordering::Relaxed);
@@ -419,7 +547,8 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
     if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < count * 512 {
         return false;
     }
-    if disk_sectors(i) == 0 || lba + count as u64 > disk_sectors(i) as u64 {
+    let secs = disk_sectors(i) as u64;
+    if secs == 0 || lba.checked_add(count as u64).is_none_or(|end| end > secs) {
         return false;
     }
     let p = DISK_PORT[i].load(Ordering::Relaxed) as usize;
@@ -439,7 +568,8 @@ pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
     if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < count * 512 {
         return false;
     }
-    if disk_sectors(i) == 0 || lba + count as u64 > disk_sectors(i) as u64 {
+    let secs = disk_sectors(i) as u64;
+    if secs == 0 || lba.checked_add(count as u64).is_none_or(|end| end > secs) {
         return false;
     }
     let p = DISK_PORT[i].load(Ordering::Relaxed) as usize;
@@ -452,46 +582,26 @@ pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
 }
 
 /// Read one 512-byte sector from disk `i`.
+#[allow(dead_code)]
 pub fn read_sector(i: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
-    if i >= MAX_DISKS || disk_sectors(i) == 0 {
-        return false;
-    }
-    let p = DISK_PORT[i].load(Ordering::Relaxed) as usize;
-    let Some(m) = mem_for(i) else { return false };
-    if !issue(p, m, ATA_READ_DMA_EXT, lba, 1, false) {
-        return false;
-    }
-    // SAFETY: m.buf is our frame, filled by the HBA.
-    unsafe {
-        core::ptr::copy_nonoverlapping(phys_ptr(m.buf), buf.as_mut_ptr(), 512);
-    }
-    true
+    read_range(i, lba, 1, buf)
 }
 
-/// FLUSH CACHE EXT — commits the port's volatile write cache.
-/// count=1 keeps issue()'s PRDT a valid 512B descriptor into
-/// m.buf; the device consumes nothing for a non-data command.
+/// FLUSH CACHE EXT — non-data command (`count = 0`, `PRDTL = 0`) that
+/// commits the port's volatile write cache.
 pub fn flush(i: usize) -> bool {
     if i >= MAX_DISKS || disk_sectors(i) == 0 {
         return false;
     }
     let p = DISK_PORT[i].load(Ordering::Relaxed) as usize;
     let Some(m) = mem_for(i) else { return false };
-    issue(p, m, ATA_FLUSH_EXT, 0, 1, false)
+    issue(p, m, ATA_FLUSH_EXT, 0, 0, false)
 }
 
 /// Write one 512-byte sector to disk `i`.
+#[allow(dead_code)]
 pub fn write_sector(i: usize, lba: u64, buf: &[u8; 512]) -> bool {
-    if i >= MAX_DISKS || disk_sectors(i) == 0 {
-        return false;
-    }
-    let p = DISK_PORT[i].load(Ordering::Relaxed) as usize;
-    let Some(m) = mem_for(i) else { return false };
-    // SAFETY: m.buf is our frame; the caller's buffer is 512 bytes.
-    unsafe {
-        core::ptr::copy_nonoverlapping(buf.as_ptr(), phys_ptr(m.buf), 512);
-    }
-    issue(p, m, ATA_WRITE_DMA_EXT, lba, 1, true)
+    write_range(i, lba, 1, buf)
 }
 
 fn atapi_mem() -> Option<&'static PortMem> {
@@ -512,6 +622,14 @@ fn issue_packet(p: usize, m: &PortMem, cdb: &[u8; 12], din: &mut [u8]) -> bool {
     zero(m.cl, 1024);
     zero(m.fis, 256);
     zero(m.ct, 256);
+    // AHCI §4.2.3.3 requires an even byte count (PRDT DBC bit 0 == 1);
+    // m.buf is a full 4 KiB page so rounding <=4096 up by 1 stays
+    // in-bounds, and zeroing prevents short replies (e.g. READ TOC)
+    // from leaking stale bytes from prior reads.
+    let dma_bytes = (din.len() + 1) & !1;
+    if dma_bytes > 0 {
+        zero(m.buf, dma_bytes);
+    }
 
     // SAFETY: m.fis is our frame.
     unsafe {
@@ -520,18 +638,22 @@ fn issue_packet(p: usize, m: &PortMem, cdb: &[u8; 12], din: &mut [u8]) -> bool {
         *f.add(1) = 0x80; // C = 1
         *f.add(2) = 0xa0; // PACKET
         // f[3] features = 0 — PIO data phase, no DMA bit.
-        let bc = din.len().min(0xfffe);
+        let bc = dma_bytes.min(0xfffe);
         *f.add(5) = (bc & 0xff) as u8; // LBA mid — byte count lo
         *f.add(6) = ((bc >> 8) & 0xff) as u8; // LBA hi — count hi
     }
 
-    // Command list entry 0: CFL=5, the A bit set for ATAPI, PRDTL
-    // only when the command has a data phase, prefetch.
+    // Command list entry 0: CFL=5, A (bit 5) for ATAPI, P (bit 7) and
+    // PRDTL=1 only when the command has a data phase.
     // SAFETY: m.cl is our frame.
     unsafe {
         let cl = phys_ptr(m.cl) as *mut u32;
-        let prdtl = if din.is_empty() { 0 } else { 1 << 16 };
-        cl.write_volatile(5 | (1 << 5) | prdtl | (1 << 31));
+        let (prdtl, p_bit) = if dma_bytes == 0 {
+            (0, 0)
+        } else {
+            (1 << 16, CH_PREFETCH)
+        };
+        cl.write_volatile(5 | CH_ATAPI | p_bit | prdtl);
         cl.add(1).write_volatile(0);
         cl.add(2).write_volatile(m.ct as u32);
         cl.add(3).write_volatile((m.ct >> 32) as u32);
@@ -543,59 +665,26 @@ fn issue_packet(p: usize, m: &PortMem, cdb: &[u8; 12], din: &mut [u8]) -> bool {
         let ct = phys_ptr(m.ct);
         core::ptr::copy_nonoverlapping(phys_ptr(m.fis), ct, 20);
         core::ptr::copy_nonoverlapping(cdb.as_ptr(), ct.add(0x40), 12);
-        if !din.is_empty() {
+        if dma_bytes > 0 {
             let prdt = ct.add(0x80) as *mut u32;
             prdt.write_volatile(m.buf as u32);
             prdt.add(1).write_volatile((m.buf >> 32) as u32);
             prdt.add(2).write_volatile(0);
-            prdt.add(3).write_volatile((din.len() as u32 - 1) & 0x3f_ffff);
+            prdt.add(3).write_volatile((dma_bytes as u32 - 1) & 0x3f_ffff);
         }
     }
 
-    // Same program/start sequence as the disk path — the base
-    // registers latch only while the port is stopped (done above).
-    let cmd_r = port_reg(p, PXCMD);
-    w32(port_reg(p, PXCLB), m.cl as u32);
-    w32(port_reg(p, PXCLB) + 4, (m.cl >> 32) as u32);
-    w32(port_reg(p, PXFB), m.fis as u32);
-    w32(port_reg(p, PXFB) + 4, (m.fis >> 32) as u32);
-    w32(cmd_r, r32(cmd_r) | CMD_FRE | CMD_ST);
-    w32(port_reg(p, PXIS), 0xffff_ffff);
-    let tfd_r = port_reg(p, PXTFD);
-    for _ in 0..100_000u32 {
-        if r32(tfd_r) & (TFD_BSY | TFD_DRQ) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
+    if !run_slot0(p, m) {
+        return false;
     }
-    w32(port_reg(p, PXCI), 1);
-
-    let ci_r = port_reg(p, PXCI);
-    let is_r = port_reg(p, PXIS);
-    for _ in 0..2_000_000u32 {
-        if r32(is_r) & IS_TFES != 0 {
-            return false;
+    if !din.is_empty() {
+        // SAFETY: the device DMA'd into our 4KiB buf; copy back
+        // exactly what we advertised.
+        unsafe {
+            core::ptr::copy_nonoverlapping(phys_ptr(m.buf), din.as_mut_ptr(), din.len());
         }
-        if r32(ci_r) & 1 == 0 {
-            if r32(tfd_r) & TFD_ERR != 0 {
-                return false;
-            }
-            if !din.is_empty() {
-                // SAFETY: the device DMA'd into our 4KiB buf;
-                // copy back exactly what we advertised.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        phys_ptr(m.buf),
-                        din.as_mut_ptr(),
-                        din.len(),
-                    )
-                };
-            }
-            return true;
-        }
-        core::hint::spin_loop();
     }
-    false
+    true
 }
 
 /// ATAPI packet pass-through on the scanned CD-ROM port — the
