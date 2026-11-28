@@ -315,7 +315,8 @@ int main(void) {
     }
 
     // --- listener close: backlogged conns lose their side-1
-    //     prospect — connector reads EOF, sends EPIPE ---
+    //     prospect — connector reads ECONNRESET once (the embryo
+    //     drop latches sk_err) then EOF, sends EPIPE ---
     {
         int cc = socket(AF_UNIX, SOCK_STREAM, 0);
         unaddr(&un, "/ux_l_test");
@@ -324,7 +325,9 @@ int main(void) {
         check(close(ls) == 0, "listener close");
         /* nonblocking so a regression answers EAGAIN not a hang */
         fcntl(cc, F_SETFL, O_NONBLOCK);
-        check(read(cc, buf, 1) == 0, "lc connector reads EOF");
+        check(read(cc, buf, 1) < 0 && errno == ECONNRESET,
+              "lc connector reads ECONNRESET");
+        check(read(cc, buf, 1) == 0, "lc connector then EOF");
         check(write(cc, "x", 1) < 0 && errno == EPIPE,
               "lc connector sends EPIPE");
         close(cc);
@@ -1024,6 +1027,281 @@ int main(void) {
               "dgram sendto stream EPROTOTYPE");
         if (st >= 0) close(st);
         if (nx >= 0) close(nx);
+        /* sk_err latch — Linux's unix_dgram_disconnected model:
+           CLOSE notifies nobody (a dgram close never latches —
+           upstream selftest: "SOCK_DGRAM does not return
+           ECONNRESET when the peer closes"); the error is born
+           at DISCONNECT — connect() to a new peer or AF_UNSPEC.
+           A mutual old peer latches ECONNRESET + POLLERR +
+           parked-recv wake; the disconnector's own receive
+           queue purges; the error preempts queued datagrams
+           and consumes once (recv or SO_ERROR, xchg). */
+        struct sockaddr_un unspec;
+        socklen_t unspeclen = unaddr(&unspec, "");
+        unspec.sun_family = AF_UNSPEC;
+        /* close is silent: queued data drains, no error. */
+        int se[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, se) == 0,
+              "skerr pair");
+        check(send(se[1], "Q", 1, 0) == 1, "skerr seed dgram");
+        close(se[1]);
+        struct pollfd pe;
+        pe.fd = se[0]; pe.events = POLLIN | POLLOUT;
+        pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 &&
+              (pe.revents & POLLERR) == 0 &&
+              (pe.revents & POLLIN) != 0,
+              "skerr close silent");
+        fcntl(se[0], F_SETFL, O_NONBLOCK);
+        check(recv(se[0], rbuf, 1, 0) == 1 && rbuf[0] == 'Q',
+              "skerr close queue drains");
+        check(recv(se[0], rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr close then EAGAIN");
+        /* stale pin: send still discovers + purges own queue */
+        check(send(se[0], "x", 1, 0) < 0 && errno == ECONNREFUSED,
+              "skerr close send ECONNREFUSED");
+        check(send(se[0], "x", 1, 0) < 0 && errno == ENOTCONN,
+              "skerr close then ENOTCONN");
+        close(se[0]);
+        /* AF_UNSPEC disconnect on a mutual pair: the OTHER side
+           latches the error — POLLERR, one-shot recv ECONNRESET,
+           and it preempts its queued datagrams. The latch only
+           fires when the DISCONNECTOR's own queue loses
+           datagrams ("Messages are lost") — 'L' seeds it; 'M'
+           seeds the peer's queue for the drain-order check. */
+        int se2[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, se2) == 0,
+              "skerr disc pair");
+        check(send(se2[1], "L", 1, 0) == 1, "skerr disc lost seed");
+        check(send(se2[0], "M", 1, 0) == 1, "skerr disc seed");
+        check(connect(se2[0], (struct sockaddr *)&unspec,
+                      unspeclen) == 0,
+              "skerr AF_UNSPEC");
+        check(send(se2[0], "x", 1, 0) < 0 && errno == ENOTCONN,
+              "skerr disc now ENOTCONN");
+        pe.fd = se2[1]; pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 && (pe.revents & POLLERR) != 0,
+              "skerr disc peer POLLERR");
+        fcntl(se2[1], F_SETFL, O_NONBLOCK);
+        check(recv(se2[1], rbuf, 1, 0) < 0 && errno == ECONNRESET,
+              "skerr disc peer ECONNRESET");
+        check(recv(se2[1], rbuf, 1, 0) == 1 && rbuf[0] == 'M',
+              "skerr err preempts then drains");
+        check(recv(se2[1], rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr disc peer then EAGAIN");
+        /* the disconnector's queued 'L' purged with the pin */
+        fcntl(se2[0], F_SETFL, O_NONBLOCK);
+        check(recv(se2[0], rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr disc own queue purged");
+        /* ...but only when datagrams are lost: an empty-queue
+           mutual disconnect latches nothing on the peer. */
+        int sx[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, sx) == 0,
+              "skerr clean pair");
+        check(connect(sx[0], (struct sockaddr *)&unspec,
+                      unspeclen) == 0,
+              "skerr clean AF_UNSPEC");
+        pe.fd = sx[1]; pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 && (pe.revents & POLLERR) == 0,
+              "skerr clean no POLLERR");
+        fcntl(sx[1], F_SETFL, O_NONBLOCK);
+        check(recv(sx[1], rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr clean peer EAGAIN");
+        close(sx[0]); close(sx[1]);
+        /* AF_UNSPEC is dgram-only — a stream connect answers
+           EINVAL (unix_validate_addr's family gate). */
+        int su = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(su >= 0, "skerr unspec stream sock");
+        check(connect(su, (struct sockaddr *)&unspec, unspeclen)
+              < 0 && errno == EINVAL,
+              "skerr unspec stream EINVAL");
+        close(su);
+        /* SO_ERROR is the other consumer — Linux's xchg. */
+        int se3[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, se3) == 0,
+              "skerr soerr pair");
+        check(send(se3[0], "S", 1, 0) == 1, "skerr soerr seed");
+        check(connect(se3[1], (struct sockaddr *)&unspec,
+                      unspeclen) == 0,
+              "skerr soerr disc");
+        int ev = -1; socklen_t el = 4;
+        check(getsockopt(se3[0], SOL_SOCKET, SO_ERROR, &ev, &el)
+              == 0 && ev == ECONNRESET,
+              "skerr SO_ERROR");
+        ev = -1; el = 4;
+        check(getsockopt(se3[0], SOL_SOCKET, SO_ERROR, &ev, &el)
+              == 0 && ev == 0,
+              "skerr SO_ERROR consumed");
+        ev = -1; el = 4;
+        check(getsockopt(se3[0], SOL_SOCKET, SO_TYPE, &ev, &el)
+              == 0 && ev == SOCK_DGRAM,
+              "skerr SO_TYPE still dgram");
+        close(se3[0]); close(se3[1]);
+        close(se2[0]); close(se2[1]);
+        /* A healthy dgram answers SO_ERROR 0 (the arm used to
+           echo the socket type). */
+        int se4[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, se4) == 0,
+              "skerr pair4");
+        ev = -1; el = 4;
+        check(getsockopt(se4[0], SOL_SOCKET, SO_ERROR, &ev, &el)
+              == 0 && ev == 0,
+              "SO_ERROR healthy 0");
+        close(se4[0]); close(se4[1]);
+        /* A receiver parked when the mutual peer disconnects
+           wakes with ECONNRESET — the error report reaches it. */
+        int se5[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, se5) == 0,
+              "skerr park pair");
+        /* the disconnector (se5[1]) must lose a datagram for
+           the peer latch — 'W' lands in its queue */
+        check(send(se5[0], "W", 1, 0) == 1, "skerr park seed");
+        sfd = se5[0]; sop = 1; sres = -7; sdone = 0; sarm = 0;
+        static char sstk5[8192] __attribute__((aligned(16)));
+        int t5 = clone(strand_thr, sstk5 + 8192,
+                       CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(t5 > 0, "skerr park clone");
+        if (t5 > 0) {
+            for (int i = 0; i < 400 && !sarm; i++)
+                usleep(5000);
+            usleep(20000);
+            check(connect(se5[1], (struct sockaddr *)&unspec,
+                          unspeclen) == 0,
+                  "skerr park disconnect");
+            for (int i = 0; i < 400 && !sdone; i++)
+                usleep(5000);
+            check(sdone == 1 && sres == ECONNRESET,
+                  "parked dgram recv ECONNRESET");
+            close(se5[0]);
+        }
+        close(se5[1]);
+        /* One-directional disconnect: the old peer never pinned
+           us back — it gets NOTHING. The disconnector's pin is
+           gone either way. */
+        int one1 = socket(AF_UNIX, SOCK_DGRAM, 0);
+        int one2 = socket(AF_UNIX, SOCK_DGRAM, 0);
+        struct sockaddr_un uno;
+        socklen_t unolen = unaddr(&uno, "/ux_oneway");
+        check(one1 >= 0 && one2 >= 0 &&
+              bind(one2, (struct sockaddr *)&uno, unolen) == 0 &&
+              connect(one1, (struct sockaddr *)&uno, unolen) == 0,
+              "skerr oneway connect");
+        check(connect(one1, (struct sockaddr *)&unspec,
+                      unspeclen) == 0,
+              "skerr oneway disconnect");
+        pe.fd = one2; pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 &&
+              (pe.revents & POLLERR) == 0,
+              "skerr oneway no POLLERR");
+        fcntl(one2, F_SETFL, O_NONBLOCK);
+        check(recv(one2, rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr oneway peer EAGAIN");
+        close(one1); close(one2);
+        /* One-directional WITH a lost datagram: the back-pin
+           check, not queue emptiness, suppresses the peer
+           error — bs never pinned bd back so it gets nothing
+           while bd's seeded queue still purges. */
+        int bd = socket(AF_UNIX, SOCK_DGRAM, 0);
+        int bs = socket(AF_UNIX, SOCK_DGRAM, 0);
+        int bf = socket(AF_UNIX, SOCK_DGRAM, 0);
+        struct sockaddr_un bn, cn;
+        socklen_t bnl = unaddr(&bn, "/ux_back_b");
+        socklen_t cnl = unaddr(&cn, "/ux_back_c");
+        check(bd >= 0 && bs >= 0 && bf >= 0 &&
+              bind(bs, (struct sockaddr *)&bn, bnl) == 0 &&
+              bind(bd, (struct sockaddr *)&cn, cnl) == 0 &&
+              connect(bd, (struct sockaddr *)&bn, bnl) == 0,
+              "skerr backpin setup");
+        check(sendto(bf, "X", 1, 0,
+                     (struct sockaddr *)&cn, cnl) == 1,
+              "skerr backpin seed");
+        check(connect(bd, (struct sockaddr *)&unspec,
+                      unspeclen) == 0,
+              "skerr backpin disconnect");
+        pe.fd = bs; pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 && (pe.revents & POLLERR) == 0,
+              "skerr backpin no POLLERR");
+        fcntl(bs, F_SETFL, O_NONBLOCK);
+        check(recv(bs, rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr backpin peer EAGAIN");
+        fcntl(bd, F_SETFL, O_NONBLOCK);
+        check(recv(bd, rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "skerr backpin own purged");
+        close(bd); close(bs); close(bf);
+        /* Stream side of the same sk_err model: data a peer sent
+           that the dying sock left unread latches ECONNRESET on
+           the survivor — reported after its own queue drains
+           (POSIX order), then EOF. */
+        int sv[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+              "skerr stream pair");
+        check(write(sv[1], "RST", 3) == 3, "skerr stream seed");
+        close(sv[0]); /* dies with 'RST' unread */
+        pe.fd = sv[1]; pe.revents = 0;
+        check(poll(&pe, 1, 0) == 1 &&
+              (pe.revents & (POLLERR | POLLHUP)) != 0,
+              "skerr stream POLLERR");
+        fcntl(sv[1], F_SETFL, O_NONBLOCK);
+        check(recv(sv[1], rbuf, 1, 0) < 0 && errno == ECONNRESET,
+              "skerr stream ECONNRESET");
+        check(recv(sv[1], rbuf, 1, 0) == 0,
+              "skerr stream then EOF");
+        close(sv[1]);
+        /* ...but data for the SURVIVOR drains first — POSIX
+           order puts queued bytes before the error. */
+        int sv2[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv2) == 0,
+              "skerr drain pair");
+        check(write(sv2[0], "Z", 1) == 1, "skerr drain seed");
+        check(write(sv2[1], "Y", 1) == 1, "skerr drain dead");
+        close(sv2[0]); /* 'Y' dies unread; 'Z' stays queued */
+        fcntl(sv2[1], F_SETFL, O_NONBLOCK);
+        check(recv(sv2[1], rbuf, 1, 0) == 1 && rbuf[0] == 'Z',
+              "skerr stream drains first");
+        check(recv(sv2[1], rbuf, 1, 0) < 0 && errno == ECONNRESET,
+              "skerr drain then ECONNRESET");
+        check(recv(sv2[1], rbuf, 1, 0) == 0,
+              "skerr drain then EOF");
+        close(sv2[1]);
+        /* A parked plain read() woken by the peer's data-losing
+           close reports the reset BEFORE the bare EOF — the
+           waker arm consults the latch like the woken reader's
+           sock_error does on Linux. 'Z' is survivor-sent data
+           the dying side leaves unread (the latch condition);
+           the parked side's own ring stays empty. */
+        int sp2[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sp2) == 0,
+              "skerr parked stream pair");
+        check(write(sp2[1], "Z", 1) == 1, "skerr parkst seed");
+        sfd = sp2[1]; sop = 1; sres = -7; sdone = 0; sarm = 0;
+        static char sstk6[8192] __attribute__((aligned(16)));
+        int t6 = clone(strand_thr, sstk6 + 8192,
+                       CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(t6 > 0, "skerr parkst clone");
+        if (t6 > 0) {
+            for (int i = 0; i < 400 && !sarm; i++)
+                usleep(5000);
+            usleep(20000);
+            close(sp2[0]);
+            for (int i = 0; i < 400 && !sdone; i++)
+                usleep(5000);
+            check(sdone == 1 && sres == ECONNRESET,
+                  "parked stream read ECONNRESET");
+        }
+        close(sp2[0]); close(sp2[1]);
+        /* seqpacket: a send consumes the latched reset once —
+           unix_seqpacket_sendmsg's sock_error head — then the
+           peer-gone EPIPE (stream sends never consume it). */
+        int sq[2];
+        check(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sq) == 0,
+              "skerr seq pair");
+        check(send(sq[1], "R", 1, 0) == 1, "skerr seq seed");
+        close(sq[0]);
+        check(send(sq[1], "x", 1, 0) < 0 && errno == ECONNRESET,
+              "skerr seq send ECONNRESET");
+        check(send(sq[1], "x", 1, 0) < 0 && errno == EPIPE,
+              "skerr seq then EPIPE");
+        close(sq[1]);
         /* A parked sendmsg keeps its creds through the stage:
            fill the ring, park a sendmsg+rights on it, then drain
            so the waker lands the byte — its cred cmsg must

@@ -3869,46 +3869,70 @@ pub fn fd_getsockopt(
         unsafe { (optlen as *mut u32).write_unaligned(cap.min(12) as u32) };
         return 0;
     }
-    let (v, is_tcp) = match ofd(t, fd).map(|o| &o.kind) {
-        Some(FdKind::Udp(_)) => (2i64, false), // SOCK_DGRAM
+    // (SO_TYPE value, SO_ERROR value): the pending soft error
+    // consumes once like Linux's sock_error xchg — a unix dgram
+    // latches ECONNRESET when its mutual peer dies.
+    let (ty, errv) = match ofd(t, fd).map(|o| &o.kind) {
+        Some(FdKind::Udp(_)) => (2i64, 0i64), // SOCK_DGRAM
         Some(FdKind::Packet(i)) => {
             let cooked = unsafe { &*core::ptr::addr_of!(PKTSOCKS) }
                 .get(*i)
                 .and_then(|k| k.as_ref())
                 .is_some_and(|k| k.cooked);
-            (if cooked { 2 } else { 3 }, false)
+            (if cooked { 2 } else { 3 }, 0)
         }
         Some(FdKind::Unix(i)) => {
-            let (dgram, seq) = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
-                .get(*i)
-                .and_then(|k| k.as_ref())
-                .map(|k| (matches!(k.kind, UnixKind::Dgram { .. }), k.seq))
-                .unwrap_or((false, false));
-            (if seq { 5 } else if dgram { 2 } else { 1 }, false)
+            let (dgram, seq, e) =
+                unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                    .get(*i)
+                    .and_then(|k| k.as_ref())
+                    .map(|k| {
+                        (
+                            matches!(k.kind, UnixKind::Dgram { .. }),
+                            k.seq,
+                            k.err as i64,
+                        )
+                    })
+                    .unwrap_or((false, false, 0));
+            (if seq { 5 } else if dgram { 2 } else { 1 }, e)
         }
         Some(FdKind::Nl(i)) => {
             let raw = unsafe { &*core::ptr::addr_of!(NLSOCKS) }
                 .get(*i)
                 .and_then(|k| k.as_ref())
                 .is_some_and(|k| k.raw);
-            (if raw { 3 } else { 2 }, false)
+            (if raw { 3 } else { 2 }, 0)
         }
         Some(FdKind::Tcp(i)) => {
             let dead = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }
                 .get(*i)
                 .and_then(|k| k.as_ref())
                 .is_some_and(|k| k.dead || k.state == TcpState::Closed);
-            (if dead { 111 } else { 0 }, true)
+            (1, if dead { 111 } else { 0 })
         }
         Some(_) => return ENOTSOCK,
         None => return EBADF,
     };
-    // SO_TYPE overrides the pending-error answer for UDP.
     let val = match optname {
-        3 => {
-            if is_tcp { 1 } else { v } // SOCK_STREAM : SOCK_DGRAM
+        3 => ty,
+        4 => {
+            // SO_ERROR consumes the pending error once — Linux's
+            // xchg in sock_getsockopt.
+            if errv != 0 {
+                if let Some(FdKind::Unix(i)) =
+                    ofd(t, fd).map(|o| &o.kind)
+                {
+                    if let Some(k) =
+                        unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+                            .get_mut(*i)
+                            .and_then(|s| s.as_mut())
+                    {
+                        k.err = 0;
+                    }
+                }
+            }
+            errv
         }
-        4 => v, // SO_ERROR — pending async error or 0
         _ => return ENOPROTOOPT,
     };
     if optval != 0 && cap >= 4 {
@@ -29524,6 +29548,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 Some(k) => match &k.kind {
                     UnixKind::Dgram { .. } => {
                         let mut r = POLLOUT;
+                        if k.err != 0 {
+                            r |= POLLERR; // pending sk_err
+                        }
                         if unix_dq(*i).iter().any(Option::is_some) {
                             r |= POLLIN;
                         }
@@ -29543,6 +29570,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                                 let mut r = 0u16;
                                 let peer_gone =
                                     !unix_side_live(*conn, 1 - s2);
+                                if k.err != 0 {
+                                    r |= POLLERR; // pending sk_err
+                                }
                                 if c.r[s2].tail > c.r[s2].head
                                     || !c.open[1 - s2]
                                     || c.rd_shut[s2]
@@ -34676,6 +34706,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             suid: t.uid,
             passcred: false,
             gen: unix_sock_next_gen(),
+            err: 0,
         });
         FdKind::Unix(si)
     } else if domain == 16 {
@@ -35491,6 +35522,16 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             match kind {
                 Some(1) => {
                     // SOCK_DGRAM: pop, scatter, name, cmsg rights.
+                    // A latched soft error preempts the queue once.
+                    let e =
+                        unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+                            .get_mut(ui)
+                            .and_then(|s| s.as_mut())
+                            .map(|k| core::mem::take(&mut k.err))
+                            .unwrap_or(0);
+                    if e != 0 {
+                        return (-(e as i64)) as u64;
+                    }
                     let take = unix_dq(ui)
                         .iter_mut()
                         .find(|s| s.is_some())
@@ -36209,7 +36250,8 @@ struct UDgram {
 /// (sk_peer); a bare index here would let a closed slot's
 /// reuse redirect connected sends at an unrelated socket.
 /// gen mismatch = the pinned peer is gone — like Linux's
-/// SOCK_DEAD check: send answers EPIPE and clears the pin.
+/// SOCK_DEAD check: send answers ECONNREFUSED (the dgram
+/// arm — EPIPE is seqpacket's) and clears the pin.
 #[derive(Clone, Copy)]
 struct UnixPeer {
     si: usize,
@@ -36259,6 +36301,10 @@ struct UnixSock {
     /// or reused slot is recognized as a gone peer, never a
     /// different socket.
     gen: u64,
+    /// Pending soft error (Linux sk_err) — a dgram whose mutual
+    /// peer died latches ECONNRESET here; recv/SO_ERROR consume
+    /// it once via take, poll reports POLLERR while set.
+    err: u16,
 }
 
 /// One direction of a stream connection: a plain byte ring.
@@ -36905,6 +36951,14 @@ fn unix_stream_take(
         if open {
             return None;
         }
+        // Drained + peer gone: a latched soft error (data the
+        // dying peer left unread, or an embryo a listener
+        // dropped) reports once — Linux's sock_error xchg —
+        // then the next recv is a plain EOF.
+        let e = unix_stream_err(conn, s);
+        if e != 0 {
+            return Some((-(e as i64)) as u64);
+        }
         umsg_set_flags(t.pml4, msg, 0);
         return Some(0); // EOF
     }
@@ -37047,6 +37101,93 @@ fn unix_stream_take(
     Some(done)
 }
 
+/// Linux unix_dgram_disconnected: a dgram that disconnects or
+/// swaps its peer purges its OWN receive queue (messages from the
+/// old peer are lost) and, when the old peer's pin points BACK
+/// (mutual pipe — socketpair or reciprocal connect), latches
+/// ECONNRESET on it as sk_err + an error-report wake. A
+/// one-directional pin notifies nobody; a dead old peer can't be
+/// latched (Linux's !SOCK_DEAD guard) but the purge still runs.
+fn unix_dgram_disconnected(si: usize, old: UnixPeer) {
+    // The error latches only when messages are actually lost —
+    // Linux gates the whole notify on a non-empty own queue.
+    let lost = unix_dq(si).iter().any(|s| s.is_some());
+    for slot in unix_dq(si).iter_mut() {
+        if let Some(d) = slot.take() {
+            if let Some(f) = d.fds {
+                scm_release(f);
+            }
+        }
+    }
+    if !lost {
+        return;
+    }
+    let gen = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+        .get(si)
+        .and_then(|s| s.as_ref())
+        .map(|k| k.gen)
+        .unwrap_or(0);
+    let notify = {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+        socks
+            .get_mut(old.si)
+            .and_then(|s| s.as_mut())
+            .is_some_and(|k2| {
+                let back = matches!(k2.kind,
+                    UnixKind::Dgram { peer: Some(q) }
+                        if q.si == si && q.gen == gen);
+                if k2.gen == old.gen && back {
+                    k2.err = 104; // ECONNRESET
+                    true
+                } else {
+                    false
+                }
+            })
+    };
+    if notify {
+        epoll_edge(&FdKind::Unix(old.si));
+        wake_pollers();
+        // The first parked receiver consumes the error (Linux's
+        // xchg clears sk_err for the rest, which just re-sleep).
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for t in tasks.iter_mut().flatten() {
+            if t.state == TaskState::Blocked
+                && matches!(t.wait_on,
+                    WaitOn::UnixDgram(wi) | WaitOn::UnixDgramM(wi)
+                        if wi == old.si)
+            {
+                t.ctx.rax = (-104i64) as u64; // ECONNRESET
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.wait_ptr2 = 0;
+                t.state = TaskState::Runnable;
+                if let Some(k2) =
+                    unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+                        [old.si]
+                        .as_mut()
+                {
+                    k2.err = 0;
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Take a pending soft error off the sock holding `side` of
+/// conn — Linux's sk_err consumed once (xchg) at the EOF point.
+fn unix_stream_err(conn: usize, side: usize) -> u16 {
+    unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+        .iter_mut()
+        .flatten()
+        .find(|k| {
+            matches!(k.kind, UnixKind::Stream { conn: c2, side: sd }
+                if c2 == conn && sd as usize & 1 == side & 1)
+        })
+        .map(|k| core::mem::take(&mut k.err))
+        .unwrap_or(0)
+}
+
 /// Deliver one datagram to socket `di`: a blocked receiver gets it
 /// straight through its tables; otherwise the queue takes it.
 /// Returns false when the queue is full — honest unix loss.
@@ -37059,7 +37200,32 @@ fn unix_dgram_push(
     cred: UCred,
 ) -> bool {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    // A latched soft error preempts delivery to the first parked
+    // receiver — its Linux recheck sees sk_err before the new
+    // datagram; later waiters still take it.
+    let mut err_checked = false;
     for t in tasks.iter_mut().flatten() {
+        if t.state == TaskState::Blocked
+            && matches!(t.wait_on,
+                WaitOn::UnixDgram(wi) | WaitOn::UnixDgramM(wi)
+                    if wi == di)
+            && !err_checked
+        {
+            err_checked = true;
+            let e = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+                .get_mut(di)
+                .and_then(|s| s.as_mut())
+                .map(|k| core::mem::take(&mut k.err))
+                .unwrap_or(0);
+            if e != 0 {
+                t.ctx.rax = (-(e as i64)) as u64;
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.wait_ptr2 = 0;
+                t.state = TaskState::Runnable;
+                continue;
+            }
+        }
         if t.state == TaskState::Blocked
             && t.wait_on == WaitOn::UnixDgram(di)
         {
@@ -37234,7 +37400,15 @@ fn unix_wake(conn: usize) {
                     continue;
                 }
                 if avail == 0 {
-                    t.ctx.rax = 0; // peer closed — EOF
+                    // Drained + peer gone: the latched reset
+                    // reports before the bare EOF, like Linux's
+                    // sock_error inside the empty-queue arm.
+                    let e = unix_stream_err(conn, s);
+                    t.ctx.rax = if e != 0 {
+                        (-(e as i64)) as u64
+                    } else {
+                        0 // peer closed — EOF
+                    };
                 } else if c.seq {
                     // seqpacket — one framed record; surplus
                     // past wait_len is discarded like the
@@ -37609,6 +37783,7 @@ fn unix_mint_fd(
         passcred: false,
         pcred: None,
         gen: unix_sock_next_gen(),
+        err: 0,
     });
     ofds[oi] = Some(OpenFile {
         kind: FdKind::Unix(si),
@@ -37800,18 +37975,34 @@ fn unix_sock_close(si: usize) {
                 }
             }
         }
+        // Linux notifies NOBODY when a dgram closes — the peer
+        // keeps its stale pin and discovers at send (SOCK_DEAD).
+        // sk_err latching is disconnect-only: unix_dgram_dis-
+        // connected, called at connect() peer change and there.
     }
     if let UnixKind::Listen { backlog, n } = k.kind {
         // Backlog conns the listener held lose their side-1
-        // prospect forever — mark it dead so connectors read EOF /
-        // send EPIPE (Linux: ECONNRESET) and parked waiters
-        // resolve through unix_wake instead of stranding; conns
-        // whose connector sock is also gone die outright.
+        // prospect forever — mark it dead so connectors resolve
+        // through unix_wake instead of stranding, and latch
+        // ECONNRESET on the connector like Linux's embryo drop
+        // (unix_release_sock(skb->sk, embrion=1) sets sk_err);
+        // conns whose connector sock is also gone die outright.
         for conn in backlog.iter().take(n) {
             if let Some(c) = unsafe {
                 (*core::ptr::addr_of_mut!(UNIXCONNS))[*conn].as_mut()
             } {
                 c.open[1] = false;
+            }
+            let socks =
+                unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+            for k2 in socks.iter_mut().flatten() {
+                if matches!(k2.kind,
+                    UnixKind::Stream { conn: c2, side: sd }
+                        if c2 == *conn && sd as usize & 1 == 0)
+                {
+                    k2.err = 104; // ECONNRESET
+                    break;
+                }
             }
             unix_wake(*conn);
             if !unix_side_live(*conn, 0) {
@@ -37848,6 +38039,24 @@ fn unix_sock_close(si: usize) {
         let conns = unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
         if let Some(c) = conns.get_mut(conn).and_then(|x| x.as_mut()) {
             c.open[side as usize & 1] = false;
+            // Linux unix_release_sock: data the peer sent that
+            // THIS sock left unread (its incoming ring) is lost —
+            // the survivor latches ECONNRESET (sk_err), reported
+            // after its own queue drains (POSIX order), then EOF.
+            let s = side as usize & 1;
+            if c.r[s].tail > c.r[s].head {
+                let socks =
+                    unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+                for k2 in socks.iter_mut().flatten() {
+                    if matches!(k2.kind,
+                        UnixKind::Stream { conn: c2, side: sd }
+                            if c2 == conn && sd as usize & 1 != s)
+                    {
+                        k2.err = 104; // ECONNRESET
+                        break;
+                    }
+                }
+            }
         }
         // Wake BEFORE freeing: a parked waiter (e.g. its own fd
         // closed under it via a shared table) resolves through the
@@ -37969,6 +38178,12 @@ fn unix_recv_stream(
         return n as u64;
     }
     if !open {
+        // Same consume as the recvmsg path: latched peer-death
+        // error once, then EOF.
+        let e = unix_stream_err(conn, side & 1);
+        if e != 0 {
+            return (-(e as i64)) as u64;
+        }
         return 0; // EOF
     }
     if !range_ok_w(buf, len.min(UNIX_BUF as u64).max(1)) {
@@ -38012,6 +38227,12 @@ fn unix_send_stream(
         .map(|c| c.seq)
         .unwrap_or(false)
     } {
+        // unix_seqpacket_sendmsg heads with sock_error — a
+        // latched reset reports once before any send logic.
+        let se = unix_stream_err(conn, side & 1);
+        if se != 0 {
+            return (-(se as i64)) as u64;
+        }
         if len as usize > UNIX_BUF - 2 {
             return EMSGSIZE_;
         }
@@ -38265,6 +38486,17 @@ fn unix_send_stream_slice(
             None => (0, false, false),
         }
     };
+    // seqpacket sendmsg heads with sock_error too — a latched
+    // reset reports once before the open/frame checks.
+    if seqp {
+        let se = unix_stream_err(conn, s);
+        if se != 0 {
+            if let Some(f) = fp {
+                scm_release(f);
+            }
+            return (-(se as i64)) as u64;
+        }
+    }
     // Every early return owns the batch: rights that never sent
     // release the refs scm_parse bumped.
     if !open {
@@ -39112,6 +39344,19 @@ fn unix_recv_dgram(
             Some(UnixKind::Dgram { .. })
         )
     };
+    // A latched soft error (ECONNRESET from a mutual peer's
+    // death) preempts queued datagrams once, like Linux's
+    // sock_error at the head of __skb_try_recv_datagram.
+    if is_dgram {
+        let e = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
+            .get_mut(si)
+            .and_then(|s| s.as_mut())
+            .map(|k| core::mem::take(&mut k.err))
+            .unwrap_or(0);
+        if e != 0 {
+            return (-(e as i64)) as u64;
+        }
+    }
     let take = if is_dgram {
         unix_dq(si)
             .iter_mut()
@@ -39289,6 +39534,11 @@ fn unix_send_dgram_core(
                         // peer ref — the snapshot dies too.
                         k.pcred = None;
                     }
+                    // unix_dgram_disconnected at the SOCK_DEAD
+                    // arm: the pin clears AND our own queue of
+                    // the dead peer's datagrams purges (the
+                    // mutual-peer notify no-ops on a dead sock).
+                    unix_dgram_disconnected(si, p);
                     bail!((-111i64) as u64) // ECONNREFUSED
                 }
                 p.si
@@ -39324,8 +39574,45 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
     const EAFNOSUPPORT_: u64 = (-97i64) as u64;
     const ENFILE_: u64 = (-23i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if len < 3 || !range_ok(sa, len.min(110)) {
+    // alen < offsetofend(sa_family) -> EINVAL like
+    // unix_dgram_connect; a bad pointer is still EFAULT.
+    if len < 2 {
+        return EINVAL;
+    }
+    if !range_ok(sa, len.min(110)) {
         return EFAULT;
+    }
+    // POSIX's dgram disconnect: connect() with an AF_UNSPEC
+    // sockaddr drops the pin — unix_dgram_connect's other=NULL
+    // arm. Datagram sockets only; stream answers EINVAL via
+    // unix_validate_addr's family check.
+    if read_task_u(t.pml4, sa, 2) == Some(0) {
+        let is_dg = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }[ui]
+            .as_ref()
+            .is_some_and(|k| matches!(k.kind, UnixKind::Dgram { .. }));
+        if !is_dg {
+            return EINVAL;
+        }
+        let old = {
+            let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+            socks[ui].as_mut().and_then(|k| {
+                if let UnixKind::Dgram { peer, .. } = &mut k.kind {
+                    k.pcred = None;
+                    peer.take()
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(p) = old {
+            unix_dgram_disconnected(ui, p);
+        }
+        return 0;
+    }
+    // len==2 + AF_UNIX: no sun_path — EINVAL like
+    // unix_validate_addr's addr_len check.
+    if len < 3 {
+        return EINVAL;
     }
     let Some(n) = parse_sockaddr_un(t.pml4, sa, len) else {
         return EAFNOSUPPORT_;
@@ -39369,10 +39656,20 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
             // stream/listener sock's name.
             return EPROTOTYPE_;
         }
-        if let Some(k) = socks[ui].as_mut() {
+        let old = socks[ui].as_mut().and_then(|k| {
             if let UnixKind::Dgram { peer, .. } = &mut k.kind {
-                *peer = Some(pin);
                 k.pcred = Some(pc);
+                peer.replace(pin)
+            } else {
+                None
+            }
+        });
+        // A peer swap disconnects the old pin — Linux drops our
+        // queued datagrams from it and, when it pinned us back,
+        // latches ECONNRESET on it (same peer re-pin skips this).
+        if let Some(p) = old {
+            if p.si != pin.si || p.gen != pin.gen {
+                unix_dgram_disconnected(ui, p);
             }
         }
         return 0;
