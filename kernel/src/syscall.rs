@@ -566,7 +566,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_DUP => user::fd_dup(a1),
         NR_DUP2 => user::fd_dup2(a1, a2),
         NR_GETPID => user::getpid(),
-        NR_FORK => user::fork(ctx, false, false, false, false, false, false),
+        NR_FORK => user::sys_fork_entry(ctx),
         // wait4's first arg is pid_t (i32) on the ABI: glibc's wait
         // wrappers zero-extend `mov edi,-1` to 0xffffffff — Linux's
         // SYSCALL_DEFINE truncates pid args to 32 bits and
@@ -993,7 +993,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         119 | 173 => user::rt_sigreturn32(ctx),
         126 | 175 => user::rt_sigprocmask32(a1, a2, a3, if nr == 175 { a4 } else { 4 }),
         // i386 process creation: fork(2), waitpid(7), execve(11).
-        2 => user::fork(ctx, false, false, false, false, false, false),
+        2 => user::sys_fork_entry(ctx),
         7 => user::wait4(ctx, a1 as u32 as i32 as i64, a2, a3),
         // wait4: the 4-arg form busybox ash uses to reap a pipeline.
         114 => user::wait4(ctx, a1 as u32 as i32 as i64, a2, a3),

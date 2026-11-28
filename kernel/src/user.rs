@@ -11838,9 +11838,11 @@ fn process_vm(
     }
     let Some(t) = cur_mut() else { return EINVAL };
     let local = t.pml4;
+    // PID-ns: the pid is caller-ns — invisible targets don't exist.
+    let Some(gpid) = vpid_in(pid as i64) else { return ESRCH_ };
     let remote = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-        let Some(i) = task_slot_by_pid(pid) else { return ESRCH_ };
+        let Some(i) = task_slot_by_pid(gpid as u64) else { return ESRCH_ };
         tasks[i].as_ref().map(|r| r.pml4).unwrap_or(0)
     };
     let iov = |base: u64, i: u64| -> (u64, u64) {
@@ -12205,6 +12207,16 @@ pub fn sys_syncfs(fd: u64) -> u64 {
         Some(_) => EINVAL,
         None => EBADF,
     }
+}
+
+/// Raw fork(2) syscall entry: fork() returns the global pid for
+/// internal consumers; the user-visible report is parent-ns.
+pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
+    let g = fork(ctx, false, false, false, false, false, false);
+    if (g as i64) < 0 {
+        return g;
+    }
+    child_out(g)
 }
 
 /// unshare(flags): dissociate shared task tables — CLONE_FILES
@@ -16132,7 +16144,7 @@ pub fn sys_gettid() -> u64 {
 /// child's fs_base. CLONE_FILES shares the fd table in either mode.
 /// SIGHAND/THREAD combos honestly ENOSYS.
 /// glibc's fork() lands here, not on nr 57.
-pub fn sys_clone(
+fn sys_clone_g(
     ctx: &mut UCtx,
     flags: u64,
     stack: u64,
@@ -16236,26 +16248,9 @@ pub fn sys_clone(
     if (child as i64) < 0 {
         return child;
     }
-    // Translate the child pid into the CALLER's namespace for the
-    // user-visible return and the ptid write — root sees the global
-    // pid, a namespaced parent sees the child's vpid. Internal uses
-    // (ctid fixup lookup below) keep the global pid.
-    let uchild = {
-        let pn = cur_mut().map(|t| t.pidni).unwrap_or(0);
-        if pn == 0 {
-            child
-        } else {
-            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-            tasks.iter().flatten()
-                .find(|t| t.pid == child)
-                .map(|t| t.vpid)
-                .unwrap_or(child)
-        }
-    };
-    if ptid != 0 && flags & PARENT_SETTID != 0 {
-        // SAFETY: ptid validated writable above.
-        unsafe { (ptid as *mut u32).write_unaligned(uchild as u32) };
-    }
+    // The user-visible translation lives in the sys_clone wrapper —
+    // this core returns the GLOBAL pid so internal callers (clone3's
+    // pidfd mint, ctid fixups) never see a namespace-local number.
     let needs_child_fix = (ctid != 0
         && flags & (CHILD_SETTID | CHILD_CLEARTID) != 0)
         || (flags & CLONE_SETTLS != 0 && flags & CLONE_VM == 0);
@@ -16265,7 +16260,8 @@ pub fn sys_clone(
             if ctid != 0 && flags & CHILD_SETTID != 0 {
                 // *ctid lives in the child's address space — write
                 // through its page tables (shared or copied).
-                write_task_bytes(c.pml4, ctid, &(child as u32).to_ne_bytes());
+                let cself = if c.pidni == 0 { child } else { c.vpid };
+                write_task_bytes(c.pml4, ctid, &(cself as u32).to_ne_bytes());
             }
             if ctid != 0 && flags & CHILD_CLEARTID != 0 {
                 // Registered on the child: at exit the kernel zeroes
@@ -16279,7 +16275,46 @@ pub fn sys_clone(
             }
         }
     }
-    uchild
+    child
+}
+
+/// Translate a fork/clone child's global pid into the calling
+/// parent's namespace for user-visible reports — root parents see
+/// the global pid, namespaced parents the child's vpid.
+fn child_out(child: u64) -> u64 {
+    let pn = cur_mut().map(|t| t.pidni).unwrap_or(0);
+    if pn == 0 {
+        return child;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks.iter().flatten()
+        .find(|t| t.pid == child)
+        .map(|t| t.vpid)
+        .unwrap_or(child)
+}
+
+/// sys_clone's user-facing half: the core mints the child under its
+/// global pid; the syscall reports it in the caller's namespace and
+/// writes the same translation to ptid.
+pub fn sys_clone(
+    ctx: &mut UCtx,
+    flags: u64,
+    stack: u64,
+    ptid: u64,
+    ctid: u64,
+    tls: u64,
+) -> u64 {
+    const PARENT_SETTID: u64 = 0x0010_0000;
+    let g = sys_clone_g(ctx, flags, stack, ptid, ctid, tls);
+    if (g as i64) < 0 {
+        return g;
+    }
+    let u = child_out(g);
+    if ptid != 0 && flags & PARENT_SETTID != 0 && range_ok_w(ptid, 4) {
+        // SAFETY: ptid validated writable here.
+        unsafe { (ptid as *mut u32).write_unaligned(u as u32) };
+    }
+    u
 }
 
 /// vfork(): clone_vm on the caller's own user rsp — the child shares
@@ -16301,11 +16336,11 @@ pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
         // clone_vm return path) — the exec/exit waker resumes us.
         t.wait_on = WaitOn::Vfork(child);
         t.ctx = *ctx;
-        t.ctx.rax = child;
+        t.ctx.rax = child_out(child);
         t.state = TaskState::Blocked;
         block_switch()
     }
-    child
+    child_out(child)
 }
 
 /// clone3(cl_args, size): the struct-args clone — eleven u64s at
@@ -16410,11 +16445,13 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
     let Some(rsp) = stack.checked_add(stack_size) else {
         return EINVAL;
     };
-    let child = sys_clone(ctx, cf, rsp, ptid, ctid, tls);
+    let child = sys_clone_g(ctx, cf, rsp, ptid, ctid, tls);
     if (child as i64) < 0 {
         return child;
     }
     if flags & CLONE_PIDFD != 0 {
+        // The pidfd keys on the GLOBAL pid — FdKind::Pidfd consumers
+        // (getfd/poll/waitid/mrelease) all resolve globally.
         let pfd = anon_fd(FdKind::Pidfd(child), false);
         if (pfd as i64) < 0 {
             return pfd; // pre-flight makes this unreachable
@@ -16422,7 +16459,11 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         // SAFETY: pidfd range validated writable above.
         unsafe { (pidfd as *mut u32).write_unaligned(pfd as u32) };
     }
-    child
+    if ptid != 0 && cf & 0x0010_0000 != 0 && range_ok_w(ptid, 4) {
+        // SAFETY: ptid validated writable here.
+        unsafe { (ptid as *mut u32).write_unaligned(child_out(child) as u32) };
+    }
+    child_out(child)
 }
 
 /// A vfork parent sleeps in WaitOn::Vfork(child_pid) until the child
@@ -16431,10 +16472,14 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
 /// vfork's own success value.
 fn wake_vfork_parent_of(child_pid: u64) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let cvpid = tasks.iter().flatten()
+        .find(|x| x.pid == child_pid)
+        .map(|x| x.vpid)
+        .unwrap_or(child_pid);
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
         if p.state == TaskState::Blocked && p.wait_on == WaitOn::Vfork(child_pid) {
-            p.ctx.rax = child_pid;
+            p.ctx.rax = if p.pidni == 0 { child_pid } else { cvpid };
             p.wait_on = WaitOn::None;
             p.state = TaskState::Runnable;
         }
@@ -17054,7 +17099,15 @@ pub fn statx_emit(st: &[u64; 18], mask: u64, statxbuf: u64) -> u64 {
 /// set_tid_address(ptr): we don't store the pointer (no clear-thread-
 /// tid futex wake yet) — the return is the tid, which is our pid.
 pub fn sys_set_tid_address() -> u64 {
-    cur_mut().map(|t| t.pid).unwrap_or(0)
+    let Some(t) = cur_mut() else { return 0 };
+    if t.pidni == 0 {
+        return t.pid;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks.iter().flatten()
+        .find(|x| x.pid == t.pid)
+        .map(|x| x.vpid)
+        .unwrap_or(t.pid)
 }
 
 /// set_robust_list(head, len): record nothing — robust futex wake on
@@ -22501,6 +22554,10 @@ pub fn nt_thread_create(
         && write_task_bytes(pml4, teb + 0x60, &crate::pe::PEB_VA.to_le_bytes());
     if !okw {
         nt_free_pages(win, total);
+        pidtab_release(c.pidni);
+        mnttab_release(c.mnti);
+        ipctab_release(c.ipci);
+        utstab_release(c.utsi);
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
@@ -22523,6 +22580,10 @@ pub fn nt_thread_create(
         }
         if !cp_ok || !write_task_bytes(pml4, teb + 0x200, &tls_pg.to_le_bytes()) {
             nt_free_pages(win, total);
+            pidtab_release(c.pidni);
+            mnttab_release(c.mnti);
+            ipctab_release(c.ipci);
+            utstab_release(c.utsi);
             fstab_release(cfsi);
             fdtab_release(cfdi);
             sigtab_release(csigh);
@@ -22533,6 +22594,10 @@ pub fn nt_thread_create(
     }
     let Some(idx) = nt_thr_alloc(p.tgid, tid, teb, win, total, p.pid) else {
         nt_free_pages(win, total);
+        pidtab_release(c.pidni);
+        mnttab_release(c.mnti);
+        ipctab_release(c.ipci);
+        utstab_release(c.utsi);
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
@@ -26151,7 +26216,25 @@ fn proc_pid_slot(comp: &[u8]) -> Option<usize> {
     for &c in comp {
         pid = pid * 10 + (c - b'0') as u64;
     }
-    task_slot_by_pid(pid)
+    let viewer = cur_mut().map(|t| t.pidni).unwrap_or(0);
+    if viewer == 0 {
+        return task_slot_by_pid(pid);
+    }
+    // Namespaced view: the number is a vpid in the caller's own
+    // namespace — anything else is invisible, including global pids
+    // of outside tasks (existence is hidden, Linux-style).
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    (0..tasks.len()).find(|&i| {
+        tasks[i].as_ref().is_some_and(|t| {
+            t.pidni == viewer && t.vpid == pid && !proc_dead(t, tasks)
+        })
+    })
+}
+
+/// /proc visibility: a root viewer sees every task; a namespaced
+/// viewer only members of its own namespace.
+fn proc_visible(t: &Task, viewer: u8) -> bool {
+    viewer == 0 || t.pidni == viewer
 }
 
 /// Parse "proc/<file>", "proc/<pid-or-self>/<file>", and
@@ -28949,14 +29032,16 @@ fn flock_wake_all() {
         }
         // The blocked flock held no fd pin: a shared-table close can
         // free the owner OFD mid-wait (close-side sweep already ran),
-        // so an OFD-namespaced req on a dead owner resolves EBADF
-        // rather than planting a lock no close will ever reap.
+        // so an OFD-namespaced req whose owner slot died — or recycled
+        // to a different file — resolves EBADF rather than planting a
+        // lock attributed to the wrong owner. The tag compare is the
+        // identity check a bare liveness test can't give (F-2).
         const EBADF_: u64 = (-9i64) as u64;
         if !req.posix
             && unsafe { &*core::ptr::addr_of!(OFDS) }
                 .get(req.owner as usize)
                 .and_then(|o| o.as_ref())
-                .is_none()
+                .and_then(|o| ofd_lock_tag(o)) != Some(req.tag)
         {
             t.ctx.rax = EBADF_;
         } else if !lock_insert(req) {
@@ -31554,6 +31639,9 @@ fn ino_sweep_waiters(ii: usize) {
             t.ctx.rax = EBADF_;
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
+            t.wait_ptr = 0;
+            t.wait_len = 0;
+            t.wait_ptr2 = 0;
             t.state = TaskState::Runnable;
         }
     }
@@ -31969,6 +32057,9 @@ fn fano_sweep_waiters(gi: usize) {
             t.ctx.rax = EBADF_;
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
+            t.wait_ptr = 0;
+            t.wait_len = 0;
+            t.wait_ptr2 = 0;
             t.state = TaskState::Runnable;
         }
     }
@@ -32632,11 +32723,14 @@ pub fn fd_pidfd_open(pid: i64, flags: u64) -> u64 {
     if flags != 0 || pid <= 0 {
         return EINVAL;
     }
+    // PID-ns: caller-ns input, global storage — the fd outlives any
+    // translation context, so the payload must be the global pid.
+    let Some(gpid) = vpid_in(pid) else { return ESRCH };
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-    if !tasks.iter().flatten().any(|t| t.pid == pid as u64) {
+    if !tasks.iter().flatten().any(|t| t.pid == gpid as u64) {
         return ESRCH;
     }
-    anon_fd(FdKind::Pidfd(pid as u64), false)
+    anon_fd(FdKind::Pidfd(gpid as u64), false)
 }
 
 /// The pidfd's target still counts as alive — present and not
@@ -32924,6 +33018,9 @@ fn evfd_sweep_waiters(i: usize) {
             t.ctx.rax = EBADF_;
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
+            t.wait_ptr = 0;
+            t.wait_len = 0;
+            t.wait_ptr2 = 0;
             t.state = TaskState::Runnable;
         }
     }
@@ -33901,6 +33998,9 @@ fn mq_sweep_waiters(qi: usize) {
                 t.ctx.rax = EBADF_;
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
+                t.wait_ptr = 0;
+                t.wait_len = 0;
+                t.wait_ptr2 = 0;
                 t.state = TaskState::Runnable;
             }
             WaitOn::MqSnd(i) if i == qi => {
@@ -33913,6 +34013,9 @@ fn mq_sweep_waiters(qi: usize) {
                 t.ctx.rax = EBADF_;
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
+                t.wait_ptr = 0;
+                t.wait_len = 0;
+                t.wait_ptr2 = 0;
                 t.state = TaskState::Runnable;
             }
             _ => {}
@@ -34078,6 +34181,7 @@ pub fn sys_mq_unlink(name: u64) -> u64 {
         q.dead = true;
         q.nlen = 0;
         if q.refs == 0 {
+            mq_sweep_waiters(i);
             let mut q = mqs[i].take().unwrap();
             mq_drain(&mut q);
         }
@@ -34514,6 +34618,9 @@ fn timerfd_sweep_waiters(i: usize) {
             t.ctx.rax = EBADF_;
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
+            t.wait_ptr = 0;
+            t.wait_len = 0;
+            t.wait_ptr2 = 0;
             t.state = TaskState::Runnable;
         }
     }
@@ -42430,9 +42537,15 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
             }
         }
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let viewer = cur_mut().map(|t| t.pidni).unwrap_or(0);
         for (i, pb) in pidbuf.iter_mut().enumerate() {
             let Some(t) = tasks[i].as_ref() else { continue };
             if proc_dead(t, tasks) {
+                continue;
+            }
+            // PID-ns slice-2: /proc hides tasks outside the caller's
+            // namespace entirely, and members render by their vpid.
+            if !proc_visible(t, viewer) {
                 continue;
             }
             // Render "proc/<pid>" into pidbuf and feed it through
@@ -42440,7 +42553,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
             let b = &mut *pb;
             b[..5].copy_from_slice(b"proc/");
             let mut m = 5usize;
-            let mut v = t.pid;
+            let mut v = if viewer != 0 { t.vpid } else { t.pid };
             let mut d = [0u8; 20];
             let mut dl = 0usize;
             loop {
@@ -43287,6 +43400,17 @@ fn reparent_orphans(
     real_parent: u64,
 ) {
     let reaper = find_subreaper(tasks, real_parent);
+    // PID-ns slice-2: an orphan inside a non-root namespace reparents
+    // to its NAMESPACE init (vpid 1, global pid looked up here), not
+    // the boot init — Linux's pidns reaper rule. When the ns-init is
+    // itself gone the namespace is already being SIGKILLed, so the
+    // fallback barely matters.
+    let mut ns_reaper = [0u64; 256];
+    for t in tasks.iter().flatten() {
+        if t.pidni != 0 && t.vpid == 1 && t.state != TaskState::Exited {
+            ns_reaper[t.pidni as usize] = t.pid;
+        }
+    }
     let mut zom = [(0u64, 0u64, 0u64, 0u32); MAX_TASKS];
     let mut nz = 0usize;
     for s in tasks.iter_mut() {
@@ -43304,7 +43428,18 @@ fn reparent_orphans(
                     zom[nz] = (t.pid, t.pgid, t.exit_status, t.uid);
                     nz += 1;
                 }
-                t.ppid = reaper;
+                let nsr = if t.pidni != 0 {
+                    ns_reaper[t.pidni as usize]
+                } else {
+                    0
+                };
+                let r = if nsr != 0 && nsr != cpid { nsr } else { reaper };
+                t.ppid = r;
+                if t.pidni != 0 {
+                    // ns-local parent pid: vpid 1 when adopted by the
+                    // namespace init; 0 when orphaned out of the ns.
+                    t.vppid = if r == nsr && nsr != 0 { 1 } else { 0 };
+                }
             }
             if t.rppid == cpid {
                 t.rppid = reaper;
@@ -43391,6 +43526,28 @@ fn exit_bookkeeping(n: usize) {
             t.tracer,
             t.rppid,
         );
+    let (cpidni, cvpid1) = (t.pidni, t.vpid);
+    // PID-ns init death (Linux zap_pid_ns_processes): when the
+    // namespace's vpid-1 init dies, every remaining member of its
+    // namespace is SIGKILLed — a container cannot outlive its init.
+    // Pending delivery runs when the victims are next picked; the
+    // dying init itself is already Exited so pend_one skips it.
+    if cpidni != 0 && cvpid1 == 1 {
+        for s in tasks.iter_mut().flatten() {
+            if s.pidni == cpidni && s.pid != cpid {
+                pend_one(
+                    s,
+                    9, // SIGKILL
+                    SigSrc {
+                        code: 0,
+                        pid: 0,
+                        uid: 0,
+                        aux: 0,
+                    },
+                );
+            }
+        }
+    }
     // PR_SET_PDEATHSIG: every child whose REAL parent thread is the
     // dying task gets its pdeathsig now (Linux forget_original_parent
     // fires before reparenting — an orphan that outlives its tracer
@@ -44374,6 +44531,10 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     if !fork_address_space(&mut c, p) {
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
+        pidtab_release(cpidni);
+        mnttab_release(cmnti);
+        ipctab_release(cipci);
+        utstab_release(cutsi);
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
@@ -44383,6 +44544,10 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     if ks == 0 {
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
+        pidtab_release(cpidni);
+        mnttab_release(cmnti);
+        ipctab_release(cipci);
+        utstab_release(cutsi);
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
@@ -46755,7 +46920,10 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         t.tracer = t.ppid;
         return 0;
     }
-    let Some(slot) = task_slot_by_pid(pid) else { return ESRCH_ };
+    // PID-ns: the target pid is caller-ns — invisible tasks can't
+    // be attached, read, written, or killed through this interface.
+    let Some(gpid) = vpid_in(pid as i64) else { return ESRCH_ };
+    let Some(slot) = task_slot_by_pid(gpid as u64) else { return ESRCH_ };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(slot).and_then(|s| s.as_mut()) else {
         return ESRCH_;
