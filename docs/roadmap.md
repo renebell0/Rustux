@@ -336,3 +336,31 @@ LGPL-3.0 — do NOT port or transliterate their code into this tree;
 GPL-3.0 is incompatible with our GPL-2.0-only project. A native
 implementation, if ever wanted, must be written from the protocol
 spec, not from their sources.
+
+## Ring 0 Surgeon — kernel self-recovery (concept, unscheduled)
+
+Adapted idea (not code): a fatal kernel fault — Ring 0 `#PF`/`#DE`/
+`#UD` — gets intercepted before the panic path, diagnosed, and
+resolved by patching the faulting machine code (or killing the
+faulting task) so the kernel **survives instead of rebooting** — the
+"ideal hosting kernel" property: a guest that repairs itself in place.
+
+Source: [llm.asm `04-ring1-kernel-surgeon`](https://github.com/alesha-pro/llm.asm/tree/main/04-ring1-kernel-surgeon)
+(MIT; their Ring -1 is an SVM hypervisor under unmodified Linux) and
+the author's post
+([x.com/superalesha/status/2126420450737610808](https://x.com/superalesha/status/2126420450737610808)).
+Our adaptation: **the surgeon lives in Ring 0, not Ring -1** — Rustux
+owns its kernel, so no hypervisor/NPT/VMRUN is needed; the IDT fault
+handlers, page tables, and exception-frame resume are already ours.
+Single-CPU cooperative scheduling removes their hardest problem (a
+racing CPU mid-patch).
+
+Design + phasing in [docs/ring0-surgeon.md](docs/ring0-surgeon.md):
+Phase A fault-capture + `KILL_TASK` recovery, Phase B insn-decode +
+`SKIP`/`PATCH` self-surgery (whitelist-gated), Phase C `/dev/surgeon`
+userspace verdict channel, Phase D model/host-agent decisions.
+Deterministic safety policy (refuse on lock-held/IRQ/stack-corrupt)
+is the foundation — the LLM is a later, optional decision *source*,
+never the gatekeeper. No code is ported: the decoder and all
+mechanisms are written fresh; MIT reference consulted for interface
+ideas only.
