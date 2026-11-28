@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdint.h>
+#include <signal.h>
 
 static int fails;
 static void checkw(long w, const char *what) {
@@ -162,6 +163,62 @@ int main(void) {
             check(child_dies_sigkill(0, 0), "channel: cleared policy reverts to KILL_TASK");
         }
         close(fd);
+    }
+
+    // Phase D dumb-daemon proof: a SEPARATE userspace process makes
+    // the recovery decisions. The daemon child drains /dev/surgeon
+    // and installs byte-exact SKIP rules for every decodable record
+    // — deliberately dumb: it installs rules even for non-store
+    // instructions, because the KERNEL whitelist is the enforcement
+    // boundary and will refuse anything dangerous. Then the parent
+    // faults with no mode armed and no manual rule: the daemon's
+    // autonomous verdict must save it.
+    // ordering is load-bearing: the victim must die BEFORE the
+    // daemon starts, or the daemon could install the rule before the
+    // victim faults and the death-proof proves nothing.
+    check(child_dies_sigkill(0, 0), "daemon: first victim dies before daemon starts");
+    pid_t d = fork();
+    if (d == 0) {
+        int dfd = open("/dev/surgeon", O_RDWR);
+        if (dfd < 0) _exit(43);
+        // drain everything incl. the victim's fresh record, install
+        // byte-exact SKIP rules for every decodable record, then keep
+        // watching ~3s in case new faults arrive.
+        for (int round = 0; round < 30; round++) {
+            uint8_t rec[128];
+            for (;;) {
+                long n = read(dfd, rec, sizeof rec);
+                if (n < 0) break;
+                if (n == 128 && rec[57] > 0 && rec[57] <= 15) {
+                    uint8_t cmd[32] = {0};
+                    long rip;
+                    memcpy(&rip, rec + 32, 8);
+                    cmd[0] = 1; cmd[1] = 1; cmd[2] = rec[57];
+                    memcpy(cmd + 8, &rip, 8);
+                    memcpy(cmd + 16, rec + 60, rec[57]);
+                    if (write(dfd, cmd, sizeof cmd) != 32) _exit(44);
+                }
+            }
+            usleep(100000);
+        }
+        _exit(0);
+    }
+    check(d > 0, "daemon: forked");
+    usleep(400000); // daemon polls at 100ms — rule lands meanwhile
+    errno = 0;
+    r = inject(0); // no armed mode, no manual rule — daemon's verdict
+    check(r == 0x5396, "daemon: autonomous userspace verdict saved the parent");
+    kill(d, 9);
+    waitpid(d, &st, 0);
+    // scrub the daemon's rules so the patch test's site is clean
+    {
+        int cfd = open("/dev/surgeon", O_RDWR);
+        if (cfd >= 0) {
+            uint8_t clr[32] = {0};
+            clr[0] = 2;
+            if (write(cfd, clr, sizeof clr) != 32) check(0, "daemon: post-scrub clear");
+            close(cfd);
+        }
     }
 
     // mode 2 PATCH — first call faults+patched+resumes (0x5396);
