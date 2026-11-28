@@ -71,15 +71,20 @@ jobs:
         # QEMU's TCG ahci emulation has a timing-sensitive assert
         # (ide_dma_cb prep_size check) that sporadically kills the
         # emulator on loaded runners — retry once if QEMU itself
-        # aborted. A real guest failure still fails on this log.
-        if grep -q "Assertion" boot.log && ! grep -q "boot test: PASS" boot.log; then
+        # died (assert text or any signal-death exit >=128). The
+        # greps anchor on ^: make echoes the recipe, which literally
+        # contains the string "boot test: PASS" — an unanchored grep
+        # matches it even when the boot crashed.
+        if { grep -q "Assertion" boot.log || \
+             grep -qE "qemu exit (1[2-9][0-9]|2[0-9][0-9])" boot.log; } && \
+           ! grep -q "^boot test: PASS" boot.log; then
           echo "::warning::QEMU aborted (flaky TCG ahci assert) — retrying once"
           timeout 900 make run 2>&1 | tee boot.log || true
         fi
     - name: Check boot log
       if: always()
       run: |
-        grep -q "boot test: PASS" boot.log
+        grep -q "^boot test: PASS" boot.log
         grep -q "(zero leak)" boot.log
         ! grep -qE ": [1-9][0-9]* failures" boot.log
 
