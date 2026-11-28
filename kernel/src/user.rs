@@ -178,6 +178,7 @@ struct ShmSeg {
     /// this and still die at the last VMA drop.
     sysv: bool,
     key: i32,
+    ns: u8,
     size: u64,
     mode: u32,
     rmid: bool,
@@ -2888,6 +2889,7 @@ pub struct Task {
     /// fork duplicates it.
     fsi: u8,
     utsi: u8,
+    ipci: u8,
     /// Thread-group id: the leader's pid. getpid() reports tgid,
     /// gettid() reports pid; a non-leader thread has tgid != pid.
     tgid: u64,
@@ -3519,6 +3521,68 @@ fn utstab_release(i: u8) {
         *tb = UTS_EMPTY;
     }
 }
+
+/// sysvipc/mqueue namespace table — CLONE_NEWIPC. Identity-only
+/// (no per-ns payload): objects stamp the creator's slot and
+/// key/name/id resolution filters on it. Same users-counted
+/// discipline as UTS; slot 0 is the pinned boot namespace.
+struct IpcTab {
+    users: u8,
+}
+const IPC_EMPTY: IpcTab = IpcTab { users: 0 };
+const MAX_IPCTABS: usize = MAX_TASKS;
+const IPCI_NONE: u8 = u8::MAX;
+static mut IPCTABS: [IpcTab; MAX_IPCTABS] = [IPC_EMPTY; MAX_IPCTABS];
+
+/// Boot namespace handle: pins slot 0 with a permanent user.
+fn ipc_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
+    if ts[0].users == 0 {
+        ts[0].users = 1;
+    }
+    0
+}
+
+fn ipctab_alloc() -> Option<u8> {
+    ipc_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = IPC_EMPTY;
+        ts[i].users = 1;
+        i as u8
+    })
+}
+
+/// unshare/CLONE_NEWIPC: a fresh empty identity slot.
+fn ipctab_dup(_src: u8) -> Option<u8> {
+    ipctab_alloc()
+}
+
+fn ipctab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(IPCTABS))[i as usize].users += 1 };
+}
+
+fn ipctab_release(i: u8) {
+    if i == IPCI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = IPC_EMPTY;
+    }
+}
+
+/// Current task's ipc namespace slot — root as fallback for
+/// taskless early-boot contexts.
+fn ipc_cur() -> u8 {
+    match cur_mut() {
+        Some(t) => t.ipci,
+        None => ipc_root(),
+    }
+}
+
 
 
 /// The shared open-file-description table. 64 tasks hold 3 std OFDs
@@ -4211,6 +4275,12 @@ impl Task {
         utstab_release(i);
     }
 
+    fn release_ipc(&mut self) {
+        let i = self.ipci;
+        self.ipci = IPCI_NONE;
+        ipctab_release(i);
+    }
+
     fn release_secfilt(&mut self) {
         let m = self.filtmask;
         self.filtmask = 0;
@@ -4234,6 +4304,7 @@ impl Task {
         self.release_sighand();
         self.release_fstab();
         self.release_uts();
+        self.release_ipc();
         aio_release_tgid(self.tgid);
         iop_release_tgid(self.tgid);
         ptrace_release_tracer(self.pid);
@@ -9074,12 +9145,15 @@ fn load(img: &[u8]) -> Option<Task> {
     };
     let utsi = uts_root();
     utstab_share(utsi);
+    let ipci = ipc_root();
+    ipctab_share(ipci);
     let mut t = Task {
         pml4,
         fdi,
         sigh,
         fsi,
         utsi,
+        ipci,
         tgid: 0, // spawn() sets tgid = pid once the pid exists
         entry,
         stack_top: 0,
@@ -9962,6 +10036,7 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
         refs: 1,
         sysv: false,
         key: 0,
+        ns: 0,
         size: 0,
         mode: 0,
         rmid: false,
@@ -10051,7 +10126,7 @@ fn shm_id_resolve(id: u64) -> Option<usize> {
     }
     let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
     match &segs[slot] {
-        Some(s) if s.sysv && s.gen == gen && !s.rmid => Some(slot),
+        Some(s) if s.sysv && s.gen == gen && !s.rmid && s.ns == ipc_cur() => Some(slot),
         _ => None,
     }
 }
@@ -10072,7 +10147,7 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
     if key != 0 {
         for (i, s) in segs.iter().enumerate() {
             let Some(s) = s else { continue };
-            if s.sysv && s.key == key {
+            if s.sysv && s.key == key && s.ns == ipc_cur() {
                 if shmflg & (IPC_CREAT | IPC_EXCL) == IPC_CREAT | IPC_EXCL {
                     return EEXIST_;
                 }
@@ -10113,6 +10188,7 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
         refs: 0,
         sysv: true,
         key,
+        ns: ipc_cur(),
         size,
         mode: (shmflg & 0o777) as u32,
         rmid: false,
@@ -10386,6 +10462,7 @@ unsafe fn stage_free(len: usize, p: *mut u8) {
 
 struct MsgQ {
     key: i64,
+    ns: u8,
     gen: u16,
     /// low 9 perm bits from msgget's mode (collapse like shm).
     mode: u16,
@@ -10412,7 +10489,7 @@ fn msg_id_resolve(id: u64) -> Option<usize> {
     }
     let qs = unsafe { &*core::ptr::addr_of!(MSGQS) };
     match &qs[slot] {
-        Some(q) if q.gen == gen && !q.rmid => Some(slot),
+        Some(q) if q.gen == gen && !q.rmid && q.ns == ipc_cur() => Some(slot),
         _ => None,
     }
 }
@@ -10593,7 +10670,7 @@ pub fn sys_msgget(key: u64, msgflg: u64) -> u64 {
     if key != 0 {
         for (i, q) in qs.iter().enumerate() {
             let Some(q) = q else { continue };
-            if q.key == key {
+            if q.key == key && q.ns == ipc_cur() {
                 if msgflg & (IPC_CREAT | IPC_EXCL) == IPC_CREAT | IPC_EXCL {
                     return EEXIST_;
                 }
@@ -10610,6 +10687,7 @@ pub fn sys_msgget(key: u64, msgflg: u64) -> u64 {
     gens[i] = gens[i].wrapping_add(1);
     qs[i] = Some(MsgQ {
         key,
+        ns: ipc_cur(),
         gen: gens[i],
         mode: (msgflg & 0o777) as u16,
         used: 0,
@@ -10888,6 +10966,7 @@ const MAX_SEMADJ: usize = 64;
 
 struct SemSet {
     key: i64,
+    ns: u8,
     gen: u16,
     nsems: usize,
     vals: [u16; SEMMSL],
@@ -10922,7 +11001,7 @@ fn sem_id_resolve(id: u64) -> Option<usize> {
     }
     let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
     match &ss[slot] {
-        Some(s) if s.gen == gen && !s.rmid => Some(slot),
+        Some(s) if s.gen == gen && !s.rmid && s.ns == ipc_cur() => Some(slot),
         _ => None,
     }
 }
@@ -11113,7 +11192,7 @@ pub fn sys_semget(key: u64, nsems: u64, semflg: u64) -> u64 {
     if key != 0 {
         for (i, s) in ss.iter().enumerate() {
             let Some(s) = s else { continue };
-            if s.key == key {
+            if s.key == key && s.ns == ipc_cur() {
                 if semflg & (IPC_CREAT | IPC_EXCL) == IPC_CREAT | IPC_EXCL {
                     return EEXIST_;
                 }
@@ -11136,6 +11215,7 @@ pub fn sys_semget(key: u64, nsems: u64, semflg: u64) -> u64 {
     gens[i] = gens[i].wrapping_add(1);
     ss[i] = Some(SemSet {
         key,
+        ns: ipc_cur(),
         gen: gens[i],
         nsems: nsems as usize,
         vals: [0; SEMMSL],
@@ -11929,8 +12009,9 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_THREAD: u64 = 0x0001_0000;
     const CLONE_SYSVSEM: u64 = 0x0004_0000;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
+    const CLONE_NEWIPC: u64 = 0x0800_0000;
     const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000
-        | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
+        | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
         | CLONE_SIGHAND
@@ -11938,6 +12019,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         | CLONE_THREAD
         | CLONE_SYSVSEM
         | CLONE_NEWUTS
+        | CLONE_NEWIPC
         | CLONE_NEW;
     if flags & !KNOWN != 0
         || flags & (CLONE_VM | CLONE_THREAD | CLONE_NEW) != 0
@@ -11964,6 +12046,11 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let Some(n) = utstab_dup(t.utsi) else { return ENOMEM_ };
         let old = core::mem::replace(&mut t.utsi, n);
         utstab_release(old);
+    }
+    if flags & CLONE_NEWIPC != 0 {
+        let Some(n) = ipctab_dup(t.ipci) else { return ENOMEM_ };
+        let old = core::mem::replace(&mut t.ipci, n);
+        ipctab_release(old);
     }
     0
 }
@@ -15825,6 +15912,7 @@ pub fn sys_clone(
     const CHILD_SETTID: u64 = 0x0100_0000;
     const SIGMASK: u64 = 0xff;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
+    const CLONE_NEWIPC: u64 = 0x0800_0000;
     const KNOWN: u64 = SIGMASK
         | CLONE_FILES
         | CLONE_SIGHAND
@@ -15834,6 +15922,7 @@ pub fn sys_clone(
         | CLONE_SYSVSEM
         | CLONE_SETTLS
         | CLONE_NEWUTS
+        | CLONE_NEWIPC
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID;
@@ -15880,9 +15969,10 @@ pub fn sys_clone(
             flags & CLONE_THREAD != 0,
             fs,
             flags & CLONE_NEWUTS != 0,
+            flags & CLONE_NEWIPC != 0,
         )
     } else {
-        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0)
+        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0, flags & CLONE_NEWIPC != 0)
     };
     if (child as i64) < 0 {
         return child;
@@ -15925,7 +16015,7 @@ pub fn sys_clone(
 /// stack is safe: the parent is suspended, so the child pushing
 /// below its rsp cannot corrupt anything the parent still needs.
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
-    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false);
+    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false, false);
     if (child as i64) < 0 {
         return child;
     }
@@ -15969,6 +16059,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0004_0000 // CLONE_SYSVSEM
         | 0x0008_0000 // CLONE_SETTLS
         | 0x0400_0000 // CLONE_NEWUTS
+        | 0x0800_0000 // CLONE_NEWIPC
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
@@ -21938,6 +22029,10 @@ pub fn nt_thread_create(
         utsi: {
             utstab_share(p.utsi);
             p.utsi
+        },
+        ipci: {
+            ipctab_share(p.ipci);
+            p.ipci
         },
         tgid: p.tgid,
         ctx: {
@@ -33141,6 +33236,7 @@ struct MqMsg {
 struct MQueue {
     name: [u8; 255],
     nlen: usize,
+    ns: u8,
     maxmsg: u32,
     msgsize: u32,
     /// Compacted, sorted prio-desc / FIFO within a prio — msgs[0]
@@ -33164,7 +33260,7 @@ fn mq_named(name: &[u8]) -> Option<usize> {
     let mqs = unsafe { &*core::ptr::addr_of!(MQUEUES) };
     mqs.iter()
         .flatten()
-        .position(|q| !q.dead && &q.name[..q.nlen] == name)
+        .position(|q| !q.dead && q.ns == ipc_cur() && &q.name[..q.nlen] == name)
 }
 
 /// fd -> (ofd index, queue slot). EBADF for bad fds and every
@@ -33455,6 +33551,7 @@ pub fn sys_mq_open(name: u64, oflag: u64, _mode: u64, attr: u64) -> u64 {
     mqs[i] = Some(MQueue {
         name: nm,
         nlen,
+        ns: ipc_cur(),
         maxmsg,
         msgsize,
         msgs: [const { None }; MQ_MAXMSG],
@@ -42736,6 +42833,7 @@ fn exit_bookkeeping(n: usize) {
         t.release_sighand();
         t.release_fstab();
         t.release_uts();
+        t.release_ipc();
     }
     // CHILD_CLEARTID: zero *ctid through the dying task's tables and
     // futex-wake whoever sleeps on it — this is exactly pthread_join's
@@ -43404,7 +43502,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
 /// address-space copy, copied fd table pointing at the SAME global
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
-pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool) -> u64 {
+pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43461,6 +43559,21 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool) -> u64 {
         utstab_share(p.utsi);
         p.utsi
     };
+    let cipci = if newipc {
+        match ipctab_dup(p.ipci) {
+            Some(i) => i,
+            None => {
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        ipctab_share(p.ipci);
+        p.ipci
+    };
     let mut c = Task {
         pml4: match kalloc::alloc_frame() {
             Some(f) => f,
@@ -43485,6 +43598,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool) -> u64 {
         sigh: csigh,
         fsi: cfsi,
         utsi: cutsi,
+        ipci: cipci,
         tgid: 0, // set to cpid below once known
         ctx: {
             let mut x = *ctx;
@@ -43627,7 +43741,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool) -> u64 {
 /// and SETTLS wiring when asked. The task is still a distinct
 /// process for wait4 (no CLONE_THREAD group semantics yet).
 #[allow(clippy::too_many_arguments)]
-fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool) -> u64 {
+fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43709,6 +43823,23 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         utstab_share(p.utsi);
         p.utsi
     };
+    let cipci = if newipc {
+        match ipctab_dup(p.ipci) {
+            Some(i) => i,
+            None => {
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                unsafe { kalloc::kfree(ks as *mut u8) };
+                return ENOMEM;
+            }
+        }
+    } else {
+        ipctab_share(p.ipci);
+        p.ipci
+    };
     let mut c = Task {
         pml4: p.pml4, // SHARED — freed by the last mm user at reap
         entry: p.entry,
@@ -43728,6 +43859,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         sigh: csigh,
         fsi: cfsi,
         utsi: cutsi,
+        ipci: cipci,
         // A CLONE_THREAD member reports the leader's group id and
         // shares the leader's parent; a VM-only clone is its own
         // process — wait4-visible, tgid = own pid.
