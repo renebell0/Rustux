@@ -10513,3 +10513,14 @@ scope.
   surgeontest, 128 tasks ran, frames zero leak, exit 33.
 - Audit run-88: 0 confirmed, 1 needs_validation (half-updated
   shared state recovery quality — Phase B fuzzing scope).
+
+## run-89-surgeon-b — SKIP/PATCH self-surgery
+- Phase B: survivable CPL0 faults can SKIP past the faulting store
+  or PATCH it with a decode-verified canonical NOP sled in .text and
+  resume into the sled — permanent self-healing without a hypervisor.
+  KILL_TASK remains the production default; self-surgery is
+  one-shot-mode gated (uid0+magic, consumed on use) and stores-only.
+- surgeontest proves all three modes + x50 skip fuzz + sled
+  re-entry: 0 failures, zero frame leak, qemu exit 33.
+- Audit run-89: 0 confirmed, 1 needs_validation (production
+  whitelist beyond the injection site — Phase C fuzzing scope).
