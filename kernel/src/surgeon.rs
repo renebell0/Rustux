@@ -107,15 +107,15 @@ pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
     // daemon-installed policy rule for this exact rip. Either way the
     // whitelist below applies unchanged — a verdict can never unlock
     // an action the instruction class forbids.
+    let Some(r) = rep else {
+        return Action::KillTask;
+    };
     let verdict = if mode != 0 {
         Some(mode as u8)
     } else {
-        policy_action(rip)
+        policy_action(rip, r)
     };
     let Some(v) = verdict else {
-        return Action::KillTask;
-    };
-    let Some(r) = rep else {
         return Action::KillTask;
     };
     // Whitelist: plain memory stores only, never locked — skipping or
@@ -407,6 +407,12 @@ struct Policy {
     rip: u64,
     action: u8, // 1 skip, 2 patch
     hits: u64,
+    /// Expected instruction bytes at rip — a rule fires only when the
+    /// faulting instruction decodes to exactly these bytes. Without
+    /// this, a kernel rebuild shifting .text layout would silently
+    /// re-target the rule at whatever instruction now lives at rip.
+    insn_len: u8,
+    insn: [u8; 15],
 }
 
 static mut POLICIES: [Option<Policy>; POLICY_SLOTS] = [None; POLICY_SLOTS];
@@ -418,36 +424,48 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
     }
 }
 
-/// Verdict-channel write protocol: fixed 16-byte commands.
-///   [0] op: 1 = add/replace rule, 2 = clear all, 3 = remove one
-///   [1] action (for add: 1 skip, 2 patch)
-///   [8..16] rip u64 LE
+/// Verdict-channel write protocol: fixed 32-byte commands (v2).
+///   [0]  op: 1 = add/replace rule, 2 = clear all, 3 = remove one
+///   [1]  action (for add: 1 skip, 2 patch)
+///   [2]  insn_len (for add: decoded length of the expected
+///        instruction at rip, 1..=15 — the rule fires only when the
+///        faulting instruction decodes to exactly these bytes)
+///   [8..16]  rip u64 LE
+///   [16..31] expected insn bytes
 /// Returns bytes consumed or a negated errno.
 pub fn channel_write(src: *const u8, len: usize) -> u64 {
-    if len == 0 || len % 16 != 0 || len > 16 * 64 {
+    if len == 0 || len % 32 != 0 || len > 32 * 64 {
         return (-22i64) as u64; // EINVAL — whole commands only
     }
     let mut off = 0usize;
     while off < len {
-        let mut cmd = [0u8; 16];
+        let mut cmd = [0u8; 32];
         // SAFETY: src validated user-readable by the caller.
         unsafe {
-            core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), 16);
+            core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), 32);
         }
         let op = cmd[0];
         let action = cmd[1];
+        let insn_len = cmd[2];
         let rip = u64::from_le_bytes(cmd[8..16].try_into().unwrap());
         match op {
             1 => {
                 if action != 1 && action != 2 {
                     return (-22i64) as u64;
                 }
+                if insn_len == 0 || insn_len > 15 {
+                    return (-22i64) as u64; // exact bytes are mandatory
+                }
+                let mut insn = [0u8; 15];
+                insn[..insn_len as usize].copy_from_slice(&cmd[16..16 + insn_len as usize]);
                 unsafe {
                     let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
                     if let Some(p) = ps.iter_mut().flatten().find(|p| p.rip == rip) {
                         p.action = action;
+                        p.insn_len = insn_len;
+                        p.insn = insn;
                     } else if let Some(slot) = ps.iter_mut().find(|s| s.is_none()) {
-                        *slot = Some(Policy { rip, action, hits: 0 });
+                        *slot = Some(Policy { rip, action, hits: 0, insn_len, insn });
                     } else {
                         return (-28i64) as u64; // ENOSPC — table full
                     }
@@ -469,16 +487,27 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
             },
             _ => return (-22i64) as u64,
         }
-        off += 16;
+        off += 32;
     }
     len as u64
 }
 
 /// Policy-driven verdict: consulted by decide() when no one-shot test
-/// mode is armed. Returns the rule's action only — every other gate
-/// (whitelist, class, LOCK) applies exactly as for test-armed modes.
-pub fn policy_action(rip: u64) -> Option<u8> {
+/// mode is armed. Returns the rule's action only when the faulting
+/// instruction decodes to EXACTLY the bytes the rule names — a rule
+/// installed against a different kernel build (shifted .text layout)
+/// silently fails to fire, which is the fail-safe direction. Every
+/// other gate (whitelist, class, LOCK) applies exactly as for
+/// test-armed modes.
+pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
     let p = policy_lookup(rip)?;
+    if p.insn_len != rep.len {
+        return None;
+    }
+    let n = (rep.len as usize).min(15);
+    if p.insn[..n] != rep.bytes[..n] {
+        return None;
+    }
     p.hits += 1;
     Some(p.action)
 }

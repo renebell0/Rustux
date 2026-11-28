@@ -22,6 +22,9 @@
 #include <stdint.h>
 
 static int fails;
+static void checkw(long w, const char *what) {
+    if (w != 32) { printf("FAIL: %s (w=%ld errno=%d)\n", what, w, errno); fails++; }
+}
 static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n", what); fails++; }
 }
@@ -115,12 +118,39 @@ int main(void) {
         }
         check(rip != 0, "channel: faulting rip recovered from CrashRecord");
         if (rip) {
-            uint8_t cmd[16] = {0};
+            // v2 protocol: 32-byte commands carrying the expected
+            // instruction bytes (copied straight from the record:
+            // insn_len at [57], bytes at [60..75]) — a rule fires
+            // only when the faulting instruction decodes exactly.
+            uint8_t cmd[32] = {0};
             cmd[0] = 1; // add rule
             cmd[1] = 1; // action SKIP
+            cmd[2] = rec[57]; // insn_len from the CrashRecord
             memcpy(cmd + 8, &rip, 8);
-            long w = write(fd, cmd, sizeof cmd);
-            check(w == 16, "channel: policy rule write accepted");
+            memcpy(cmd + 16, rec + 60, rec[57] <= 15 ? rec[57] : 15);
+
+            // Negative first: a rule naming the right rip but WRONG
+            // bytes must not fire — the sacrificial child dies. This
+            // is the stale-kernel-build protection.
+            uint8_t bad[32];
+            memcpy(bad, cmd, 32);
+            bad[16] ^= 0xff;
+            long w = write(fd, bad, sizeof bad);
+            checkw(w, "mismatch write");
+            check(child_dies_sigkill(0, 0),
+                  "channel: bytes-mismatched rule does not fire (KILL)");
+            memset(cmd, 0, sizeof cmd);
+            cmd[0] = 2; // clear before the positive proof
+            if (write(fd, cmd, sizeof cmd) != 32) check(0, "channel: interim clear");
+
+            memset(cmd, 0, sizeof cmd);
+            cmd[0] = 1;
+            cmd[1] = 1;
+            cmd[2] = rec[57];
+            memcpy(cmd + 8, &rip, 8);
+            memcpy(cmd + 16, rec + 60, rec[57] <= 15 ? rec[57] : 15);
+            w = write(fd, cmd, sizeof cmd);
+            checkw(w, "rule write");
             errno = 0;
             r = inject(0); // NO armed mode — userspace verdict alone
             check(r == 0x5396, "channel: userspace SKIP verdict survived the fault");
@@ -128,7 +158,7 @@ int main(void) {
             memset(cmd, 0, sizeof cmd);
             cmd[0] = 2;
             w = write(fd, cmd, sizeof cmd);
-            check(w == 16, "channel: clear-all accepted");
+            checkw(w, "clear-all");
             check(child_dies_sigkill(0, 0), "channel: cleared policy reverts to KILL_TASK");
         }
         close(fd);
