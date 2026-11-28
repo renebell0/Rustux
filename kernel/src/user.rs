@@ -2887,6 +2887,7 @@ pub struct Task {
     /// cwd/root when the fs grows them). CLONE_FS shares the index;
     /// fork duplicates it.
     fsi: u8,
+    utsi: u8,
     /// Thread-group id: the leader's pid. getpid() reports tgid,
     /// gettid() reports pid; a non-leader thread has tgid != pid.
     tgid: u64,
@@ -3448,6 +3449,77 @@ fn fstab_release(i: u8) {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(FSTABS) };
     ts[i as usize].users -= 1;
 }
+/// utsname namespace table — CLONE_NEWUTS. Same users-counted
+/// discipline as FDTABS: fork/clone share the parent's slot, unshare
+/// or CLONE_NEWUTS duplicates it, last user zeroes it. Slot 0 is the
+/// boot namespace, lazily seeded and pinned (users never reaches 0).
+struct UtsTab {
+    users: u8,
+    nlen: u8,
+    dlen: u8,
+    node: [u8; 64],
+    domain: [u8; 64],
+}
+const UTS_EMPTY: UtsTab = UtsTab { users: 0, nlen: 0, dlen: 0, node: [0; 64], domain: [0; 64] };
+const MAX_UTSTABS: usize = MAX_TASKS;
+const UTSI_NONE: u8 = u8::MAX;
+static mut UTSTABS: [UtsTab; MAX_UTSTABS] = [UTS_EMPTY; MAX_UTSTABS];
+
+/// The task's live uts table — same global-borrow discipline as fdt.
+#[allow(clippy::mut_from_ref)]
+fn utst(t: &Task) -> &mut UtsTab {
+    unsafe { &mut (*core::ptr::addr_of_mut!(UTSTABS))[t.utsi as usize] }
+}
+
+/// Boot namespace handle: lazily seeds slot 0 with the classic
+/// rustux/(none) pair and pins it with a permanent user count of 1,
+/// so release on the last real task never frees the root.
+fn uts_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
+    if ts[0].users == 0 {
+        ts[0].node[..6].copy_from_slice(b"rustux");
+        ts[0].nlen = 6;
+        ts[0].domain[..6].copy_from_slice(b"(none)");
+        ts[0].dlen = 6;
+        ts[0].users = 1;
+    }
+    0
+}
+
+fn utstab_alloc() -> Option<u8> {
+    uts_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = UTS_EMPTY;
+        ts[i].users = 1;
+        i as u8
+    })
+}
+
+/// unshare/CLONE_NEWUTS: copy src's names into a fresh slot.
+fn utstab_dup(src: u8) -> Option<u8> {
+    let i = utstab_alloc()?;
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
+    ts[i as usize] = UtsTab { users: 1, ..ts[src as usize] };
+    Some(i)
+}
+
+fn utstab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(UTSTABS))[i as usize].users += 1 };
+}
+
+fn utstab_release(i: u8) {
+    if i == UTSI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = UTS_EMPTY;
+    }
+}
+
 
 /// The shared open-file-description table. 64 tasks hold 3 std OFDs
 /// each (192 worst case) before a single pipe/socket exists — 64
@@ -4133,6 +4205,12 @@ impl Task {
         fstab_release(i);
     }
 
+    fn release_uts(&mut self) {
+        let i = self.utsi;
+        self.utsi = UTSI_NONE;
+        utstab_release(i);
+    }
+
     fn release_secfilt(&mut self) {
         let m = self.filtmask;
         self.filtmask = 0;
@@ -4155,6 +4233,7 @@ impl Task {
         self.release_fds();
         self.release_sighand();
         self.release_fstab();
+        self.release_uts();
         aio_release_tgid(self.tgid);
         iop_release_tgid(self.tgid);
         ptrace_release_tracer(self.pid);
@@ -8993,11 +9072,14 @@ fn load(img: &[u8]) -> Option<Task> {
         kalloc::free_frame(pml4);
         return None;
     };
+    let utsi = uts_root();
+    utstab_share(utsi);
     let mut t = Task {
         pml4,
         fdi,
         sigh,
         fsi,
+        utsi,
         tgid: 0, // spawn() sets tgid = pid once the pid exists
         entry,
         stack_top: 0,
@@ -11846,7 +11928,8 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_SIGHAND: u64 = 0x0000_0800;
     const CLONE_THREAD: u64 = 0x0001_0000;
     const CLONE_SYSVSEM: u64 = 0x0004_0000;
-    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000 | 0x0400_0000
+    const CLONE_NEWUTS: u64 = 0x0400_0000;
+    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000
         | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
@@ -11854,6 +11937,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         | CLONE_VM
         | CLONE_THREAD
         | CLONE_SYSVSEM
+        | CLONE_NEWUTS
         | CLONE_NEW;
     if flags & !KNOWN != 0
         || flags & (CLONE_VM | CLONE_THREAD | CLONE_NEW) != 0
@@ -11875,6 +11959,11 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let Some(n) = sigtab_dup(t.sigh) else { return ENOMEM_ };
         let old = core::mem::replace(&mut t.sigh, n);
         sigtab_release(old);
+    }
+    if flags & CLONE_NEWUTS != 0 {
+        let Some(n) = utstab_dup(t.utsi) else { return ENOMEM_ };
+        let old = core::mem::replace(&mut t.utsi, n);
+        utstab_release(old);
     }
     0
 }
@@ -13883,10 +13972,6 @@ pub fn sys_get_thread_area(u_info: u64) -> u64 {
 /// utsname's mutable pair — sethostname/setdomainname write these;
 /// every other field is fixed. 64-byte slots + a length like the
 /// ABI's 65-byte fields (trailing NUL is structural).
-static mut UTS_NODE: [u8; 64] = *b"rustux\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-static mut UTS_DOMAIN: [u8; 64] = *b"(none)\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-static mut UTS_NODE_LEN: usize = 6;
-static mut UTS_DOMAIN_LEN: usize = 6;
 
 /// sethostname/setdomainname's shared write: Linux truncates to
 /// 64 bytes (EINVAL past it), copies `len` raw bytes — the name
@@ -13909,16 +13994,24 @@ fn uts_set(dst: &mut [u8; 64], dstlen: &mut usize, name: u64, len: u64) -> u64 {
 
 /// sethostname(name, len): writes utsname's nodename slot.
 pub fn sys_sethostname(name: u64, len: u64) -> u64 {
-    let d = unsafe { &mut *core::ptr::addr_of_mut!(UTS_NODE) };
-    let l = unsafe { &mut *core::ptr::addr_of_mut!(UTS_NODE_LEN) };
-    uts_set(d, l, name, len)
+    let Some(t) = cur_mut() else { return EINVAL };
+    let tb = utst(t);
+    let UtsTab { nlen, node, .. } = tb;
+    let mut l = *nlen as usize;
+    let r = uts_set(node, &mut l, name, len);
+    *nlen = l as u8;
+    r
 }
 
 /// setdomainname(name, len): writes utsname's domainname slot.
 pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
-    let d = unsafe { &mut *core::ptr::addr_of_mut!(UTS_DOMAIN) };
-    let l = unsafe { &mut *core::ptr::addr_of_mut!(UTS_DOMAIN_LEN) };
-    uts_set(d, l, name, len)
+    let Some(t) = cur_mut() else { return EINVAL };
+    let tb = utst(t);
+    let UtsTab { dlen, domain, .. } = tb;
+    let mut l = *dlen as usize;
+    let r = uts_set(domain, &mut l, name, len);
+    *dlen = l as u8;
+    r
 }
 
 pub fn sys_uname(buf: u64) -> u64 {
@@ -13945,12 +14038,19 @@ pub fn sys_uname(buf: u64) -> u64 {
             );
         }
     }
-    // nodename + machine + domainname — the live copies.
+    // nodename + machine + domainname — the live copies from the
+    // task's own uts namespace table.
+    let (node, nlen, domain, dlen) = match cur_mut() {
+        Some(t) => {
+            let tb = utst(t);
+            (tb.node, tb.nlen as usize, tb.domain, tb.dlen as usize)
+        }
+        None => ([0u8; 64], 0, [0u8; 64], 0),
+    };
     unsafe {
-        let nlen = *core::ptr::addr_of!(UTS_NODE_LEN);
         core::ptr::write_bytes((buf + 65) as *mut u8, 0, 65);
         core::ptr::copy_nonoverlapping(
-            core::ptr::addr_of!(UTS_NODE) as *const u8,
+            node.as_ptr(),
             (buf + 65) as *mut u8,
             nlen.min(64),
         );
@@ -13960,10 +14060,9 @@ pub fn sys_uname(buf: u64) -> u64 {
             (buf + 4 * 65) as *mut u8,
             machine.len().min(64),
         );
-        let dlen = *core::ptr::addr_of!(UTS_DOMAIN_LEN);
         core::ptr::write_bytes((buf + 5 * 65) as *mut u8, 0, 65);
         core::ptr::copy_nonoverlapping(
-            core::ptr::addr_of!(UTS_DOMAIN) as *const u8,
+            domain.as_ptr(),
             (buf + 5 * 65) as *mut u8,
             dlen.min(64),
         );
@@ -15725,6 +15824,7 @@ pub fn sys_clone(
     const CHILD_CLEARTID: u64 = 0x0020_0000;
     const CHILD_SETTID: u64 = 0x0100_0000;
     const SIGMASK: u64 = 0xff;
+    const CLONE_NEWUTS: u64 = 0x0400_0000;
     const KNOWN: u64 = SIGMASK
         | CLONE_FILES
         | CLONE_SIGHAND
@@ -15733,6 +15833,7 @@ pub fn sys_clone(
         | CLONE_FS
         | CLONE_SYSVSEM
         | CLONE_SETTLS
+        | CLONE_NEWUTS
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID;
@@ -15778,9 +15879,10 @@ pub fn sys_clone(
             flags & CLONE_SIGHAND != 0,
             flags & CLONE_THREAD != 0,
             fs,
+            flags & CLONE_NEWUTS != 0,
         )
     } else {
-        fork(ctx, files, fs)
+        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0)
     };
     if (child as i64) < 0 {
         return child;
@@ -15823,7 +15925,7 @@ pub fn sys_clone(
 /// stack is safe: the parent is suspended, so the child pushing
 /// below its rsp cannot corrupt anything the parent still needs.
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
-    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false);
+    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false);
     if (child as i64) < 0 {
         return child;
     }
@@ -15866,6 +15968,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0001_0000 // CLONE_THREAD
         | 0x0004_0000 // CLONE_SYSVSEM
         | 0x0008_0000 // CLONE_SETTLS
+        | 0x0400_0000 // CLONE_NEWUTS
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
@@ -21832,6 +21935,10 @@ pub fn nt_thread_create(
         fdi: cfdi,
         sigh: csigh,
         fsi: cfsi,
+        utsi: {
+            utstab_share(p.utsi);
+            p.utsi
+        },
         tgid: p.tgid,
         ctx: {
             let mut x = *ctx;
@@ -42628,6 +42735,7 @@ fn exit_bookkeeping(n: usize) {
         t.release_fds();
         t.release_sighand();
         t.release_fstab();
+        t.release_uts();
     }
     // CHILD_CLEARTID: zero *ctid through the dying task's tables and
     // futex-wake whoever sleeps on it — this is exactly pthread_join's
@@ -43296,7 +43404,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
 /// address-space copy, copied fd table pointing at the SAME global
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
-pub fn fork(ctx: &mut UCtx, files: bool, fs: bool) -> u64 {
+pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43339,6 +43447,20 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool) -> u64 {
             }
         }
     };
+    let cutsi = if newuts {
+        match utstab_dup(p.utsi) {
+            Some(i) => i,
+            None => {
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        utstab_share(p.utsi);
+        p.utsi
+    };
     let mut c = Task {
         pml4: match kalloc::alloc_frame() {
             Some(f) => f,
@@ -43362,6 +43484,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool) -> u64 {
         fdi: cfdi,
         sigh: csigh,
         fsi: cfsi,
+        utsi: cutsi,
         tgid: 0, // set to cpid below once known
         ctx: {
             let mut x = *ctx;
@@ -43504,7 +43627,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool) -> u64 {
 /// and SETTLS wiring when asked. The task is still a distinct
 /// process for wait4 (no CLONE_THREAD group semantics yet).
 #[allow(clippy::too_many_arguments)]
-fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool) -> u64 {
+fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -43570,6 +43693,22 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
             }
         }
     };
+    let cutsi = if newuts {
+        match utstab_dup(p.utsi) {
+            Some(i) => i,
+            None => {
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                unsafe { kalloc::kfree(ks as *mut u8) };
+                return ENOMEM;
+            }
+        }
+    } else {
+        utstab_share(p.utsi);
+        p.utsi
+    };
     let mut c = Task {
         pml4: p.pml4, // SHARED — freed by the last mm user at reap
         entry: p.entry,
@@ -43588,6 +43727,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         fdi: cfdi,
         sigh: csigh,
         fsi: cfsi,
+        utsi: cutsi,
         // A CLONE_THREAD member reports the leader's group id and
         // shares the leader's parent; a VM-only clone is its own
         // process — wait4-visible, tgid = own pid.
