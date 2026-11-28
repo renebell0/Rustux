@@ -10327,3 +10327,65 @@ scope.
   for SCM_RIGHTS — logged, out of scope). C-4 INFO doc
   nits (has_cred flag / peercred fallback overclaimed —
   corrected above). All seven coverage classes PASS.
+
+## run-363 — dgram peer pin: generation-tagged slot (wrong-party close)
+
+- run-362 verifier residual: `UnixPeer` was a bare enum —
+  `Name(n)` stored by connect() re-resolved per send (a rebind
+  redirected a CONNECTED dgram — Linux pins the sock object via
+  sk_peer ref) and `Sock(i)` was an untagged index: peer close
+  freed the slot, send answered EAGAIN, and slot REUSE
+  misdelivered the datagram to an unrelated socket.
+- `UnixPeer` is now `{si, gen}`: the slot index plus the sock's
+  mint generation from a monotonic UNIXSOCK_GEN counter — a
+  dead or reused slot is recognized as a GONE peer, never a
+  different socket.
+- connect() resolves the name ONCE at connect (Linux
+  unix_dgram_connect): an unbound name now fails ENOENT at
+  connect instead of at first send, the pin stores the resolved
+  {si,gen}+pcred, and a later rebind cannot redirect the
+  connection. The Name variant + its lazy-resolve arms deleted.
+- send path: pin live iff socks[si].gen == pin.gen; stale gen =
+  Linux's SOCK_DEAD check — ECONNREFUSED (af_unix's dgram
+  arm; EPIPE is the seqpacket arm) and the pin clears (next
+  send answers unconnected ENOTCONN). getpeername: stale ->
+  ENOTCONN, live -> the peer's bound name.
+- Tests (unixtest +13 checks): socketpair dead-pin
+  ECONNREFUSED + pin-cleared second send (ENOTCONN — af_unix
+  never answers inet's EDESTADDRREQ) + pcred zero-ucred;
+  slot REUSE pair receives nothing (the wrong-party case);
+  connect->close->rebind to the same name answers
+  ECONNREFUSED + rebound sock stays empty; connect to an
+  unbound name -> ENOENT, to a stream-bound name ->
+  EPROTOTYPE, sendto a stream name likewise; bind on a
+  connected dgram -> EINVAL.
+- cve-now sweep: af_unix connect/peer race class — hits are
+  CVE-2024-26923 (GC embryo race — no cycle collector here,
+  logged since run-360) and CVE-2026-53033/CVE-2026-53034
+  (bpf sockmap proto-update races — no bpf). None map.
+- Audit (scoped quick, run-121): hunter FIX — F-1 MED
+  test-only (an added close(dp[0]) recycled the fd number
+  saux relies on for the parked-rights check — removed,
+  dp[0] stays open until the section end); F-2 LOW
+  unix_find_name is kind-blind — a dgram connect/sendto to
+  a stream sock's name pinned/lost silently (fixed:
+  EPROTOTYPE checks at both resolve sites, matching
+  unix_find_other's type check; +2 checks); F-3 LOW the
+  stale-pin EPIPE cleared peer but left pcred answering
+  the dead peer (fixed: pcred dies with the pin like Linux
+  sk_peer_cred; +1 check); F-4/F-5 INFO (pervasive alias
+  convention; pre-existing dgram-POLLERR-on-dead-peer gap,
+  logged). Hunter PASS on: wrong-party delivery (gen gate
+  + no check->use interleave + unix_dgram_push kind
+  re-verify), generation accounting (every literal mints,
+  every close takes()), connect-time semantics, dead-pin
+  borrow discipline, getpeername arms, errno values.
+  Critic PASS — zero defects; folded its two INFOs:
+  connected-dgram bind EINVAL (Linux unix_peer-set check)
+  and peer-less dgram send EDESTADDRREQ->ENOTCONN
+  (af_unix's real errno). Verifier PASS — all claims
+  verified; N-1 LOW errno fidelity landed (Linux's dgram
+  SOCK_DEAD arm answers ECONNREFUSED, not EPIPE — verified
+  against af_unix.c); N-2 doc nit folded (cleared-pin errno
+  wording); N-3 INFO stale-pin getpeername divergence
+  logged as defensible (lazy, never unpinning).
