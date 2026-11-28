@@ -10707,3 +10707,9 @@ scope.
 - fix: frame_relative() modrm/sib analysis (rsp base incl SIB base4, rbp base, rip-relative mod0rm5 KEPT as the production-relevant global class) — applied to BOTH fuzz scan and production decide() whitelist
 - refined campaign: 256/256 sites, 255 clean + 1 degraded + 0 post-restore-incoherent, zero leak, exit 33
 - production-whitelist needs_validation (carried since run-89) CLOSED with positive evidence on core paths; net/block-path stores remain thinner coverage (storm doesn't hit them)
+## run-98 — mount namespaces
+- tag+copy model: Mount.ns u8, unshare/clone(NEWNS) copies visible tree retagged; 64-slot table (4x headroom)
+- resolver funnel does the work: mount_i/mount_exact filter; mount_by_id deliberately unfiltered (fd pins object)
+- move_mount retags on attach; open_tree clone inherits source ns; propagation loop same-ns only
+- mntnstest 0 failures live (root-ns isolation, fork-share, copy independence)
+- needs_validation: mnt_copy_tree silently truncates at table-full — should ENOMEM; low risk (64 slots vs 3 seed mounts)
