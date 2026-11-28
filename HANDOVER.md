@@ -10633,3 +10633,9 @@ scope.
 - sethostname/setdomainname/uname route through task table; dead UTS_NODE/UTS_DOMAIN statics removed
 - utstest: fork-share proof (child rename visible in parent), unshare isolation, clone copy-then-isolate, domainname co-travel, root unpolluted — 0 failures, frames zero-leak, exit 33
 - commit maneuver: user.rs staged via hash-object replay of uts hunks onto HEAD (parallel session's uncommitted socket work preserved in working tree)
+## run-96 — IPC namespaces
+- identity-only IpcTab (no payload); objects stamp creator ns; key lookups + id resolves + mq names filter ns
+- anon MAP_SHARED ShmSegs exempt (never id-resolved); open mq fds stay valid cross-ns (correct fd semantics)
+- test artifact catch: raw-syscall mq names must be bare (glibc strips leading '/' client-side); mq_unlink is 243 not 241
+- needs_validation: sem-undo exit path uses ns-filtered resolve — post-unshare exit drops SEM_UNDO adjustments (edge case, no corruption, Linux behavior unconfirmed)
+- ipctest 0 failures live; commit via hash-object replay (parallel session socket work preserved)
