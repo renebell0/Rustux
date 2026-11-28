@@ -10524,3 +10524,12 @@ scope.
   re-entry: 0 failures, zero frame leak, qemu exit 33.
 - Audit run-89: 0 confirmed, 1 needs_validation (production
   whitelist beyond the injection site — Phase C fuzzing scope).
+
+## run-90 — surgeon policy-validation fuzzing (surgeon.rs / syscall.rs / surgeontest.c)
+
+- What: syscall 445 fault-type variants + live-fire refusal proofs; decode_at canonicality fix.
+- Why: close the refusal half of the run-89 needs_validation gap; prove the whitelist refuses dangerous instruction classes rather than trusting static reasoning.
+- Catch of the rung: the fuzzing caught a REAL surgeon bug — type-3 non-canonical control-flow fault reports rip = the wild target (never-executed bytes); decode_at probed there inside the exception handler -> recursive #GP -> halt (the exact failure the surgeon exists to prevent). Fixed with a canonicality guard + documented safety argument.
+- Verified: isolated QEMU exit 33; loads refused x2 (8b 00), LOCK store refused (f0 83 00 01 lock=true), ifetch refused x2 (rip=0xdeadbeef0000 undecodable); PATCH sled still permanent; surgeontest 0 failures; frames 208204->208204 zero leak.
+- Audit: run-90, 0 confirmed, 1 needs_validation (production whitelist narrowed to positive direction); validators PASS. cve-now: CVE-2022-48923/CVE-2022-48986/CVE-2026-64052 (Linux non-canonical #GP panic class — Rustux reduces to KILL_TASK).
+- Commit: d95ad8e.
