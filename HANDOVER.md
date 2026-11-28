@@ -10639,3 +10639,65 @@ scope.
 - test artifact catch: raw-syscall mq names must be bare (glibc strips leading '/' client-side); mq_unlink is 243 not 241
 - needs_validation: sem-undo exit path uses ns-filtered resolve — post-unshare exit drops SEM_UNDO adjustments (edge case, no corruption, Linux behavior unconfirmed)
 - ipctest 0 failures live; commit via hash-object replay (parallel session socket work preserved)
+## run-366 — dgram-family parked-waiter gen tags + close sweeps (V-5 follow-on)
+
+- The run-365 critic/verifier residual: UDP/PktRecv/NlRecv/
+  NlRecvM wait keys carried raw UDPSOCKS/PKTSOCKS/NLSOCKS
+  indices, and ofd_release freed those slots outright under a
+  comment asserting "a blocked recv's own fd pins the
+  endpoint" — FALSE under CLONE_FILES (a sibling shared-table
+  close kills the slot; the parked waiter strands or meets a
+  reused slot's waker, which delivers another socket's
+  datagram into the stale sleeper's buffer — wrong-party).
+- Fix (the run-365 shape): the four WaitOn variants gain a
+  u64 gen; UdpSock/PktSock/NlSock gain gen minted via one
+  shared sock_next_gen() counter (family-tagged variants +
+  gens from 1 make cross-table aliasing impossible);
+  udp/pkt/nl_sweep_waiters mirror tcp_sweep_waiters and run
+  before each ofd_release arm's `socks[i]=None` — the ONLY
+  free sites (all fd-death paths funnel through ofd_release:
+  close/dup2/close_range/exec-cloexec/fdtab_release/
+  scm_release). Wakers (udp_rx/nl_deliver/pkt_tap) capture
+  the live gen once and match (idx,gen); arm sites record it.
+- Fold 1 (hunter MEDIUM): ofd_release's tail gained
+  wake_pollers() — a parked poll(-1) on the dying fd rescans
+  to POLLNVAL instead of stranding (pselect's POLLNVAL-skip
+  is Linux-faithful: do_select skips fget-failed fds).
+- Fold 2 (critic MEDIUM): a parked WaitOn::Epoll(ei) on the
+  dying EPOLL INSTANCE ITSELF can't rescan (epoll_scan -> 0
+  on dead instance) — the FdKind::Epoll arm sweeps it EBADF
+  + psel_restore (verifier-1 F-1: epoll_pwait's stashed mask
+  must restore).
+- Fold 3 (verifier-1 F-2 + critic LOW): wake_pollers moved
+  to the TOP of ofd_release — a close of a surviving-OFD fd
+  (dup'd elsewhere) still wakes pollers on the dead SLOT;
+  fd_dup2 defers the displaced OFD's release until AFTER the
+  re-point so no rescan ever sees the empty slot.
+- Tests (nettest +6 checks): strand_thr gains recvfrom/
+  recvmsg/poll/epoll_wait ops; parked UDP recvfrom -> EBADF,
+  parked AF_PACKET recvfrom on a bogus 0x88b5 ethertype
+  (guaranteed-empty park — ETH_P_ALL flaked on transit
+  frames, hunter MEDIUM) -> EBADF, parked Nl recvfrom +
+  recvmsg -> EBADF, parked poll(-1) -> POLLNVAL, parked
+  epoll_wait(-1) on the instance -> EBADF.
+- cve-now sweep: sock-release-vs-reader race class —
+  CVE-2022-50405 (vxlan sk_user_data reader vs sock release;
+  class-adjacent, no RCU/sk_user_data here). None map.
+- Audit (scoped quick, run-366): hunter PASS-on-logic + 2
+  MEDIUMs folded (pkt flake ethertype, poll-waiter gap);
+  critic FIX — F-1 MED epoll-instance sweep hole (folded);
+  verifier-1 FIX — F-1 MED psel_restore miss (fixed), F-2
+  LOW-MED surviving-OFD close still stranded pollers
+  (folded: top-of-fn wake + dup2 reorder), F-3 LOW pselect
+  dead-fd strand (logged Linux-faithful); verifier-2 PASS.
+- Logged residual (next-rung candidate — same class,
+  unswept + index-keyed): EventfdR/EventfdW, Timerfd,
+  Inotify, Fano, MqRcv/MqSnd (mq_release carries the same
+  disproved "waiter holds an mqd" comment verbatim), Aio.
+- Verified: gate PASS 129 tasks frames 207260->207260 zero
+  leak zero FAIL (366g — member-identical initrd minus the
+  foreign surgeontest, whose cross-site .text fuzz NOPs a
+  store mid-suite: kernel #GP -> KILL_TASK -> re-fault
+  NoTask -> halt; concurrent session's in-flight feature,
+  unrelated to this diff). nettest 0 failures incl. all six
+  strand checks.
