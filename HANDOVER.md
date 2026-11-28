@@ -10601,3 +10601,11 @@ scope.
   documented hvctest feeder-starve flake while the
   concurrent surgeon session's own QEMU saturated the
   host). unixtest/nettest all green.
+
+## run-91 — surgeon Phase C verdict channel (surgeon.rs / cpu.rs / user.rs / surgeontest.c)
+
+- What: /dev/surgeon misc chardev (10:250, 0600): CrashRecord ring out, rip->action policy rules in; decide() consults policy synchronously through the unchanged whitelist.
+- Design pivot: policy-driven, never interactive — interactive per-fault verdicts would require freezing a task mid-exception (kernel-stack state is abandoned on park in this architecture); the policy model eliminates the entire kernel-blocks-on-userspace deadlock class and keeps fail-safe defaults, at the cost of reactive-only recovery (first fault at a site always kills).
+- Verified: isolated QEMU exit 33 — victim publishes record, parent installs rule from the recovered rip, survives the same fault with no mode armed, clear-all reverts to kill; surgeontest 0 failures; frames zero leak.
+- Audit: run-91, 0 confirmed, 1 new needs_validation (rip-only rule keying — expected-bytes hardening planned), 1 carried; validators PASS.
+- Commit: 31879cc. user.rs staged via hash-object/update-index maneuver — parallel session's working tree untouched.
