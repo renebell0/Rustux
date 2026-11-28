@@ -10627,3 +10627,9 @@ scope.
 - test: stride-13 sweep, NOP each store, storm fork/pipe/mmap syscalls, restore byte-exact, verify coherence
 - result: 16/16 sites stormed+restored, surgeontest 0 failures, frames 208200 -> 208200 zero leak, qemu exit 33
 - first positive evidence toward production arming; broader subsystem coverage (net/block) still open
+## run-95 — UTS namespaces (first CLONE_NEW* implementation)
+- users-counted UtsTab{node,domain} table, MAX_TASKS slots, root lazily seeded "rustux"/"(none)" + pinned
+- unshare(CLONE_NEWUTS)/clone/clone3 dup; fork/clone/NT-thread share; clone-without-VM threads NEWUTS through fork() (the normal container path — easy to miss)
+- sethostname/setdomainname/uname route through task table; dead UTS_NODE/UTS_DOMAIN statics removed
+- utstest: fork-share proof (child rename visible in parent), unshare isolation, clone copy-then-isolate, domainname co-travel, root unpolluted — 0 failures, frames zero-leak, exit 33
+- commit maneuver: user.rs staged via hash-object replay of uts hunks onto HEAD (parallel session's uncommitted socket work preserved in working tree)
