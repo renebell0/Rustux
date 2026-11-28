@@ -34675,6 +34675,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             spid: t.tgid as u32,
             suid: t.uid,
             passcred: false,
+            gen: unix_sock_next_gen(),
         });
         FdKind::Unix(si)
     } else if domain == 16 {
@@ -34852,21 +34853,23 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
             return EBADF;
         };
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
-        let ca = socks[ai]
+        let (ca, ga) = socks[ai]
             .as_ref()
-            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 });
-        let cb = socks[bi]
+            .map(|k| (UCred { pid: k.spid, uid: k.suid, gid: 0 }, k.gen))
+            .unzip();
+        let (cb, gb) = socks[bi]
             .as_ref()
-            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 });
+            .map(|k| (UCred { pid: k.spid, uid: k.suid, gid: 0 }, k.gen))
+            .unzip();
         if let Some(k) = socks[ai].as_mut() {
             if let UnixKind::Dgram { peer, .. } = &mut k.kind {
-                *peer = Some(UnixPeer::Sock(bi));
+                *peer = gb.map(|g| UnixPeer { si: bi, gen: g });
                 k.pcred = cb;
             }
         }
         if let Some(k) = socks[bi].as_mut() {
             if let UnixKind::Dgram { peer, .. } = &mut k.kind {
-                *peer = Some(UnixPeer::Sock(ai));
+                *peer = ga.map(|g| UnixPeer { si: ai, gen: g });
                 k.pcred = ca;
             }
         }
@@ -34949,6 +34952,9 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
         let Some(k) = socks[si].as_mut() else { return EBADF };
         if k.name.is_some() {
             return EINVAL; // already bound
+        }
+        if matches!(k.kind, UnixKind::Dgram { peer: Some(_) }) {
+            return EINVAL; // connected dgram can't bind (unix_peer set)
         }
         if !matches!(k.kind, UnixKind::Dgram { .. } | UnixKind::Fresh) {
             return EINVAL; // connected/listening sockets can't bind
@@ -35097,12 +35103,19 @@ fn sock_name(fd: u64, sa: u64, alen: u64, peer: bool) -> u64 {
         let n = if peer {
             match &k.kind {
                 UnixKind::Dgram { peer, .. } => match peer {
-                    Some(UnixPeer::Name(n)) => Some(*n),
-                    Some(UnixPeer::Sock(j)) => socks[*j]
-                        .as_ref()
-                        .and_then(|o| o.name)
-                        .or(Some(UNAME_NONE)),
-                    None => return ENOTCONN,
+                    Some(p)
+                        if socks
+                            .get(p.si)
+                            .and_then(|s| s.as_ref())
+                            .map(|o| o.gen)
+                            == Some(p.gen) =>
+                    {
+                        socks[p.si]
+                            .as_ref()
+                            .and_then(|o| o.name)
+                            .or(Some(UNAME_NONE))
+                    }
+                    _ => return ENOTCONN,
                 },
                 UnixKind::Stream { conn, side } => socks
                     .iter()
@@ -36191,12 +36204,16 @@ struct UDgram {
     data: [u8; 1024],
 }
 
-/// A stream datagram-peer: either a bound name (connect()) or a
-/// socketpair sibling index.
+/// A dgram peer pin: the target's sock-table slot PLUS the
+/// generation it was minted with. Linux holds a real sock ref
+/// (sk_peer); a bare index here would let a closed slot's
+/// reuse redirect connected sends at an unrelated socket.
+/// gen mismatch = the pinned peer is gone — like Linux's
+/// SOCK_DEAD check: send answers EPIPE and clears the pin.
 #[derive(Clone, Copy)]
-enum UnixPeer {
-    Name(UnixName),
-    Sock(usize),
+struct UnixPeer {
+    si: usize,
+    gen: u64,
 }
 
 enum UnixKind {
@@ -36238,6 +36255,10 @@ struct UnixSock {
     /// slot reuse or rebind could redirect, so SO_PEERCRED
     /// answers this snapshot like Linux's sk_peer_pid.
     pcred: Option<UCred>,
+    /// Mint generation — a dgram peer pin carries it so a dead
+    /// or reused slot is recognized as a gone peer, never a
+    /// different socket.
+    gen: u64,
 }
 
 /// One direction of a stream connection: a plain byte ring.
@@ -36303,6 +36324,15 @@ struct UnixConn {
 
 static mut UNIXSOCKS: [Option<UnixSock>; MAX_UNIX] =
     [const { None }; MAX_UNIX];
+/// Mint counter for UnixPeer.gen — bumped once per sock mint so
+/// a freed slot's reuse never satisfies an old pin.
+static mut UNIXSOCK_GEN: u64 = 0;
+
+fn unix_sock_next_gen() -> u64 {
+    let g = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCK_GEN) };
+    *g += 1;
+    *g
+}
 static mut UNIXCONNS: [Option<UnixConn>; MAX_UNIX] =
     [const { None }; MAX_UNIX];
 /// Datagram queues — sock `si` owns the slice at si*UNIX_DQ; the
@@ -37578,6 +37608,7 @@ fn unix_mint_fd(
         suid: t.uid,
         passcred: false,
         pcred: None,
+        gen: unix_sock_next_gen(),
     });
     ofds[oi] = Some(OpenFile {
         kind: FdKind::Unix(si),
@@ -39192,8 +39223,8 @@ fn unix_send_dgram_core(
 ) -> u64 {
     const ENOENT_: u64 = (-2i64) as u64;
     const EOPNOTSUPP_: u64 = (-95i64) as u64;
-    const EDESTADDRREQ_: u64 = (-89i64) as u64;
     const EAGAIN_: u64 = (-11i64) as u64;
+    const EPROTOTYPE_: u64 = (-91i64) as u64;
     let len = pay.len() as u64;
     macro_rules! bail {
         ($e:expr) => {{
@@ -39221,17 +39252,48 @@ fn unix_send_dgram_core(
         let Some(i) = unix_find_name(&n) else {
             bail!(ENOENT_); // no socket owns the name
         };
+        let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+        if !matches!(socks.get(i).and_then(|s| s.as_ref()).map(|k| &k.kind),
+                     Some(UnixKind::Dgram { .. }))
+        {
+            bail!(EPROTOTYPE_); // a dgram can only reach a dgram
+        }
         i
     } else {
         match peer {
-            Some(UnixPeer::Name(n)) => {
-                let Some(i) = unix_find_name(&n) else {
-                    bail!(ENOENT_)
+            Some(p) => {
+                // The pin's generation must still match the slot
+                // — a dead or reused index is a GONE peer, never
+                // a different socket (Linux's SOCK_DEAD check:
+                // dgram answers ECONNREFUSED and the pin clears,
+                // so the next send answers unconnected).
+                let live = {
+                    let socks =
+                        unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+                    matches!(socks.get(p.si),
+                        Some(Some(k)) if k.gen == p.gen)
                 };
-                i
+                if !live {
+                    let socks = unsafe {
+                        &mut *core::ptr::addr_of_mut!(UNIXSOCKS)
+                    };
+                    if let Some(k) =
+                        socks.get_mut(si).and_then(|s| s.as_mut())
+                    {
+                        if let UnixKind::Dgram { peer, .. } =
+                            &mut k.kind
+                        {
+                            *peer = None;
+                        }
+                        // Linux drops sk_peer_pid/cred with the
+                        // peer ref — the snapshot dies too.
+                        k.pcred = None;
+                    }
+                    bail!((-111i64) as u64) // ECONNREFUSED
+                }
+                p.si
             }
-            Some(UnixPeer::Sock(i)) => i,
-            None => bail!(EDESTADDRREQ_),
+            None => bail!((-107i64) as u64), // ENOTCONN — no peer
         }
     };
     if unix_dgram_push(
@@ -39278,22 +39340,41 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
             UnixKind::Listen { .. } => return EINVAL,
         }
     }
-    // Datagram: pin the name; the send path resolves it then.
-    // Snapshot the resolved peer's creds now — Linux pins
-    // sk_peer_pid at connect, so a later name rebind or slot
-    // reuse can't redirect SO_PEERCRED at another party.
+    // Datagram: Linux pins the RESOLVED sock at connect —
+    // unix_dgram_connect's unix_find_other fails ENOENT on an
+    // unbound name, and a later rebind can't redirect the
+    // connection. Snapshot the peer's creds + generation in the
+    // same lookup so SO_PEERCRED and the send path both see the
+    // connect-time party, not whatever owns the slot later.
+    const ENOENT_: u64 = (-2i64) as u64;
+    const EPROTOTYPE_: u64 = (-91i64) as u64;
     let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
-    let pc = unix_find_name(&n).and_then(|i| {
-        socks.get(i).and_then(|s| s.as_ref()).map(|k2| UCred {
-            pid: k2.spid,
-            uid: k2.suid,
-            gid: 0,
-        })
-    });
-    let k = socks[ui].as_mut().unwrap();
-    if let UnixKind::Dgram { peer, .. } = &mut k.kind {
-        *peer = Some(UnixPeer::Name(n));
-        k.pcred = pc;
+    if matches!(socks[ui].as_ref().map(|k| &k.kind),
+                Some(UnixKind::Dgram { .. }))
+    {
+        let pi = unix_find_name(&n).and_then(|i| {
+            socks.get(i).and_then(|s| s.as_ref()).map(|k2| {
+                (
+                    UnixPeer { si: i, gen: k2.gen },
+                    UCred { pid: k2.spid, uid: k2.suid, gid: 0 },
+                    matches!(k2.kind, UnixKind::Dgram { .. }),
+                )
+            })
+        });
+        let Some((pin, pc, is_dgram)) = pi else {
+            return ENOENT_
+        };
+        if !is_dgram {
+            // unix_find_other type-checks: a dgram can't pin a
+            // stream/listener sock's name.
+            return EPROTOTYPE_;
+        }
+        if let Some(k) = socks[ui].as_mut() {
+            if let UnixKind::Dgram { peer, .. } = &mut k.kind {
+                *peer = Some(pin);
+                k.pcred = Some(pc);
+            }
+        }
         return 0;
     }
     // Stream/seqpacket: the named socket must be listening, and

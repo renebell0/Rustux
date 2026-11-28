@@ -375,7 +375,7 @@ int main(void) {
     alen = unabs(&un, "uxd2", 4);
     check(bind(db, (struct sockaddr *)&un, alen) == 0,
           "bind abstract b");
-    check(send(db, "x", 1, 0) < 0 && errno == EDESTADDRREQ,
+    check(send(db, "x", 1, 0) < 0 && errno == ENOTCONN,
           "send no dest");
     alen = unabs(&un, "nobody", 6);
     check(sendto(db, "x", 1, 0, (struct sockaddr *)&un, alen) < 0 &&
@@ -946,6 +946,84 @@ int main(void) {
                          &pcd, &pdl) == 0 &&
               pcd.pid == getpid(),
               "peercred dgram snapshot");
+        /* Dead-peer pin (generation-tagged): a paired dgram
+           whose peer died answers ECONNREFUSED on send and
+           clears the pin (Linux SOCK_DEAD path); a REUSED sock
+           slot must
+           never catch the datagram, and a connect()ed dgram is
+           pinned to the connect-time socket, not the name —
+           a rebind can't redirect it (pre-fix the pin was a
+           bare slot index: dead -> EAGAIN, reused -> wrong
+           socket got the payload). */
+        int dq[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, dq) == 0,
+              "pin pair");
+        close(dq[1]);
+        int dr[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, dr) == 0,
+              "pin slot reuse");
+        check(send(dq[0], "x", 1, 0) == -1 &&
+              errno == ECONNREFUSED,
+              "dead pin ECONNREFUSED");
+        fcntl(dr[0], F_SETFL, O_NONBLOCK);
+        fcntl(dr[1], F_SETFL, O_NONBLOCK);
+        check(recv(dr[0], rbuf, 1, 0) < 0 && errno == EAGAIN &&
+              recv(dr[1], rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "reused slot empty");
+        close(dr[0]); close(dr[1]);
+        check(send(dq[0], "x", 1, 0) == -1 &&
+              errno == ENOTCONN,
+              "cleared pin unconn");
+        /* Linux drops sk_peer_pid with the peer ref — the cred
+           snapshot dies with the pin. */
+        pdl = sizeof(pcd);
+        check(getsockopt(dq[0], SOL_SOCKET, SO_PEERCRED,
+                         &pcd, &pdl) == 0 && pcd.pid == 0,
+              "cleared pin zero-ucred");
+        close(dq[0]);
+        /* connect() resolves at pin time: an unbound name fails
+           ENOENT, and a rebind never redirects the pin. */
+        int ds = socket(AF_UNIX, SOCK_DGRAM, 0);
+        int dc = socket(AF_UNIX, SOCK_DGRAM, 0);
+        struct sockaddr_un un5;
+        socklen_t un5len = unaddr(&un5, "/ux_pin_test");
+        check(ds >= 0 && dc >= 0 &&
+              bind(ds, (struct sockaddr *)&un5, un5len) == 0 &&
+              connect(dc, (struct sockaddr *)&un5, un5len) == 0,
+              "dgram pin connect");
+        close(ds);
+        int ds2 = socket(AF_UNIX, SOCK_DGRAM, 0);
+        check(ds2 >= 0 &&
+              bind(ds2, (struct sockaddr *)&un5, un5len) == 0,
+              "dgram rebind");
+        check(send(dc, "x", 1, 0) == -1 &&
+              errno == ECONNREFUSED,
+              "rebound pin ECONNREFUSED");
+        fcntl(ds2, F_SETFL, O_NONBLOCK);
+        check(recv(ds2, rbuf, 1, 0) < 0 && errno == EAGAIN,
+              "rebound sock empty");
+        close(dc); close(ds2);
+        int nx = socket(AF_UNIX, SOCK_DGRAM, 0);
+        socklen_t un6len = unaddr(&un5, "/ux_no_such_name");
+        check(nx >= 0 &&
+              connect(nx, (struct sockaddr *)&un5, un6len) == -1
+              && errno == ENOENT,
+              "dgram connect unbound ENOENT");
+        /* unix_find_other type-checks: a dgram can't pin or
+           sendto a stream/listener sock's name -> EPROTOTYPE. */
+        int st = socket(AF_UNIX, SOCK_STREAM, 0);
+        socklen_t un7len = unaddr(&un5, "/ux_str_name");
+        check(st >= 0 &&
+              bind(st, (struct sockaddr *)&un5, un7len) == 0 &&
+              connect(nx, (struct sockaddr *)&un5, un7len) == -1
+              && errno == EPROTOTYPE,
+              "dgram connect stream EPROTOTYPE");
+        check(sendto(nx, "x", 1, 0,
+                     (struct sockaddr *)&un5, un7len) == -1 &&
+              errno == EPROTOTYPE,
+              "dgram sendto stream EPROTOTYPE");
+        if (st >= 0) close(st);
+        if (nx >= 0) close(nx);
         /* A parked sendmsg keeps its creds through the stage:
            fill the ring, park a sendmsg+rights on it, then drain
            so the waker lands the byte — its cred cmsg must
