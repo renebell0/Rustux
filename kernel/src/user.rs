@@ -3794,6 +3794,81 @@ pub fn fd_getsockopt(
         unsafe { (optlen as *mut u32).write_unaligned(rl) };
         return 0;
     }
+    // SOL_SOCKET SO_PEERCRED(17)/SO_PASSCRED(16): Linux answers
+    // both in sock_getsockopt for EVERY socket family — PEERCRED
+    // with no peer is ucred{0,0,0} + success (only the unix
+    // family populates sk_peer_pid; systemd maps pid==0 to
+    // -ENODATA in userspace, the kernel never errors). cred[1-s]
+    // / pcred are connect-time snapshots like sk_peer_pid.
+    if level == 1 && (optname == 17 || optname == 16) {
+        let uio = match ofd(t, fd).map(|o| &o.kind) {
+            Some(FdKind::Unix(i)) => Some(*i),
+            Some(FdKind::Tcp(_))
+            | Some(FdKind::Udp(_))
+            | Some(FdKind::Nl(_))
+            | Some(FdKind::Packet(_)) => None,
+            Some(_) => return ENOTSOCK,
+            None => return EBADF,
+        };
+        let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+        let k = uio
+            .and_then(|ui| socks.get(ui).and_then(|s| s.as_ref()));
+        if optname == 16 {
+            let v = k.map(|k| k.passcred as u32).unwrap_or(0);
+            if optval == 0 && cap > 0 {
+                return EFAULT;
+            }
+            if optval != 0 && cap > 0 {
+                let n = (cap as usize).min(4);
+                if !range_ok_w(optval, n as u64) {
+                    return EFAULT;
+                }
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        v.to_le_bytes().as_ptr(),
+                        optval as *mut u8,
+                        n,
+                    )
+                };
+            }
+            unsafe { (optlen as *mut u32).write_unaligned(cap.min(4) as u32) };
+            return 0;
+        }
+        let cred = k
+            .and_then(|k| match &k.kind {
+                UnixKind::Stream { conn, side } => unsafe {
+                    &*core::ptr::addr_of!(UNIXCONNS)
+                }
+                .get(*conn)
+                .and_then(|c| c.as_ref())
+                .map(|c| c.cred[1 - (*side as usize & 1)]),
+                _ => k.pcred,
+            })
+            .unwrap_or(UCred { pid: 0, uid: 0, gid: 0 });
+        if optval == 0 && cap > 0 {
+            return EFAULT;
+        }
+        if optval != 0 && cap > 0 {
+            let mut u = [0u8; 12];
+            u[..4].copy_from_slice(&(cred.pid as i32).to_le_bytes());
+            u[4..8].copy_from_slice(&cred.uid.to_le_bytes());
+            u[8..].copy_from_slice(&cred.gid.to_le_bytes());
+            let n = (cap as usize).min(12);
+            if !range_ok_w(optval, n as u64) {
+                return EFAULT;
+            }
+            // SAFETY: validated writable range.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    u.as_ptr(),
+                    optval as *mut u8,
+                    n,
+                )
+            };
+        }
+        unsafe { (optlen as *mut u32).write_unaligned(cap.min(12) as u32) };
+        return 0;
+    }
     let (v, is_tcp) = match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Udp(_)) => (2i64, false), // SOCK_DGRAM
         Some(FdKind::Packet(i)) => {
@@ -23656,7 +23731,10 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             return unix_send_stream(ctx, conn, side, buf, len, o.nonblock);
         }
         // write() on a unix dgram = send() — needs a peer.
-        return unix_send_dgram(t, ui, buf, len, 0, 0, None);
+        return unix_send_dgram(
+            t, ui, buf, len, 0, 0, None,
+            UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+        );
     }
     if let FdKind::Eventfd(i) = &o.kind {
         return eventfd_write(ctx, *i, buf, len);
@@ -34592,7 +34670,11 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             },
             seq: base == 5,
             rcvtimeo: 0,
+            pcred: None,
             sndtimeo: 0,
+            spid: t.tgid as u32,
+            suid: t.uid,
+            passcred: false,
         });
         FdKind::Unix(si)
     } else if domain == 16 {
@@ -34705,11 +34787,14 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
         let Some(conn) = conns.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        let mk = UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
         conns[conn] = Some(UnixConn {
             r: [URING, URING],
             open: [true, true],
             rd_shut: [false, false],
             fp: [[None, None, None, None], [None, None, None, None]],
+            cred: [mk, mk],
+            cr: [[None, None, None, None], [None, None, None, None]],
             seq,
         });
         let a = unix_mint_fd(
@@ -34767,15 +34852,23 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
             return EBADF;
         };
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
-        if let Some(UnixKind::Dgram { peer, .. }) =
-            socks[ai].as_mut().map(|k| &mut k.kind)
-        {
-            *peer = Some(UnixPeer::Sock(bi));
+        let ca = socks[ai]
+            .as_ref()
+            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 });
+        let cb = socks[bi]
+            .as_ref()
+            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 });
+        if let Some(k) = socks[ai].as_mut() {
+            if let UnixKind::Dgram { peer, .. } = &mut k.kind {
+                *peer = Some(UnixPeer::Sock(bi));
+                k.pcred = cb;
+            }
         }
-        if let Some(UnixKind::Dgram { peer, .. }) =
-            socks[bi].as_mut().map(|k| &mut k.kind)
-        {
-            *peer = Some(UnixPeer::Sock(ai));
+        if let Some(k) = socks[bi].as_mut() {
+            if let UnixKind::Dgram { peer, .. } = &mut k.kind {
+                *peer = Some(UnixPeer::Sock(ai));
+                k.pcred = ca;
+            }
         }
         write_task_u64(t.pml4, sv, a);
         write_task_u64(t.pml4, sv + 4, b);
@@ -35207,7 +35300,10 @@ pub fn fd_sendto(
                     || _flags & 0x40 != 0; // MSG_DONTWAIT
                 return unix_send_stream(ctx, conn, side, buf, len, dw);
             }
-            return unix_send_dgram(t, *i, buf, len, sa, alen, None);
+            return unix_send_dgram(
+                t, *i, buf, len, sa, alen, None,
+                UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+            );
         }
         _ => None,
     }) else {
@@ -35387,9 +35483,16 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                         .find(|s| s.is_some())
                         .and_then(Option::take);
                     if let Some(d) = take {
+                        // Cred cmsg emits only under the
+                        // receiver's SO_PASSCRED.
+                        let pc =
+                            unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                                .get(ui)
+                                .and_then(|s| s.as_ref())
+                                .is_some_and(|k| k.passcred);
                         let n = unix_msg_deliver(
                             t, msg, flags, &d.data[..d.len as usize],
-                            d.src, d.fds, false,
+                            d.src, d.fds, pc.then_some(d.cred), false,
                         );
                         return if flags & 0x20 != 0 {
                             d.len as u64 // MSG_TRUNC: real length
@@ -35424,7 +35527,14 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                             }
                             _ => return EBADF,
                         };
-                    match unix_stream_take(t, conn, side, msg, flags) {
+                    let pcred =
+                        unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                            .get(ui)
+                            .and_then(|s| s.as_ref())
+                            .is_some_and(|k| k.passcred);
+                    match unix_stream_take(
+                        t, conn, side, msg, flags, pcred,
+                    ) {
                         Some(v) => v,
                         None => {
                             if dw {
@@ -35620,10 +35730,18 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
         Some(&FdKind::Unix(ui)) => {
             // SCM_RIGHTS rides the ancillary buffer; the payload
             // gathers through the same iovec walk as UDP.
-            let fbatch = match scm_parse(t, control, controllen) {
+            let batch = match scm_parse(t, control, controllen) {
                 Ok(f) => f,
                 Err(e) => return e,
             };
+            let fbatch = batch.fds;
+            // Explicit SCM_CREDENTIALS wins; otherwise the message
+            // carries the sender's own (Linux synthesizes the same).
+            let scred = batch.cred.unwrap_or(UCred {
+                pid: t.tgid as u32,
+                uid: t.uid,
+                gid: 0,
+            });
             let kind = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
                 .get(ui)
                 .and_then(|s| s.as_ref())
@@ -35678,6 +35796,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                     }
                     unix_send_dgram_core(
                         t, ui, &pay[..n], name, namelen, fbatch,
+                        scred,
                     )
                 }
                 Some(2) => {
@@ -35703,7 +35822,9 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                             .unwrap_or(0)
                     };
                     if n == 0 {
-                        // Ancillary-only send still delivers rights.
+                        // Ancillary-only send still delivers
+                        // rights + creds at this send's position.
+                        unix_cr_attach(conn, side, at as u64, scred);
                         if let Some(f) = fbatch {
                             unix_fp_attach(conn, side, at as u64, f);
                         }
@@ -35720,6 +35841,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                                 .map(|o| o.nonblock)
                                 .unwrap_or(false),
                         fbatch,
+                        scred,
                     )
                 }
                 _ => {
@@ -35950,6 +36072,25 @@ pub fn fd_setsockopt(
             }
         }
     }
+    // SOL_SOCKET SO_PASSCRED(16): unix-only — the receiver wants
+    // the SCM_CREDENTIALS cmsg at recv. Other families accept
+    // silently like every stored-but-unused option here.
+    if level == 1 && optname == 16 && tab == 3 {
+        if optlen < 4 {
+            return EINVAL;
+        }
+        if !range_ok(optval, 4) {
+            return EFAULT;
+        }
+        let v = unsafe {
+            (optval as *const u32).read_unaligned()
+        };
+        let k = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+        if let Some(s) = k.get_mut(i).and_then(|s| s.as_mut()) {
+            s.passcred = v != 0;
+        }
+        return 0;
+    }
     0
 }
 
@@ -36044,6 +36185,9 @@ struct UDgram {
     src: UnixName,
     len: u16,
     fds: Option<UnixFds>,
+    /// Sender credentials stamped at enqueue — explicit
+    /// SCM_CREDENTIALS when supplied, else the sender's own.
+    cred: UCred,
     data: [u8; 1024],
 }
 
@@ -36082,6 +36226,18 @@ struct UnixSock {
     /// SO_RCVTIMEO/SO_SNDTIMEO usec, 0 = infinite.
     rcvtimeo: u64,
     sndtimeo: u64,
+    /// Creator credentials snapshot at mint — connect() copies
+    /// the listener's into conn.cred[1] and dgram peercred
+    /// resolves the pinned peer's.
+    spid: u32,
+    suid: u32,
+    /// SO_PASSCRED — deliver the SCM_CREDENTIALS cmsg at recv.
+    passcred: bool,
+    /// Dgram peer creds pinned at connect()/socketpair() time —
+    /// the pin itself holds only a sock index or name that a
+    /// slot reuse or rebind could redirect, so SO_PEERCRED
+    /// answers this snapshot like Linux's sk_peer_pid.
+    pcred: Option<UCred>,
 }
 
 /// One direction of a stream connection: a plain byte ring.
@@ -36108,6 +36264,23 @@ struct FdAttach {
     fds: UnixFds,
 }
 
+/// struct ucred — the SO_PEERCRED answer and the SCM_CREDENTIALS
+/// payload. gid is always 0 in the single-uid model.
+#[derive(Clone, Copy)]
+struct UCred {
+    pid: u32,
+    uid: u32,
+    gid: u32,
+}
+
+/// A sender's credentials anchored at stream position `at` —
+/// delivered as an SCM_CREDENTIALS cmsg by the read that
+/// consumes past it when the receiver runs SO_PASSCRED.
+struct CrAttach {
+    at: u64,
+    cred: UCred,
+}
+
 /// A connected pair: r[s] flows TO side s (the peer writes it);
 /// open[s] is that side's write-halve still alive (false -> the
 /// peer reads EOF, its writes EPIPE); rd_shut[s] a SHUT_RD flag;
@@ -36117,6 +36290,12 @@ struct UnixConn {
     open: [bool; 2],
     rd_shut: [bool; 2],
     fp: [[Option<FdAttach>; 4]; 2],
+    /// Credentials of each side's creator, snapshot at conn mint
+    /// (socketpair stamps both, connect stamps connector+listener)
+    /// — SO_PEERCRED answers cred[1-s]. cr[s] anchors the creds
+    /// of each sendmsg heading TO side s.
+    cred: [UCred; 2],
+    cr: [[Option<CrAttach>; 4]; 2],
     /// seqpacket pair — rings hold framed records, sends are
     /// atomic, recv consumes exactly one record.
     seq: bool,
@@ -36254,23 +36433,36 @@ fn scm_release(fds: UnixFds) {
     }
 }
 
-/// Parse the msghdr control buffer for SOL_SOCKET/SCM_RIGHTS —
-/// cmsg {len:u64, level:i32, type:i32, data}; each fd resolves
-/// through `t`'s table and takes an OFD ref. Errors release what
-/// was taken.
+/// The ancillary batch a sendmsg can carry: an SCM_RIGHTS fd
+/// set plus an optional explicit SCM_CREDENTIALS ucred.
+struct ScmBatch {
+    fds: Option<UnixFds>,
+    cred: Option<UCred>,
+}
+
+/// Parse the msghdr control buffer for SOL_SOCKET cmsgs —
+/// cmsg {len:u64, level:i32, type:i32, data}; SCM_RIGHTS fds
+/// resolve through `t`'s table and take OFD refs, SCM_CREDENTIALS
+/// reads the claimed ucred (uid-0 senders may claim anything —
+/// the permissive-capability model; others must claim their own
+/// pid+uid and gid 0, else EPERM like scm_check_creds). Errors
+/// release what was taken.
 fn scm_parse(
     t: &mut Task,
     control: u64,
     controllen: u64,
-) -> Result<Option<UnixFds>, u64> {
+) -> Result<ScmBatch, u64> {
+    const EPERM_: u64 = (-1i64) as u64;
+    const NONE: ScmBatch = ScmBatch { fds: None, cred: None };
     if control == 0 || controllen == 0 {
-        return Ok(None);
+        return Ok(NONE);
     }
     if controllen < 16 || !range_ok(control, controllen) {
         return Err(EFAULT);
     }
     let mut out = UnixFds { n: 0, ofd: [0; SCM_MAX] };
     let mut got = false;
+    let mut cred = None;
     let mut off = 0u64;
     while off + 16 <= controllen {
         let (Some(cmsg_len), Some(lt)) = (
@@ -36315,10 +36507,38 @@ fn scm_parse(
                 out.n += 1;
             }
             got = true;
+        } else if level == 1 && ctype == 2 {
+            // SOL_SOCKET / SCM_CREDENTIALS — struct ucred
+            // {i32 pid, u32 uid, u32 gid}.
+            if cmsg_len < 28 {
+                scm_release(out);
+                return Err(EINVAL);
+            }
+            let (Some(pid), Some(uid), Some(gid)) = (
+                read_task_u(t.pml4, control + off + 16, 4),
+                read_task_u(t.pml4, control + off + 20, 4),
+                read_task_u(t.pml4, control + off + 24, 4),
+            ) else {
+                scm_release(out);
+                return Err(EFAULT);
+            };
+            let c = UCred {
+                pid: pid as u32,
+                uid: uid as u32,
+                gid: gid as u32,
+            };
+            let own = c.pid == t.tgid as u32
+                && c.uid == t.uid
+                && c.gid == 0;
+            if t.uid != 0 && !own {
+                scm_release(out);
+                return Err(EPERM_);
+            }
+            cred = Some(c);
         }
         off += (cmsg_len + 7) & !7;
     }
-    Ok(got.then_some(out))
+    Ok(ScmBatch { fds: got.then_some(out), cred })
 }
 
 /// Emit one SCM_RIGHTS cmsg into the receiver's control buffer,
@@ -36407,6 +36627,95 @@ fn unix_fp_attach(conn: usize, side: usize, at: u64, fds: UnixFds) {
     scm_release(fds); // attach list full — rights drop silently
 }
 
+/// Anchor a sender's credentials at stream position `at` — the
+/// read that consumes past it emits the SCM_CREDENTIALS cmsg
+/// when the receiver runs SO_PASSCRED. `side` is the SENDER's
+/// side; the anchor lands on the peer's consume list. A full
+/// list drops the anchor — the receiver just misses one cmsg.
+fn unix_cr_attach(conn: usize, side: usize, at: u64, cred: UCred) {
+    let conns = unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
+    let Some(c) = conns.get_mut(conn).and_then(|x| x.as_mut()) else {
+        return;
+    };
+    for slot in c.cr[1 - (side & 1)].iter_mut() {
+        if slot.is_none() {
+            *slot = Some(CrAttach { at, cred });
+            return;
+        }
+    }
+}
+
+/// Take cred anchors on conn destined for `side` whose attach
+/// point the reader has consumed (`at < new_head`).
+fn unix_cr_take(
+    conn: usize,
+    side: usize,
+    new_head: usize,
+) -> [Option<UCred>; 4] {
+    let mut out = [None, None, None, None];
+    let conns = unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
+    let Some(c) = conns.get_mut(conn).and_then(|x| x.as_mut()) else {
+        return out;
+    };
+    for (i, slot) in c.cr[side & 1].iter_mut().enumerate() {
+        if let Some(a) = slot {
+            if (a.at as usize) < new_head {
+                out[i] = Some(a.cred);
+                *slot = None;
+            }
+        }
+    }
+    out
+}
+
+/// Drop cred anchors whose bytes were consumed without cmsg
+/// space (plain read / blocked-reader drain) — Linux retires
+/// the skb's creds when the bytes go; keeping them would
+/// wedge the 4-slot list and emit stale creds later.
+fn unix_cr_drain(c: &mut UnixConn, s: usize, new_head: usize) {
+    for slot in c.cr[s & 1].iter_mut() {
+        if let Some(a) = slot {
+            if (a.at as usize) < new_head {
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// Emit one SCM_CREDENTIALS cmsg into the receiver's control
+/// buffer — {len:u64, level:i32, type:i32, ucred{pid,uid,gid}}.
+/// Returns (bytes-consumed, ctrunc).
+fn cred_emit(
+    t: &mut Task,
+    control: u64,
+    controllen: u64,
+    cred: UCred,
+) -> (u64, bool) {
+    let need = 16 + 12; // hdr + struct ucred
+    if control == 0 || controllen < need || !range_ok_w(control, need)
+    {
+        return (0, true);
+    }
+    write_task_u64(t.pml4, control, need);
+    write_task_u64(t.pml4, control + 8, 1 | (2 << 32)); // SOL/CREDS
+    write_task_bytes(
+        t.pml4,
+        control + 16,
+        &cred.pid.to_le_bytes(),
+    );
+    write_task_bytes(
+        t.pml4,
+        control + 20,
+        &cred.uid.to_le_bytes(),
+    );
+    write_task_bytes(
+        t.pml4,
+        control + 24,
+        &cred.gid.to_le_bytes(),
+    );
+    ((need + 7) & !7, false)
+}
+
 /// The SCM_RIGHTS tail of a staged UnixSendK record —
 /// [u16 dlen][ring image][u8 n][u16 ofd × SCM_MAX]. None when
 /// the sender carried no rights.
@@ -36428,6 +36737,24 @@ fn staged_fp(p: u64, dlen: usize) -> Option<UnixFds> {
         };
     }
     Some(f)
+}
+
+/// The credential tail of a staged UnixSendK record —
+/// [i32 pid][u32 uid][u32 gid] after the fp batch, stamped at
+/// stage time so a parked sendmsg keeps the sender's creds.
+fn staged_cred(p: u64, dlen: usize) -> UCred {
+    let z = p + 2 + dlen as u64 + 1 + SCM_MAX as u64 * 2;
+    UCred {
+        pid: unsafe {
+            ((z as *const i32).read_unaligned()) as u32
+        },
+        uid: unsafe {
+            ((z + 4) as *const u32).read_unaligned()
+        },
+        gid: unsafe {
+            ((z + 8) as *const u32).read_unaligned()
+        },
+    }
 }
 
 /// Emit due fp batches for `side` into the control buffer.
@@ -36470,6 +36797,7 @@ fn unix_msg_deliver(
     pay: &[u8],
     src: UnixName,
     fds: Option<UnixFds>,
+    cred: Option<UCred>,
     fp_trunc: bool,
 ) -> u64 {
     let Some(m) = umsg_read(t.pml4, msg) else {
@@ -36492,8 +36820,22 @@ fn unix_msg_deliver(
         write_task_u64(t.pml4, msg + 8, want as u64);
     }
     let cloexec = flags & (1u64 << 30) != 0; // MSG_CMSG_CLOEXEC
+    let mut coff = 0u64;
+    if let Some(c) = cred {
+        let (w, tr) = cred_emit(t, m.control, m.controllen, c);
+        coff += w;
+        if tr {
+            mflags |= 8; // MSG_CTRUNC
+        }
+    }
     if let Some(f) = fds {
-        let (_w, c) = scm_emit(t, m.control, m.controllen, f, cloexec);
+        let (_w, c) = scm_emit(
+            t,
+            m.control.wrapping_add(coff),
+            m.controllen.saturating_sub(coff),
+            f,
+            cloexec,
+        );
         if c {
             mflags |= 8; // MSG_CTRUNC
         }
@@ -36516,6 +36858,7 @@ fn unix_stream_take(
     side: usize,
     msg: u64,
     flags: u64,
+    passcred: bool,
 ) -> Option<u64> {
     let s = side & 1;
     let (avail, open, seqp) = {
@@ -36566,10 +36909,34 @@ fn unix_stream_take(
             c.r[s].head += 2 + rl;
             c.r[s].head
         };
+        // Consumed cred anchors drop always; under the
+        // receiver's SO_PASSCRED they emit ahead of any rights.
+        let creds = unix_cr_take(conn, s, new_head);
+        let mut cw = 0u64;
+        let mut ctr = false;
+        if passcred {
+            for c in creds.iter().flatten() {
+                let (n, tr) = cred_emit(
+                    t,
+                    m.control.wrapping_add(cw),
+                    m.controllen.saturating_sub(cw),
+                    *c,
+                );
+                cw += n;
+                ctr |= tr;
+            }
+        }
         let cloexec = flags & (1u64 << 30) != 0;
-        let (_w, ctr) = unix_fp_emit(
-            t, conn, s, new_head, m.control, m.controllen, cloexec,
+        let (_w, c2) = unix_fp_emit(
+            t,
+            conn,
+            s,
+            new_head,
+            m.control.wrapping_add(cw),
+            m.controllen.saturating_sub(cw),
+            cloexec,
         );
+        ctr |= c2;
         let src = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
             .iter()
             .flatten()
@@ -36580,7 +36947,7 @@ fn unix_stream_take(
             .and_then(|k| k.name)
             .unwrap_or(UNAME_NONE);
         let done = unix_msg_deliver(
-            t, msg, flags, &tmp[..n], src, None, ctr,
+            t, msg, flags, &tmp[..n], src, None, None, ctr,
         );
         // deliver's own scatter never truncates (blob == copied
         // part) — the discarded record tail reports MSG_TRUNC here.
@@ -36606,10 +36973,34 @@ fn unix_stream_take(
         c.r[s].head += n;
         c.r[s].head
     };
+    // Consumed cred anchors drop always; under the
+    // receiver's SO_PASSCRED they emit ahead of any rights.
+    let creds = unix_cr_take(conn, s, new_head);
+    let mut cw = 0u64;
+    let mut ctr = false;
+    if passcred {
+        for c in creds.iter().flatten() {
+            let (n, tr) = cred_emit(
+                t,
+                m.control.wrapping_add(cw),
+                m.controllen.saturating_sub(cw),
+                *c,
+            );
+            cw += n;
+            ctr |= tr;
+        }
+    }
     let cloexec = flags & (1u64 << 30) != 0;
-    let (_w, ctr) = unix_fp_emit(
-        t, conn, s, new_head, m.control, m.controllen, cloexec,
+    let (_w, c2) = unix_fp_emit(
+        t,
+        conn,
+        s,
+        new_head,
+        m.control.wrapping_add(cw),
+        m.controllen.saturating_sub(cw),
+        cloexec,
     );
+    ctr |= c2;
     let src = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
         .iter()
         .flatten()
@@ -36620,7 +37011,7 @@ fn unix_stream_take(
         .and_then(|k| k.name)
         .unwrap_or(UNAME_NONE);
     let done = unix_msg_deliver(
-        t, msg, flags, &tmp[..n], src, None, ctr,
+        t, msg, flags, &tmp[..n], src, None, None, ctr,
     );
     unix_wake(conn); // drain frees the peer's send room
     Some(done)
@@ -36635,6 +37026,7 @@ fn unix_dgram_push(
     src: UnixName,
     pay: &[u8],
     fds: Option<UnixFds>,
+    cred: UCred,
 ) -> bool {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for t in tasks.iter_mut().flatten() {
@@ -36665,8 +37057,15 @@ fn unix_dgram_push(
         {
             // recvmsg sleeper: msghdr is at wait_ptr — scatter,
             // name, and the fd batch all deliver through it.
+            // The cred cmsg emits only under the sleeper's
+            // SO_PASSCRED.
+            let pc = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                .get(di)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|k| k.passcred);
             t.ctx.rax = unix_msg_deliver(
-                t, t.wait_ptr, t.wait_len, pay, src, fds, false,
+                t, t.wait_ptr, t.wait_len, pay, src, fds,
+                pc.then_some(cred), false,
             );
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
@@ -36684,7 +37083,7 @@ fn unix_dgram_push(
     let Some(slot) = unix_dq(di).iter_mut().find(|s| s.is_none()) else {
         return false; // queue full — datagram loss
     };
-    let mut d = UDgram { src, len: 0, fds, data: [0; 1024] };
+    let mut d = UDgram { src, len: 0, fds, cred, data: [0; 1024] };
     let n = pay.len().min(1024);
     d.data[..n].copy_from_slice(&pay[..n]);
     d.len = n as u16;
@@ -36832,6 +37231,7 @@ fn unix_wake(conn: usize) {
                         done += m;
                     }
                     c.r[s].head += 2 + rl;
+                    unix_cr_drain(c, s, c.r[s].head);
                     t.ctx.rax = n as u64;
                 } else {
                     let n = core::cmp::min(t.wait_len as usize, avail);
@@ -36846,6 +37246,7 @@ fn unix_wake(conn: usize) {
                         done += m;
                     }
                     c.r[s].head += n;
+                    unix_cr_drain(c, s, c.r[s].head);
                     t.ctx.rax = n as u64;
                 }
                 t.wait_on = WaitOn::None;
@@ -36857,8 +37258,22 @@ fn unix_wake(conn: usize) {
             // sleeper's msghdr (wait_ptr) with fp cmsgs emitted.
             WaitOn::UnixRecvM(wc, side) if wc == conn => {
                 let s = side as usize & 1;
+                // The sleeper's passcred flag — find its sock
+                // (conn-keyed waits don't carry the index).
+                let pcred = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                    .iter()
+                    .flatten()
+                    .any(|k| {
+                        matches!(
+                            k.kind,
+                            UnixKind::Stream { conn: c2, side: sd }
+                                if c2 == conn
+                                    && sd as usize == s
+                                    && k.passcred
+                        )
+                    });
                 match unix_stream_take(
-                    t, conn, s, t.wait_ptr, t.wait_len,
+                    t, conn, s, t.wait_ptr, t.wait_len, pcred,
                 ) {
                     Some(v) => {
                         t.ctx.rax = v;
@@ -36938,7 +37353,21 @@ fn unix_wake(conn: usize) {
                         // frame — tail stays, the half record is
                         // never committed (atomicity preserved).
                         if ok {
+                            // The sleeper's creds anchor at the
+                            // record's first byte.
+                            let at = c.r[1 - s].tail as u64;
                             c.r[1 - s].tail += 2 + done;
+                            let cred = UCred {
+                                pid: t.tgid as u32,
+                                uid: t.uid,
+                                gid: 0,
+                            };
+                            for slot in c.cr[1 - s].iter_mut() {
+                                if slot.is_none() {
+                                    *slot = Some(CrAttach { at, cred });
+                                    break;
+                                }
+                            }
                         }
                         t.ctx.rax = if ok {
                             done as u64
@@ -36969,7 +37398,23 @@ fn unix_wake(conn: usize) {
                         }
                         done += m;
                     }
+                    let at = c.r[1 - s].tail as u64;
                     c.r[1 - s].tail += done;
+                    if done > 0 {
+                        // The sleeper's creds anchor at the
+                        // push's first byte.
+                        let cred = UCred {
+                            pid: t.tgid as u32,
+                            uid: t.uid,
+                            gid: 0,
+                        };
+                        for slot in c.cr[1 - s].iter_mut() {
+                            if slot.is_none() {
+                                *slot = Some(CrAttach { at, cred });
+                                break;
+                            }
+                        }
+                    }
                     t.ctx.rax = if done == 0 && !ok {
                         EFAULT
                     } else {
@@ -37061,8 +37506,14 @@ fn unix_wake(conn: usize) {
                     t.wait_on = WaitOn::None;
                     t.wait_ptr = 0;
                     t.wait_len = 0;
-                    // SCM rights anchor where the bytes landed —
-                    // the tail BEFORE this push.
+                    // SCM rights + creds anchor where the bytes
+                    // landed — the tail BEFORE this push.
+                    unix_cr_attach(
+                        conn,
+                        side as usize,
+                        at as u64,
+                        staged_cred(p, dl),
+                    );
                     if let Some(f) = staged_fp(p, dl) {
                         unix_fp_attach(
                             conn,
@@ -37117,8 +37568,17 @@ fn unix_mint_fd(
             ENFILE_
         });
     };
-    socks[si] =
-        Some(UnixSock { name: None, kind, seq, rcvtimeo: 0, sndtimeo: 0 });
+    socks[si] = Some(UnixSock {
+        name: None,
+        kind,
+        seq,
+        rcvtimeo: 0,
+        sndtimeo: 0,
+        spid: t.tgid as u32,
+        suid: t.uid,
+        passcred: false,
+        pcred: None,
+    });
     ofds[oi] = Some(OpenFile {
         kind: FdKind::Unix(si),
         pos: 0,
@@ -37218,6 +37678,12 @@ fn unix_wake_conn(li: usize) {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
         let conns = unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
         let cseq = socks[ui].as_ref().map(|k| k.seq).unwrap_or(false);
+        // The conn snapshots both ends' creators: the sleeper's
+        // (side 0) and the listener's mint-time creds (side 1).
+        let lcred = socks[li]
+            .as_ref()
+            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 })
+            .unwrap_or(UCred { pid: 0, uid: 0, gid: 0 });
         let Some(UnixKind::Listen { backlog, n }) =
             socks[li].as_mut().map(|k| &mut k.kind)
         else {
@@ -37238,6 +37704,11 @@ fn unix_wake_conn(li: usize) {
             open: [true, true],
             rd_shut: [false, false],
             fp: [[None, None, None, None], [None, None, None, None]],
+            cred: [
+                UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+                lcred,
+            ],
+            cr: [[None, None, None, None], [None, None, None, None]],
             seq: cseq,
         });
         backlog[*n] = conn;
@@ -37431,6 +37902,7 @@ fn unix_recv_stream(
             done += m;
         }
         c.r[s].head += 2 + rl;
+        unix_cr_drain(c, s, c.r[s].head);
         unix_wake(conn); // drain frees the peer's send room
         return n as u64;
     }
@@ -37461,6 +37933,7 @@ fn unix_recv_stream(
             done += m;
         }
         c.r[s].head += n;
+        unix_cr_drain(c, s, c.r[s].head);
         unix_wake(conn); // drain frees the peer's send room
         return n as u64;
     }
@@ -37560,7 +38033,16 @@ fn unix_send_stream(
                     }
                     done += m;
                 }
+                let at = c.r[1 - s].tail as u64;
                 c.r[1 - s].tail += need;
+                let cred =
+                    UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
+                for slot in c.cr[1 - s].iter_mut() {
+                    if slot.is_none() {
+                        *slot = Some(CrAttach { at, cred });
+                        break;
+                    }
+                }
                 unix_wake(conn);
                 return len;
             }
@@ -37702,7 +38184,15 @@ fn unix_send_stream(
             }
             done += m;
         }
+        let at = c.r[1 - s].tail as u64;
         c.r[1 - s].tail += n;
+        let cred = UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
+        for slot in c.cr[1 - s].iter_mut() {
+            if slot.is_none() {
+                *slot = Some(CrAttach { at, cred });
+                break;
+            }
+        }
         unix_wake(conn); // data arrived for the peer's readers
         return n as u64;
     }
@@ -37712,9 +38202,10 @@ fn unix_send_stream(
 /// already gathered into kernel memory. A full ring still blocks
 /// honestly — the bytes park in a per-task staged buffer and the
 /// UnixSendK waker pushes them under the sleeper's tables. An
-/// SCM_RIGHTS batch rides the staged record (block_switch
-/// diverges, so a parked send could never reach the caller's
-/// post-return attach): [u16 dlen][ring image][u8 n][u16 ofd×8].
+/// SCM_RIGHTS batch + sender creds ride the staged record
+/// (block_switch diverges, so a parked send could never reach
+/// the caller's post-return attach): [u16 dlen][ring image]
+/// [u8 n][u16 ofd×8][i32 pid][u32 uid][u32 gid].
 fn unix_send_stream_slice(
     ctx: &mut UCtx,
     conn: usize,
@@ -37722,6 +38213,7 @@ fn unix_send_stream_slice(
     pay: &[u8],
     dw: bool,
     fp: Option<UnixFds>,
+    cred: UCred,
 ) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
@@ -37781,7 +38273,7 @@ fn unix_send_stream_slice(
         // wait_ptr/wait_len carry it like the MqSnd staging.
         // For seq the ring image IS the record: [u16 len][pay].
         let len = core::cmp::min(frame, 4098);
-        let alloc = 2 + len + 1 + SCM_MAX * 2;
+        let alloc = 2 + len + 1 + SCM_MAX * 2 + 12;
         let p = stage_alloc(alloc);
         if p.is_null() {
             if let Some(f) = fp {
@@ -37819,6 +38311,10 @@ fn unix_send_stream_slice(
                 }
                 None => *fz = 0,
             }
+            let cz = fz.add(1 + SCM_MAX * 2);
+            (cz as *mut i32).write_unaligned(cred.pid as i32);
+            (cz.add(4) as *mut u32).write_unaligned(cred.uid);
+            (cz.add(8) as *mut u32).write_unaligned(cred.gid);
         }
         t.wait_on = WaitOn::UnixSendK(conn, side as u8);
         t.wait_ptr = p as u64;
@@ -37849,6 +38345,7 @@ fn unix_send_stream_slice(
         c.r[1 - s].tail += n;
         at
     };
+    unix_cr_attach(conn, side, at as u64, cred);
     if let Some(f) = fp {
         unix_fp_attach(conn, side, at as u64, f);
     }
@@ -38657,6 +39154,7 @@ fn unix_send_dgram(
     sa: u64,
     alen: u64,
     fds: Option<UnixFds>,
+    cred: UCred,
 ) -> u64 {
     if len == 0 || len > 1024 {
         if let Some(f) = fds { scm_release(f); }
@@ -38675,7 +39173,9 @@ fn unix_send_dgram(
             len as usize,
         );
     }
-    unix_send_dgram_core(t, si, &pay[..len as usize], sa, alen, fds)
+    unix_send_dgram_core(
+        t, si, &pay[..len as usize], sa, alen, fds, cred,
+    )
 }
 
 /// Slice core shared with sendmsg — the payload is already
@@ -38688,6 +39188,7 @@ fn unix_send_dgram_core(
     sa: u64,
     alen: u64,
     fds: Option<UnixFds>,
+    cred: UCred,
 ) -> u64 {
     const ENOENT_: u64 = (-2i64) as u64;
     const EOPNOTSUPP_: u64 = (-95i64) as u64;
@@ -38733,7 +39234,13 @@ fn unix_send_dgram_core(
             None => bail!(EDESTADDRREQ_),
         }
     };
-    if unix_dgram_push(di, src.unwrap_or(UNAME_NONE), pay, fds) {
+    if unix_dgram_push(
+        di,
+        src.unwrap_or(UNAME_NONE),
+        pay,
+        fds,
+        cred,
+    ) {
         len
     } else {
         if let Some(f) = fds {
@@ -38772,10 +39279,21 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
         }
     }
     // Datagram: pin the name; the send path resolves it then.
+    // Snapshot the resolved peer's creds now — Linux pins
+    // sk_peer_pid at connect, so a later name rebind or slot
+    // reuse can't redirect SO_PEERCRED at another party.
     let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+    let pc = unix_find_name(&n).and_then(|i| {
+        socks.get(i).and_then(|s| s.as_ref()).map(|k2| UCred {
+            pid: k2.spid,
+            uid: k2.suid,
+            gid: 0,
+        })
+    });
     let k = socks[ui].as_mut().unwrap();
     if let UnixKind::Dgram { peer, .. } = &mut k.kind {
         *peer = Some(UnixPeer::Name(n));
+        k.pcred = pc;
         return 0;
     }
     // Stream/seqpacket: the named socket must be listening, and
@@ -38804,6 +39322,11 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
     };
     {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+        // Side-1 creds snapshot the listener's creator.
+        let lcred = socks[li]
+            .as_ref()
+            .map(|k| UCred { pid: k.spid, uid: k.suid, gid: 0 })
+            .unwrap_or(UCred { pid: 0, uid: 0, gid: 0 });
         let Some(UnixKind::Listen { backlog, n }) =
             socks[li].as_mut().map(|k| &mut k.kind)
         else {
@@ -38822,6 +39345,11 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
                 open: [true, true],
                 rd_shut: [false, false],
                 fp: [[None, None, None, None], [None, None, None, None]],
+                cred: [
+                    UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+                    lcred,
+                ],
+                cr: [[None, None, None, None], [None, None, None, None]],
                 seq: cseq,
             });
             backlog[*n] = conn;

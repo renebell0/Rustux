@@ -783,6 +783,240 @@ int main(void) {
         close(sp[0]); close(sp[1]);
     }
 
+    // --- SO_PEERCRED / SO_PASSCRED / SCM_CREDENTIALS ---
+    {
+        int sp[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0,
+              "cred pair");
+        struct ucred u;
+        socklen_t ul = sizeof(u);
+        check(getsockopt(sp[0], SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == 0 &&
+              ul == 12 &&
+              u.pid == getpid() && u.uid == getuid() &&
+              u.gid == 0,
+              "peercred socketpair");
+        /* No peer: Linux's sock_getsockopt answers ucred{0,0,0}
+           + success (pid 0 = the "no peer" marker userspace maps
+           to ENODATA), for a fresh unix sock AND a non-unix one.
+           A non-socket fd still gets ENOTSOCK. */
+        int fs = socket(AF_UNIX, SOCK_STREAM, 0);
+        memset(&u, 0xff, sizeof(u));
+        ul = sizeof(u);
+        check(fs >= 0 &&
+              getsockopt(fs, SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == 0 &&
+              ul == 12 && u.pid == 0 && u.uid == 0 && u.gid == 0,
+              "peercred unconn zero-ucred");
+        close(fs);
+        int tf = socket(AF_INET, SOCK_STREAM, 0);
+        memset(&u, 0xff, sizeof(u));
+        ul = sizeof(u);
+        check(tf >= 0 &&
+              getsockopt(tf, SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == 0 && u.pid == 0,
+              "peercred non-unix zero");
+        if (tf >= 0) close(tf);
+        int pf = open("/dev/null", 0);
+        check(pf >= 0 &&
+              getsockopt(pf, SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == -1 && errno == ENOTSOCK,
+              "peercred non-sock ENOTSOCK");
+        if (pf >= 0) close(pf);
+        /* connect/accept: each end sees the other's creator. */
+        int ls4 = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un un4;
+        socklen_t un4len = unaddr(&un4, "/ux_cred_test");
+        check(ls4 >= 0 &&
+              bind(ls4, (struct sockaddr *)&un4, un4len) == 0 &&
+              listen(ls4, 4) == 0,
+              "cred listener");
+        int cs = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(cs >= 0 &&
+              connect(cs, (struct sockaddr *)&un4, un4len) == 0,
+              "cred connect");
+        int as = accept(ls4, NULL, NULL);
+        ul = sizeof(u);
+        check(as >= 0 &&
+              getsockopt(as, SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == 0 &&
+              u.pid == getpid() && u.uid == getuid(),
+              "peercred accept side");
+        ul = sizeof(u);
+        check(getsockopt(cs, SOL_SOCKET, SO_PEERCRED,
+                         &u, &ul) == 0 &&
+              u.pid == getpid() && u.uid == getuid(),
+              "peercred connector side");
+        /* PASSCRED recvmsg gets the sender's creds (stream). */
+        int on = 1;
+        check(setsockopt(as, SOL_SOCKET, SO_PASSCRED,
+                         &on, 4) == 0,
+              "passcred set");
+        check(write(cs, "c", 1) == 1, "cred send");
+        char rbuf[8], cbuf[128];
+        struct iovec io = {rbuf, 1};
+        struct msghdr m;
+        memset(&m, 0, sizeof(m));
+        m.msg_iov = &io; m.msg_iovlen = 1;
+        m.msg_control = cbuf; m.msg_controllen = sizeof(cbuf);
+        ssize_t rn = recvmsg(as, &m, 0);
+        struct cmsghdr *h = rn > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+        struct ucred *ru = h ? (struct ucred *)CMSG_DATA(h) : NULL;
+        check(rn == 1 && h && h->cmsg_level == SOL_SOCKET &&
+              h->cmsg_type == SCM_CREDENTIALS &&
+              ru->pid == getpid() && ru->uid == getuid() &&
+              ru->gid == 0,
+              "passcred stream creds");
+        /* Explicit SCM_CREDENTIALS claim rides through (uid 0
+           may claim any ucred — permissive-capability model). */
+        struct ucred fake = {12345, 777, 55};
+        char c2[CMSG_SPACE(sizeof(struct ucred))];
+        memset(c2, 0, sizeof(c2));
+        memset(&m, 0, sizeof(m));
+        char one = 'z';
+        io.iov_base = &one; io.iov_len = 1;
+        m.msg_iov = &io; m.msg_iovlen = 1;
+        m.msg_control = c2; m.msg_controllen = sizeof(c2);
+        h = CMSG_FIRSTHDR(&m);
+        h->cmsg_level = SOL_SOCKET;
+        h->cmsg_type = SCM_CREDENTIALS;
+        h->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+        memcpy(CMSG_DATA(h), &fake, sizeof(fake));
+        check(sendmsg(cs, &m, 0) == 1, "cred sendmsg claim");
+        memset(&m, 0, sizeof(m));
+        memset(cbuf, 0, sizeof(cbuf));
+        io.iov_base = rbuf; io.iov_len = 1;
+        m.msg_iov = &io; m.msg_iovlen = 1;
+        m.msg_control = cbuf; m.msg_controllen = sizeof(cbuf);
+        rn = recvmsg(as, &m, 0);
+        h = rn > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+        ru = h ? (struct ucred *)CMSG_DATA(h) : NULL;
+        check(rn == 1 && h && h->cmsg_type == SCM_CREDENTIALS &&
+              ru->pid == 12345 && ru->uid == 777 && ru->gid == 55,
+              "passcred claimed ucred");
+        /* No PASSCRED -> no cred cmsg. */
+        on = 0;
+        check(setsockopt(as, SOL_SOCKET, SO_PASSCRED,
+                         &on, 4) == 0,
+              "passcred clear");
+        check(write(cs, "q", 1) == 1, "cred send 2");
+        memset(&m, 0, sizeof(m));
+        memset(cbuf, 0, sizeof(cbuf));
+        io.iov_base = rbuf; io.iov_len = 1;
+        m.msg_iov = &io; m.msg_iovlen = 1;
+        m.msg_control = cbuf; m.msg_controllen = sizeof(cbuf);
+        rn = recvmsg(as, &m, 0);
+        h = rn > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+        check(rn == 1 &&
+              (!h || h->cmsg_type != SCM_CREDENTIALS),
+              "no passcred -> no cred cmsg");
+        /* Dgram: creds ride the queued datagram. */
+        int dp[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, dp) == 0,
+              "cred dgram pair");
+        on = 1;
+        check(setsockopt(dp[1], SOL_SOCKET, SO_PASSCRED,
+                         &on, 4) == 0,
+              "passcred dgram set");
+        check(write(dp[0], "g", 1) == 1, "cred dgram send");
+        memset(&m, 0, sizeof(m));
+        io.iov_base = rbuf; io.iov_len = 1;
+        m.msg_iov = &io; m.msg_iovlen = 1;
+        m.msg_control = cbuf; m.msg_controllen = sizeof(cbuf);
+        rn = recvmsg(dp[1], &m, 0);
+        h = rn > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+        ru = h ? (struct ucred *)CMSG_DATA(h) : NULL;
+        check(rn == 1 && h && h->cmsg_type == SCM_CREDENTIALS &&
+              ru->pid == getpid() && ru->uid == getuid(),
+              "passcred dgram creds");
+        /* SO_PEERCRED on a dgram pair: the pin is a cred
+           snapshot taken at socketpair/connect, so it still
+           answers after the peer closes (Linux sk_peer_pid) —
+           a dead or reused sock slot can't flip it. */
+        struct ucred pcd;
+        socklen_t pdl = sizeof(pcd);
+        check(getsockopt(dp[0], SOL_SOCKET, SO_PEERCRED,
+                         &pcd, &pdl) == 0 &&
+              pdl >= 12 && pcd.pid == getpid() &&
+              pcd.uid == getuid(),
+              "peercred dgram pair");
+        close(dp[1]);
+        pdl = sizeof(pcd);
+        check(getsockopt(dp[0], SOL_SOCKET, SO_PEERCRED,
+                         &pcd, &pdl) == 0 &&
+              pcd.pid == getpid(),
+              "peercred dgram snapshot");
+        /* A parked sendmsg keeps its creds through the stage:
+           fill the ring, park a sendmsg+rights on it, then drain
+           so the waker lands the byte — its cred cmsg must
+           carry the parked sender's creds. */
+        int pp[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, pp) == 0,
+              "cred park pair");
+        on = 1;
+        check(setsockopt(pp[1], SOL_SOCKET, SO_PASSCRED,
+                         &on, 4) == 0,
+              "passcred park set");
+        sfd = pp[0]; saux = dp[0];
+        sop = 2; sres = -7; sdone = 0; sarm = 0;
+        static char sstk4[8192] __attribute__((aligned(16)));
+        fcntl(pp[0], F_SETFL, O_NONBLOCK);
+        {
+            char fb3[1024];
+            memset(fb3, 'f', sizeof(fb3));
+            ssize_t w;
+            do { w = write(pp[0], fb3, sizeof(fb3)); } while (w > 0);
+        }
+        fcntl(pp[0], F_SETFL, 0);
+        int tp = clone(strand_thr, sstk4 + sizeof(sstk4),
+                       CLONE_VM | CLONE_SIGHAND | CLONE_THREAD
+                       | CLONE_FILES, 0);
+        check(tp > 0, "cred park thread");
+        {
+            static char big[4096];
+            struct iovec io2 = {big, sizeof(big)};
+            struct timespec y = {0, 5 * 1000 * 1000};
+            for (int k = 0; k < 400 && !sarm; k++)
+                nanosleep(&y, NULL);
+            nanosleep(&y, NULL);
+            memset(&m, 0, sizeof(m));
+            m.msg_iov = &io2; m.msg_iovlen = 1;
+            check(recvmsg(pp[1], &m, 0) == sizeof(big),
+                  "cred park drain");
+            for (int k = 0; k < 400 && !sdone; k++)
+                nanosleep(&y, NULL);
+        }
+        check(sdone && sres == 1, "cred park send lands");
+        {
+            memset(&m, 0, sizeof(m));
+            memset(cbuf, 0, sizeof(cbuf));
+            io.iov_base = rbuf; io.iov_len = 1;
+            m.msg_iov = &io; m.msg_iovlen = 1;
+            m.msg_control = cbuf; m.msg_controllen = sizeof(cbuf);
+            rn = recvmsg(pp[1], &m, 0);
+            h = rn > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+            ru = h ? (struct ucred *)CMSG_DATA(h) : NULL;
+            {
+                char dbg[96];
+                snprintf(dbg, sizeof(dbg),
+                         "parked: rn=%ld h=%p len=%lu ty=%d pid=%d uid=%d",
+                         (long)rn, (void *)h,
+                         h ? (unsigned long)h->cmsg_len : 0UL,
+                         h ? h->cmsg_type : -1,
+                         ru ? ru->pid : -1, ru ? ru->uid : -1);
+                say(dbg); say("\n");
+            }
+            check(rn == 1 && h &&
+                  h->cmsg_type == SCM_CREDENTIALS &&
+                  ru->pid == getpid() && ru->uid == getuid(),
+                  "parked send cred cmsg");
+        }
+        close(pp[0]); close(pp[1]);
+        close(dp[0]); close(dp[1]);
+        close(as); close(cs); close(ls4);
+        close(sp[0]); close(sp[1]);
+    }
+
     close(ls);
 
     // --- recvmmsg (NR 299) ---
