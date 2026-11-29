@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**605 unique CVEs recorded.**
+**606 unique CVEs recorded.**
 
 ## klib ports
 
@@ -139,6 +139,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2013-1792 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2013-1959 | run-370 | fixed in-tree — `surgeon_sole_tenant()` `EAGAIN` quiescence gate (`WaitOn::Stdin` infinite-wait only), `AtomicUsize`/`AtomicU64` `.swap(..., SeqCst)` (`xchg`, excluded from `is_st… |
 | CVE-2013-1959 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
+| CVE-2013-1959 | run-410 | fixed in-tree — `Task` gains `ruid`/`suid` with fork/clone inheritance and exec `suid = euid` snapshot, root `setuid` rewrites r/e/s while non-root may only reach its own r/e/s va… |
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
@@ -875,6 +876,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89596 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2026-89600 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2026-89635 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
+| CVE-2026-89638 | run-410 | fixed in-tree — `Task` gains `ruid`/`suid` with fork/clone inheritance and exec `suid = euid` snapshot, root `setuid` rewrites r/e/s while non-root may only reach its own r/e/s va… |
 | CVE-2026-89651 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
