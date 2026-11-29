@@ -11110,3 +11110,23 @@ so one wedged boot names the premature closer. Reproducer source at
 - Instrumentation state: mkdir-fail print currently in the TREE
   (uncommitted, kernel/src/user.rs) — revert before any commit, or
   keep hunting; /tmp/fin-esp.img has it baked in.
+
+## run-369e-addendum — tar order extracted; the "always sl" clue
+
+- data.tar.xz inside the .deb: 143 members, 256KB uncompressed.
+  Member order: ./ ./usr/ ./usr/bin/hello then per-language triplets
+  dir/, LC_MESSAGES/, hello.mo in alphabetical order (bg ca da de el
+  eo ...). Explicit directory entries exist for every level — dpkg
+  does mkdir them as the stream arrives.
+- sl is LATE in the alphabet (~85% through the stream) and the
+  failure is ALWAYS sl — never random members. Random corruption
+  would hit random positions; a consistent single-member failure
+  implies a size/offset-correlated loss mechanism (e.g. loss at a
+  fixed stream position or a pipe-boundary interaction deterministic
+  for static content) — or timing: sl is the first member extracted
+  after some time threshold (concurrent suite events — signals,
+  mass-fork pressure — align with absolute time, not stream position).
+- cheap decisive next experiment: patch dpkgtest or the payload to
+  extract the SAME .deb twice in one run — if both failures hit sl
+  at the same stream position, mechanism is data-position-correlated;
+  if the second pass fails elsewhere or never, timing/load.
