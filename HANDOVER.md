@@ -10959,3 +10959,23 @@ pcapsuite.log) and the vintest key-before-buffer-posted harness race.
 NT NtTerminateProcess process-wide semantics gap noted as separate
 rung. exec de-threading (Linux zaps siblings on exec too) also not
 yet implemented — future rung.
+
+## run-369b — dpkgtest broken-pipe race: mechanism notes for the next rung
+
+The pre-existing dpkgtest flake mechanism, established: dpkg-deb
+spawns a decompressor subprocess (xz/lzma) writing data.tar into a
+pipe; the extractor side closes the read end BEFORE EOF, the
+decompressor dies with `lzma write error: Broken pipe` exit 2 and
+the install aborts mid-unpack. EPIPE = all read ends closed while
+the writer still writes — so the real question is why the extractor
+closes early: candidates are (a) tar-parse failure from pipe data
+corruption/loss under the suite's heavy concurrency, (b) a pipe EOF
+semantics bug where the reader sees early EOF (check the main pipe
+read path, not splice — writers==0 accounting across fork/close in
+the pipeline setup), (c) the extractor dying from an unrelated cause.
+Reproduced in pcapsuite.log (pre-zap) and fin-serial.log — roughly
+1-in-2 suite boots; never investigated. Logs preserved at
+/tmp/fin-serial.log and /tmp/pcapsuite.log. Harness note: the suite
+feeders (tools/hvcfeed,kbdfeed,balloonfeed) die with each QEMU —
+/tmp/feederwatch.sh respawns them; vintest missing input is a
+documented pre-posted-buffers race, not a kernel bug.
