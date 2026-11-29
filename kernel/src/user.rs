@@ -3757,6 +3757,22 @@ fn vpid_out(t: &Task, pidni: u8) -> u64 {
     }
 }
 
+/// Translate a pid-valued id (pgid/sid — the leader's pid) into the
+/// viewer-relative form for /proc rendering: root viewers get the
+/// global value; namespaced viewers get the leader's vpid when the
+/// leader lives in their namespace, 0 when it is outside or gone
+/// (Linux renders invisible ids as 0).
+fn pid_val_in_viewer(g: u64, viewer: u8) -> i64 {
+    if viewer == 0 {
+        return g as i64;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    match tasks.iter().flatten().find(|x| x.pid == g) {
+        Some(x) if x.pidni == viewer => x.vpid as i64,
+        _ => 0,
+    }
+}
+
 /// Mint the next vpid in a namespace.
 fn pidtab_next_vpid(i: u8) -> u64 {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
@@ -26306,7 +26322,19 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
         for &c in tid {
             tnum = tnum * 10 + (c - b'0') as u64;
         }
-        let tslot = task_slot_by_pid(tnum)?;
+        // PID-ns: the tid is viewer-relative like the pid component —
+        // a namespaced reader's numbers are vpids in its own ns.
+        let viewer = cur_mut().map(|c| c.pidni).unwrap_or(0);
+        let tslot = if viewer == 0 {
+            task_slot_by_pid(tnum)?
+        } else {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            (0..tasks.len()).find(|&i| {
+                tasks[i].as_ref().is_some_and(|t| {
+                    t.pidni == viewer && t.vpid == tnum
+                })
+            })?
+        };
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         if tasks.get(tslot)?.as_ref()?.tgid != tasks.get(slot)?.as_ref()?.tgid {
             return None;
@@ -26649,8 +26677,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                             Arg::S(name),              // 2 comm
                             Arg::C(state as i64),      // 3 state
                             Arg::I(if cur_mut().map(|c| c.pidni).unwrap_or(0) != 0 { t.vppid as i64 } else { t.ppid as i64 }), // 4 ppid
-                            Arg::I(t.pgid as i64),     // 5 pgrp
-                            Arg::I(t.sid as i64),      // 6 session
+                            Arg::I(pid_val_in_viewer(t.pgid, cur_mut().map(|c| c.pidni).unwrap_or(0))), // 5 pgrp
+                            Arg::I(pid_val_in_viewer(t.sid, cur_mut().map(|c| c.pidni).unwrap_or(0))), // 6 session
                             Arg::I(tpgid as i64),      // 8 tty_pgrp
                             Arg::U(t.utime),           // 14 utime
                             Arg::U(t.stime),           // 15 stime
@@ -41337,6 +41365,12 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
+    // An fd-owned conn is no longer the listener's child: a stale
+    // parent would count it against TCP_BACKLOG forever and a
+    // listener-close child sweep must never reach a live conn.
+    if let Some(k) = tcp_socks()[ci].as_mut() {
+        k.parent = usize::MAX;
+    }
     Ok(fi as u64)
 }
 
@@ -42417,6 +42451,10 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
     let Some(k) = socks[si].as_mut() else { return EBADF };
     if how == 0 || how == 2 {
         k.fin_rx = true; // reads EOF now
+        // A parked reader on a shared-table sibling must see the
+        // EOF now, not at its deadline — same resolve a peer FIN
+        // drives (wake_tcp_recv's fin_rx arm answers 0).
+        wake_tcp_recv(si);
     }
     if how >= 1 {
         match k.state {
@@ -42441,13 +42479,17 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
             _ => return ENOTCONN,
         }
     }
+    epoll_edge(&FdKind::Tcp(si));
+    wake_pollers(); // either direction's readiness changed
     0
 }
 
 /// Last-fd teardown for a TCP socket: FIN the live connection and
 /// orphan it to finish asynchronously; RST the half-open; listeners
-/// drop their incomplete children. Established backlog children
-/// survive — they're connections in their own right.
+/// RST their whole unaccepted queue — Linux's inet_csk_listen_stop
+/// destroys pending AND established-but-unaccepted children (an fd-
+/// owned conn clears parent at mint, so parent==si reaches only
+/// the still-unaccepted queue).
 fn tcp_sock_close(si: usize) {
     enum A {
         Free,
@@ -42465,14 +42507,16 @@ fn tcp_sock_close(si: usize) {
             A::Free
         }
         TcpState::Listen => {
-            // RST + free the listener's incomplete children.
+            // RST + free the listener's unaccepted children —
+            // parent survives until accept's mint clears it, so
+            // parent==si is exactly the pending queue (SynRecv,
+            // Estab, or a peer-closed entry nobody accepted) —
+            // Linux kills the whole accept queue at close.
             let kids: [usize; MAX_TCPS] = {
                 let mut v = [usize::MAX; MAX_TCPS];
                 let mut n = 0;
                 for (i, s) in socks.iter().enumerate() {
-                    if s.as_ref().is_some_and(|c| c.parent == si
-                        && c.state == TcpState::SynRecv)
-                    {
+                    if s.as_ref().is_some_and(|c| c.parent == si) {
                         v[n] = i;
                         n += 1;
                     }
@@ -42482,7 +42526,9 @@ fn tcp_sock_close(si: usize) {
             for ci in kids {
                 if ci != usize::MAX {
                     if let Some(c) = socks[ci].as_mut() {
-                        let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
+                        if !c.dead && c.state != TcpState::Closed {
+                            let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
+                        }
                     }
                     tcp_free(ci);
                 }
@@ -42676,7 +42722,14 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
                     }
                     let b = &mut *pb;
                     let mut m = 0usize;
-                    let mut v = t.pid;
+                    // PID-ns: viewer-relative tid names — a namespaced
+                    // reader sees vpids, matching the numeric entries.
+                    let viewer = cur_mut().map(|c| c.pidni).unwrap_or(0);
+                    let mut v = if viewer != 0 && t.pidni == viewer {
+                        t.vpid
+                    } else {
+                        t.pid
+                    };
                     let mut d = [0u8; 20];
                     let mut dl = 0usize;
                     loop {
