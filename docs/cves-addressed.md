@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**584 unique CVEs recorded.**
+**587 unique CVEs recorded.**
 
 ## klib ports
 
@@ -505,6 +505,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… | audit run-28 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6536/6535/6356, CVE-2024-51566/51562, CVE-2024-45013, CVE-2025-68756, CVE-2023-6238 — n/a… |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… | audit run-28 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6536/6535/6356, CVE-2024-51566/51562, CVE-2024-45013, CVE-2025-68756, CVE-2023-6238 — n/a… |
+| CVE-2024-53105 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
 | CVE-2024-53140 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2024-53140 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2024-53142 | initrd/cpio loader | namesize-1 byte must be NUL (53142 shape); every hex field validated, all extents checked_add + img.get-bounded; namesize 1..4096, MAX_ENTRIES 256, filesize u32-bounded; fail-clos… |
@@ -515,6 +516,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-56642 | UDP sockets: socket/bind/sendto/recvfrom + live RX path | sockaddr_in is fully zeroed before fields (47597 uninit-struct class structurally absent); synchronous endpoint teardown at last-fd-close — no deferred-cleanup UAF (56642 n/a); rx… |
 | CVE-2024-56664 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… | audit run-119 scoped quick (security-audit skill): hunter PASS on reorder — fixed pre-existing blast-radius defects H-1 HIGH arm-unwrap re-entrant panic, H-2 MED missing wake_poll… |
 | CVE-2024-56695 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
+| CVE-2024-57921 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
 | CVE-2024-58090 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2024-58090 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2024-8612 | virtio-scsi rung (fourth storage transport): virtio.rs gains the scsi driver — DEV_SCSI 0… | audit run-43 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2024-8612, CVE-2022-48853 — QEMU-side/swiotlb classes, n/a. Verified: make run exit 33, 78 task… |
@@ -971,6 +973,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99682 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… | audit run-24 scoped quick (security-audit skill): 0 confirmed; nv-24-1 RECOVER tolerated recorded; cve-now checked: CVE-2026-34961, CVE-2025-38314, CVE-2026-99682, CVE-2026-80808,… |
 | CVE-2026-99695 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-99695 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
+| CVE-2026-99699 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-99725 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
