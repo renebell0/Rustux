@@ -10930,3 +10930,32 @@ value-check-to-block window relies on single-CPU no-preemption, but
 a tick-context wake source could interleave), or a thread exiting
 while holding a glibc-internal lock. Isolated repro: needs a dpkgtest
 initrd (kernel/user/dpkgtest.elf + dpkg-deb payload).
+
+## run-369 — exit_group gains thread-group zap semantics (the dpkg wedge)
+
+Root cause of the suite wedge first seen in the run-364b capacity
+verification: exit_group was aliased to plain exit from the
+pre-threading era, so detached threads parked in futex waits
+(liblzma/xz encoder pools inside dpkg-deb) outlived their thread
+group forever — pid blocked in Futex with no siblings, boot never
+terminates. Reproduced deterministically with a detached cond-wait
+worker probe (stall-watch + no qemu exit pre-fix).
+Fix: zap_group_threads pends SIGKILL on every live same-tgid sibling
+before exit (two-phase collect-then-pend); wired into NR_EXIT_GROUP
+and ia32 nr 252. Audit (quick profile, run-369 artifacts) caught:
+SIGKILL was suppressible through ptrace delivery-stops + inject drop
+(MED — exempted in maybe_deliver, matching Linux "usual effect");
+vfork-blocked threads unwakeable (LOW — SIGKILL excepted); verifier
+then found the unified root gap — SIGKILL not prioritized, lower
+pending signals could re-enter ptrace stops or run user handlers
+first — fixed by SIGKILL-first ordering in unmasked_pending. zap-3
+(stacked &mut TASKS reentrancy in pend_exit_sweep) deferred:
+architectural, bounded by run-364 deferral queue.
+New regression test zaptest (detached futex worker must die with the
+group): 0 failures isolated + in-suite. CVE classes: CVE-2026-53352,
+CVE-2026-98163. PRE-EXISTING flakes found en route (not this rung):
+dpkgtest lzma-write-broken-pipe race (present pre-zap in
+pcapsuite.log) and the vintest key-before-buffer-posted harness race.
+NT NtTerminateProcess process-wide semantics gap noted as separate
+rung. exec de-threading (Linux zaps siblings on exec too) also not
+yet implemented — future rung.
