@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**583 unique CVEs recorded.**
+**584 unique CVEs recorded.**
 
 ## klib ports
 
@@ -466,6 +466,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-35849 | real statfs/fstatfs: frame-allocator capacity + vfile inode counts, procfs superblock dis… | struct zeroed then fixed-offset fills only; fsid/spare stay zero; ENOENT-before-write ordering matches Linux; no new class rows. audit run-76: 0 confirmed; iotest +7 green, zero l… |
 | CVE-2024-35849 | real-busybox verification: sysinfo struct fill (totalram/freeram/procs/mem_unit) + lstat/… | struct zeroed then fully written at fixed offsets — no kernel bytes escape; unrelated-driver entries recorded for the class, n/a by construction (sysinfo writes only known values)… |
 | CVE-2024-35875 | csprng (rand.rs) | RDRAND-seeded ChaCha20 (256b key, per-block counter, key block burned after isn_key draw); weak-seed fallback reported honestly not hidden; per-boot ISN key closes NV-44-1; random… |
+| CVE-2024-35875 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
 | CVE-2024-35970 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-35970 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-35970 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
@@ -714,6 +715,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53005 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
 | CVE-2026-53033 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… | audit run-119 scoped quick (security-audit skill): hunter PASS on reorder — fixed pre-existing blast-radius defects H-1 HIGH arm-unwrap re-entrant panic, H-2 MED missing wake_poll… |
 | CVE-2026-53033 | unix dgram peer pin: generation-tagged slot — UnixPeer was a bare enum: Name(n) stored by… | audit run-121 scoped quick (security-audit skill): hunter FIX — F-1 MED test-only close(dp[0]) recycled saux's fd number (removed), F-2 LOW kind-blind unix_find_name stream-pin (f… |
+| CVE-2026-53162 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
 | CVE-2026-53352 | run-369 | fixed in-tree — zap_group_threads two-phase SIGKILL zap wired into x86_64+ia32 exit_group; SIGKILL exempt from ptrace interception; SIGKILL-first delivery ordering; vfork SIGKILL… |
 | CVE-2026-53352 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-53402 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
