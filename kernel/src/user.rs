@@ -4227,6 +4227,43 @@ fn vfile_stamp(v: &mut VFile, mode: u64, umask: u16) {
 /// elsewhere; ENOPROTOOPT is Linux's honest answer for options we
 /// never stored. *optlen round-trips like Linux (input cap, output
 /// actual size, min 4 for int options).
+/// Copy out the option blob for (tab, slot); None = stale slot.
+/// tab: 0 udp, 1 tcp, 2 pkt, 3 unix, 4 nl — the tags
+/// fd_socket/fd_getsockopt resolve FdKind to.
+unsafe fn sock_o_get(tab: u8, i: usize) -> Option<SockO> {
+    macro_rules! g {
+        ($k:expr) => {
+            ($k).get_mut(i).and_then(|s| s.as_mut()).map(|s| s.o)
+        };
+    }
+    match tab {
+        0 => g!(&mut *core::ptr::addr_of_mut!(UDPSOCKS)),
+        1 => g!(tcp_socks()),
+        2 => g!(&mut *core::ptr::addr_of_mut!(PKTSOCKS)),
+        3 => g!(&mut *core::ptr::addr_of_mut!(UNIXSOCKS)),
+        _ => g!(&mut *core::ptr::addr_of_mut!(NLSOCKS)),
+    }
+}
+
+/// Mutable option-blob pointer for setsockopt.
+unsafe fn sock_o_mut(tab: u8, i: usize) -> Option<*mut SockO> {
+    macro_rules! m {
+        ($k:expr) => {
+            ($k)
+                .get_mut(i)
+                .and_then(|s| s.as_mut())
+                .map(|s| core::ptr::addr_of_mut!(s.o))
+        };
+    }
+    match tab {
+        0 => m!(&mut *core::ptr::addr_of_mut!(UDPSOCKS)),
+        1 => m!(tcp_socks()),
+        2 => m!(&mut *core::ptr::addr_of_mut!(PKTSOCKS)),
+        3 => m!(&mut *core::ptr::addr_of_mut!(UNIXSOCKS)),
+        _ => m!(&mut *core::ptr::addr_of_mut!(NLSOCKS)),
+    }
+}
+
 pub fn fd_getsockopt(
     fd: u64,
     level: u64,
@@ -4244,9 +4281,6 @@ pub fn fd_getsockopt(
     }
     // SAFETY: validated user word under cur cr3.
     let cap = unsafe { (optlen as *const u32).read_unaligned() } as u64;
-    if optval != 0 && !range_ok_w(optval, cap.clamp(1, 4)) {
-        return EFAULT;
-    }
     // SOL_SOCKET SO_RCVTIMEO(20)/SO_SNDTIMEO(21): the stored
     // timeval back through optval, capped like Linux's min(len).
     if level == 1 && (optname == 20 || optname == 21) {
@@ -4366,80 +4400,335 @@ pub fn fd_getsockopt(
         unsafe { (optlen as *mut u32).write_unaligned(cap.min(12) as u32) };
         return 0;
     }
-    // (SO_TYPE value, SO_ERROR value): the pending soft error
-    // consumes once like Linux's sock_error xchg — a unix dgram
-    // latches ECONNRESET when its mutual peer dies.
-    let (ty, errv) = match ofd(t, fd).map(|o| &o.kind) {
-        Some(FdKind::Udp(_)) => (2i64, 0i64), // SOCK_DGRAM
-        Some(FdKind::Packet(i)) => {
-            let cooked = unsafe { &*core::ptr::addr_of!(PKTSOCKS) }
+    // Resolve the endpoint once: table tag, slot, and the
+    // per-kind values the generic options report — SO_TYPE,
+    // SO_ERROR (consumes the pending soft error like Linux's
+    // xchg), SO_ACCEPTCONN, SO_PROTOCOL, SO_DOMAIN.
+    let (ty, errv, tab, si, listen, proto, dom) =
+        match ofd(t, fd).map(|o| &o.kind) {
+            Some(FdKind::Udp(i)) => {
+                (2i64, 0i64, 0u8, *i, false, 17u32, 2u32)
+            }
+            Some(FdKind::Packet(i)) => {
+                let (cooked, p) = unsafe {
+                    &*core::ptr::addr_of!(PKTSOCKS)
+                }
                 .get(*i)
                 .and_then(|k| k.as_ref())
-                .is_some_and(|k| k.cooked);
-            (if cooked { 2 } else { 3 }, 0)
-        }
-        Some(FdKind::Unix(i)) => {
-            let (dgram, seq, e) =
-                unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                .map(|k| (k.cooked, k.proto as u32))
+                .unwrap_or((false, 0));
+                (
+                    if cooked { 2 } else { 3 },
+                    0,
+                    2u8,
+                    *i,
+                    false,
+                    p,
+                    17u32,
+                )
+            }
+            Some(FdKind::Unix(i)) => {
+                let (dgram, seq, e, lis) = unsafe {
+                    &*core::ptr::addr_of!(UNIXSOCKS)
+                }
+                .get(*i)
+                .and_then(|k| k.as_ref())
+                .map(|k| {
+                    (
+                        matches!(k.kind, UnixKind::Dgram { .. }),
+                        k.seq,
+                        k.err as i64,
+                        matches!(k.kind, UnixKind::Listen { .. }),
+                    )
+                })
+                .unwrap_or((false, false, 0, false));
+                (
+                    if seq {
+                        5
+                    } else if dgram {
+                        2
+                    } else {
+                        1
+                    },
+                    e,
+                    3u8,
+                    *i,
+                    lis,
+                    0u32,
+                    1u32,
+                )
+            }
+            Some(FdKind::Nl(i)) => {
+                let raw = unsafe { &*core::ptr::addr_of!(NLSOCKS) }
                     .get(*i)
                     .and_then(|k| k.as_ref())
-                    .map(|k| {
-                        (
-                            matches!(k.kind, UnixKind::Dgram { .. }),
-                            k.seq,
-                            k.err as i64,
-                        )
-                    })
-                    .unwrap_or((false, false, 0));
-            (if seq { 5 } else if dgram { 2 } else { 1 }, e)
-        }
-        Some(FdKind::Nl(i)) => {
-            let raw = unsafe { &*core::ptr::addr_of!(NLSOCKS) }
+                    .is_some_and(|k| k.raw);
+                (
+                    if raw { 3 } else { 2 },
+                    0,
+                    4u8,
+                    *i,
+                    false,
+                    0u32,
+                    16u32,
+                )
+            }
+            Some(FdKind::Tcp(i)) => {
+                let (dead, lis) = unsafe {
+                    &*core::ptr::addr_of!(TCPSOCKS)
+                }
                 .get(*i)
                 .and_then(|k| k.as_ref())
-                .is_some_and(|k| k.raw);
-            (if raw { 3 } else { 2 }, 0)
+                .map(|k| {
+                    (
+                        k.dead || k.state == TcpState::Closed,
+                        k.state == TcpState::Listen,
+                    )
+                })
+                .unwrap_or((false, false));
+                (1, if dead { 111 } else { 0 }, 1u8, *i, lis, 6u32, 2u32)
+            }
+            Some(_) => return ENOTSOCK,
+            None => return EBADF,
+        };
+    let o = unsafe { sock_o_get(tab, si) }.unwrap_or_default();
+    let mut vb = [0u8; 20];
+    let vl = match (level, optname) {
+        // ---- SOL_SOCKET ----
+        (1, 3) => {
+            vb[..4].copy_from_slice(&(ty as u32).to_le_bytes());
+            4
         }
-        Some(FdKind::Tcp(i)) => {
-            let dead = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }
-                .get(*i)
-                .and_then(|k| k.as_ref())
-                .is_some_and(|k| k.dead || k.state == TcpState::Closed);
-            (1, if dead { 111 } else { 0 })
-        }
-        Some(_) => return ENOTSOCK,
-        None => return EBADF,
-    };
-    let val = match optname {
-        3 => ty,
-        4 => {
+        (1, 4) => {
             // SO_ERROR consumes the pending error once — Linux's
             // xchg in sock_getsockopt.
-            if errv != 0 {
-                if let Some(FdKind::Unix(i)) =
-                    ofd(t, fd).map(|o| &o.kind)
+            if errv != 0 && tab == 3 {
+                if let Some(k) = unsafe {
+                    &mut *core::ptr::addr_of_mut!(UNIXSOCKS)
+                }
+                .get_mut(si)
+                .and_then(|s| s.as_mut())
                 {
-                    if let Some(k) =
-                        unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) }
-                            .get_mut(*i)
-                            .and_then(|s| s.as_mut())
-                    {
-                        k.err = 0;
-                    }
+                    k.err = 0;
                 }
             }
-            errv
+            vb[..4].copy_from_slice(&(errv as u32).to_le_bytes());
+            4
         }
+        (1, n)
+            if matches!(
+                n,
+                1 | 2 | 5 | 6 | 9 | 10 | 11 | 15 | 29 | 35
+            ) =>
+        {
+            let bit = match n {
+                1 => OFL_DEBUG,
+                2 => OFL_REUSEADDR,
+                5 => OFL_DONTROUTE,
+                6 => OFL_BROADCAST,
+                9 => OFL_KEEPALIVE,
+                10 => OFL_OOBINLINE,
+                11 => OFL_NO_CHECK,
+                15 => OFL_REUSEPORT,
+                29 => OFL_TIMESTAMP,
+                _ => OFL_TIMESTAMPNS,
+            };
+            vb[..4]
+                .copy_from_slice(&((o.flags & bit != 0) as u32).to_le_bytes());
+            4
+        }
+        // SO_SNDBUF(7)/SO_SNDBUFFORCE(32) read the same sk_sndbuf;
+        // RCVBUF(8)/RCVBUFFORCE(33) likewise.
+        (1, 7) | (1, 32) => {
+            let v = if o.sndbuf != 0 {
+                o.sndbuf
+            } else if tab == 1 {
+                16384
+            } else {
+                212992
+            };
+            vb[..4].copy_from_slice(&v.to_le_bytes());
+            4
+        }
+        (1, 8) | (1, 33) => {
+            let v = if o.rcvbuf != 0 {
+                o.rcvbuf
+            } else if tab == 1 {
+                131072
+            } else {
+                212992
+            };
+            vb[..4].copy_from_slice(&v.to_le_bytes());
+            4
+        }
+        (1, 12) => {
+            vb[..4].copy_from_slice(&o.prio.to_le_bytes());
+            4
+        }
+        (1, 13) => {
+            // struct linger { int onoff, int linger }.
+            vb[..4].copy_from_slice(&o.linger_on.to_le_bytes());
+            vb[4..8].copy_from_slice(&o.linger_sec.to_le_bytes());
+            8
+        }
+        (1, 18) => {
+            let v = if o.rcvlowat == 0 { 1 } else { o.rcvlowat };
+            vb[..4].copy_from_slice(&v.to_le_bytes());
+            4
+        }
+        (1, 19) => {
+            let v = if o.sndlowat == 0 { 1 } else { o.sndlowat };
+            vb[..4].copy_from_slice(&v.to_le_bytes());
+            4
+        }
+        // SO_BINDTODEVICE(25): never bound to a device — Linux
+        // answers an empty string (optlen reports 0).
+        (1, 25) => 0,
+        (1, 30) => {
+            vb[..4].copy_from_slice(&(listen as u32).to_le_bytes());
+            4
+        }
+        (1, 36) => {
+            vb[..4].copy_from_slice(&o.mark.to_le_bytes());
+            4
+        }
+        (1, 38) => {
+            vb[..4].copy_from_slice(&proto.to_le_bytes());
+            4
+        }
+        (1, 39) => {
+            vb[..4].copy_from_slice(&dom.to_le_bytes());
+            4
+        }
+        // ---- IPPROTO_IP — inet sockets only ----
+        (0, n) if tab <= 1 => match n {
+            1 => {
+                vb[..4].copy_from_slice(&o.tos.to_le_bytes());
+                4
+            }
+            2 => {
+                let v = if o.ttl < 0 { 64 } else { o.ttl as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            8 => {
+                vb[..4].copy_from_slice(
+                    &((o.flags & OFL_PKTINFO != 0) as u32).to_le_bytes(),
+                );
+                4
+            }
+            10 => {
+                let v = if o.mtu_disc < 0 { 1 } else { o.mtu_disc as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            11 => {
+                vb[..4].copy_from_slice(
+                    &((o.flags & OFL_RECVERR != 0) as u32).to_le_bytes(),
+                );
+                4
+            }
+            32 => {
+                vb[..4].copy_from_slice(&o.mcif.to_le_bytes());
+                4
+            }
+            33 => {
+                let v = if o.mcttl < 0 { 1 } else { o.mcttl as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            34 => {
+                let v = if o.mc_loop < 0 { 1 } else { o.mc_loop as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            _ => return ENOPROTOOPT,
+        },
+        // ---- IPPROTO_TCP — TCP sockets only ----
+        (6, n) if tab == 1 => match n {
+            1 => {
+                vb[..4].copy_from_slice(
+                    &((o.flags & OFL_NODELAY != 0) as u32).to_le_bytes(),
+                );
+                4
+            }
+            2 => {
+                let v = if o.maxseg < 0 { 536 } else { o.maxseg as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            3 => {
+                vb[..4].copy_from_slice(
+                    &((o.flags & OFL_CORK != 0) as u32).to_le_bytes(),
+                );
+                4
+            }
+            4 => {
+                let v =
+                    if o.keepidle < 0 { 7200 } else { o.keepidle as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            5 => {
+                let v = if o.keepintvl < 0 {
+                    75
+                } else {
+                    o.keepintvl as u32
+                };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            6 => {
+                let v = if o.keepcnt < 0 { 9 } else { o.keepcnt as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            10 => {
+                vb[..4].copy_from_slice(&o.winclamp.to_le_bytes());
+                4
+            }
+            12 => {
+                let v =
+                    if o.quickack < 0 { 1 } else { o.quickack as u32 };
+                vb[..4].copy_from_slice(&v.to_le_bytes());
+                4
+            }
+            13 => {
+                // TCP_CONGESTION — the 16-byte name field.
+                let nm: &[u8; 16] = if o.cong == 1 {
+                    b"reno\0\0\0\0\0\0\0\0\0\0\0\0"
+                } else {
+                    b"cubic\0\0\0\0\0\0\0\0\0\0\0"
+                };
+                vb[..16].copy_from_slice(nm);
+                16
+            }
+            _ => return ENOPROTOOPT,
+        },
         _ => return ENOPROTOOPT,
     };
-    if optval != 0 && cap >= 4 {
-        // SAFETY: optval validated writable for >=4 bytes.
+    // Linux copies min(optlen, size) bytes and reports the copied
+    // length — partial buffers get the low bytes, NULL optval
+    // with a nonzero copy EFAULTs.
+    let n = (cap as usize).min(vl);
+    if optval == 0 && n > 0 {
+        return EFAULT;
+    }
+    if optval != 0 && n > 0 {
+        if !range_ok_w(optval, n as u64) {
+            return EFAULT;
+        }
+        // SAFETY: validated writable range.
         unsafe {
-            (optval as *mut u32).write_unaligned(val as u32)
+            core::ptr::copy_nonoverlapping(
+                vb.as_ptr(),
+                optval as *mut u8,
+                n,
+            )
         };
     }
     // SAFETY: optlen validated writable above.
-    unsafe { (optlen as *mut u32).write_unaligned(4) };
+    unsafe { (optlen as *mut u32).write_unaligned(n as u32) };
     0
 }
 
@@ -35725,6 +36014,94 @@ struct Dgram {
     data: [u8; MAX_DGRAM],
 }
 
+/// Per-socket option storage — the sock fields getsockopt/
+/// setsockopt expose. `o` rides every socket kind; the IPPROTO_IP
+/// and IPPROTO_TCP levels only consult it on inet sockets (Linux
+/// answers ENOPROTOOPT elsewhere). i32 fields use -1 as the
+/// "never set" sentinel so gets can return the family default.
+#[derive(Clone, Copy)]
+struct SockO {
+    /// Boolean option bits — OFL_* below.
+    flags: u32,
+    /// SO_SNDBUF/SO_RCVBUF post-transform value; 0 = family
+    /// default (TCP 16384/131072, others 212992).
+    sndbuf: i32,
+    rcvbuf: i32,
+    /// SO_PRIORITY (0..=6), SO_MARK (u32), SO_LINGER pair.
+    prio: i32,
+    mark: u32,
+    linger_on: i32,
+    linger_sec: i32,
+    /// IP_TOS (low-2 ECN bits masked off like ip_sock_set_tos),
+    /// IP_TTL (-1 = route default 64).
+    tos: u32,
+    ttl: i32,
+    /// IP_MTU_DISCOVER (-1 = 1), IP_MULTICAST_IF/TTL/LOOP.
+    mtu_disc: i32,
+    mcif: u32,
+    mcttl: i32,
+    mc_loop: i32,
+    /// TCP_MAXSEG (-1 = 536), keepalive trio, WINDOW_CLAMP,
+    /// QUICKACK (-1 = on, Linux's default).
+    maxseg: i32,
+    keepidle: i32,
+    keepintvl: i32,
+    keepcnt: i32,
+    winclamp: u32,
+    quickack: i32,
+    /// TCP_CONGESTION: 0 = cubic, 1 = reno.
+    cong: u8,
+    /// SO_RCVLOWAT/SO_SNDLOWAT (0 reads back as 1).
+    rcvlowat: u32,
+    sndlowat: u32,
+}
+
+impl Default for SockO {
+    fn default() -> Self {
+        SockO {
+            flags: 0,
+            sndbuf: 0,
+            rcvbuf: 0,
+            prio: 0,
+            mark: 0,
+            linger_on: 0,
+            linger_sec: 0,
+            tos: 0,
+            ttl: -1,
+            mtu_disc: -1,
+            mcif: 0,
+            mcttl: -1,
+            mc_loop: -1,
+            maxseg: -1,
+            keepidle: -1,
+            keepintvl: -1,
+            keepcnt: -1,
+            winclamp: 0,
+            quickack: -1,
+            cong: 0,
+            rcvlowat: 0,
+            sndlowat: 0,
+        }
+    }
+}
+
+/// SockO.flags bits — SOL_SOCKET booleans plus the per-level
+/// toggles that share the word.
+const OFL_DEBUG: u32 = 1 << 0;
+const OFL_REUSEADDR: u32 = 1 << 1;
+const OFL_DONTROUTE: u32 = 1 << 2;
+const OFL_BROADCAST: u32 = 1 << 3;
+const OFL_KEEPALIVE: u32 = 1 << 4;
+const OFL_OOBINLINE: u32 = 1 << 5;
+const OFL_NO_CHECK: u32 = 1 << 6;
+const OFL_REUSEPORT: u32 = 1 << 7;
+const OFL_TIMESTAMP: u32 = 1 << 8;
+const OFL_TIMESTAMPNS: u32 = 1 << 9;
+const OFL_PKTINFO: u32 = 1 << 10;
+const OFL_RECVERR: u32 = 1 << 11;
+const OFL_NODELAY: u32 = 1 << 12;
+const OFL_CORK: u32 = 1 << 13;
+
 /// A UDP endpoint: the bound local port (0 = unbound, assigned on
 /// first send/bind), the connect()ed peer when set, and a one-deep
 /// receive queue.
@@ -35748,7 +36125,9 @@ struct UdpSock {
     shut: u8,
     /// Slot generation — wait keys carry it so a free+reuse
     /// can't resolve a stale parked recv on the wrong sock.
-    gen: u64,
+    gen: u64,    /// getsockopt/setsockopt option blob.
+    o: SockO,
+
 }
 
 static mut UDPSOCKS: [Option<UdpSock>; MAX_SOCKS] = [const { None }; MAX_SOCKS];
@@ -36032,6 +36411,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             suid: t.uid,
             passcred: false,
             shut: 0,
+            o: SockO::default(),
             gen: unix_sock_next_gen(),
             err: 0,
             ns: {
@@ -36058,6 +36438,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             raw: base == 3,
             rcvtimeo: 0,
             sndtimeo: 0,
+            o: SockO::default(),
             gen: sock_next_gen(),
         });
         FdKind::Nl(si)
@@ -36076,6 +36457,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             q: [PKT_EMPTY; PKT_QCAP],
             rcvtimeo: 0,
             sndtimeo: 0,
+            o: SockO::default(),
             gen: sock_next_gen(),
         });
         FdKind::Packet(si)
@@ -36094,6 +36476,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             rcvtimeo: 0,
             sndtimeo: 0,
             shut: 0,
+            o: SockO::default(),
             gen: sock_next_gen(),
         });
         FdKind::Udp(si)
@@ -36126,6 +36509,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             rxl: 0,
             rcvtimeo: 0,
             sndtimeo: 0,
+            o: SockO::default(),
             gen: tcp_sock_next_gen(),
         });
         tcp_rxb(si).fill(0);
@@ -37524,11 +37908,18 @@ pub fn fd_setsockopt(
                 }
             }
         }
+        return 0;
     }
     // SOL_SOCKET SO_PASSCRED(16): unix-only — the receiver wants
-    // the SCM_CREDENTIALS cmsg at recv. Other families accept
-    // silently like every stored-but-unused option here.
-    if level == 1 && optname == 16 && tab == 3 {
+    // the SCM_CREDENTIALS cmsg at recv; other families answer
+    // ENOPROTOOPT (the tab!=3 gate below).
+    const ENOPROTOOPT: u64 = (-92i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    if level == 1 && optname == 16 {
+        // SO_PASSCRED is unix-only — other families ENOPROTOOPT.
+        if tab != 3 {
+            return ENOPROTOOPT;
+        }
         if optlen < 4 {
             return EINVAL;
         }
@@ -37543,6 +37934,302 @@ pub fn fd_setsockopt(
             s.passcred = v != 0;
         }
         return 0;
+    }
+    // int-valued option payload: optlen must cover `need` bytes
+    // (EINVAL below) and the pointer must be readable (EFAULT).
+    let rd32 = |need: u64| -> Result<u32, u64> {
+        if optlen < need {
+            return Err(EINVAL);
+        }
+        if !range_ok(optval, need) {
+            return Err(EFAULT);
+        }
+        // SAFETY: range_ok validated `need` readable bytes.
+        Ok(unsafe { (optval as *const u32).read_unaligned() })
+    };
+    macro_rules! rv {
+        ($n:expr) => {
+            match rd32($n) {
+                Ok(v) => v,
+                Err(e) => return e,
+            }
+        };
+    }
+    // IP-level int options: do_ip_setsockopt reads a full u32 for
+    // optlen>=4, a SINGLE byte for optlen 1..=3, and leaves val=0
+    // for optlen==0 (ip_sockglue.c ucval path — host-verified:
+    // {0x40,0x01} len2 stores 64, not 0x140).
+    let rdip = || -> Result<u32, u64> {
+        if optlen == 0 {
+            return Ok(0);
+        }
+        if optlen >= 4 {
+            if !range_ok(optval, 4) {
+                return Err(EFAULT);
+            }
+            // SAFETY: range_ok validated 4 readable bytes.
+            return Ok(unsafe { (optval as *const u32).read_unaligned() });
+        }
+        if !range_ok(optval, 1) {
+            return Err(EFAULT);
+        }
+        // SAFETY: range_ok validated 1 readable byte.
+        Ok(unsafe { *(optval as *const u8) } as u32)
+    };
+    macro_rules! rip {
+        () => {
+            match rdip() {
+                Ok(v) => v,
+                Err(e) => return e,
+            }
+        };
+    }
+    let Some(op) = (unsafe { sock_o_mut(tab, i) }) else {
+        return EBADF;
+    };
+    // SAFETY: op points into a live sock slot; no yield before
+    // the writes below complete.
+    let o = unsafe { &mut *op };
+    match level {
+        1 => match optname {
+            // Boolean SOL_SOCKET options — any nonzero int sets.
+            1 | 2 | 5 | 6 | 9 | 10 | 11 | 15 | 29 | 35 => {
+                let bit = match optname {
+                    1 => OFL_DEBUG,
+                    2 => OFL_REUSEADDR,
+                    5 => OFL_DONTROUTE,
+                    6 => OFL_BROADCAST,
+                    9 => OFL_KEEPALIVE,
+                    10 => OFL_OOBINLINE,
+                    11 => OFL_NO_CHECK,
+                    15 => OFL_REUSEPORT,
+                    29 => OFL_TIMESTAMP,
+                    _ => OFL_TIMESTAMPNS,
+                };
+                let v = rv!(4);
+                if v != 0 {
+                    o.flags |= bit;
+                } else {
+                    o.flags &= !bit;
+                }
+            }
+            7 | 8 => {
+                // SO_SNDBUF/SO_RCVBUF: Linux caps the request at
+                // wmem_max/rmem_max (4MiB), doubles it, and floors
+                // at SOCK_MIN_*BUF — get reports the stored value.
+                let v = rv!(4) as u64;
+                let out = (v.min(4_194_304) * 2)
+                    .clamp(if optname == 7 { 4608 } else { 2304 }, 8_388_608);
+                if optname == 7 {
+                    o.sndbuf = out as i32;
+                } else {
+                    o.rcvbuf = out as i32;
+                }
+            }
+            32 | 33 => {
+                // SO_SNDBUFFORCE/SO_RCVBUFFORCE — payload
+                // validation precedes the CAP_NET_ADMIN check
+                // (Linux's sock_setsockopt order: EINVAL/EFAULT
+                // before EPERM).
+                let v = rv!(4) as i32;
+                if t.uid != 0 {
+                    return EPERM_;
+                }
+                if optname == 32 {
+                    o.sndbuf = v;
+                } else {
+                    o.rcvbuf = v;
+                }
+            }
+            12 => {
+                // SO_PRIORITY: 0..=6 only.
+                let v = rv!(4) as i32;
+                if !(0..=6).contains(&v) {
+                    return EINVAL;
+                }
+                o.prio = v;
+            }
+            13 => {
+                // struct linger { onoff, linger } — optlen must
+                // cover the whole 8 bytes.
+                if optlen < 8 {
+                    return EINVAL;
+                }
+                if !range_ok(optval, 8) {
+                    return EFAULT;
+                }
+                // SAFETY: range_ok validated 8 readable bytes.
+                let on = unsafe {
+                    (optval as *const i32).read_unaligned()
+                };
+                let sec = unsafe {
+                    (optval as *const i32).add(1).read_unaligned()
+                };
+                o.linger_on = on;
+                o.linger_sec = sec;
+            }
+            18 | 19 => {
+                let v = rv!(4);
+                if optname == 18 {
+                    o.rcvlowat = v;
+                } else {
+                    o.sndlowat = v;
+                }
+            }
+            36 => {
+                // SO_MARK — nonnegative only.
+                let v = rv!(4) as i32;
+                if v < 0 {
+                    return EINVAL;
+                }
+                o.mark = v as u32;
+            }
+            _ => return ENOPROTOOPT,
+        },
+        // ---- IPPROTO_IP — inet sockets only ----
+        0 if tab <= 1 => match optname {
+            1 => {
+                // IP_TOS stores the low byte verbatim — Linux
+                // keeps ECN bits in inet->tos (host-verified:
+                // set 0xff -> get 0xff).
+                o.tos = u32::from(rip!() as u8);
+            }
+            2 => {
+                // IP_TTL: 1..=255 stores; -1 resets to the route
+                // default; anything else EINVALs.
+                let v = rip!() as i32;
+                if v == -1 {
+                    o.ttl = -1;
+                } else if (1..=255).contains(&v) {
+                    o.ttl = v;
+                } else {
+                    return EINVAL;
+                }
+            }
+            8 => {
+                let v = rip!();
+                if v != 0 {
+                    o.flags |= OFL_PKTINFO;
+                } else {
+                    o.flags &= !OFL_PKTINFO;
+                }
+            }
+            10 => {
+                // IP_MTU_DISCOVER: IP_PMTUDISC_DONT..OMIT (0..=5).
+                let v = rip!() as i32;
+                if !(0..=5).contains(&v) {
+                    return EINVAL;
+                }
+                o.mtu_disc = v;
+            }
+            11 => {
+                let v = rip!();
+                if v != 0 {
+                    o.flags |= OFL_RECVERR;
+                } else {
+                    o.flags &= !OFL_RECVERR;
+                }
+            }
+            32 => {
+                o.mcif = rip!();
+            }
+            33 => {
+                let v = rip!() as i32;
+                if !(0..=255).contains(&v) {
+                    return EINVAL;
+                }
+                o.mcttl = v;
+            }
+            34 => {
+                let v = rip!() as i32;
+                o.mc_loop = v;
+            }
+            _ => return ENOPROTOOPT,
+        },
+        // ---- IPPROTO_TCP — TCP sockets only ----
+        6 if tab == 1 => match optname {
+            1 => {
+                let v = rv!(4);
+                if v != 0 {
+                    o.flags |= OFL_NODELAY;
+                } else {
+                    o.flags &= !OFL_NODELAY;
+                }
+            }
+            2 => {
+                // TCP_MAXSEG: 88..=32767.
+                let v = rv!(4) as i32;
+                if !(88..=32767).contains(&v) {
+                    return EINVAL;
+                }
+                o.maxseg = v;
+            }
+            3 => {
+                let v = rv!(4);
+                if v != 0 {
+                    o.flags |= OFL_CORK;
+                } else {
+                    o.flags &= !OFL_CORK;
+                }
+            }
+            4 | 5 | 6 => {
+                // keepidle/keepintvl: 1..=32767 s;
+                // keepcnt: 1..=127 probes.
+                let v = rv!(4) as i32;
+                let ok = if optname == 6 {
+                    (1..=127).contains(&v)
+                } else {
+                    (1..=32767).contains(&v)
+                };
+                if !ok {
+                    return EINVAL;
+                }
+                if optname == 4 {
+                    o.keepidle = v;
+                } else if optname == 5 {
+                    o.keepintvl = v;
+                } else {
+                    o.keepcnt = v;
+                }
+            }
+            10 => {
+                o.winclamp = rv!(4);
+            }
+            12 => {
+                let v = rv!(4) as i32;
+                o.quickack = v;
+            }
+            13 => {
+                // TCP_CONGESTION — only cubic/reno exist here;
+                // unknown names answer ENOENT like Linux (optlen
+                // >=1 reads then fails the lookup).
+                if optlen < 1 || optlen > 16 {
+                    return EINVAL;
+                }
+                if !range_ok(optval, optlen) {
+                    return EFAULT;
+                }
+                let mut nm = [0u8; 16];
+                // SAFETY: range_ok validated optlen readable.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        optval as *const u8,
+                        nm.as_mut_ptr(),
+                        optlen as usize,
+                    )
+                };
+                let s = core::str::from_utf8(&nm)
+                    .unwrap_or("")
+                    .trim_end_matches('\0');
+                o.cong = match s {
+                    "cubic" => 0,
+                    "reno" => 1,
+                    _ => return ENOENT,
+                };
+            }
+            _ => return ENOPROTOOPT,
+        },
+        _ => return ENOPROTOOPT,
     }
     0
 }
@@ -37711,7 +38398,9 @@ struct UnixSock {
     /// Pending soft error (Linux sk_err) — a dgram whose mutual
     /// peer died latches ECONNRESET here; recv/SO_ERROR consume
     /// it once via take, poll reports POLLERR while set.
-    err: u16,
+    err: u16,    /// getsockopt/setsockopt option blob.
+    o: SockO,
+
 }
 
 /// One direction of a stream connection: a plain byte ring.
@@ -39202,6 +39891,7 @@ fn unix_mint_fd(
         passcred: false,
         pcred: None,
         shut: 0,
+        o: SockO::default(),
         gen: unix_sock_next_gen(),
         err: 0,
         ns: {
@@ -40103,7 +40793,9 @@ struct NlSock {
     rcvtimeo: u64,
     sndtimeo: u64,
     /// Slot generation — same wait-key tagging as UdpSock.
-    gen: u64,
+    gen: u64,    /// getsockopt/setsockopt option blob.
+    o: SockO,
+
 }
 
 /// A queued reply datagram — one producer blob.
@@ -41323,7 +42015,9 @@ struct PktSock {
     rcvtimeo: u64,
     sndtimeo: u64,
     /// Slot generation — same wait-key tagging as UdpSock.
-    gen: u64,
+    gen: u64,    /// getsockopt/setsockopt option blob.
+    o: SockO,
+
 }
 
 static mut PKTSOCKS: [Option<PktSock>; MAX_PKTS] =
@@ -41681,7 +42375,9 @@ struct TcpSock {
     sndtimeo: u64,
     /// Mint generation — a freed+reused slot fails the gen
     /// check in every wait-key consumer.
-    gen: u64,
+    gen: u64,    /// getsockopt/setsockopt option blob.
+    o: SockO,
+
 }
 
 /// Per-connection stream buffers, separate from the socket struct so
@@ -42289,10 +42985,10 @@ pub fn tcp_rx(
         let isn = tcp_isn(src_ip, dport, sport);
         // sk_clone inheritance — Linux's accepted socket keeps
         // the listener's SO_*TIMEO (sk_rcvtimeo rides the copy).
-        let (lrcv, lsnd) = socks[li]
+        let (lrcv, lsnd, lo) = socks[li]
             .as_ref()
-            .map(|k| (k.rcvtimeo, k.sndtimeo))
-            .unwrap_or((0, 0));
+            .map(|k| (k.rcvtimeo, k.sndtimeo, k.o))
+            .unwrap_or((0, 0, SockO::default()));
         let cins = socks[li].as_ref().map(|k| k.ns).unwrap_or(0);
         nettab_share(cins);
         socks[ci] = Some(TcpSock {
@@ -42317,6 +43013,7 @@ pub fn tcp_rx(
             rxl: 0,
             rcvtimeo: lrcv,
             sndtimeo: lsnd,
+            o: lo,
             gen: tcp_sock_next_gen(),
         });
         tcp_rxb(ci).fill(0);
@@ -43492,16 +44189,39 @@ fn tcp_sock_close(si: usize) {
                 .load(core::sync::atomic::Ordering::Relaxed);
             if let A::Fin(next) = act {
                 let Some(k) = socks[si].as_mut() else { return };
-                let _ =
-                    tcp_seg(k, crate::net::TCP_FIN | crate::net::TCP_ACK, &[]);
+                // SO_LINGER{onoff,0}: abortive close — RST instead
+                // of FIN, no lingering state (Linux's linger2=0
+                // path in inet_release).
+                let rst = k.o.linger_on != 0 && k.o.linger_sec == 0;
+                let gen = k.gen;
+                let _ = tcp_seg(
+                    k,
+                    if rst {
+                        crate::net::TCP_RST | crate::net::TCP_ACK
+                    } else {
+                        crate::net::TCP_FIN | crate::net::TCP_ACK
+                    },
+                    &[],
+                );
                 // Loopback may have finished the handshake inside the
                 // send — a freed slot has nothing left to arm, and a
                 // drained RST may have marked the slot dead; don't
                 // resurrect its state past Closed.
                 let Some(k) = socks[si].as_mut() else { return };
+                if k.gen != gen {
+                    return;
+                }
                 if !k.dead {
-                    k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                    k.state = next;
+                    if rst {
+                        // Abortive close: Closed so tcp_rx_conn's
+                        // `_ => {}` arm ignores further segments
+                        // until tcp_retx reaps the dead orphan.
+                        k.dead = true;
+                        k.state = TcpState::Closed;
+                    } else {
+                        k.snd_nxt = k.snd_nxt.wrapping_add(1);
+                        k.state = next;
+                    }
                 }
             }
             let Some(k) = socks[si].as_mut() else { return };

@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/un.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -1169,6 +1171,201 @@ int main(void) {
             check(sdone == 1 && sres == EPIPE,
                   "parked pipe write EPIPE");
         }
+    }
+
+    /* ---- sockopt breadth: SOL_SOCKET/IP/TCP levels ---- */
+    {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        check(s >= 0, "sockopt tcp sock");
+        int v = -1;
+        socklen_t vl = 4;
+        check(getsockopt(s, SOL_SOCKET, SO_SNDBUF, NULL, &vl) == -1 &&
+              errno == EFAULT, "sockopt NULL optval EFAULT");
+        vl = 4; v = -1;
+        check(getsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, &vl) == 0 &&
+              v == 16384 && vl == 4, "sockopt tcp sndbuf dflt");
+        vl = 4;
+        check(getsockopt(s, SOL_SOCKET, SO_RCVBUF, &v, &vl) == 0 &&
+              v == 131072, "sockopt tcp rcvbuf dflt");
+        v = 1000;
+        check(setsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, 4) == 0,
+              "sockopt set sndbuf");
+        vl = 4; v = -1;
+        getsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, &vl);
+        check(v == 4608, "sockopt sndbuf floor");
+        v = 10000000;
+        setsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, 4);
+        vl = 4;
+        getsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, &vl);
+        check(v == 8388608, "sockopt sndbuf cap");
+        v = 1;
+        check(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &v, 4) == 0,
+              "sockopt reuseaddr set");
+        vl = 4; v = -1;
+        getsockopt(s, SOL_SOCKET, SO_REUSEADDR, &v, &vl);
+        check(v == 1, "sockopt reuseaddr get");
+        v = -5;
+        setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &v, 4);
+        vl = 4; v = -1;
+        getsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &v, &vl);
+        check(v == 1, "sockopt keepalive neg");
+        struct linger lg = { .l_onoff = 1, .l_linger = 3 };
+        check(setsockopt(s, SOL_SOCKET, SO_LINGER, &lg, 8) == 0,
+              "sockopt linger set");
+        vl = 4;
+        int lb[2] = { -1, -1 };
+        check(getsockopt(s, SOL_SOCKET, SO_LINGER, lb, &vl) == 0 &&
+              vl == 4 && lb[0] == 1, "sockopt linger short get");
+        vl = 16; memset(lb, 0, sizeof lb);
+        getsockopt(s, SOL_SOCKET, SO_LINGER, lb, &vl);
+        check(vl == 8 && lb[0] == 1 && lb[1] == 3,
+              "sockopt linger get");
+        vl = 2; v = -1;
+        check(getsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, &vl) == 0 &&
+              vl == 2, "sockopt partial optlen");
+        vl = 0;
+        check(getsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, &vl) == 0 &&
+              vl == 0, "sockopt zero optlen");
+        /* cap=0 copies nothing — a wild optval still succeeds */
+        vl = 0;
+        check(getsockopt(s, SOL_SOCKET, SO_SNDBUF, (void *)0x7fff0000,
+                         &vl) == 0 && vl == 0,
+              "sockopt wild optval cap0");
+        v = 1;
+        check(setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &v, 4) == 0 &&
+              ({ socklen_t l2 = 4; int r2 = 0;
+                 getsockopt(s, IPPROTO_TCP, TCP_NODELAY, &v, &l2) == 0 &&
+                 v == 1; }), "sockopt nodelay");
+        v = 1400;
+        setsockopt(s, IPPROTO_TCP, TCP_MAXSEG, &v, 4);
+        vl = 4; v = -1;
+        getsockopt(s, IPPROTO_TCP, TCP_MAXSEG, &v, &vl);
+        check(v == 1400, "sockopt maxseg set");
+        v = 50;
+        check(setsockopt(s, IPPROTO_TCP, TCP_MAXSEG, &v, 4) == -1 &&
+              errno == EINVAL, "sockopt maxseg low EINVAL");
+        vl = 4;
+        getsockopt(s, IPPROTO_TCP, TCP_MAXSEG, &v, &vl);
+        check(v == 1400, "sockopt maxseg kept");
+        char cg[16];
+        check(setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, "reno", 5) == 0,
+              "sockopt cong reno");
+        vl = 16; memset(cg, 0, sizeof cg);
+        getsockopt(s, IPPROTO_TCP, TCP_CONGESTION, cg, &vl);
+        check(vl == 16 && !memcmp(cg, "reno", 4), "sockopt cong get");
+        check(setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, "bogus", 6) == -1 &&
+              errno == ENOENT, "sockopt cong bogus ENOENT");
+        v = 33;
+        check(setsockopt(s, IPPROTO_IP, IP_TTL, &v, 4) == 0,
+              "sockopt ttl set");
+        vl = 4; v = -1;
+        getsockopt(s, IPPROTO_IP, IP_TTL, &v, &vl);
+        check(v == 33, "sockopt ttl get");
+        v = 0;
+        check(setsockopt(s, IPPROTO_IP, IP_TTL, &v, 4) == -1 &&
+              errno == EINVAL, "sockopt ttl0 EINVAL");
+        v = -1;
+        setsockopt(s, IPPROTO_IP, IP_TTL, &v, 4);
+        vl = 4; v = -1;
+        getsockopt(s, IPPROTO_IP, IP_TTL, &v, &vl);
+        check(v == 64, "sockopt ttl reset");
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        check(u >= 0, "sockopt udp sock");
+        check(setsockopt(u, IPPROTO_TCP, TCP_NODELAY, &v, 4) == -1 &&
+              errno == ENOPROTOOPT, "sockopt tcp-on-udp ENOPROTOOPT");
+        check(setsockopt(u, 9999, 1, &v, 4) == -1 &&
+              errno == ENOPROTOOPT, "sockopt unknown ENOPROTOOPT");
+        vl = 4;
+        check(getsockopt(u, IPPROTO_IP, IP_TTL, &v, &vl) == 0 &&
+              v == 64, "sockopt udp ttl dflt");
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, SO_SNDBUF, &v, &vl) == 0 &&
+              v == 212992, "sockopt udp sndbuf dflt");
+        v = 7;
+        check(setsockopt(s, SOL_SOCKET, SO_TYPE, &v, 4) == -1 &&
+              errno == ENOPROTOOPT, "sockopt SO_TYPE set ENOPROTOOPT");
+        vl = 4;
+        check(getsockopt(s, SOL_SOCKET, SO_DOMAIN, &v, &vl) == 0 &&
+              v == AF_INET, "sockopt domain");
+        vl = 4;
+        check(getsockopt(s, SOL_SOCKET, SO_PROTOCOL, &v, &vl) == 0 &&
+              v == IPPROTO_TCP, "sockopt protocol");
+        v = 99;
+        check(setsockopt(s, SOL_SOCKET, SO_PRIORITY, &v, 4) == -1 &&
+              errno == EINVAL, "sockopt prio 99 EINVAL");
+        /* SO_LINGER{on,0} close: the peer sees ECONNRESET. */
+        int bl = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4399);
+        check(bl >= 0 &&
+              bind(bl, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl, 1) == 0, "linger listener");
+        int ck = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4399);
+        check(ck >= 0 &&
+              connect(ck, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "linger connect");
+        int as2 = accept(bl, NULL, NULL);
+        check(as2 >= 0, "linger accept");
+        struct linger z = { .l_onoff = 1, .l_linger = 0 };
+        check(setsockopt(ck, SOL_SOCKET, SO_LINGER, &z, 8) == 0,
+              "linger0 set");
+        check(close(ck) == 0, "linger0 close");
+        char rb[8];
+        check(recv(as2, rb, sizeof rb, 0) == -1 &&
+              errno == ECONNRESET, "linger0 peer ECONNRESET");
+        close(as2);
+        close(bl);
+        /* IP-level optlen granularity: Linux reads min(optlen,4)
+         * bytes zero-padded — optlen 0..3 is legal. */
+        v = 0x12;
+        check(setsockopt(s, IPPROTO_IP, IP_TOS, &v, 1) == 0,
+              "ip tos optlen1");
+        v = 0;
+        vl = 4;
+        check(getsockopt(s, IPPROTO_IP, IP_TOS, &v, &vl) == 0 &&
+              v == 0x12, "ip tos optlen1 readback");
+        check(setsockopt(s, IPPROTO_IP, IP_TTL, &v, 0) == -1 &&
+              errno == EINVAL, "ip ttl optlen0 EINVAL");
+        v = 64;
+        check(setsockopt(s, IPPROTO_IP, IP_TTL, &v, 2) == 0,
+              "ip ttl optlen2");
+        /* optlen 1..3 reads a SINGLE byte (Linux ucval path):
+         * {0x40,0x01} stores 64, not 0x140. */
+        unsigned char tb[4] = { 0x40, 0x01, 0, 0 };
+        check(setsockopt(s, IPPROTO_IP, IP_TTL, tb, 2) == 0,
+              "ip ttl 1byte");
+        v = -1;
+        vl = 4;
+        check(getsockopt(s, IPPROTO_IP, IP_TTL, &v, &vl) == 0 &&
+              v == 64, "ip ttl 1byte readback");
+        /* IP_TOS stores the low byte verbatim — ECN bits kept. */
+        v = 0xFF;
+        check(setsockopt(s, IPPROTO_IP, IP_TOS, &v, 4) == 0,
+              "ip tos ff set");
+        v = 0;
+        vl = 4;
+        check(getsockopt(s, IPPROTO_IP, IP_TOS, &v, &vl) == 0 &&
+              v == 0xFF, "ip tos ff readback");
+        /* TCP_CONGESTION optlen>=1 reaches the name lookup ->
+         * ENOENT, not EINVAL. */
+        char cn1[1] = { 'x' };
+        check(setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, cn1, 1) == -1 &&
+              errno == ENOENT, "cong optlen1 ENOENT");
+        /* getsockopt resolves the option before touching optval:
+         * unknown name + wild pointer answers ENOPROTOOPT, not
+         * EFAULT. */
+        vl = 4;
+        check(getsockopt(s, 9999, 9999, (void *)1, &vl) == -1 &&
+              errno == ENOPROTOOPT, "getsockopt badptr ENOPROTOOPT");
+        vl = 4;
+        check(getsockopt(s, IPPROTO_IP, 9999, (void *)1, &vl) == -1 &&
+              errno == ENOPROTOOPT, "getsockopt ip badptr ENOPROTOOPT");
+        /* Payload validation precedes the CAP_NET_ADMIN check. */
+        v = 4096;
+        check(setsockopt(s, SOL_SOCKET, SO_SNDBUFFORCE, &v, 2) == -1 &&
+              errno == EINVAL, "sndbufforce optlen2 EINVAL");
+        close(s);
+        close(u);
     }
 
     close(c);
