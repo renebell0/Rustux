@@ -11491,3 +11491,30 @@ with fresh eyes; check whether ANY path op writes trailing bytes
 into d.path beyond nlen that survive into comparisons... NOTE the
 comparison uses d.path[..d.nlen] exactly so trailing content beyond
 nlen can't matter — the mismatch must be INSIDE nlen bytes.
+
+## run-369q — ROOT-CAUSE BYTE EVIDENCE: nlen corruption pattern isolated
+
+Raw-byte analysis of the hunt4 serial log (no new boot needed):
+
+  enoent-vdir slot=90 path=usr/share/locale/mk3/LC_MESSAGES\x00\x00\x00\x00\x00\x00\x00\x00\x00
+
+The vdir path slice d.path[..d.nlen] contains NINE TRAILING NUL
+BYTES after the correct visible text. usr/share/locale/mk3/LC_MESSAGES
+is 32 bytes; .dpkg-new is 9 bytes; the staging path is 41 bytes.
+So after the rename LC_MESSAGES.dpkg-new -> LC_MESSAGES the entry's
+nlen stayed 41 (or otherwise includes 9 trailing NULs) instead of
+becoming 32 — vdir_find's exact match against the 32-byte canonical
+parent fails forever, open ENOENTs, extraction aborts. The rename
+content copy zeroes the tail (t=[0u8;128] whole-array copy) but the
+effective nlen remains the OLD length in the corrupting case.
+
+STATIC ANALYSIS TARGET (fresh eyes needed): vdir_rename's swap()
+sets *nlen = new.len() + tail where tail = *nlen - old.len(). For
+the dir itself (exact match) tail should be 0 giving nlen=32 — the
+arithmetic LOOKS right. Open questions: (a) does the dir-itself arm
+actually run, or does the subtree prefix loop mis-handle it in some
+orderings? (b) is there a second mutation path (utimens/chmod/chown
+on the vdir, or a later rename) that rewrites nlen? (c) does the
+swap run twice for entries caught by BOTH loops? (d) is the
+dpkg-rename actually renameat with dirfd canon producing different
+old length than the vdir entry's stored path length?
