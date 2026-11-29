@@ -48225,7 +48225,7 @@ fn insn_at(raw: &[[u8; 8]], i: usize) -> Insn {
 /// insn must be RET, jump targets inside the program, scratch
 /// stores < 16, packet loads bounded by seccomp_data (64 bytes).
 fn cbpf_validate(insns: &[[u8; 8]], n: usize) -> bool {
-    if n == 0 {
+    if n == 0 || n > SC_MAX_INSNS {
         return false;
     }
     for pc in 0..n {
@@ -48233,16 +48233,16 @@ fn cbpf_validate(insns: &[[u8; 8]], n: usize) -> bool {
         let cls = i.code & 0x07;
         match cls {
             0 => {
-                // LD: size must be W; mode IMM/ABS/LEN/MEM —
-                // ABS over seccomp_data must read a full u32 word.
+                // Linux `seccomp_check_filter`: LD size must be W (0x00);
+                // ABS offset must be 4-byte aligned and `< 64`.
                 let mode = i.code & 0xe0;
                 if i.code & 0x18 != 0x00 {
-                    return false; // W only — seccomp_data is u32 cells
+                    return false;
                 }
                 match mode {
                     0x00 | 0x80 => {}
                     0x20 => {
-                        if i.k as usize + 4 > 64 {
+                        if (i.k & 3) != 0 || i.k >= 64 {
                             return false;
                         }
                     }
@@ -48255,7 +48255,11 @@ fn cbpf_validate(insns: &[[u8; 8]], n: usize) -> bool {
                 }
             }
             1 => {
-                // LDX: LEN/IMM/MEM/MSH
+                // Linux `seccomp_check_filter`: LDX W only; MSH (0xa0) is
+                // forbidden in seccomp filters (`EINVAL`).
+                if i.code & 0x18 != 0x00 {
+                    return false;
+                }
                 match i.code & 0xe0 {
                     0x80 | 0x00 => {}
                     0x60 => {
@@ -48263,58 +48267,62 @@ fn cbpf_validate(insns: &[[u8; 8]], n: usize) -> bool {
                             return false;
                         }
                     }
-                    0xa0 => {
-                        if i.k as usize >= 64 {
-                            return false;
-                        }
-                    }
                     _ => return false,
                 }
             }
             2 | 3 => {
-                if i.k >= 16 {
-                    return false; // ST/STX scratch bound
+                if i.code != cls || i.k >= 16 {
+                    return false; // ST/STX exact opcode + scratch bound
                 }
             }
             4 => {
-                // ALU: known ops, src K|X
+                // ALU: known ops, src K|X, plus Linux `bpf_check_classic`
+                // install-time DIV/MOD-by-0 and shift >= 32 rejection.
                 let op = i.code & 0xf0;
-                if !matches!(
-                    op,
-                    0x00 | 0x10 | 0x20 | 0x30 | 0x40 | 0x50 | 0x60
-                        | 0x70 | 0x80 | 0x90 | 0xa0
-                ) {
+                let src_x = i.code & 0x08 != 0;
+                if i.code & 0x07 != 4
+                    || !matches!(
+                        op,
+                        0x00 | 0x10 | 0x20 | 0x30 | 0x40 | 0x50 | 0x60
+                            | 0x70 | 0x80 | 0x90 | 0xa0
+                    )
+                {
                     return false;
                 }
-                if i.code & 0x08 != 0 && i.code & 0xf0 == 0x80 {
+                if src_x && op == 0x80 {
                     return false; // NEG has no src
+                }
+                if !src_x && (op == 0x30 || op == 0x90) && i.k == 0 {
+                    return false; // DIV/MOD by immediate 0 -> EINVAL
+                }
+                if !src_x && (op == 0x60 || op == 0x70) && i.k >= 32 {
+                    return false; // LSH/RSH by >= 32 -> EINVAL
                 }
             }
             5 => {
-                // JMP: op JA/JEQ/JGT/JGE/JSET, src K|X
                 let op = i.code & 0xf0;
                 if !matches!(op, 0x00 | 0x10 | 0x20 | 0x30 | 0x40) {
                     return false;
                 }
                 if op == 0x00 {
-                    // JA k — target must stay inside the program.
-                    if pc + 1 + i.k as usize >= n {
-                        return false;
-                    }
-                } else {
-                    // jt/jf are relative to pc+1 and must land on
-                    // a real insn (Linux allows falling off the end
-                    // only via RET — bounded to n for safety).
-                    if pc + 1 + i.jt as usize >= n
-                        || pc + 1 + i.jf as usize >= n
+                    if i.code & 0x08 != 0
+                        || (pc + 1).checked_add(i.k as usize).is_none_or(|t| t >= n)
                     {
                         return false;
                     }
+                } else if pc + 1 + i.jt as usize >= n
+                    || pc + 1 + i.jf as usize >= n
+                {
+                    return false;
                 }
             }
-            6 => {} // RET K|A — always legal
+            6 => {
+                // RET: strictly `BPF_RET | BPF_K` (0x06) or `BPF_RET | BPF_A` (0x16).
+                if i.code != 0x06 && i.code != 0x16 {
+                    return false;
+                }
+            }
             7 => {
-                // MISC: TAX (0x00) / TXA (0x80)
                 if i.code != 0x07 && i.code != 0x87 {
                     return false;
                 }
@@ -48322,7 +48330,7 @@ fn cbpf_validate(insns: &[[u8; 8]], n: usize) -> bool {
             _ => return false,
         }
     }
-    insn_at(insns, n - 1).code & 0x07 == 0x06
+    matches!(insn_at(insns, n - 1).code, 0x06 | 0x16)
 }
 
 /// Run a validated program over the 64-byte seccomp_data; returns
@@ -48493,26 +48501,30 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64) -> u64 {
             if !range_ok(fptr, flen as u64 * 8) {
                 return EFAULT_;
             }
-            let mut f = SecFilt {
-                insns: [[0; 8]; SC_MAX_INSNS],
-                n: flen as u16,
-                users: 1,
-            };
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    fptr as *const u8,
-                    f.insns.as_mut_ptr().cast::<u8>(),
-                    flen * 8,
-                )
-            };
-            if !cbpf_validate(&f.insns, flen) {
-                return EINVAL_;
-            }
+            // Stage directly into the `.bss` `SECFILT` slot rather than
+            // allocating a 4 KiB `SecFilt` on the kernel syscall stack
+            // (`CVE-2024-56695` kstack-overflow class).
             let fs = secfilts();
             let Some(i) = fs.iter().position(Option::is_none) else {
                 return ENOSPC_;
             };
-            fs[i] = Some(f);
+            fs[i] = Some(SecFilt {
+                insns: [[0; 8]; SC_MAX_INSNS],
+                n: flen as u16,
+                users: 1,
+            });
+            let slot_ref = fs[i].as_mut().unwrap();
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    fptr as *const u8,
+                    slot_ref.insns.as_mut_ptr().cast::<u8>(),
+                    flen * 8,
+                )
+            };
+            if !cbpf_validate(&slot_ref.insns, flen) {
+                fs[i] = None;
+                return EINVAL_;
+            }
             t.filtmask |= 1 << i;
             t.seccomp = 2;
             let _ = ENOMEM_;
@@ -48552,15 +48564,23 @@ pub fn seccomp_gate(
     ip: u64, arch: u32,
 ) -> Option<u64> {
     const ENOSYS_: u64 = (-38i64) as u64;
-    let Some(t) = cur_mut() else { return None };
+    let t = cur_mut()?;
     let mode = t.seccomp;
     if mode == 0 {
         return None;
     }
     if mode == 1 {
-        // Strict: read/write/exit/exit_group/rt_sigreturn only —
-        // anything else is a SIGKILL death sentence.
-        if matches!(nr, 0 | 1 | 15 | 60 | 231) {
+        // Strict (`CVE-2009-0835`): pin BOTH `AUDIT_ARCH_*` and the
+        // architecture-specific `{read, write, exit, exit_group, sigreturn}`
+        // numbers so a 64-bit strict task cannot invoke `int 0x80` (`nr=15`
+        // = ia32 `chmod`, `nr=60` = ia32 `umask`!) through the 64-bit
+        // whitelist.
+        let ok = if t.is_compat {
+            arch == 0x4000_0003 && matches!(nr, 1 | 3 | 4 | 119 | 173 | 252)
+        } else {
+            arch == 0xc000_003e && matches!(nr, 0 | 1 | 15 | 60 | 231)
+        };
+        if ok {
             return None;
         }
         pend_one(t, SIGKILL as u64, SIGSRC_NONE);
@@ -48577,27 +48597,30 @@ pub fn seccomp_gate(
     for (i, a) in [a1, a2, a3, a4, a5, a6].iter().enumerate() {
         d[16 + i * 8..24 + i * 8].copy_from_slice(&a.to_le_bytes());
     }
-    // Action severity for stacking — Linux's ordering.
+    // Action severity (`SECCOMP_RET_ACTION_FULL = 0xffff_0000` — note
+    // `0x7fff_0000` previously masked off bit 31 so `KILL_PROCESS`
+    // `0x8000_0000` aliased `KILL_THREAD`, and unknown actions defaulted
+    // to `ALLOW` `0` instead of `KILL_PROCESS`!).
     fn sev(ret: u32) -> u8 {
-        match ret & 0x7fff_0000 {
-            0x0800_00000 => 7, // KILL_PROCESS
-            0x0000_0000 => 6, // KILL_THREAD
-            0x0003_0000 => 5, // TRAP
-            0x0005_0000 => 4, // ERRNO
-            0x7ff0_0000 => 3, // TRACE
-            0x7fc0_0000 => 2, // USER_NOTIF
+        match ret & 0xffff_0000 {
+            0x7fff_0000 => 0, // ALLOW
             0x7ffc_0000 => 1, // LOG
-            _ => 0,           // ALLOW / other
+            0x7fc0_0000 => 2, // USER_NOTIF
+            0x7ff0_0000 => 3, // TRACE
+            0x0005_0000 => 4, // ERRNO
+            0x0003_0000 => 5, // TRAP
+            0x0000_0000 => 6, // KILL_THREAD
+            _ => 7,           // KILL_PROCESS (0x8000_0000) + any unknown action
         }
     }
     let mut ret = 0x7fff_0000u32; // ALLOW default
     {
         let fs = unsafe { &*core::ptr::addr_of!(SECFILT) };
-        for i in 0..MAX_SECFILT {
+        for (i, slot) in fs.iter().enumerate() {
             if mask & (1 << i) == 0 {
                 continue;
             }
-            if let Some(f) = fs[i].as_ref() {
+            if let Some(f) = slot.as_ref() {
                 let r = cbpf_run(&f.insns, f.n as usize, &d);
                 if sev(r) > sev(ret) {
                     ret = r;
@@ -48606,18 +48629,6 @@ pub fn seccomp_gate(
         }
     }
     match ret & 0xffff_0000 {
-        0x0800_00000 => {
-            // KILL_PROCESS — SIGKILL every task in the group.
-            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-            for s in tasks.iter_mut() {
-                if let Some(tt) = s.as_mut() {
-                    if tt.tgid == tgid {
-                        pend_one(tt, SIGKILL as u64, SIGSRC_NONE);
-                    }
-                }
-            }
-            Some(0)
-        }
         0x0000_0000 => {
             let t = cur_mut().unwrap();
             pend_one(t, SIGKILL as u64, SIGSRC_NONE);
@@ -48635,7 +48646,33 @@ pub fn seccomp_gate(
             Some((-(e as i64)) as u64)
         }
         0x7ffc_0000 | 0x7fff_0000 => None, // LOG / ALLOW
-        _ => Some(ENOSYS_), // TRACE/NOTIFY have no listener path
+        0x7ff0_0000 | 0x7fc0_0000 => Some(ENOSYS_), // TRACE/NOTIFY have no listener
+        _ => {
+            // KILL_PROCESS (0x8000_0000) or any unrecognized action mask:
+            // two-phase snapshot so `pend_one` cannot alias `&mut TASKS`.
+            let mut victims = [usize::MAX; MAX_TASKS];
+            let mut nv = 0usize;
+            {
+                let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                for (i, s) in tasks.iter().enumerate() {
+                    if s.as_ref().is_some_and(|tt| tt.tgid == tgid && tt.state != TaskState::Exited)
+                        && nv < MAX_TASKS
+                    {
+                        victims[nv] = i;
+                        nv += 1;
+                    }
+                }
+            }
+            for &vi in victims.iter().take(nv) {
+                let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                if let Some(tt) = tasks.get_mut(vi).and_then(|s| s.as_mut()) {
+                    if tt.tgid == tgid && tt.state != TaskState::Exited {
+                        pend_one(tt, SIGKILL as u64, SIGSRC_NONE);
+                    }
+                }
+            }
+            Some(0)
+        }
     }
 }
 

@@ -197,6 +197,67 @@ int main(void) {
     check(WIFSIGNALED(st) && WTERMSIG(st) == 9,
           "strict kills foreign syscall");
 
+    // CVE-2009-0835: 64-bit SECCOMP_MODE_STRICT must kill `int $0x80` even
+    // when eax == 60 (`ia32 umask`, which shares number 60 with x86_64 `exit`!).
+    c = fork();
+    if (c == 0) {
+        if (sec3(0, 0, 0) != 0) _exit(90);
+        __asm__ volatile(
+            "mov $60, %%eax\n\t"
+            "mov $022, %%ebx\n\t"
+            "int $0x80"
+            ::: "rax", "rbx", "cc", "memory");
+        syscall(60, 99); // x86_64 exit(99) if int 0x80 slipped through!
+    }
+    st = wait_child(c);
+    check(WIFSIGNALED(st) && WTERMSIG(st) == 9,
+          "CVE-2009-0835: strict mode kills int 0x80 eax=60 (ia32 umask)");
+
+    // Verifier hardening: unaligned ABS (off=2), DIV-by-0 (K=0), shift>=32,
+    // and MSH (0xa0) must all fail install with EINVAL.
+    {
+        struct sock_filter unal[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 2),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_filter div0[] = {
+            BPF_STMT(BPF_ALU | BPF_DIV | BPF_K, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_filter sh32[] = {
+            BPF_STMT(BPF_ALU | BPF_LSH | BPF_K, 32),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_filter msh[] = {
+            { 0xb1, 0, 0, 0 }, // BPF_LDX | BPF_B | BPF_MSH
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog pu = { 2, unal }, pd = { 2, div0 }, ps = { 2, sh32 }, pm = { 2, msh };
+        errno = 0; check(sec3(1, 0, &pu) < 0 && errno == EINVAL, "unaligned ABS -> EINVAL");
+        errno = 0; check(sec3(1, 0, &pd) < 0 && errno == EINVAL, "DIV K=0 -> EINVAL");
+        errno = 0; check(sec3(1, 0, &ps) < 0 && errno == EINVAL, "LSH K=32 -> EINVAL");
+        errno = 0; check(sec3(1, 0, &pm) < 0 && errno == EINVAL, "LDX MSH -> EINVAL");
+    }
+
+    // Unrecognized action mask returned via BPF_RET|BPF_A must kill (never ALLOW!).
+    c = fork();
+    if (c == 0) {
+        struct sock_filter unk[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getpid, 0, 2),
+            BPF_STMT(BPF_LD | BPF_W | BPF_IMM, 0x12340000u),
+            BPF_STMT(BPF_RET | BPF_A, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog punk = { 5, unk };
+        if (sec3(1, 0, &punk) != 0) _exit(90);
+        syscall(__NR_getpid);
+        _exit(97);
+    }
+    st = wait_child(c);
+    check(WIFSIGNALED(st) && WTERMSIG(st) == 9,
+          "unrecognized BPF_RET|BPF_A action kills process");
+
     // nonroot install needs nnp
     c = fork();
     if (c == 0) {
