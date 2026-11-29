@@ -30627,11 +30627,15 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
         // A RAM file is a regular file: reads never block at EOF and
         // writes never block — Linux polls both ready always.
         FdKind::Ram(_) => POLLIN | POLLOUT,
-        // UDP: readable when a datagram queues; send never blocks.
+        // UDP: readable when a datagram queues or the read side
+        // is shut (recv answers EOF — datagram_poll's
+        // RCV_SHUTDOWN arm); send never blocks.
         FdKind::Udp(i) => {
             let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
             let mut r = POLLOUT;
-            if socks.get(*i).and_then(|s| s.as_ref()).is_some_and(|k| k.q.is_some()) {
+            if socks.get(*i).and_then(|s| s.as_ref()).is_some_and(|k| {
+                k.q.is_some() || k.shut & 1 != 0
+            }) {
                 r |= POLLIN;
             }
             r
@@ -30656,14 +30660,17 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
             let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
             match socks.get(*i).and_then(|s| s.as_ref()) {
                 None => POLLNVAL,
-                Some(k) => match &k.kind {
+                Some(k) => {
+                    let mut r = match &k.kind {
                     UnixKind::Dgram { .. } => {
                         let mut r = POLLOUT;
                         if k.err != 0 {
                             r |= POLLERR; // pending sk_err
                         }
-                        if unix_dq(*i).iter().any(Option::is_some) {
-                            r |= POLLIN;
+                        if k.shut & 1 != 0
+                            || unix_dq(*i).iter().any(Option::is_some)
+                        {
+                            r |= POLLIN; // queued data or read-EOF
                         }
                         r
                     }
@@ -30707,7 +30714,17 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                         }
                     }
                     UnixKind::Fresh => POLLOUT,
-                },
+                    };
+                    // unix_poll's shutdown overlay on every kind:
+                    // both bits HUP, RCV reads ready (EOF).
+                    if k.shut == 3 {
+                        r |= POLLHUP;
+                    }
+                    if k.shut & 1 != 0 {
+                        r |= POLLIN;
+                    }
+                    r
+                }
             }
         }
         // TCP: listener readable when a child waits; a connection
@@ -30725,13 +30742,20 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                     if k.dead {
                         r |= POLLERR;
                     }
-                    if k.rxl > 0 || k.fin_rx || k.state == TcpState::Closed {
+                    // tcp_poll's shutdown arms: RCV reads ready
+                    // (EOF), both bits HUP — including a mask
+                    // latched back in TCP_CLOSE.
+                    if k.rxl > 0
+                        || k.fin_rx
+                        || k.shut & 1 != 0
+                        || k.state == TcpState::Closed
+                    {
                         r |= POLLIN;
                     }
                     if matches!(k.state, TcpState::Estab | TcpState::CloseWait) {
                         r |= POLLOUT;
                     }
-                    if k.state == TcpState::Closed {
+                    if k.state == TcpState::Closed || k.shut == 3 {
                         r |= POLLHUP;
                     }
                     r
@@ -35714,6 +35738,11 @@ struct UdpSock {
     rcvtimeo: u64,
     /// SO_SNDTIMEO usec, 0 = infinite.
     sndtimeo: u64,
+    /// shutdown(2) mask — Linux's sk_shutdown: bit0 RCV_SHUTDOWN
+    /// (SHUT_RD), bit1 SEND_SHUTDOWN (SHUT_WR). inet_shutdown
+    /// latches it even when answering ENOTCONN, so bits recorded
+    /// on an unconnected socket still fire EPIPE after connect().
+    shut: u8,
     /// Slot generation — wait keys carry it so a free+reuse
     /// can't resolve a stale parked recv on the wrong sock.
     gen: u64,
@@ -35891,6 +35920,16 @@ fn udp_recv_or_block(
     if dontwait {
         return EAGAIN_; // O_NONBLOCK/MSG_DONTWAIT: no sleep, no data
     }
+    // __skb_wait_for_more_packets' RCV_SHUTDOWN arm: a drained
+    // queue + read shutdown answers EOF — but only on the blocking
+    // path; MSG_DONTWAIT already took EAGAIN above.
+    if unsafe { &*core::ptr::addr_of!(UDPSOCKS) }
+        .get(si)
+        .and_then(|s| s.as_ref())
+        .is_some_and(|k| k.shut & 1 != 0)
+    {
+        return 0;
+    }
     if deliverable(t) {
         return EINTR_; // a signal landed before we slept
     }
@@ -35989,6 +36028,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             spid: t.tgid as u32,
             suid: t.uid,
             passcred: false,
+            shut: 0,
             gen: unix_sock_next_gen(),
             err: 0,
             ns: {
@@ -36050,6 +36090,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             q: None,
             rcvtimeo: 0,
             sndtimeo: 0,
+            shut: 0,
             gen: sock_next_gen(),
         });
         FdKind::Udp(si)
@@ -36078,6 +36119,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             ctl_at: 0,
             ctl_tries: 0,
             dead: false,
+            shut: 0,
             rxl: 0,
             rcvtimeo: 0,
             sndtimeo: 0,
@@ -36701,9 +36743,14 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
     // EISCONN like Linux; send() with no peer is EDESTADDRREQ.
     const EISCONN_: u64 = (-106i64) as u64;
     const EDESTADDRREQ: u64 = (-89i64) as u64;
-    let peer = {
+    const EPIPE_: u64 = (-32i64) as u64;
+    let (peer, shut) = {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-        socks.get(si).and_then(|s| s.as_ref()).and_then(|k| k.peer)
+        socks
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .map(|k| (k.peer, k.shut))
+            .unwrap_or((None, 0))
     };
     let (dport, dip) = if sa == 0 {
         let Some(p) = peer else { return EDESTADDRREQ };
@@ -36730,6 +36777,12 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
     // staging buffer in udp_tx.
     if pay.len() > 1400 {
         return EMSGSIZE;
+    }
+    // ip_append_data's SEND_SHUTDOWN check — a write-shut socket
+    // answers EPIPE however the datagram is addressed (the mask
+    // latches even on the ENOTCONN shutdown return).
+    if shut & 2 != 0 {
+        return EPIPE_;
     }
     // NET-ns: a non-root namespace has no route to the wire —
     // rustux has no veth. Loopback IS up per-namespace though
@@ -36886,6 +36939,19 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                     }
                     if dw {
                         return EAGAIN_;
+                    }
+                    // __skb_wait_for_more_packets' RCV_SHUTDOWN
+                    // arm — drained queue + read shutdown answers
+                    // EOF on the blocking path only (unix_recv_dgram
+                    // has the same check).
+                    let rd_shut = unsafe {
+                        &*core::ptr::addr_of!(UNIXSOCKS)
+                    }
+                    .get(ui)
+                    .and_then(|s| s.as_ref())
+                    .is_some_and(|k| k.shut & 1 != 0);
+                    if rd_shut {
+                        return 0;
                     }
                     if deliverable(t) {
                         return EINTR_;
@@ -37630,6 +37696,11 @@ struct UnixSock {
     /// slot reuse or rebind could redirect, so SO_PEERCRED
     /// answers this snapshot like Linux's sk_peer_pid.
     pcred: Option<UCred>,
+    /// shutdown(2) mask — Linux's sk_shutdown: bit0 RCV_SHUTDOWN
+    /// (SHUT_RD), bit1 SEND_SHUTDOWN (SHUT_WR). unix_shutdown
+    /// latches it on every kind and always answers 0; a dgram
+    /// send to a peer with RCV_SHUTDOWN answers EPIPE.
+    shut: u8,
     /// Mint generation — a dgram peer pin carries it so a dead
     /// or reused slot is recognized as a gone peer, never a
     /// different socket.
@@ -39127,6 +39198,7 @@ fn unix_mint_fd(
         suid: t.uid,
         passcred: false,
         pcred: None,
+        shut: 0,
         gen: unix_sock_next_gen(),
         err: 0,
         ns: {
@@ -39135,6 +39207,35 @@ fn unix_mint_fd(
             x
         },
     });
+    // A conn whose flags already carry shutdown state (peer
+    // shutdown landed before this endpoint was minted — the
+    // accept path) hands its mask to the new sock so poll sees
+    // POLLHUP. Side s's RCV bit is rd_shut[s] || !open[1-s]
+    // (either half of the peer's write side closing EOFs our
+    // reads); its SEND bit is !open[s] || rd_shut[1-s] — the
+    // same predicates the data path gates on.
+    let sm = socks[si].as_ref().and_then(|k| {
+        if let UnixKind::Stream { conn, side } = k.kind {
+            Some((conn, side as usize))
+        } else {
+            None
+        }
+    });
+    if let Some((conn, side)) = sm {
+        let s2 = side & 1;
+        let p2 = 1 - s2;
+        let m = unsafe { &*core::ptr::addr_of!(UNIXCONNS) }
+            .get(conn)
+            .and_then(|c| c.as_ref())
+            .map(|c| {
+                ((c.rd_shut[s2] || !c.open[p2]) as u8)
+                    | (((!c.open[s2]) || c.rd_shut[p2]) as u8) << 1
+            })
+            .unwrap_or(0);
+        if m != 0 {
+            socks[si].as_mut().unwrap().shut = m;
+        }
+    }
     ofds[oi] = Some(OpenFile {
         kind: FdKind::Unix(si),
         pos: 0,
@@ -39255,10 +39356,19 @@ fn unix_wake_conn(li: usize) {
             t.state = TaskState::Runnable;
             continue;
         };
+        // Same pre-connect latch translation as the direct
+        // connect path: the client's sk_shutdown mask becomes
+        // the new conn's side-0 flags. Raw-ptr read — `socks`
+        // still holds the listener's backlog borrow here.
+        let shut = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+            .get(ui)
+            .and_then(|s| s.as_ref())
+            .map(|k| k.shut)
+            .unwrap_or(0);
         conns[conn] = Some(UnixConn {
             r: [URING, URING],
-            open: [true, true],
-            rd_shut: [false, false],
+            open: [shut & 2 == 0, true],
+            rd_shut: [shut & 1 != 0, false],
             fp: [[None, None, None, None], [None, None, None, None]],
             cred: [
                 UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
@@ -40760,6 +40870,17 @@ fn unix_recv_dgram(
     if dw {
         return EAGAIN_;
     }
+    // __skb_wait_for_more_packets' RCV_SHUTDOWN arm — drained
+    // queue + read shutdown answers EOF on the blocking path only
+    // (MSG_DONTWAIT took EAGAIN above).
+    if is_dgram
+        && unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|k| k.shut & 1 != 0)
+    {
+        return 0;
+    }
     if deliverable(t) {
         return EINTR_;
     }
@@ -40833,11 +40954,11 @@ fn unix_send_dgram_core(
             return $e;
         }};
     }
-    let (peer, src) = {
+    let (peer, src, self_shut) = {
         let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
         let Some(k) = socks[si].as_ref() else { bail!(EBADF) };
         match &k.kind {
-            UnixKind::Dgram { peer, .. } => (*peer, k.name),
+            UnixKind::Dgram { peer, .. } => (*peer, k.name, k.shut),
             _ => bail!(EOPNOTSUPP_),
         }
     };
@@ -40900,6 +41021,26 @@ fn unix_send_dgram_core(
             None => bail!((-107i64) as u64), // ENOTCONN — no peer
         }
     };
+    // sock_alloc_send_pskb's SEND_SHUTDOWN gate: our own write
+    // side is shut — EPIPE before any delivery, however the
+    // datagram was addressed.
+    if self_shut & 2 != 0 {
+        bail!((-32i64) as u64); // EPIPE
+    }
+    // Linux checks the DESTINATION's RCV_SHUTDOWN at send time —
+    // a read-shut peer answers EPIPE however the datagram was
+    // addressed (connect() pin or sendto() name lookup both
+    // resolve to di here).
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+        if socks
+            .get(di)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|k| k.shut & 1 != 0)
+        {
+            bail!((-32i64) as u64); // EPIPE
+        }
+    }
     if unix_dgram_push(
         di,
         src.unwrap_or(UNAME_NONE),
@@ -41072,10 +41213,20 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
             else {
                 return ENFILE_;
             };
+            // A shutdown() latched back in Fresh rides the mask
+            // onto the new conn's flags — Linux's sk_shutdown
+            // survives connect(), so a pre-connect SHUT_WR still
+            // EPIPEs sends and SHUT_RD still EOFs reads. Raw-ptr
+            // read — `socks` holds the listener's backlog borrow.
+            let shut = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                .get(ui)
+                .and_then(|s| s.as_ref())
+                .map(|k| k.shut)
+                .unwrap_or(0);
             conns[conn] = Some(UnixConn {
                 r: [URING, URING],
-                open: [true, true],
-                rd_shut: [false, false],
+                open: [shut & 2 == 0, true],
+                rd_shut: [shut & 1 != 0, false],
                 fp: [[None, None, None, None], [None, None, None, None]],
                 cred: [
                     UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
@@ -41516,6 +41667,11 @@ struct TcpSock {
     ctl_tries: u8,
     /// RST seen — reads fail ECONNRESET, writes EPIPE.
     dead: bool,
+    /// shutdown(2) mask — Linux's sk_shutdown: bit0 RCV_SHUTDOWN
+    /// (SHUT_RD), bit1 SEND_SHUTDOWN (SHUT_WR). inet_shutdown
+    /// latches it before tcp_shutdown runs; send() checks the
+    /// SEND bit and answers EPIPE even from FinWait.
+    shut: u8,
     rxl: usize,
     /// SO_RCVTIMEO/SO_SNDTIMEO usec, 0 = infinite.
     rcvtimeo: u64,
@@ -41876,7 +42032,7 @@ fn wake_tcp_recv(ci: usize) {
             k.rxl -= n;
             winup = true;
             t.ctx.rax = n as u64;
-        } else if k.fin_rx {
+        } else if k.fin_rx || k.shut & 1 != 0 {
             t.ctx.rax = 0;
         } else {
             return; // nothing left for any waiter on this conn
@@ -42154,6 +42310,7 @@ pub fn tcp_rx(
             ctl_at: 0,
             ctl_tries: 0,
             dead: false,
+            shut: 0,
             rxl: 0,
             rcvtimeo: lrcv,
             sndtimeo: lsnd,
@@ -42723,7 +42880,11 @@ fn tcp_recv_or_block(
             let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
             return n as u64;
         }
-        if k.fin_rx || k.state == TcpState::Closed {
+        // fin_rx covers peer FIN and post-connect SHUT_RD; the
+        // raw mask bit also catches a SHUT_RD latched back in
+        // TCP_CLOSE that survived connect() (inet_shutdown's
+        // fallthrough latches before answering ENOTCONN).
+        if k.fin_rx || k.shut & 1 != 0 || k.state == TcpState::Closed {
             return 0; // EOF
         }
     }
@@ -42776,7 +42937,13 @@ fn tcp_recv_or_block(
                     winup = true;
                     Some(n as u64)
                 }
-                Some(k) if k.fin_rx || k.state == TcpState::Closed => Some(0),
+                Some(k)
+                    if k.fin_rx
+                        || k.shut & 1 != 0
+                        || k.state == TcpState::Closed =>
+                {
+                    Some(0)
+                }
                 _ => None,
             }
         };
@@ -42816,14 +42983,19 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     if !range_ok(buf, len) {
         return EFAULT;
     }
-    let (state, dead) = {
+    let (state, dead, shut) = {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
         match socks[si].as_ref() {
-            Some(k) => (k.state, k.dead),
+            Some(k) => (k.state, k.dead, k.shut),
             None => return EBADF,
         }
     };
     if dead {
+        return EPIPE_;
+    }
+    // SEND_SHUTDOWN latched by shutdown() — tcp_sendmsg answers
+    // EPIPE even though the state already moved to FinWait.
+    if shut & 2 != 0 {
         return EPIPE_;
     }
     // NET-ns: non-root sockets may only reach loopback peers —
@@ -42875,89 +43047,401 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
 /// shutdown(fd, how): how&2 closes the send side with a FIN.
 /// how==1 alone marks reads EOF; how==2 does both.
 pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
     const ENOTCONN: u64 = (-107i64) as u64;
+    const ENOTSOCK: u64 = (-88i64) as u64;
+    const EOPNOTSUPP: u64 = (-95i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if let Some(FdKind::Unix(ui)) = ofd(t, fd).map(|o| &o.kind) {
-        if how > 2 {
-            return EINVAL;
-        }
-        let ui = *ui;
-        let stream = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
-            .get(ui)
-            .and_then(|s| s.as_ref())
-            .and_then(|k| {
-                if let UnixKind::Stream { conn, side } = k.kind {
-                    Some((conn, side as usize))
-                } else {
-                    None
+    // ksys_shutdown resolves the fd first — a bad fd answers
+    // EBADF and a non-socket ENOTSOCK before any family op sees
+    // `how`; only unix/inet shutdown ops validate the mode
+    // (sock_no_shutdown families answer EOPNOTSUPP regardless).
+    match ofd(t, fd).map(|o| &o.kind) {
+        Some(FdKind::Unix(ui)) => {
+            if how > 2 {
+                return EINVAL;
+            }
+            let ui = *ui;
+            // unix_shutdown latches the translated mask (SHUT_RD->
+            // RCV_SHUTDOWN=1, SHUT_WR->SEND_SHUTDOWN=2, RDWR->3)
+            // on EVERY unix kind — dgram, fresh and listen too —
+            // and always answers 0. Only stream/seqpacket propagate
+            // the inverted mask to the peer, which the conn
+            // rd_shut/open flags below already model.
+            {
+                let socks =
+                    unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+                if let Some(k) = socks.get_mut(ui).and_then(|s| s.as_mut())
+                {
+                    k.shut |= (how + 1) as u8;
                 }
-            });
-        let Some((conn, side)) = stream else {
-            return ENOTCONN;
-        };
-        let conns = unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
-        if let Some(c) = conns[conn].as_mut() {
-            let s2 = side & 1;
+            }
+            let stream = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                .get(ui)
+                .and_then(|s| s.as_ref())
+                .and_then(|k| {
+                    if let UnixKind::Stream { conn, side } = k.kind {
+                        Some((conn, side as usize))
+                    } else {
+                        None
+                    }
+                });
+            if let Some((conn, side)) = stream {
+                let conns =
+                    unsafe { &mut *core::ptr::addr_of_mut!(UNIXCONNS) };
+                if let Some(c) = conns[conn].as_mut() {
+                    let s2 = side & 1;
+                    if how == 0 || how == 2 {
+                        c.rd_shut[s2] = true; // my reads EOF now
+                    }
+                    if how >= 1 {
+                        c.open[s2] = false; // peer reads EOF
+                    }
+                }
+                unix_wake(conn);
+                // unix_shutdown also writes the INVERTED mask
+                // onto the peer socket's sk_shutdown (my RCV->
+                // peer SEND, my SEND->peer RCV) — the conn flags
+                // carry every data-path effect, but the peer's
+                // own poll overlay needs the mask for POLLHUP
+                // when it reaches SHUTDOWN_MASK.
+                let pmask = ((how + 1) << 1 | (how + 1) >> 1) & 3;
+                let socks =
+                    unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+                let pi = socks.iter().position(|s| {
+                    s.as_ref().is_some_and(|k| {
+                        matches!(k.kind,
+                            UnixKind::Stream { conn: c2, side: sd }
+                                if c2 == conn
+                                    && sd as usize & 1 != side & 1)
+                    })
+                });
+                if let Some(pi) = pi {
+                    if let Some(k) = socks[pi].as_mut() {
+                        k.shut |= pmask as u8;
+                    }
+                    epoll_edge(&FdKind::Unix(pi));
+                }
+            }
+            // unix_shutdown runs sk_state_change on every kind —
+            // the RCV bit also resolves parked dgram receivers EOF
+            // (their recheck sees RCV_SHUTDOWN like
+            // __skb_wait_for_more_packets' out_noerr arm).
+            if how != 1 {
+                let tasks =
+                    unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                for t in tasks.iter_mut().flatten() {
+                    if t.state != TaskState::Blocked {
+                        continue;
+                    }
+                    match t.wait_on {
+                        WaitOn::UnixDgram(wi)
+                        | WaitOn::UnixDgramM(wi)
+                            if wi == ui =>
+                        {
+                            t.ctx.rax = 0; // EOF
+                            if matches!(t.wait_on, WaitOn::UnixDgramM(_))
+                            {
+                                umsg_set_flags(t.pml4, t.wait_ptr, 0);
+                            }
+                            t.wait_on = WaitOn::None;
+                            t.wait_deadline = 0;
+                            t.wait_ptr2 = 0;
+                            t.state = TaskState::Runnable;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            epoll_edge(&FdKind::Unix(ui));
+            wake_pollers();
+            0
+        }
+        Some(FdKind::Udp(si)) => {
+            if how > 2 {
+                return EINVAL;
+            }
+            let si = *si;
+            let connected = {
+                let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+                let Some(k) = socks.get_mut(si).and_then(|s| s.as_mut())
+                else {
+                    return EBADF;
+                };
+                // inet_shutdown's TCP_CLOSE arm still latches the
+                // mask before answering ENOTCONN — bits recorded on
+                // an unconnected socket fire EPIPE after a later
+                // connect.
+                k.shut |= (how + 1) as u8;
+                k.peer.is_some()
+            };
+            // sk_state_change: the RCV bit resolves a parked
+            // receiver EOF now (its recheck sees RCV_SHUTDOWN),
+            // and poll waiters see the readiness change.
+            if how != 1 {
+                let g = udp_gen(si);
+                let tasks =
+                    unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                for t in tasks.iter_mut().flatten() {
+                    if t.state == TaskState::Blocked
+                        && matches!(t.wait_on,
+                            WaitOn::UdpRecv(i, gg) if i == si && gg == g)
+                    {
+                        t.ctx.rax = 0; // EOF
+                        t.wait_on = WaitOn::None;
+                        t.wait_deadline = 0;
+                        t.wait_ptr2 = 0;
+                        t.state = TaskState::Runnable;
+                    }
+                }
+            }
+            epoll_edge(&FdKind::Udp(si));
+            wake_pollers();
+            if connected {
+                0
+            } else {
+                ENOTCONN
+            }
+        }
+        Some(FdKind::Tcp(si)) => {
+            if how > 2 {
+                return EINVAL;
+            }
+            let si = *si;
+            let st = {
+                let socks = tcp_socks();
+                let Some(k) = socks[si].as_mut() else { return EBADF };
+                k.state
+            };
+            match st {
+                // TCP_CLOSE — fresh or already shut: ENOTCONN,
+                // but inet_shutdown's fallthrough still latches
+                // the mask before answering.
+                TcpState::Init | TcpState::Closed => {
+                    let socks = tcp_socks();
+                    if let Some(k) = socks[si].as_mut() {
+                        k.shut |= (how + 1) as u8;
+                    }
+                    // inet_shutdown's trailing sk_state_change
+                    // fires on the ENOTCONN path too — the latched
+                    // mask already changed ofd_revents' answer.
+                    epoll_edge(&FdKind::Tcp(si));
+                    wake_pollers();
+                    return ENOTCONN;
+                }
+                TcpState::Listen => {
+                    // WR-only is a bare success that records
+                    // nothing (inet_shutdown breaks before the
+                    // mask arm); with the RCV bit it runs
+                    // tcp_disconnect — state -> CLOSE and
+                    // inet_csk_listen_stop RSTs the accept queue.
+                    if how != 1 {
+                        tcp_listener_hangup(si);
+                    }
+                    return 0;
+                }
+                // SYN_SENT hits the same disconnect arm: RST the
+                // half-open attempt and drop to CLOSE. The RST's
+                // loopback drain can complete a queued handshake
+                // first — re-check and let an established conn
+                // take the normal shutdown path below.
+                TcpState::SynSent => {
+                    tcp_abort_connect(si);
+                    let st2 = tcp_socks()[si]
+                        .as_ref()
+                        .map(|k| k.state);
+                    if !matches!(
+                        st2,
+                        Some(
+                            TcpState::Estab
+                                | TcpState::CloseWait
+                                | TcpState::FinWait
+                                | TcpState::LastAck
+                        )
+                    ) {
+                        return 0;
+                    }
+                }
+                _ => {}
+            }
+            let socks = tcp_socks();
+            let Some(k) = socks[si].as_mut() else { return EBADF };
+            // inet_shutdown's default arm: the mask latches before
+            // tcp_shutdown runs — send() reads the SEND bit.
+            k.shut |= (how + 1) as u8;
             if how == 0 || how == 2 {
-                c.rd_shut[s2] = true; // my reads EOF now
+                k.fin_rx = true; // reads EOF now
+                // A parked reader on a shared-table sibling must
+                // see the EOF now, not at its deadline — same
+                // resolve a peer FIN drives (wake_tcp_recv's
+                // fin_rx arm answers 0).
+                wake_tcp_recv(si);
+                epoll_edge(&FdKind::Tcp(si));
+                wake_pollers();
             }
             if how >= 1 {
-                c.open[s2] = false; // peer reads EOF
+                match k.state {
+                    TcpState::Estab => {
+                        let _ = tcp_seg(
+                            k,
+                            crate::net::TCP_FIN | crate::net::TCP_ACK,
+                            &[],
+                        );
+                        // tcp_seg's loopback drain can land a
+                        // queued peer RST — don't resurrect a
+                        // dead conn into FinWait (tcp_sock_close
+                        // guards the same case).
+                        let k = tcp_socks()[si].as_mut().unwrap();
+                        if !k.dead {
+                            k.snd_nxt = k.snd_nxt.wrapping_add(1);
+                            k.state = TcpState::FinWait;
+                            k.ctl_at = crate::apic::TICKS.load(
+                                core::sync::atomic::Ordering::Relaxed,
+                            );
+                            k.ctl_tries = 0;
+                        }
+                    }
+                    TcpState::CloseWait => {
+                        let _ = tcp_seg(
+                            k,
+                            crate::net::TCP_FIN | crate::net::TCP_ACK,
+                            &[],
+                        );
+                        let k = tcp_socks()[si].as_mut().unwrap();
+                        if !k.dead {
+                            k.snd_nxt = k.snd_nxt.wrapping_add(1);
+                            k.state = TcpState::LastAck;
+                            k.ctl_at = crate::apic::TICKS.load(
+                                core::sync::atomic::Ordering::Relaxed,
+                            );
+                            k.ctl_tries = 0;
+                        }
+                    }
+                    // FinWait/LastAck/SynRecv: already closing —
+                    // tcp_shutdown only fires from ESTABLISHED,
+                    // SYN_SENT and CLOSE_WAIT.
+                    _ => {}
+                }
             }
+            epoll_edge(&FdKind::Tcp(si));
+            wake_pollers(); // either direction's readiness changed
+            0
         }
-        unix_wake(conn);
-        wake_pollers(); // peer EOF changes readiness
-        return 0;
+        Some(FdKind::Nl(_)) | Some(FdKind::Packet(_)) => EOPNOTSUPP,
+        Some(_) => ENOTSOCK,
+        None => EBADF,
     }
-    let Some(si) = (match ofd(t, fd).map(|o| &o.kind) {
-        Some(FdKind::Tcp(i)) => Some(*i),
-        _ => None,
-    }) else {
-        return EBADF;
-    };
-    if how > 2 {
-        return EINVAL;
-    }
+}
+
+/// RST + free every still-unaccepted child of listener `si` —
+/// parent==si is exactly the pending queue (accept's mint clears
+/// parent, so established fd-owned conns never match). Shared by
+/// listener close and shutdown(SHUT_RD/RDWR)'s tcp_disconnect.
+fn tcp_kill_accept_queue(si: usize) {
     let socks = tcp_socks();
-    let Some(k) = socks[si].as_mut() else { return EBADF };
-    if how == 0 || how == 2 {
-        k.fin_rx = true; // reads EOF now
-        // A parked reader on a shared-table sibling must see the
-        // EOF now, not at its deadline — same resolve a peer FIN
-        // drives (wake_tcp_recv's fin_rx arm answers 0). The
-        // readiness change rescans pollers here too so the
-        // ENOTCONN path below (how==2 on an unconnectable state)
-        // doesn't strand them on the already-applied fin_rx.
-        wake_tcp_recv(si);
-        epoll_edge(&FdKind::Tcp(si));
-        wake_pollers();
-    }
-    if how >= 1 {
-        match k.state {
-            TcpState::Estab => {
-                let _ = tcp_seg(k, crate::net::TCP_FIN | crate::net::TCP_ACK, &[]);
-                let k = tcp_socks()[si].as_mut().unwrap();
-                k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                k.state = TcpState::FinWait;
-                k.ctl_at = crate::apic::TICKS
-                    .load(core::sync::atomic::Ordering::Relaxed);
-                k.ctl_tries = 0;
+    let kids: [usize; MAX_TCPS] = {
+        let mut v = [usize::MAX; MAX_TCPS];
+        let mut n = 0;
+        for (i, s) in socks.iter().enumerate() {
+            if s.as_ref().is_some_and(|c| c.parent == si) {
+                v[n] = i;
+                n += 1;
             }
-            TcpState::CloseWait => {
-                let _ = tcp_seg(k, crate::net::TCP_FIN | crate::net::TCP_ACK, &[]);
-                let k = tcp_socks()[si].as_mut().unwrap();
-                k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                k.state = TcpState::LastAck;
-                k.ctl_at = crate::apic::TICKS
-                    .load(core::sync::atomic::Ordering::Relaxed);
-                k.ctl_tries = 0;
+        }
+        v
+    };
+    for ci in kids {
+        if ci != usize::MAX {
+            if let Some(c) = socks[ci].as_mut() {
+                if c.parent != si {
+                    continue; // slot recycled mid-sweep
+                }
+                if !c.dead && c.state != TcpState::Closed {
+                    let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
+                }
+                // The RST's loopback drain can free+realloc this
+                // slot before we free it — re-check identity
+                // (same guard tcp_retx uses).
+                if socks[ci].as_ref().is_some_and(|c| c.parent == si) {
+                    tcp_free(ci);
+                }
             }
-            _ => return ENOTCONN,
         }
     }
+}
+
+/// shutdown(SHUT_RD/RDWR) on a listener runs inet_shutdown's
+/// tcp_disconnect: state -> CLOSE and inet_csk_listen_stop RSTs
+/// the accept queue. The fd stays — accept then answers EINVAL
+/// off the non-Listen state, like Linux's disconnected listener.
+fn tcp_listener_hangup(si: usize) {
+    tcp_kill_accept_queue(si);
+    let lgen = {
+        let socks = tcp_socks();
+        socks[si].as_ref().map(|k| k.gen).unwrap_or(0)
+    };
+    {
+        let socks = tcp_socks();
+        if let Some(k) = socks[si].as_mut() {
+            if k.state == TcpState::Listen {
+                k.state = TcpState::Closed;
+            }
+        }
+    }
+    // A parked accept() wakes to re-check the listener state —
+    // post-disconnect that's EINVAL (inet_csk_accept), not the
+    // EBADF the slot-free sweep below answers. Resolve it first;
+    // the gen guard keeps a stale-gen waiter out of the EINVAL.
+    {
+        const EINVAL_: u64 = (-22i64) as u64;
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for t in tasks.iter_mut().flatten() {
+            if t.state == TaskState::Blocked
+                && matches!(t.wait_on,
+                    WaitOn::TcpAccept(i, g) if i == si && g == lgen)
+            {
+                t.ctx.rax = EINVAL_;
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.wait_ptr2 = 0;
+                t.state = TaskState::Runnable;
+            }
+        }
+    }
+    tcp_sweep_waiters(si); // a parked accept/connect resolves
+    // inet_shutdown's trailing sk->sk_state_change: blocked
+    // poll/epoll waiters rescan — the Closed state now reports
+    // POLLIN|POLLHUP where Listen reported nothing.
     epoll_edge(&FdKind::Tcp(si));
-    wake_pollers(); // either direction's readiness changed
-    0
+    wake_pollers();
+}
+
+/// shutdown() on SYN_SENT hits inet_shutdown's disconnect arm:
+/// tcp_disconnect sends an active RST, latches ECONNRESET and
+/// drops the socket to CLOSE. The fd stays — later ops answer
+/// like Linux's TCP_CLOSE.
+fn tcp_abort_connect(si: usize) {
+    let gen = {
+        let socks = tcp_socks();
+        let Some(k) = socks[si].as_mut() else { return };
+        if k.state != TcpState::SynSent {
+            return;
+        }
+        let gen = k.gen;
+        let _ = tcp_seg(k, crate::net::TCP_RST, &[]);
+        gen
+    };
+    let socks = tcp_socks();
+    let Some(k) = socks[si].as_mut() else { return };
+    if k.gen != gen || k.state != TcpState::SynSent {
+        return; // the RST's loopback drain already moved the slot
+    }
+    k.dead = true;
+    k.state = TcpState::Closed;
+    wake_waiter(WaitOn::TcpConn(si, gen), (-104i64) as u64); // ECONNRESET
+    wake_tcp_recv(si);
+    epoll_edge(&FdKind::Tcp(si));
+    wake_pollers();
 }
 
 /// Last-fd teardown for a TCP socket: FIN the live connection and
@@ -42988,38 +43472,7 @@ fn tcp_sock_close(si: usize) {
             // parent==si is exactly the pending queue (SynRecv,
             // Estab, or a peer-closed entry nobody accepted) —
             // Linux kills the whole accept queue at close.
-            let kids: [usize; MAX_TCPS] = {
-                let mut v = [usize::MAX; MAX_TCPS];
-                let mut n = 0;
-                for (i, s) in socks.iter().enumerate() {
-                    if s.as_ref().is_some_and(|c| c.parent == si) {
-                        v[n] = i;
-                        n += 1;
-                    }
-                }
-                v
-            };
-            for ci in kids {
-                if ci != usize::MAX {
-                    if let Some(c) = socks[ci].as_mut() {
-                        if c.parent != si {
-                            continue; // slot recycled mid-sweep
-                        }
-                        if !c.dead && c.state != TcpState::Closed {
-                            let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
-                        }
-                        // The RST's loopback drain can free+realloc
-                        // this slot before we free it — re-check
-                        // identity (same guard tcp_retx uses).
-                        if socks[ci]
-                            .as_ref()
-                            .is_some_and(|c| c.parent == si)
-                        {
-                            tcp_free(ci);
-                        }
-                    }
-                }
-            }
+            tcp_kill_accept_queue(si);
             A::Free
         }
         _ => A::Free,

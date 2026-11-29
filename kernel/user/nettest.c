@@ -14,10 +14,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/timerfd.h>
+#include <sys/time.h>
 #include <sys/inotify.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -441,6 +443,420 @@ int main(void) {
         check(recv(a5, &z, 0, 0) == 0, "recv zero len");
     }
     close(a5); close(c5); close(ls5);
+
+    /* --- run-389: shutdown(2) semantics parity.
+       ksys_shutdown: EINVAL on how>2 ahead of the fd lookup,
+       ENOTSOCK on non-socket files, EOPNOTSUPP on sock_no_shutdown
+       families. UDP latches sk_shutdown even on the ENOTCONN
+       return, so pre-connect shutdown bits fire EPIPE after
+       connect(); AF_UNIX answers 0 on every kind and EPIPEs sends
+       to a read-shut peer; TCP disconnects LISTEN/SYN_SENT. */
+    int pfd[2];
+    check(pipe(pfd) == 0, "shutp pipe");
+    if (pfd[0] >= 0) {
+        /* ksys_shutdown resolves the fd before any family op
+           validates `how` — a non-socket answers ENOTSOCK even
+           for how>2 (verified on host Linux). */
+        check(shutdown(pfd[0], 7) == -1 && errno == ENOTSOCK,
+              "pipe shutdown bad how ENOTSOCK");
+        check(shutdown(pfd[0], SHUT_RDWR) == -1 &&
+              errno == ENOTSOCK, "pipe shutdown ENOTSOCK");
+        check(shutdown(0, SHUT_RDWR) == -1 && errno == ENOTSOCK,
+              "stdin shutdown ENOTSOCK");
+        int ef = eventfd(0, 0);
+        check(ef >= 0 && shutdown(ef, SHUT_RDWR) == -1 &&
+              errno == ENOTSOCK, "eventfd shutdown ENOTSOCK");
+        if (ef >= 0) close(ef);
+    }
+    int nl2 = socket(AF_NETLINK, SOCK_RAW, 0);
+    check(nl2 >= 0 && shutdown(nl2, SHUT_RDWR) == -1 &&
+          errno == EOPNOTSUPP, "netlink shutdown EOPNOTSUPP");
+    if (nl2 >= 0) close(nl2);
+    int pk2 = socket(AF_PACKET, SOCK_RAW, htons(0x88b5));
+    check(pk2 >= 0 && shutdown(pk2, SHUT_RDWR) == -1 &&
+          errno == EOPNOTSUPP, "packet shutdown EOPNOTSUPP");
+    if (pk2 >= 0) close(pk2);
+    /* ...but a real socket's family op does validate `how` —
+       inet_shutdown/unix_shutdown answer EINVAL for how>2. */
+    int bh = socket(AF_INET, SOCK_DGRAM, 0);
+    check(bh >= 0 && shutdown(bh, 7) == -1 && errno == EINVAL,
+          "socket shutdown bad how EINVAL");
+    if (bh >= 0) close(bh);
+
+    /* UDP: unconnected answers ENOTCONN but still latches the
+       mask — a send after a later connect() hits the recorded
+       EPIPE (inet_shutdown's TCP_CLOSE fallthrough). */
+    struct sockaddr_in udA = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4399),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    int ud = socket(AF_INET, SOCK_DGRAM, 0);
+    check(ud >= 0, "shutu sock");
+    if (ud >= 0) {
+        check(shutdown(ud, SHUT_WR) == -1 && errno == ENOTCONN,
+              "udp unconn shutdown");
+        check(connect(ud, (struct sockaddr *)&udA,
+                      sizeof(udA)) == 0, "udp connect");
+        check(shutdown(ud, SHUT_WR) == 0, "udp shutwr");
+        check(send(ud, "x", 1, 0) == -1 && errno == EPIPE,
+              "udp send EPIPE");
+        check(shutdown(ud, SHUT_RD) == 0, "udp shutrd");
+        check(shutdown(ud, SHUT_WR) == 0, "udp shutwr repeat");
+        close(ud);
+    }
+    int ud2 = socket(AF_INET, SOCK_DGRAM, 0);
+    check(ud2 >= 0, "shutu2 sock");
+    if (ud2 >= 0) {
+        check(shutdown(ud2, SHUT_WR) == -1 && errno == ENOTCONN,
+              "udp2 pre-shut ENOTCONN");
+        check(connect(ud2, (struct sockaddr *)&udA,
+                      sizeof(udA)) == 0, "udp2 connect");
+        check(send(ud2, "x", 1, 0) == -1 && errno == EPIPE,
+              "udp2 latched EPIPE");
+        close(ud2);
+    }
+
+    /* AF_UNIX: unix_shutdown answers 0 on every kind — dgram,
+       fresh stream, listen — and only stream propagates to the
+       peer. A read-shut destination EPIPEs the sender's datagram. */
+    int uds[2];
+    check(socketpair(AF_UNIX, SOCK_DGRAM, 0, uds) == 0,
+          "shutu socketpair");
+    if (uds[0] >= 0) {
+        check(shutdown(uds[0], SHUT_RDWR) == 0, "unix dgram shut");
+        /* sock_alloc_send_pskb's SEND_SHUTDOWN gate: our own
+           write side is shut — EPIPE before delivery. */
+        check(send(uds[0], "y", 1, 0) == -1 && errno == EPIPE,
+              "unix dgram self EPIPE");
+        check(send(uds[1], "x", 1, 0) == -1 && errno == EPIPE,
+              "unix dgram peer EPIPE");
+        close(uds[0]); close(uds[1]);
+    }
+    int uf = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(uf >= 0 && shutdown(uf, SHUT_RDWR) == 0,
+          "unix fresh shut");
+    if (uf >= 0) close(uf);
+
+    /* TCP listener: WR-only shutdown is a bare success that
+       records nothing — accept still works. SHUT_RD/RDWR runs
+       tcp_disconnect: state -> CLOSE, the accept queue is RST'd,
+       accept answers EINVAL and a second shutdown ENOTCONN. */
+    int ls6 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4326);
+    check(ls6 >= 0 &&
+          bind(ls6, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls6, 4) == 0, "shutlst listener");
+    if (ls6 >= 0) {
+        check(shutdown(ls6, SHUT_WR) == 0, "lst shutwr");
+        int c6 = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in d6 = {
+            .sin_family = AF_INET,
+            .sin_port = htons(4326),
+            .sin_addr.s_addr = htonl(0x7f000001),
+        };
+        check(c6 >= 0 &&
+              connect(c6, (struct sockaddr *)&d6, sizeof(d6)) == 0,
+              "lst connect");
+        int a6 = accept(ls6, NULL, NULL);
+        check(a6 >= 0, "lst accept after WR");
+        if (a6 >= 0) close(a6);
+        if (c6 >= 0) close(c6);
+        check(shutdown(ls6, SHUT_RD) == 0, "lst shutrd");
+        check(accept(ls6, NULL, NULL) == -1 && errno == EINVAL,
+              "lst accept EINVAL");
+        check(shutdown(ls6, SHUT_WR) == -1 && errno == ENOTCONN,
+              "lst re-shut ENOTCONN");
+        close(ls6);
+    }
+
+    /* established conn: SHUT_WR sends the FIN — send() answers
+       EPIPE off the latched SEND_SHUTDOWN mask and the peer's
+       recv sees EOF once the segment lands. */
+    int ls7 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4327);
+    check(ls7 >= 0 &&
+          bind(ls7, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls7, 4) == 0, "shutcn listener");
+    if (ls7 >= 0) {
+        int c7 = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in d7 = {
+            .sin_family = AF_INET,
+            .sin_port = htons(4327),
+            .sin_addr.s_addr = htonl(0x7f000001),
+        };
+        check(c7 >= 0 &&
+              connect(c7, (struct sockaddr *)&d7, sizeof(d7)) == 0,
+              "shutcn connect");
+        int a7 = accept(ls7, NULL, NULL);
+        check(a7 >= 0, "shutcn accept");
+        if (a7 >= 0 && c7 >= 0) {
+            check(shutdown(a7, SHUT_WR) == 0, "conn shutwr");
+            check(send(a7, "x", 1, 0) == -1 && errno == EPIPE,
+                  "conn send EPIPE");
+            char eb;
+            int re = -1;
+            for (int i = 0; i < 100 && re != 0; i++) {
+                usleep(10000);
+                re = recv(c7, &eb, 1, MSG_DONTWAIT);
+            }
+            check(re == 0, "conn peer EOF");
+        }
+        if (a7 >= 0) close(a7);
+        if (c7 >= 0) close(c7);
+        close(ls7);
+    }
+
+    /* --- run-389 audit folds: RCV_SHUTDOWN answers EOF to a
+       parked receiver (the __skb_wait_for_more_packets
+       out_noerr arm), MSG_DONTWAIT still gets EAGAIN, and a
+       parked accept() on a shut listener resolves EINVAL — the
+       inet_csk_accept recheck, not the slot sweep's EBADF. */
+    int ud3 = socket(AF_INET, SOCK_DGRAM, 0);
+    check(ud3 >= 0, "udp eof sock");
+    if (ud3 >= 0) {
+        sfd = ud3; sop = 6; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[3] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "udp eof clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            /* unconnected still latches the mask (ENOTCONN) —
+               the parked receiver sees the EOF either way. */
+            check(shutdown(ud3, SHUT_RD) == -1 &&
+                  errno == ENOTCONN, "udp eof unconn shut");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == 0, "parked udp EOF");
+        }
+        char rb[8];
+        check(recv(ud3, rb, 8, MSG_DONTWAIT) == -1 &&
+              errno == EAGAIN, "udp eof dontwait EAGAIN");
+        /* datagram_poll's RCV_SHUTDOWN arm: the fd reads ready
+           (EOF) even with an empty queue. */
+        struct pollfd pfd3 = { ud3, POLLIN, 0 };
+        check(poll(&pfd3, 1, 0) == 1 && (pfd3.revents & POLLIN),
+              "udp eof poll POLLIN");
+        close(ud3);
+    }
+    int udg[2];
+    check(socketpair(AF_UNIX, SOCK_DGRAM, 0, udg) == 0,
+          "udg pair");
+    if (udg[0] >= 0) {
+        sfd = udg[0]; sop = 6; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[4] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "udg eof clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(shutdown(udg[0], SHUT_RD) == 0, "udg shutrd");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == 0, "parked udg EOF");
+        }
+        close(udg[0]); close(udg[1]);
+    }
+    int ls8 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4328);
+    check(ls8 >= 0 &&
+          bind(ls8, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls8, 4) == 0, "accept eof listener");
+    if (ls8 >= 0) {
+        sfd = ls8; sop = 5; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[5] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "accept eof clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(shutdown(ls8, SHUT_RD) == 0, "lst2 shutrd");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EINVAL,
+                  "parked accept EINVAL");
+        }
+        close(ls8);
+    }
+    /* a poll(-1) parked on the listener must wake on the same
+       disconnect — the Closed state reports POLLIN|POLLHUP. */
+    int ls9 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4329);
+    check(ls9 >= 0 &&
+          bind(ls9, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls9, 4) == 0, "poll eof listener");
+    if (ls9 >= 0) {
+        sfd = ls9; sop = 10; sres = -7; sdone = 0; sarm = 0;
+        srevents = 0;
+        tc = clone(strand_thr, sstk[6] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "poll eof clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(shutdown(ls9, SHUT_RD) == 0, "lst3 shutrd");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == 1 &&
+                  (srevents & (POLLIN | POLLHUP)),
+                  "parked poll listener wake");
+        }
+        close(ls9);
+    }
+
+    /* --- run-389 audit folds: the latched sk_shutdown mask must
+       survive connect(). TCP: pre-connect SHUT_RD answers ENOTCONN
+       but the RCV bit persists — post-connect recv EOFs even with
+       MSG_DONTWAIT (tcp_stream's shutdown check precedes the
+       EAGAIN arm, unlike UDP). AF_UNIX stream: pre-connect
+       SHUT_WR rides the mask onto the new conn's send side —
+       send() EPIPEs. */
+    int c9 = socket(AF_INET, SOCK_STREAM, 0);
+    check(c9 >= 0, "tcp latch sock");
+    if (c9 >= 0) {
+        check(shutdown(c9, SHUT_RD) == -1 && errno == ENOTCONN,
+              "tcp pre-shut ENOTCONN");
+        int l9 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4330);
+        check(l9 >= 0 &&
+              bind(l9, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(l9, 4) == 0, "tcp latch listener");
+        struct sockaddr_in d9 = {
+            .sin_family = AF_INET,
+            .sin_port = htons(4330),
+            .sin_addr.s_addr = htonl(0x7f000001),
+        };
+        check(connect(c9, (struct sockaddr *)&d9, sizeof(d9)) == 0,
+              "tcp latch connect");
+        int a9 = accept(l9, NULL, NULL);
+        check(a9 >= 0, "tcp latch accept");
+        char rb9[8];
+        check(recv(c9, rb9, 8, MSG_DONTWAIT) == 0,
+              "tcp latch recv EOF");
+        if (a9 >= 0) close(a9);
+        close(l9); close(c9);
+    }
+    int ul = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(ul >= 0, "unix latch listener");
+    if (ul >= 0) {
+        struct sockaddr_un u9;
+        memset(&u9, 0, sizeof u9);
+        u9.sun_family = AF_UNIX;
+        u9.sun_path[0] = 0;
+        memcpy(u9.sun_path + 1, "r384a", 5);
+        check(bind(ul, (struct sockaddr *)&u9, sizeof u9) == 0 &&
+              listen(ul, 4) == 0, "unix latch listen");
+        int uf9 = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(uf9 >= 0 && shutdown(uf9, SHUT_WR) == 0,
+              "unix pre shutwr");
+        if (uf9 >= 0) {
+            check(connect(uf9, (struct sockaddr *)&u9,
+                          sizeof u9) == 0, "unix latch connect");
+            check(send(uf9, "x", 1, 0) == -1 && errno == EPIPE,
+                  "unix latch send EPIPE");
+            close(uf9);
+        }
+        /* the RCV bit rides the same latch — a pre-connect
+           SHUT_RD EOFs the post-connect stream reads. */
+        int uf10 = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(uf10 >= 0 && shutdown(uf10, SHUT_RD) == 0,
+              "unix pre shutrd");
+        if (uf10 >= 0) {
+            check(connect(uf10, (struct sockaddr *)&u9,
+                          sizeof u9) == 0, "unix rd connect");
+            int ua10 = accept(ul, NULL, NULL);
+            check(ua10 >= 0, "unix rd accept");
+            char rb10[8];
+            check(recv(uf10, rb10, 8, MSG_DONTWAIT) == 0,
+                  "unix rd recv EOF");
+            if (ua10 >= 0) close(ua10);
+            close(uf10);
+        }
+        close(ul);
+    }
+    /* TCP Init|Closed ENOTCONN still runs sk_state_change — a
+       poll(-1) parked on the fresh sock wakes on the latched
+       mask (POLLIN|POLLHUP), it must not strand. */
+    int tp9 = socket(AF_INET, SOCK_STREAM, 0);
+    check(tp9 >= 0, "tcp poll sock");
+    if (tp9 >= 0) {
+        sfd = tp9; sop = 10; sres = -7; sdone = 0; sarm = 0;
+        srevents = 0;
+        tc = clone(strand_thr, sstk[0] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "tcp poll clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(shutdown(tp9, SHUT_RDWR) == -1 &&
+                  errno == ENOTCONN, "tcp poll pre-shut");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == 1 &&
+                  (srevents & (POLLIN | POLLHUP)),
+                  "parked poll fresh wake");
+        }
+        close(tp9);
+    }
+    /* recvmsg on a read-shut unix dgram answers EOF (0) on the
+       blocking path — the UnixDgramM arm must honor the mask
+       like unix_recv_dgram does, not park. */
+    int um[2];
+    check(socketpair(AF_UNIX, SOCK_DGRAM, 0, um) == 0,
+          "umsg pair");
+    if (um[0] >= 0) {
+        check(shutdown(um[0], SHUT_RD) == 0, "umsg shutrd");
+        /* bound the probe: a regression parks -> EAGAIN at the
+           deadline (check fails) instead of hanging the suite. */
+        struct timeval umtv = {0, 200000};
+        setsockopt(um[0], SOL_SOCKET, SO_RCVTIMEO, &umtv,
+                   sizeof umtv);
+        char mb[16];
+        struct iovec iov = { mb, sizeof mb };
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        check(recvmsg(um[0], &mh, 0) == 0, "umsg recv EOF");
+        close(um[0]); close(um[1]);
+    }
+    /* unix_shutdown writes the inverted mask onto the peer
+       socket: local SHUT_RDWR gives the peer sk_shutdown==3,
+       which unix_poll reports as POLLHUP|POLLIN. */
+    int us2[2];
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, us2) == 0,
+          "uhup pair");
+    if (us2[0] >= 0) {
+        check(shutdown(us2[0], SHUT_RDWR) == 0, "uhup shut");
+        struct pollfd pp = { us2[1], POLLIN, 0 };
+        check(poll(&pp, 1, 0) == 1 && (pp.revents & POLLHUP) &&
+              (pp.revents & POLLIN), "peer poll POLLHUP");
+        close(us2[0]); close(us2[1]);
+    }
+    /* peer shutdown landing BEFORE accept: the conn flags carry
+       the data-path EOF but the minted server sock's mask must
+       derive POLLHUP too (unix_mint_fd's conn-flag read). */
+    int ul2 = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(ul2 >= 0, "uhup2 listener");
+    if (ul2 >= 0) {
+        struct sockaddr_un u2;
+        memset(&u2, 0, sizeof u2);
+        u2.sun_family = AF_UNIX;
+        u2.sun_path[0] = 0;
+        memcpy(u2.sun_path + 1, "r388a", 5);
+        check(bind(ul2, (struct sockaddr *)&u2, sizeof u2) == 0 &&
+              listen(ul2, 4) == 0, "uhup2 listen");
+        int uc2 = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(uc2 >= 0 &&
+              connect(uc2, (struct sockaddr *)&u2, sizeof u2) == 0,
+              "uhup2 connect");
+        check(shutdown(uc2, SHUT_RDWR) == 0, "uhup2 client shut");
+        int ua2 = accept(ul2, NULL, NULL);
+        check(ua2 >= 0, "uhup2 accept");
+        if (ua2 >= 0) {
+            struct pollfd p2 = { ua2, POLLIN, 0 };
+            check(poll(&p2, 1, 0) == 1 && (p2.revents & POLLHUP),
+                  "accept peer POLLHUP");
+            close(ua2);
+        }
+        close(uc2); close(ul2);
+    }
 
     /* --- run-366: the same shared-close sweep for the
        datagram-family waiters — UdpRecv/PktRecv/NlRecv/NlRecvM
