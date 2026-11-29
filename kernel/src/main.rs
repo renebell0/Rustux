@@ -370,7 +370,13 @@ fn copy_root_dir(
         let dot = n == 1 && e.name[0] == b'.';
         let ddot = n == 2 && e.name[0] == b'.' && e.name[1] == b'.';
         let sep = usize::from(plen > 0);
-        if dot || ddot || n > 96 || plen + sep + n > path.len() {
+        if n == 0
+            || dot
+            || ddot
+            || n > 96
+            || plen + sep + n > path.len()
+            || e.name[..n].iter().any(|&b| b == 0 || b == b'/')
+        {
             return true;
         }
         let mut end = plen;
@@ -384,9 +390,16 @@ fn copy_root_dir(
             return true;
         };
         if node.is_dir() {
-            // Mint a real dir, not just a name prefix — an implicit
-            // dir rejects chmod/mkdir with EROFS, which is what made
-            // apt's partial-dir setup warn on the installed system.
+            // Track visited directory inodes alongside hardlinked files so
+            // a corrupted/cyclic ext2 directory link cannot amplify
+            // exponentially up to MAX_DEPTH.
+            if e.ino == 2 || seen[..*nseen as usize].contains(&e.ino) {
+                return true;
+            }
+            if (*nseen as usize) < seen.len() {
+                seen[*nseen as usize] = e.ino;
+                *nseen += 1;
+            }
             user::root_copy_dir(&path[..end], node.mode);
             copy_root_dir(io, sb, e.ino, path, end, depth + 1, copied,
                           budget, seen, nseen);

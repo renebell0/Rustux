@@ -246,15 +246,36 @@ fn poke_text(rip: u64, src: *const u8, len: usize) -> bool {
     true
 }
 
-/// PATCH: overwrite `len` bytes at `rip` with canonical NOPs. Returns
-/// false without writing if the length is implausible — the caller
-/// falls back to KILL_TASK.
+/// PATCH: overwrite `len` bytes at `rip` with canonical NOPs after
+/// re-verifying the target and replacement sled through
+/// `klib::x86dec::verify_patch`. Returns false without writing if
+/// verification or `.text` bounds fail — the caller falls back to KILL_TASK.
 pub fn patch_nops(rip: u64, len: usize) -> bool {
     if len == 0 || len > 15 {
         return false;
     }
+    let tlo = TEXT_LO.load(Ordering::Acquire);
+    let thi = TEXT_HI.load(Ordering::Acquire);
+    if tlo != 0 {
+        let Some(end) = rip.checked_add(len as u64) else {
+            return false;
+        };
+        if rip < tlo || end > thi {
+            return false;
+        }
+    }
+    let mut orig_bytes = [0u8; 15];
+    unsafe {
+        core::ptr::copy_nonoverlapping(rip as *const u8, orig_bytes.as_mut_ptr(), len);
+    }
+    let Ok(orig_dec) = klib::x86dec::decode(&orig_bytes[..len]) else {
+        return false;
+    };
     let mut sled = [0x90u8; 15];
     klib::x86dec::fill_nops(&mut sled[..len]);
+    if klib::x86dec::verify_patch(&orig_dec, &sled[..len]).is_err() {
+        return false;
+    }
     poke_text(rip, sled.as_ptr(), len)
 }
 
@@ -439,19 +460,22 @@ pub fn publish(
     rep: Option<&InsnReport>,
     comm: &str,
 ) {
+    let f = crate::pio::irq_save();
     unsafe {
         let rs = &mut *core::ptr::addr_of_mut!(RECORDS);
         let head = *core::ptr::addr_of!(REC_HEAD);
         let tail = *core::ptr::addr_of!(REC_TAIL);
+        // `REC_HEAD` and `REC_TAIL` are monotonic unreduced counters
+        // indexed via `% RING` (`CVE-2023-53709` ring tail/head class):
+        // reducing the counters themselves `% RING` previously collapsed
+        // a full 8-record ring (`head == tail`) to empty (`EAGAIN`) and
+        // mis-triggered drops whenever `head < tail` after wrap!
         if head.wrapping_sub(tail) >= RING {
-            // Full: overwrite the oldest.
-            *core::ptr::addr_of_mut!(REC_TAIL) = (tail + 1) % RING;
+            *core::ptr::addr_of_mut!(REC_TAIL) = tail.wrapping_add(1);
             *core::ptr::addr_of_mut!(REC_DROPPED) += 1;
         }
-        let r = &mut rs[head];
-        for b in r.iter_mut() {
-            *b = 0;
-        }
+        let r = &mut rs[head % RING];
+        r.fill(0);
         let seq = *core::ptr::addr_of!(REC_SEQ) + 1;
         *core::ptr::addr_of_mut!(REC_SEQ) = seq;
         r[0..4].copy_from_slice(&RECORD_MAGIC.to_le_bytes());
@@ -474,7 +498,8 @@ pub fn publish(
         let cb = comm.as_bytes();
         let cn = cb.len().min(15);
         r[75..75 + cn].copy_from_slice(&cb[..cn]);
-        *core::ptr::addr_of_mut!(REC_HEAD) = (head + 1) % RING;
+        *core::ptr::addr_of_mut!(REC_HEAD) = head.wrapping_add(1);
+        crate::pio::irq_restore(f);
     }
 }
 
@@ -489,17 +514,22 @@ pub fn channel_read(dst: *mut u8, len: usize) -> u64 {
     if len < RECORD_LEN {
         return (-22i64) as u64; // EINVAL — fixed-size protocol
     }
+    let mut local = [0u8; RECORD_LEN];
+    let f = crate::pio::irq_save();
     unsafe {
         let head = *core::ptr::addr_of!(REC_HEAD);
         let tail = *core::ptr::addr_of!(REC_TAIL);
         if head == tail {
+            crate::pio::irq_restore(f);
             return (-11i64) as u64; // EAGAIN — nonblocking empty
         }
         let rs = &*core::ptr::addr_of!(RECORDS);
-        // SAFETY: dst validated user-writable by the caller; copies
-        // exactly one fixed-size record.
-        core::ptr::copy_nonoverlapping(rs[tail].as_ptr(), dst, RECORD_LEN);
-        *core::ptr::addr_of_mut!(REC_TAIL) = (tail + 1) % RING;
+        local.copy_from_slice(&rs[tail % RING]);
+        *core::ptr::addr_of_mut!(REC_TAIL) = tail.wrapping_add(1);
+        crate::pio::irq_restore(f);
+        // SAFETY: dst validated user-writable by the caller; copy from
+        // stack snapshot after releasing irq_save.
+        core::ptr::copy_nonoverlapping(local.as_ptr(), dst, RECORD_LEN);
     }
     RECORD_LEN as u64
 }

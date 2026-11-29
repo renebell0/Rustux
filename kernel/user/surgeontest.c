@@ -246,6 +246,27 @@ int main(void) {
             checkw(w, "clear-all");
             check(child_dies_sigkill(0, 0), "channel: cleared policy reverts to KILL_TASK");
         }
+        // Ring wraparound proof (RING = 8): drain any residual records,
+        // publish 9 consecutive SKIP faults (`> RING`), and verify
+        // `read(/dev/surgeon)` returns all 8 retained records with strictly
+        // increasing sequence numbers (previously `% RING` on `REC_HEAD`
+        // aliased `head == tail` at 8 unread records and returned EAGAIN!).
+        while (read(fd, rec, sizeof rec) == 128) {}
+        for (int k = 0; k < 9; k++) {
+            inject(1);
+        }
+        int got_wrap = 0;
+        uint64_t prev_seq = 0;
+        int seq_mono = 1;
+        while (read(fd, rec, sizeof rec) == 128) {
+            uint64_t sq = 0;
+            memcpy(&sq, rec + 8, 8);
+            if (prev_seq != 0 && sq != prev_seq + 1) seq_mono = 0;
+            prev_seq = sq;
+            got_wrap++;
+        }
+        check(got_wrap == 8 && seq_mono,
+              "channel: 9-fault burst retains all 8 ring records across wrap");
         close(fd);
     }
 
