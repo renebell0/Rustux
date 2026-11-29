@@ -3704,15 +3704,88 @@ fn net_cur() -> u8 {
     }
 }
 
+fn ipcns_purge(ns: u8) {
+    if ns == 0 || ns == IPCI_NONE {
+        return;
+    }
+    // 1. SysV SHM segments: mark rmid and reclaim unattached frames immediately.
+    {
+        let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
+        for seg in segs.iter_mut() {
+            if seg.as_ref().is_some_and(|s| s.sysv && s.ns == ns) {
+                if let Some(s) = seg.as_mut() {
+                    s.rmid = true;
+                }
+                if seg.as_ref().is_some_and(|s| s.refs == 0) {
+                    if let Some(s) = seg.take() {
+                        for f in s.frames.iter().take(s.nframes as usize) {
+                            kalloc::free_frame(*f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 2. SysV message queues: wake dead waiters, free staged payloads, clear slot.
+    for slot in 0..MAX_MSGQS {
+        let hit = unsafe { &*core::ptr::addr_of!(MSGQS) }[slot]
+            .as_ref()
+            .is_some_and(|q| q.ns == ns);
+        if hit {
+            msg_wake_dead(slot);
+            let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
+            if let Some(mut q) = qs[slot].take() {
+                for m in q.msgs.iter_mut().flatten() {
+                    unsafe { stage_free(m.len, m.data) };
+                }
+            }
+        }
+    }
+    // 3. SysV semaphore sets + stale SEMADJ entries.
+    for slot in 0..MAX_SEMSETS {
+        let hit = unsafe { &*core::ptr::addr_of!(SEMSETS) }[slot]
+            .as_ref()
+            .is_some_and(|st| st.ns == ns);
+        if hit {
+            sem_wake_dead(slot);
+            unsafe { (&mut *core::ptr::addr_of_mut!(SEMSETS))[slot] = None };
+        }
+    }
+    // 4. POSIX message queues: unlink and drain unreferenced queues.
+    for slot in 0..MAX_MQUEUES {
+        let mqs = unsafe { &mut *core::ptr::addr_of_mut!(MQUEUES) };
+        if mqs[slot].as_ref().is_some_and(|q| q.ns == ns) {
+            if let Some(q) = mqs[slot].as_mut() {
+                q.dead = true;
+                q.nlen = 0;
+            }
+            if mqs[slot].as_ref().is_some_and(|q| q.refs == 0) {
+                mq_sweep_waiters(slot);
+                if let Some(mut q) = mqs[slot].take() {
+                    mq_drain(&mut q);
+                }
+            }
+        }
+    }
+}
+
 fn ipctab_release(i: u8) {
     if i == IPCI_NONE {
         return;
     }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
-        *tb = IPC_EMPTY;
+    let zero = {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
+        let tb = &mut ts[i as usize];
+        tb.users -= 1;
+        if tb.users == 0 {
+            *tb = IPC_EMPTY;
+            true
+        } else {
+            false
+        }
+    };
+    if zero {
+        ipcns_purge(i);
     }
 }
 
@@ -5007,7 +5080,8 @@ impl Task {
         shm_drop_all(self);
         // SEM_UNDO adjustments land at process death like Linux —
         // the freed vals can unblock another task's whole op array.
-        sem_undo_all(self.pid);
+        // `sem_undo_all(cpid, cipci)` already ran in `exit_bookkeeping_body`
+        // (`do_exit -> exit_sem` before `release_ipc` and `wait4` wake).
         // POSIX timers are thread-group objects — free this tgid's
         // slots when its last live member is reaped.
         let last = unsafe { &*core::ptr::addr_of!(TASKS) }
@@ -11688,7 +11762,7 @@ static mut SEMADJ: [Option<SemAdj>; MAX_SEMADJ] =
 
 /// Resolve a user semid to a live slot — same gen-check shape as
 /// msg_id_resolve: destroyed, rmid'd and stale-gen ids all EINVAL.
-fn sem_id_resolve(id: u64) -> Option<usize> {
+fn sem_id_resolve_ns(id: u64, ns: u8) -> Option<usize> {
     let slot = (id & 0xffff) as usize;
     let gen = (id >> 16) as u16;
     if slot >= MAX_SEMSETS {
@@ -11696,9 +11770,13 @@ fn sem_id_resolve(id: u64) -> Option<usize> {
     }
     let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
     match &ss[slot] {
-        Some(s) if s.gen == gen && !s.rmid && s.ns == ipc_cur() => Some(slot),
+        Some(s) if s.gen == gen && !s.rmid && s.ns == ns => Some(slot),
         _ => None,
     }
+}
+
+fn sem_id_resolve(id: u64) -> Option<usize> {
+    sem_id_resolve_ns(id, ipc_cur())
 }
 
 /// Read one sembuf from a staged kernel copy — entry i is
@@ -11846,7 +11924,7 @@ fn sem_wake_dead(slot: usize) {
 /// Exit-path SEM_UNDO: apply this task's adjustments into the
 /// live sets (clamped [0, SEMVMX] like Linux's undo bounds),
 /// then wake — a freed val can unblock a waiter's whole array.
-fn sem_undo_all(pid: u64) {
+fn sem_undo_all(pid: u64, ns: u8) {
     let adj_tab = unsafe { &mut *core::ptr::addr_of_mut!(SEMADJ) };
     let mut touched = [false; MAX_SEMSETS];
     for e in adj_tab.iter_mut() {
@@ -11855,7 +11933,7 @@ fn sem_undo_all(pid: u64) {
             *e = Some(a);
             continue;
         }
-        if let Some(slot) = sem_id_resolve(a.semid) {
+        if let Some(slot) = sem_id_resolve_ns(a.semid, ns) {
             let ss = unsafe { &mut *core::ptr::addr_of_mut!(SEMSETS) };
             if let Some(set) = ss[slot].as_mut() {
                 let v = set.vals[a.num as usize] as i32 + a.adj;
@@ -34640,7 +34718,7 @@ pub fn sys_timer_delete(id: u64) -> u64 {
 // --- POSIX message queues (mq_open..mq_getsetattr) --------------
 
 const MAX_MQUEUES: usize = 16;
-const MQ_MAXMSG: usize = 32;
+const MAX_MQUEUESMSG: usize = 32;
 const MQ_MSGSIZE_MAX: u32 = 8192;
 const MQ_PRIO_MAX: u64 = 32768;
 /// si_code an mq notification carries — Linux's SI_MESGQ.
@@ -34661,7 +34739,7 @@ struct MQueue {
     msgsize: u32,
     /// Compacted, sorted prio-desc / FIFO within a prio — msgs[0]
     /// is always the next message out like Linux's prio-heap head.
-    msgs: [Option<MqMsg>; MQ_MAXMSG],
+    msgs: [Option<MqMsg>; MAX_MQUEUESMSG],
     /// Open mqd count — unlink only marks dead; the last close frees.
     refs: u32,
     dead: bool,
@@ -34998,7 +35076,7 @@ pub fn sys_mq_open(name: u64, oflag: u64, _mode: u64, attr: u64) -> u64 {
         maxmsg = read_task_u64(t, attr + 8).unwrap_or(0) as u32;
         msgsize = read_task_u64(t, attr + 16).unwrap_or(0) as u32;
         if maxmsg == 0
-            || maxmsg as usize > MQ_MAXMSG
+            || maxmsg as usize > MAX_MQUEUESMSG
             || msgsize == 0
             || msgsize > MQ_MSGSIZE_MAX
         {
@@ -35017,7 +35095,7 @@ pub fn sys_mq_open(name: u64, oflag: u64, _mode: u64, attr: u64) -> u64 {
         ns: ipc_cur(),
         maxmsg,
         msgsize,
-        msgs: [const { None }; MQ_MAXMSG],
+        msgs: [const { None }; MAX_MQUEUESMSG],
         refs: 0, // mq_mint_fd bumps — fd-table-full can't leak one
         dead: false,
         notify_pid: 0,
@@ -45923,6 +46001,13 @@ fn exit_bookkeeping_body(n: usize) {
     // see EOF instead of waiting for the scheduler's reaper pass.
     // Scoped before the parent-wake loop: ofd_release can wake other
     // tasks (pipe_end_closed -> wake_pipe_waiters walks TASKS).
+    // Linux `do_exit -> exit_sem(tsk)`: apply SEM_UNDO in the dying task's
+    // own `ipci` BEFORE `release_ipc()` tears down a last-user IPC ns and
+    // BEFORE waking `wait4`, dropping `tasks` across `sem_undo_all -> sem_wake`.
+    let cipci = tasks.get(n).and_then(|s| s.as_ref()).map_or(0, |t| t.ipci);
+    let _ = tasks;
+    sem_undo_all(cpid, cipci);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     {
         let t = tasks.get_mut(n).and_then(|s| s.as_mut()).unwrap();
         t.release_fds();

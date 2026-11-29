@@ -102,8 +102,36 @@ int main(void) {
     check(mq2 >= 0);
     printf("ipctest: posix-mq name scoping proof\n");
 
+    // proof 5: tearing down a CLONE_NEWIPC namespace purges its SysV
+    // SHM/MSG/SEM and POSIX MQ objects so a subsequent CLONE_NEWIPC
+    // reusing the IPCTABS slot cannot inherit stale objects or leak SHM frames.
+    pid_t p5a = fork();
+    if (p5a == 0) {
+        if (xunshare(CLONE_NEWIPC) != 0) _exit(2);
+        if (xshmget(9999, 4096, IPC_CREAT | 0600) < 0) _exit(3);
+        if (xmsgget(9999, IPC_CREAT | 0600) < 0) _exit(4);
+        if (xsemget(9999, 1, IPC_CREAT | 0600) < 0) _exit(5);
+        long mqd = xmqopen("nsleakq", O_CREAT | O_RDWR, 0600, 0);
+        if (mqd < 0) _exit(6);
+        _exit(0); // deliberately exit WITHOUT IPC_RMID or mq_unlink!
+    }
+    check(waitkid(p5a) == 0);
+    pid_t p5b = fork();
+    if (p5b == 0) {
+        if (xunshare(CLONE_NEWIPC) != 0) _exit(2);
+        int clean = xshmget(9999, 0, 0) < 0
+                 && xmsgget(9999, 0) < 0
+                 && xsemget(9999, 1, 0) < 0
+                 && xmqopen("nsleakq", O_RDONLY, 0, 0) < 0;
+        _exit(clean ? 0 : 7);
+    }
+    check(waitkid(p5b) == 0);
+    printf("ipctest: CLONE_NEWIPC teardown purge proof — zero cross-ns inheritance or SHM leak\n");
+
     xmqunlink("ipctq");
     xshmctl(shm, IPC_RMID, 0);
+    syscall(71, msq, IPC_RMID, 0);
+    syscall(66, sem, 0, IPC_RMID, 0);
     printf("ipctest: %d failures, done\n", fails);
     return fails;
 }

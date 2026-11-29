@@ -188,6 +188,26 @@ int main(void) {
     check(c > 0, "fork undo child");
     check(waitpid(c, &st, 0) == c && WEXITSTATUS(st) == 0, "undo child ran");
     check(semctl(sc, 0, GETVAL, u) == 2, "SEM_UNDO restored on exit");
+    // Zombie-before-reap SEM_UNDO proof (`do_exit -> exit_sem`): parent
+    // acquires `-2` via `semtimedop` BEFORE calling `waitpid(c)` — must
+    // wake on child exit rather than deadlocking until `reap()`.
+    c = fork();
+    if (c == 0) {
+        struct sembuf w2 = {0, -2, SEM_UNDO};
+        if (semop(sc, &w2, 1) != 0) die(15);
+        if (write(pfd[1], "u", 1) != 1) die(16);
+        die(0);
+    }
+    check(read(pfd[0], &zb, 1) == 1, "zombie undo child armed");
+    {
+        struct sembuf acq = {0, -2, 0};
+        struct timespec uto = {2, 0};
+        check(semtimedop(sc, &acq, 1, &uto) == 0,
+              "SEM_UNDO applies at do_exit before waitpid reap");
+        struct sembuf rel = {0, +2, 0};
+        semop(sc, &rel, 1);
+    }
+    check(waitpid(c, &st, 0) == c && WEXITSTATUS(st) == 0, "zombie undo reaped");
 
     // --- semtimedop EAGAIN on a dead wait (val 0 makes -1 block;
     //     Linux answers EAGAIN, never ETIME)
