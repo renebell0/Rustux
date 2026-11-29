@@ -10871,3 +10871,39 @@ Loopback frames are netns-tagged end-to-end: LO_Q entries carry the sender's ns 
   itself — inspect pgtest/credtest pipe close discipline first,
   that's test code), (2) then reassess capacity. The 136 cap stands;
   user.rs warning comment remains accurate.
+
+## run-364 — kernel-stack overflow in the death path (the pgtest wedge)
+
+The intermittent pgtest wedge bisected to 017572a is root-caused and
+fixed. Mechanism: a fatal signal delivered at pick time in timer-IRQ
+context runs exit_bookkeeping on whatever kernel stack the interrupt
+found — a parent blocked in wait4 already owns the top of it — and
+017572a's PID-ns slice-2 added a 2 KiB ns_reaper array to the 4.3 KiB
+zom array already in reparent_orphans. Worse, the death path is
+synchronously REENTRANT (pend_one/sigwait_end can deliver a latent
+fatal to a paused target mid-bookkeeping -> pend_exit_sweep ->
+exit_bookkeeping recursion, one full frame chain per level), which is
+what pushed deep nestings past the 48 KiB kstack wall: return
+addresses landed in the adjacent allocation and the CPU jumped into
+the weeds (rip=0x1000 executing zeros, caught once by the surgeon as
+an UNSURVIVABLE Irq-context #PF). Heisenbug shape explained: depends
+on IRQ timing vs. which task's kstack hosts the delivery. Fix: the
+scratch arrays in reparent_orphans + ptrace_release_tracer are now
+static (single-CPU irqsave discipline), AND — the load-bearing half,
+found by the audit hunter — exit_bookkeeping is wrapped in a
+depth-gated deferral queue: nested deaths queue deduped and the
+outermost drains iteratively, so recursion is structurally impossible
+and every death still completes synchronously. Verified: pgtest
+isolated boots 20/20 + 10/10 + 10/10 pass (was ~60% wedge rate),
+pidnstest 0 failures, credtest exit 33 frames zero leak (the 1
+failure is the known pid-1 capset harness artifact). Audit run-364
+scoped quick: hunter FIX — F-1/F-2 HIGH static-array reentrancy
+(closed by the deferral queue), F-3 MED recursive-chain stack depth
+(closed: depth bounded to 1), F-4 INFO no-IRQ-race verified; cve-now
+kernel-stack-overflow class (CVE-2022-0435, CVE-2026-63981,
+CVE-2026-19669) direction aligned. Residual logged: reentrancy-
+primitive regression tests (paused-subreaper latent-fatal,
+ptrace-stop-over-pause) as follow-up. NOTE for the capacity rung:
+the MAX_TASKS>136 corruption from run-107 forensics was very likely
+this same overflow — mass death cascades recurse deepest — retest
+the bump on this fix.

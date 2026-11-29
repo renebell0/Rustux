@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**523 unique CVEs recorded.**
+**525 unique CVEs recorded.**
 
 ## klib ports
 
@@ -294,6 +294,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-47613 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… | audit run-31 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2021-47613, CVE-2025-38048, CVE-2022-49146, CVE-2023-52839 — handled or n/a. Verified: make run… |
 | CVE-2021-47613 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… | audit run-31 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2021-47613, CVE-2025-38048, CVE-2022-49146, CVE-2023-52839 — handled or n/a. Verified: make run… |
 | CVE-2022-0185 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… | audit run-109 manual scoped + cve.now reached over HTTP JSON-RPC (entities.get confirmed the analogs above): verified pow2(need+16)-16 >= need for every need (exact-pow2 needs spi… |
+| CVE-2022-0435 | run-364 | fixed in-tree — arrays static + exit_bookkeeping depth-gated deferral queue (recursion structurally impossible) |
 | CVE-2022-0847 | pipes: pipe/pipe2 + blocking IPC over fork | ring is a dedicated kernel frame — zeroed, never aliases page cache, no buffer flags at all (Dirty Pipe class structurally absent); endpoints counted per-OFD so dup/fork share cor… |
 | CVE-2022-0847 | real Debian package install: busybox dpkg-deb -x extracts hello-traditional_2.10-6 (ar +… | audit run-105 manual scoped (rubric + cve.now MCP still absent on this host): verified range_ok precedes every ring copy (wlen<=free<=PIPE_SIZE), waker len capped to avail with tr… |
 | CVE-2022-0847 | rseq(334) registration + sendfile(40): per-task rseq_va (not fork-inherited, exec-cleared… | 0847 architecturally absent: Dirty Pipe was uninit flags in pipe_buffer letting partial writes merge into shared page-cache pages; Rustux pipes are private kernel rings and sendfi… |
@@ -588,6 +589,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… | audit run-38 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-97986, CVE-2026-97987, CVE-2026-13216 — handled or n/a. Verified: make run exit 33, 78 tas… |
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… | audit run-38 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-97986, CVE-2026-97987, CVE-2026-13216 — handled or n/a. Verified: make run exit 33, 78 tas… |
 | CVE-2026-13478 | installed-root pivot rung: the mounted ext2 root is copied whole into the RAM fs at boot… | audit run-258 scoped quick (security-audit skill): verified the walk bounds, the callback re-entrancy claim, the exact-name gate, and the underlay ordering. No findings. needs_val… |
+| CVE-2026-19669 | run-364 | fixed in-tree — arrays static + exit_bookkeeping depth-gated deferral queue (recursion structurally impossible) |
 | CVE-2026-22983 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-22983 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
 | CVE-2026-22983 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
@@ -684,6 +686,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63981 | run-105 | fixed in-tree, hunter-verified |
+| CVE-2026-63981 | run-364 | fixed in-tree — arrays static + exit_bookkeeping depth-gated deferral queue (recursion structurally impossible) |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… | audit run-365 scoped quick (security-audit skill): hunter PASS (3 LOW test folds landed); critic PASS (coverage complete, doc nit folded); verifier PASS (3 LOW test-discrimination… |
 | CVE-2026-64052 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… | audit run-90 scoped quick: 0 confirmed, 1 needs_validation (production whitelist — narrowed to positive direction only: refusal direction now fuzz-proven), both validators PASS. V… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
