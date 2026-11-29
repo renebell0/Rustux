@@ -11154,3 +11154,30 @@ so one wedged boot names the premature closer. Reproducer source at
   (2) if cleared: xz/liblzma thread behavior (futex/clone edges)
   or .deb read side; (3) the double-extract position-correlation
   experiment from run-369e remains cheap and decisive.
+
+## run-369g — PIPE LAYER CLEARED; esp capacity fixed (192MB)
+
+- CAPACITY FIX: esp was 128MB and the committed tree no longer fit
+  (initrd 106MB + kernel 21MB + FAT overhead — mcopy "Disk full" at
+  HEAD). esp bumped to 192MB in the Makefile; boot test PASS.
+- pipetest3 rewritten libc-free (9.8KB, raw syscalls — static-pie
+  glibc binaries are ~830KB each, the esp can't carry many) and
+  REGISTERED in the suite: USER_ELFS + mkinitrd + a nostdlib build
+  rule before the generic .c rule.
+- DECISIVE in-suite result: a boot where dpkgtest flaked (5
+  failures, lzma EPIPE) had pipetest3 run 60 rounds × 256KB in 6
+  chunk shapes byte-exact clean UNDER FULL SUITE CONCURRENCY. The
+  pipe handoff is NOT the culprit — pipes are lossless under load.
+- Suspect space re-ranked: (1) xz/liblzma threaded decompression
+  producing a truncated/reordered stream itself — futex/clone/
+  thread-scheduling edges under load; xz compresses block-wise so a
+  lost block explains position-correlated member loss far better
+  than pipe byte loss; (2) signals hitting decompressor threads
+  (remember the suite is full of broadcast-kill tests — re-check
+  whether kill(-1)/killpg spillover hits dpkg pipeline members —
+  sig-death lines were absent in one log but handlers/threads could
+  die silently); (3) dpkg-deb's own read/write logic hitting a
+  rustux edge (splice/sendfile in the extraction write path).
+- cheap next experiment: pipetest4 — pthreaded writer mimicking
+  xz's threaded output pattern (N writer threads appending ordered
+  chunks into one pipe fd) with byte-exact verification, in-suite.
