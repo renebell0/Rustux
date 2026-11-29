@@ -19,8 +19,8 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 use klib::prb::*;
 
-const TEXT_BITS: u32 = 12; // 4 KiB text ring
-const DESC_BITS: u32 = 4; // 16 descriptors in flight
+const TEXT_BITS: u32 = 12; // 4 KiB text ring (matched by clstest SIZE_BUFFER=4096)
+const DESC_BITS: u32 = 6; // 64 descriptors in flight (covers multi-line boot scans)
 
 static mut TEXT: [u8; 1 << TEXT_BITS] = [0; 1 << TEXT_BITS];
 // PrintkInfo/PrbDesc Default impls are all-zero — zeroed is a valid init.
@@ -136,11 +136,12 @@ pub fn drain(con: &mut Console) {
     let mut buf = [0u8; MAX_LINE];
     loop {
         let f = irq_save();
+        let want = NEXT_SEQ.load(Ordering::Relaxed);
         // SAFETY: IRQs masked — sole reader against the sequential ring.
         let got = unsafe {
             match (*core::ptr::addr_of_mut!(PRB)).as_mut() {
                 Some(prb) => prb.read_valid(
-                    NEXT_SEQ.load(Ordering::Relaxed),
+                    want,
                     Some(&mut info),
                     Some(&mut buf[..]),
                 ),
@@ -148,13 +149,22 @@ pub fn drain(con: &mut Console) {
             }
         };
         if got {
-            NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+            // `read_valid(want)` skips forward to the oldest surviving
+            // record when `want` wrapped out of the ring: advance
+            // `NEXT_SEQ` past `info.seq` (not `want + 1`, which re-read
+            // the oldest survivor `info.seq - want + 1` times!) and
+            // account any overwritten records in `DROPPED`.
+            if info.seq > want {
+                DROPPED.fetch_add(info.seq - want, Ordering::Relaxed);
+            }
+            NEXT_SEQ.store(info.seq.saturating_add(1), Ordering::Relaxed);
         }
         unsafe { irq_restore(f) };
         if !got {
             break;
         }
-        let text = core::str::from_utf8(&buf[..info.text_len as usize])
+        let len = (info.text_len as usize).min(buf.len());
+        let text = core::str::from_utf8(&buf[..len])
             .unwrap_or("<bad utf8>");
         let _ = writeln!(
             con,
@@ -325,7 +335,7 @@ pub fn kmsg_render(seq: u64, cap: usize, push: &mut dyn FnMut(&[u8])) -> (usize,
             if !prb.read_valid(q, Some(&mut info), Some(&mut buf[..])) {
                 break;
             }
-            let n = info.text_len as usize;
+            let n = (info.text_len as usize).min(buf.len());
             // Linux never splits a record: the whole text+'\n' must
             // fit the remaining budget or reading stops here.
             if n + 1 > cap - used {

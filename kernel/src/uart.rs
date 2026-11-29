@@ -68,7 +68,10 @@ impl Uart16550 {
 
     fn put_byte(&mut self, byte: u8) {
         unsafe {
-            while inb(self.base + LSR) & LSR_THR_EMPTY == 0 {}
+            let mut spins = 0u32;
+            while inb(self.base + LSR) & LSR_THR_EMPTY == 0 && spins < 100_000 {
+                spins += 1;
+            }
             outb(self.base + RX_TX, byte);
         }
     }
