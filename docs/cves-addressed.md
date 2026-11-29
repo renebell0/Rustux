@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**606 unique CVEs recorded.**
+**608 unique CVEs recorded.**
 
 ## klib ports
 
@@ -561,6 +561,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-21984 | run-406 | fixed in-tree — routed `uffd_fill` writes through `mm::pmap(phys)`, enforced `checked_add` + non-zero page alignment + `<= USER_VA_HI` across all `UFFDIO_*` ioctls, rejected `flag… |
 | CVE-2025-22060 | Windows-personality groundwork: Task.pers dual-personality dispatch, PE32+ parser/loader… | audit run-80 quick scoped: 2 confirmed fixed pre-commit — NtAllocateVirtualMemory out-ptrs used read-side probe (range_ok) then wrote through: a read-only arg silently corrupted u… |
 | CVE-2025-23161 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
+| CVE-2025-31171 | run-411 | fixed in-tree — `dac_check` owner/group/other class selection (collapsed-gid group class; uid 0 bypasses r/w but still requires an x bit for exec) wired into `fd_open`/`exec`/`chm… |
 | CVE-2025-37739 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2025-37747 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2025-37747 | run-407 | fixed in-tree — `ring_writable` + full `POS |
@@ -785,8 +786,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64318 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… | audit run-30 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-64318 (handled by design), CVE-2025-40295 (fscrypt i_blkbits — n/a, fixed 512B sectors). V… |
 | CVE-2026-64370 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2026-64371 | procfs breadth: generated /proc — global uptime/meminfo/loadavg/version/stat + per-pid di… | 64371 n/a by construction: single-CPU IF-masked syscall context means a task cannot exec while its stat is read, and the seq_file snapshot freezes content at open — reads never sa… |
+| CVE-2026-64394 | run-411 | fixed in-tree — `dac_check` owner/group/other class selection (collapsed-gid group class; uid 0 bypasses r/w but still requires an x bit for exec) wired into `fd_open`/`exec`/`chm… |
 | CVE-2026-64394 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-64394 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
+| CVE-2026-64398 | run-411 | fixed in-tree — `dac_check` owner/group/other class selection (collapsed-gid group class; uid 0 bypasses r/w but still requires an x bit for exec) wired into `fd_open`/`exec`/`chm… |
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
