@@ -577,12 +577,14 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedInsn, DecodeError> {
                 class = InsnClass::Branch;
             }
 
-            // HLT, CLI, STI.
-            0xF4 | 0xFA | 0xFB => {
+            // HLT, CLI, STI, CLD, STD: system / ABI-invariant state
+            // (`CLD` guards Ring-0 entry against `CVE-2008-1367` backwards
+            // string ops and must never be skipped or NOP-patched).
+            0xF4 | 0xFA | 0xFB | 0xFC | 0xFD => {
                 class = InsnClass::Privileged;
             }
-            // CMC, CLC, STC, CLD, STD.
-            0xF5 | 0xF8 | 0xF9 | 0xFC | 0xFD => {
+            // CMC, CLC, STC.
+            0xF5 | 0xF8 | 0xF9 => {
                 class = InsnClass::General;
             }
 
@@ -729,9 +731,23 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedInsn, DecodeError> {
                 };
             }
 
+            // 0xAE: FXSAVE/LDMXCSR/LFENCE/MFENCE/SFENCE/CLFLUSH, plus
+            // `F3 0F AE /2..=3` (`WRFSBASE`/`WRGSBASE` in `mod == 3`, which
+            // mutate segment base MSRs and must be classified Privileged).
+            0xAE => {
+                let (modrm, rr) = consume_modrm(&mut cur)?;
+                rip_relative = rr;
+                let reg = (modrm >> 3) & 7;
+                class = if has_f3 && (modrm >> 6) == 3 && (reg == 2 || reg == 3) {
+                    InsnClass::Privileged
+                } else {
+                    InsnClass::General
+                };
+            }
+
             // All remaining valid 0F xx opcodes use ModR/M with no immediate
             // (CMOVcc, SETcc, MOVZX/SX, BTx reg, BSF/BSR/TZCNT/LZCNT, IMUL,
-            // CMPXCHG, XADD, MOVUPS/MOVAPS/SSE/MMX, FXSAVE/XSAVE/LFENCE 0F AE, etc.).
+            // CMPXCHG, XADD, MOVUPS/MOVAPS/SSE/MMX, etc.).
             _ => {
                 let (_, rr) = consume_modrm(&mut cur)?;
                 rip_relative = rr;
@@ -813,6 +829,41 @@ fn touches_rsp_dest(bytes: &[u8], total_len: usize) -> bool {
     // `XCHG rAX, rSP` (`0x94` without REX.B).
     if op == 0x94 && !rex_b {
         return true;
+    }
+
+    // Two-byte `0x0F xx` instructions that write `RSP`/`ESP`/`SP`
+    // (`BSWAP rsp`, `CMOVcc rsp, ...`, `IMUL rsp, ...`, `MOVZX/MOVSX`,
+    // `BSF/BSR/LZCNT/TZCNT/POPCNT`, `CMPXCHG`, `XADD`, `LSS/LFS/LGS`,
+    // `Grp9 RDRAND/RDSEED`, `BTC/BTR/BTS`).
+    if op == 0x0F {
+        let Some(&op2) = slice.get(idx + 1) else {
+            return false;
+        };
+        if op2 == 0xCC && !rex_b {
+            return true; // `BSWAP esp/rsp`
+        }
+        let Some(&modrm2) = slice.get(idx + 2) else {
+            return false;
+        };
+        let mod2 = modrm2 >> 6;
+        let reg2 = (modrm2 >> 3) & 7;
+        let rm2 = modrm2 & 7;
+        return match op2 {
+            // `reg` is GPR destination.
+            0x40..=0x4F
+            | 0xAF
+            | 0xB2
+            | 0xB4..=0xB8
+            | 0xBC..=0xBF => !rex_r && reg2 == 4,
+            // `XADD r/m, reg` writes BOTH `r/m` and `reg`; `CMPXCHG` writes `r/m` (and `RAX`, not `RSP`).
+            0xC0 | 0xC1 => (!rex_r && reg2 == 4) || (mod2 == 3 && !rex_b && rm2 == 4),
+            0xB0 | 0xB1 | 0xAB | 0xB3 | 0xBB => mod2 == 3 && !rex_b && rm2 == 4,
+            // `0F BA /5..=7` (`BTS`/`BTR`/`BTC` imm8; `/4` is read-only `BT`).
+            0xBA => reg2 >= 5 && mod2 == 3 && !rex_b && rm2 == 4,
+            // `0F C7` Grp9: `/6` `RDRAND`, `/7` `RDSEED` (`mod == 3`) write `r/m`.
+            0xC7 => reg2 >= 6 && mod2 == 3 && !rex_b && rm2 == 4,
+            _ => false,
+        };
     }
 
     // Single-byte ALU/MOV/LEA/Shift/Grp1/Grp3/Grp5 with ModR/M.
@@ -1015,6 +1066,29 @@ mod tests {
         let wrmsr = decode(&[0x0F, 0x30]).unwrap();
         assert_eq!(wrmsr.class, InsnClass::Privileged);
         assert_eq!(verify_patch(&wrmsr, &[0x90; 2]), Err(PatchError::UnsafeTarget));
+
+        // `cld` (0xFC), `std` (0xFD), and `wrgsbase rax` (F3 48 0F AE D8) must be Privileged/unpatchable.
+        for sys_bytes in [&[0xFCu8][..], &[0xFD][..], &[0xF3, 0x48, 0x0F, 0xAE, 0xD8][..]] {
+            let d_sys = decode(sys_bytes).unwrap();
+            assert_eq!(d_sys.class, InsnClass::Privileged);
+            let nops = [0x90u8; 5];
+            assert_eq!(verify_patch(&d_sys, &nops[..sys_bytes.len()]), Err(PatchError::UnsafeTarget));
+        }
+
+        // Two-byte `0x0F` RSP-writing instructions (`cmovne rsp, rax`, `imul rsp, rcx`,
+        // `xadd rsp, rax`, `bswap rsp`, `rdrand rsp`) MUST be classified Stack/unpatchable!
+        for rsp_op in [
+            &[0x48u8, 0x0F, 0x45, 0xE0][..], // cmovne rsp, rax
+            &[0x48, 0x0F, 0xAF, 0xE1][..],   // imul rsp, rcx
+            &[0x48, 0x0F, 0xC1, 0xC4][..],   // xadd rsp, rax
+            &[0x48, 0x0F, 0xCC][..],         // bswap rsp
+            &[0x48, 0x0F, 0xC7, 0xF4][..],   // rdrand rsp
+        ] {
+            let d_rsp = decode(rsp_op).unwrap();
+            assert_eq!(d_rsp.class, InsnClass::Stack, "missed RSP write on {:02x?}", rsp_op);
+            let nops = [0x90u8; 4];
+            assert_eq!(verify_patch(&d_rsp, &nops[..rsp_op.len()]), Err(PatchError::UnsafeTarget));
+        }
 
         // Hostile patches (privileged cli/hlt, int3, ret, memory store, truncated multi-byte NOP) rejected.
         let mov_rax = decode(&[0x48, 0x8B, 0x00]).unwrap(); // mov rax, [rax] (3 B)

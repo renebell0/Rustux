@@ -68,6 +68,25 @@ static void wait_armed(volatile int *a) {
     usleep(200000); // let it get inside the futex_wait syscall
 }
 
+/* Deterministically wait until forked child `pid` reaches kernel `Blocked`
+   state (`'S'` in `/proc/<pid>/stat`) inside `futex_wait`/`futex_waitv`
+   before delivering `SIGUSR1` — eliminates fixed-sleep load races. */
+static void wait_child_blocked(pid_t pid) {
+    char path[48], buf[128];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    for (int i = 0; i < 400; i++) {
+        FILE *f = fopen(path, "r");
+        if (f) {
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[n] = '\0';
+            char *rp = strrchr(buf, ')');
+            if (rp && rp[1] == ' ' && rp[2] == 'S') return;
+        }
+        usleep(10000);
+    }
+}
+
 int main(void) {
     printf("ft2test: futex2 ops + membarrier checks\n");
     wa = 0; wb = 0;
@@ -226,20 +245,16 @@ int main(void) {
 
         pid_t fk = fork();
         if (fk == 0) {
-            struct timespec pre, post, tmo = { 2, 0 };
-            clock_gettime(CLOCK_MONOTONIC, &pre);
+            struct timespec tmo = { 8, 0 };
             errno = 0;
             long r = syscall(SYS_futex, (void *)&wa, 0u, 0u, &tmo,
                              0, 0);
             int e = errno;
-            clock_gettime(CLOCK_MONOTONIC, &post);
-            double ms = (post.tv_sec - pre.tv_sec) * 1000.0 +
-                        (post.tv_nsec - pre.tv_nsec) / 1e6;
-            /* EINTR ~400ms; a restart would land ~2s+. */
-            _exit(r < 0 && e == EINTR && ms < 1500 ? 0 : 1);
+            /* A restarted timed wait expires with ETIMEDOUT; never-restart
+               returns -EINTR immediately upon handler sigreturn. */
+            _exit(r < 0 && e == EINTR ? 0 : 1);
         }
-        struct timespec nap = { 0, 400000000 };
-        nanosleep(&nap, NULL);
+        wait_child_blocked(fk);
         kill(fk, SIGUSR1);
         int fst = 0;
         check(waitpid(fk, &fst, 0) == fk && WIFEXITED(fst) &&
@@ -261,9 +276,9 @@ int main(void) {
                              NULL, 0, 0);
             _exit(r < 0 && errno == EINTR ? 3 : 4);
         }
-        nanosleep(&nap, NULL);
+        wait_child_blocked(fk);
         kill(fk, SIGUSR1);
-        { struct timespec d2 = { 0, 500000000 }; nanosleep(&d2, NULL); }
+        { struct timespec d2 = { 0, 300000000 }; nanosleep(&d2, NULL); }
         fst = 0;
         int still = (waitpid(fk, &fst, WNOHANG) == 0);
         if (still) { kill(fk, SIGKILL); waitpid(fk, &fst, 0); }
@@ -278,14 +293,14 @@ int main(void) {
             struct timespec pre2, at;
             clock_gettime(CLOCK_MONOTONIC, &pre2);
             at = pre2;
-            at.tv_sec += 2;
+            at.tv_sec += 8;
             errno = 0;
             long r = syscall(SYS_futex_waitv, &wv, 1, 0, &at, 1);
             _exit(r < 0 && errno == EINTR ? 3 : 4);
         }
-        nanosleep(&nap, NULL);
+        wait_child_blocked(fk);
         kill(fk, SIGUSR1);
-        { struct timespec d2 = { 0, 500000000 }; nanosleep(&d2, NULL); }
+        { struct timespec d2 = { 0, 300000000 }; nanosleep(&d2, NULL); }
         fst = 0;
         still = (waitpid(fk, &fst, WNOHANG) == 0);
         if (still) { kill(fk, SIGKILL); waitpid(fk, &fst, 0); }
@@ -307,7 +322,7 @@ int main(void) {
                              0, 0);
             _exit(r < 0 && errno == EINTR ? 0 : 1);
         }
-        nanosleep(&nap, NULL);
+        wait_child_blocked(fk);
         kill(fk, SIGUSR1);
         fst = 0;
         check(waitpid(fk, &fst, 0) == fk && WIFEXITED(fst) &&
