@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**520 unique CVEs recorded.**
+**523 unique CVEs recorded.**
 
 ## klib ports
 
@@ -683,6 +683,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63913 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
+| CVE-2026-63981 | run-105 | fixed in-tree, hunter-verified |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… | audit run-365 scoped quick (security-audit skill): hunter PASS (3 LOW test folds landed); critic PASS (coverage complete, doc nit folded); verifier PASS (3 LOW test-discrimination… |
 | CVE-2026-64052 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… | audit run-90 scoped quick: 0 confirmed, 1 needs_validation (production whitelist — narrowed to positive direction only: refusal direction now fuzz-proven), both validators PASS. V… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
@@ -712,6 +713,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68184 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
+| CVE-2026-68294 | run-105 | fixed in-tree, hunter-verified |
+| CVE-2026-68294 | run-105 | fixed in-tree, hunter-verified |
+| CVE-2026-68335 | run-105 | fixed in-tree, hunter-verified |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68477 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
