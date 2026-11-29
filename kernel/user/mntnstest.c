@@ -92,6 +92,29 @@ int main(void) {
     printf("mntnstest: copy-independence proof — umount/mount confined\n");
 
     xumount("/mntns_p");
+
+    // proof 4: mnttab_release reclaims MOUNTS slots + prevents stale-slot
+    // mount inheritance across 24 namespace churn cycles (24 * 4 = 96 > 64).
+    int churn_bad = 0;
+    for (int iter = 0; iter < 24; iter++) {
+        pid_t pk = fork();
+        if (pk == 0) {
+            if (xunshare(CLONE_NEWNS) != 0) _exit(20);
+            if (mvisible("mntns_leak") == 1) _exit(21); // stale mount leaked!
+            xmkdir("/mntns_leak");
+            if (xmount("tmpfs", "/mntns_leak", "tmpfs", 0) != 0) _exit(22);
+            _exit(0);
+        }
+        int kst = waitkid(pk);
+        if (kst < 0 || !WIFEXITED(kst) || WEXITSTATUS(kst) != 0) {
+            churn_bad++;
+            break;
+        }
+    }
+    rmdir("/mntns_leak");
+    rmdir("/mntns_c");
+    rmdir("/mntns_p");
+    check(churn_bad == 0);
     printf("mntnstest: %d failures, done\n", fails);
     return fails;
 }

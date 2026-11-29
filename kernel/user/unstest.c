@@ -46,11 +46,16 @@ static int thr_entry(void *a) {
         // Closing the private copy must not touch the parent's fd.
         ok &= close(g->fd) == 0;
         ok &= chdir("/t_un/sub") == 0;
-    } else {
+    } else if (g->code == 1) {
         // SIGHAND(4) shared (VM clone): unshare dissociates it.
         ok &= sys_kcmp(par, me, 4, 0, 0) == 0;   // KCMP_SIGHAND shared
         ok &= sys_unshare(CLONE_SIGHAND) == 0;
         ok &= sys_kcmp(par, me, 4, 0, 0) != 0;
+    } else {
+        // FS(3) shared: unshare(CLONE_NEWNS) must imply CLONE_FS too.
+        ok &= sys_kcmp(par, me, 3, 0, 0) == 0;   // KCMP_FS shared
+        ok &= sys_unshare(CLONE_NEWNS) == 0;
+        ok &= sys_kcmp(par, me, 3, 0, 0) != 0;   // now private
     }
     _exit(ok ? 0 : 1);
 }
@@ -70,12 +75,30 @@ int main(void) {
     check(sys_unshare(CLONE_THREAD) == -1 && errno == EINVAL,
           "unshare CLONE_THREAD -> EINVAL");
     errno = 0;
-    check(sys_unshare(CLONE_NEWNS) == -1 && errno == EINVAL,
-          "unshare CLONE_NEWNS -> EINVAL");
+    check(sys_unshare(0x02000000 /*CLONE_NEWCGROUP*/) == -1 && errno == EINVAL,
+          "unshare CLONE_NEWCGROUP -> EINVAL");
     errno = 0;
     check(sys_unshare(0x80000000) == -1 && errno == EINVAL,
           "unshare unknown bit -> EINVAL");
     check(sys_unshare(CLONE_SYSVSEM) == 0, "unshare SYSVSEM inert");
+
+    // Non-root unshare of any non-user namespace must refuse EPERM.
+    pid_t up = fork();
+    if (up == 0) {
+        if (setuid(1000) != 0) _exit(2);
+        long nsflags[] = {
+            CLONE_NEWNS, 0x04000000 /*NEWUTS*/, 0x08000000 /*NEWIPC*/,
+            0x20000000 /*NEWPID*/, 0x40000000 /*NEWNET*/
+        };
+        for (int i = 0; i < 5; i++) {
+            errno = 0;
+            if (sys_unshare(nsflags[i]) != -1 || errno != EPERM) _exit(3 + i);
+        }
+        _exit(0);
+    }
+    int upws = 0;
+    check(up > 0 && waitpid(up, &upws, 0) == up && WIFEXITED(upws)
+          && WEXITSTATUS(upws) == 0, "unpriv unshare(CLONE_NEW*) -> EPERM");
 
     // ---- CLONE_FILES + CLONE_FS dissociation --------------------
     int fd = open("/t_un/f", O_CREAT | O_RDWR, 0666);
@@ -103,6 +126,14 @@ int main(void) {
     check(c > 0, "sighand clone queued");
     check(c > 0 && waitpid(c, &ws, 0) == c && WIFEXITED(ws)
           && WEXITSTATUS(ws) == 0, "sighand unshare ladder");
+
+    g.code = 2;
+    void *stk3 = malloc(64 * 1024);
+    c = clone(thr_entry, stk3 + 64 * 1024,
+              CLONE_VM | CLONE_FS | SIGCHLD, &g);
+    check(c > 0 && waitpid(c, &ws, 0) == c && WIFEXITED(ws)
+          && WEXITSTATUS(ws) == 0, "unshare(CLONE_NEWNS) implies CLONE_FS");
+    free(stk3);
 
     // ---- modify_ldt(154) -----------------------------------------
     check(sys_modify_ldt(0, 0, 0) == 0, "modify_ldt read -> empty");

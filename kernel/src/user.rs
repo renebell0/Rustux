@@ -1569,10 +1569,15 @@ fn pend_exit_sweep(t: &mut Task) {
     }
 }
 
-/// A signal that can be delivered NOW — pending and unmasked.
+/// A signal that can be delivered NOW — pending, unmasked, and not
+/// ignored (unless ptraced, where even ignored signals stop).
 #[inline]
 fn deliverable(t: &Task) -> bool {
-    unmasked_pending(t).is_some()
+    if t.tracer != 0 {
+        unmasked_pending(t).is_some()
+    } else {
+        !pend_harmless(t)
+    }
 }
 
 /// SIG_IGN or a default-ignore disposition — the signal is a
@@ -2141,7 +2146,7 @@ pub fn fault_signal(
 fn deliver_for(n: usize) -> bool {
     let st = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
-        if deliverable(t) {
+        if unmasked_pending(t).is_some() {
             let mut c = t.ctx;
             maybe_deliver(t, &mut c);
             t.ctx = c;
@@ -3738,11 +3743,23 @@ fn mnttab_release(i: u8) {
     if i == MNTI_NONE {
         return;
     }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
-        *tb = MNT_EMPTY;
+    let zero = {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
+        let tb = &mut ts[i as usize];
+        tb.users -= 1;
+        if tb.users == 0 {
+            *tb = MNT_EMPTY;
+            true
+        } else {
+            false
+        }
+    };
+    if zero && i != 0 {
+        for slot in mounts().iter_mut() {
+            if slot.as_ref().is_some_and(|m| m.ns == i && !m.detached) {
+                *slot = None;
+            }
+        }
     }
 }
 
@@ -12355,6 +12372,7 @@ pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
 /// its list. CLONE_VM/CLONE_THREAD/CLONE_NEW* and unknown bits ->
 /// EINVAL (no namespaces exist to mint).
 pub fn sys_unshare(flags: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
     const ENOMEM_: u64 = (-12i64) as u64;
     const CLONE_VM: u64 = 0x0000_0100;
     const CLONE_FS: u64 = 0x0000_0200;
@@ -12367,19 +12385,20 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_NEWNET: u64 = 0x4000_0000;
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
-    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000
+    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000 | 0x0200_0000
         | 0x1000_0000;
+    const CLONE_NS_MASK: u64 = CLONE_NEWUTS
+        | CLONE_NEWIPC
+        | CLONE_NEWNET
+        | CLONE_NEWNS
+        | CLONE_NEWPID;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
         | CLONE_SIGHAND
         | CLONE_VM
         | CLONE_THREAD
         | CLONE_SYSVSEM
-        | CLONE_NEWUTS
-        | CLONE_NEWIPC
-        | CLONE_NEWNET
-        | CLONE_NEWNS
-        | CLONE_NEWPID
+        | CLONE_NS_MASK
         | CLONE_NEW;
     if flags & !KNOWN != 0
         || flags & (CLONE_VM | CLONE_THREAD | CLONE_NEW) != 0
@@ -12387,49 +12406,137 @@ pub fn sys_unshare(flags: u64) -> u64 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EINVAL };
-    if flags & CLONE_FILES != 0 {
+    // Linux semantics: the caller never migrates pidns — the NEXT
+    // child enters the fresh namespace as its init. Flat-only:
+    // refused inside a non-root namespace BEFORE mutating any table.
+    if flags & CLONE_NEWPID != 0 && t.pidni != 0 {
+        return EINVAL;
+    }
+    // Non-user namespaces require CAP_SYS_ADMIN (uid 0).
+    if flags & CLONE_NS_MASK != 0 && t.uid != 0 {
+        return EPERM_;
+    }
+    // check_unshare_flags: CLONE_NEWNS implies CLONE_FS so cwd/root
+    // are never shared across distinct mount namespaces.
+    let flags = if flags & CLONE_NEWNS != 0 {
+        flags | CLONE_FS
+    } else {
+        flags
+    };
+    let nfdi = if flags & CLONE_FILES != 0 {
         let Some(n) = fdtab_dup(t.fdi) else { return ENOMEM_ };
+        Some(n)
+    } else {
+        None
+    };
+    let nfsi = if flags & CLONE_FS != 0 {
+        let Some(n) = fstab_dup(t.fsi) else {
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    let nsigh = if flags & CLONE_SIGHAND != 0 {
+        let Some(n) = sigtab_dup(t.sigh) else {
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    let nutsi = if flags & CLONE_NEWUTS != 0 {
+        let Some(n) = utstab_dup(t.utsi) else {
+            if let Some(x) = nsigh { sigtab_release(x); }
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    let nipci = if flags & CLONE_NEWIPC != 0 {
+        let Some(n) = ipctab_dup(t.ipci) else {
+            if let Some(x) = nutsi { utstab_release(x); }
+            if let Some(x) = nsigh { sigtab_release(x); }
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    let nnetni = if flags & CLONE_NEWNET != 0 {
+        let Some(n) = nettab_dup(t.netni) else {
+            if let Some(x) = nipci { ipctab_release(x); }
+            if let Some(x) = nutsi { utstab_release(x); }
+            if let Some(x) = nsigh { sigtab_release(x); }
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
+    let nmnti = if flags & CLONE_NEWNS != 0 {
+        let Some(n) = mnttab_dup(t.mnti) else {
+            if let Some(x) = nnetni { nettab_release(x); }
+            if let Some(x) = nipci { ipctab_release(x); }
+            if let Some(x) = nutsi { utstab_release(x); }
+            if let Some(x) = nsigh { sigtab_release(x); }
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        };
+        if !mnt_copy_tree(t.mnti, n) {
+            mnttab_release(n);
+            if let Some(x) = nnetni { nettab_release(x); }
+            if let Some(x) = nipci { ipctab_release(x); }
+            if let Some(x) = nutsi { utstab_release(x); }
+            if let Some(x) = nsigh { sigtab_release(x); }
+            if let Some(x) = nfsi { fstab_release(x); }
+            if let Some(x) = nfdi { fdtab_release(x); }
+            return ENOMEM_;
+        }
+        Some(n)
+    } else {
+        None
+    };
+    if let Some(n) = nfdi {
         let old = core::mem::replace(&mut t.fdi, n);
         fdtab_release(old);
     }
-    if flags & CLONE_FS != 0 {
-        let Some(n) = fstab_dup(t.fsi) else { return ENOMEM_ };
+    if let Some(n) = nfsi {
         let old = core::mem::replace(&mut t.fsi, n);
         fstab_release(old);
     }
-    if flags & CLONE_SIGHAND != 0 {
-        let Some(n) = sigtab_dup(t.sigh) else { return ENOMEM_ };
+    if let Some(n) = nsigh {
         let old = core::mem::replace(&mut t.sigh, n);
         sigtab_release(old);
     }
-    if flags & CLONE_NEWUTS != 0 {
-        let Some(n) = utstab_dup(t.utsi) else { return ENOMEM_ };
+    if let Some(n) = nutsi {
         let old = core::mem::replace(&mut t.utsi, n);
         utstab_release(old);
     }
-    if flags & CLONE_NEWIPC != 0 {
-        let Some(n) = ipctab_dup(t.ipci) else { return ENOMEM_ };
+    if let Some(n) = nipci {
         let old = core::mem::replace(&mut t.ipci, n);
         ipctab_release(old);
     }
-    if flags & CLONE_NEWNET != 0 {
-        let Some(n) = nettab_dup(t.netni) else { return ENOMEM_ };
+    if let Some(n) = nnetni {
         let old = core::mem::replace(&mut t.netni, n);
         nettab_release(old);
     }
-    if flags & CLONE_NEWNS != 0 {
-        let Some(n) = mnttab_dup(t.mnti) else { return ENOMEM_ };
+    if let Some(n) = nmnti {
         let old = core::mem::replace(&mut t.mnti, n);
-        mnt_copy_tree(old, n);
         mnttab_release(old);
     }
     if flags & CLONE_NEWPID != 0 {
-        // Linux semantics: the caller never migrates — the NEXT
-        // child enters the fresh namespace as its init. Flat-only:
-        // refused inside a non-root namespace.
-        if t.pidni != 0 {
-            return EINVAL;
-        }
         t.pidns_pending = true;
     }
     0
@@ -16350,17 +16457,32 @@ fn sys_clone_g(
     if flags & CLONE_THREAD != 0 && flags & CLONE_SIGHAND == 0 {
         return EINVAL;
     }
-    // CLONE_NEWPID: a thread can't migrate its own process's
-    // namespace, and flat-only slice-1 refuses nesting inside a
+    // Linux copy_mnt_ns: sharing fs_struct across mount namespaces is EINVAL.
+    if (flags & (CLONE_NEWNS | CLONE_FS)) == (CLONE_NEWNS | CLONE_FS) {
+        return EINVAL;
+    }
+    // CLONE_NEWPID: a thread or sighand-sharing peer can't split PID
+    // namespaces, and flat-only slice-1 refuses nesting inside a
     // non-root namespace.
     if flags & CLONE_NEWPID != 0 {
-        if flags & CLONE_THREAD != 0 {
+        if flags & (CLONE_THREAD | CLONE_SIGHAND) != 0 {
             return EINVAL;
         }
         let nonroot = cur_mut().is_some_and(|t| t.pidni != 0);
         if nonroot {
             return EINVAL;
         }
+    }
+    if flags
+        & (CLONE_NEWUTS
+            | CLONE_NEWIPC
+            | CLONE_NEWNET
+            | CLONE_NEWNS
+            | CLONE_NEWPID)
+        != 0
+        && cur_mut().is_some_and(|t| t.uid != 0)
+    {
+        return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
     }
     let files = flags & CLONE_FILES != 0;
     let fs = flags & CLONE_FS != 0;
@@ -16510,6 +16632,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0008_0000 // CLONE_SETTLS
         | 0x0400_0000 // CLONE_NEWUTS
         | 0x0800_0000 // CLONE_NEWIPC
+        | 0x4000_0000 // CLONE_NEWNET
         | 0x0002_0000 // CLONE_NEWNS
         | 0x2000_0000 // CLONE_NEWPID
         | PARENT_SETTID
@@ -17771,30 +17894,47 @@ fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
     ms
 }
 
+fn next_mount_id() -> u32 {
+    let id = unsafe { *core::ptr::addr_of!(MOUNT_ID) };
+    unsafe { *core::ptr::addr_of_mut!(MOUNT_ID) = id.wrapping_add(1).max(4) };
+    id
+}
+
 /// Copy every non-detached mount visible in `src` into fresh slots
-/// tagged `dst` — the unshare(CLONE_NEWNS)/clone tree copy. ids are
-/// preserved: Linux copies share the underlying superblock identity,
-/// and our ids key nothing namespace-visible. Slots exhausted mid-copy
-/// silently truncate — the table is 4x the pre-namespace worst case.
-fn mnt_copy_tree(src: u8, dst: u8) {
+/// tagged `dst` — the unshare(CLONE_NEWNS)/clone tree copy. Each
+/// cloned mount receives a fresh global `m.id` (like Linux's
+/// `alloc_mnt_id`) so `mount_by_id`/`statmount` never alias across
+/// namespaces. Returns `false` (`ENOMEM` at caller) without mutating
+/// `MOUNTS` if free slots cannot fit the entire source tree.
+fn mnt_copy_tree(src: u8, dst: u8) -> bool {
     let ms = mounts();
     let mut clean = [const { None }; MAX_MOUNTS];
     let mut n = 0usize;
-    for m in ms.iter().flatten() {
-        if m.ns == src && !m.detached {
-            if n >= MAX_MOUNTS {
-                break;
+    let mut free = 0usize;
+    for slot in ms.iter() {
+        match slot {
+            Some(m) => {
+                if m.ns == src && !m.detached {
+                    if n >= MAX_MOUNTS {
+                        return false;
+                    }
+                    clean[n] = Some(m.clone());
+                    n += 1;
+                }
             }
-            clean[n] = Some(m.clone());
-            n += 1;
+            None => free += 1,
         }
     }
-    for c in clean.iter().flatten() {
-        let mut c = c.clone();
+    if free < n {
+        return false;
+    }
+    for mut c in clean.into_iter().take(n).flatten() {
         c.ns = dst;
-        let Some(slot) = ms.iter().position(Option::is_none) else { return };
+        c.id = next_mount_id();
+        let slot = ms.iter().position(Option::is_none).unwrap();
         ms[slot] = Some(c);
     }
+    true
 }
 
 /// Longest mount-point prefix containing cpath ("" covers all) in
@@ -18012,11 +18152,12 @@ pub fn sys_statmount(req: u64, buf: u64, bufsize: u64, flags: u64) -> u64 {
     if rsize < 24 || rspare != 0 || mask & !STATMOUNT_KNOWN != 0 {
         return EINVAL_;
     }
+    let ns = mnt_cur();
     let ms = mounts();
     let Some(m) = ms
         .iter()
         .flatten()
-        .find(|m| !m.detached && m.id as u64 == mid)
+        .find(|m| !m.detached && m.ns == ns && m.id as u64 == mid)
     else {
         return ENOENT_;
     };
@@ -41591,43 +41732,48 @@ fn wake_accept(li: usize) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state == TaskState::Blocked
-            && t.wait_on == WaitOn::TcpAccept(li, lgen)
+        if t.state != TaskState::Blocked
+            || t.wait_on != WaitOn::TcpAccept(li, lgen)
         {
-            let socks = tcp_socks();
-            let Some(k) = socks[li].as_mut() else { return };
-            if k.blen == 0 {
-                continue;
-            }
-            let ci = k.backlog[0];
-            for j in 1..k.blen {
-                k.backlog[j - 1] = k.backlog[j];
-            }
-            k.blen -= 1;
-            match tcp_mint_fd(t, ci, t.wait_len & SOCK_CLOEXEC != 0) {
-                Ok(fd) => t.ctx.rax = fd,
-                Err(e) => {
-                    k.backlog[k.blen] = ci;
-                    k.blen += 1;
-                    t.ctx.rax = e;
-                }
-            }
-            if t.wait_ptr2 != 0 {
-                // sockaddr_out requested — the peer's address.
-                let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-                if let Some(c) = socks[ci].as_ref() {
-                    let _ = write_task_bytes(
-                        t.pml4,
-                        t.wait_ptr2,
-                        &sockaddr_in(c.peer_port, c.peer_ip),
-                    );
-                }
-                t.wait_ptr2 = 0;
-            }
-            t.wait_on = WaitOn::None;
-            t.state = TaskState::Runnable;
-            return;
+            continue;
         }
+        // Broadcast like unix_wake_accept: the backlog persists
+        // across wakes, so every parked acceptor drains one conn
+        // while entries remain — a lone wake would strand the
+        // rest until the next SYN.
+        let socks = tcp_socks();
+        let Some(k) = socks[li].as_mut() else { return };
+        if k.blen == 0 {
+            continue;
+        }
+        let ci = k.backlog[0];
+        for j in 1..k.blen {
+            k.backlog[j - 1] = k.backlog[j];
+        }
+        k.blen -= 1;
+        match tcp_mint_fd(t, ci, t.wait_len & SOCK_CLOEXEC != 0) {
+            Ok(fd) => t.ctx.rax = fd,
+            Err(e) => {
+                k.backlog[k.blen] = ci;
+                k.blen += 1;
+                t.ctx.rax = e;
+            }
+        }
+        if t.wait_ptr2 != 0 {
+            // sockaddr_out requested — the peer's address.
+            let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+            if let Some(c) = socks[ci].as_ref() {
+                let _ = write_task_bytes(
+                    t.pml4,
+                    t.wait_ptr2,
+                    &sockaddr_in(c.peer_port, c.peer_ip),
+                );
+            }
+            t.wait_ptr2 = 0;
+        }
+        t.wait_on = WaitOn::None;
+        t.wait_deadline = 0;
+        t.state = TaskState::Runnable;
     }
 }
 
@@ -41643,44 +41789,52 @@ fn wake_tcp_recv(ci: usize) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state == TaskState::Blocked
-            && t.wait_on == WaitOn::TcpRecv(ci, cgen)
+        if t.state != TaskState::Blocked
+            || t.wait_on != WaitOn::TcpRecv(ci, cgen)
         {
-            let socks = tcp_socks();
-            let Some(k) = socks[ci].as_mut() else { return };
-            if k.dead {
-                t.ctx.rax = ECONNRESET;
-            } else if k.rxl > 0 {
-                let n = core::cmp::min(k.rxl, t.wait_len as usize);
-                if !write_task_bytes(t.pml4, t.wait_ptr, &tcp_rxb(ci)[..n]) {
-                    return; // sleeper's pages vanished — leave it
-                }
-                tcp_rxb(ci).copy_within(n..k.rxl, 0);
-                k.rxl -= n;
-                // Consumed bytes reopen the receive window — the
-                // peer may be holding on a persist probe waiting to
-                // learn it, like Linux's window-update ACK.
-                let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
-                t.ctx.rax = n as u64;
-            } else if k.fin_rx {
-                t.ctx.rax = 0;
-            } else {
-                return;
-            }
-            if t.wait_ptr2 != 0 {
-                // recvfrom asked for the peer's sockaddr.
-                let _ = write_task_bytes(
-                    t.pml4,
-                    t.wait_ptr2,
-                    &sockaddr_in(k.peer_port, k.peer_ip),
-                );
-                t.wait_ptr2 = 0;
-            }
-            t.wait_on = WaitOn::None;
-            t.wait_deadline = 0;
-            t.state = TaskState::Runnable;
-            return;
+            continue;
         }
+        // Broadcast like unix_wake: rxl persists across wakes, so
+        // every parked reader drains its share while data remains
+        // — a lone wake strands CLONE_FILES siblings until the
+        // next segment even with bytes still buffered.
+        let socks = tcp_socks();
+        let Some(k) = socks[ci].as_mut() else { return };
+        // tcp_seg's tx path can re-enter the table via loopback
+        // drain — snapshot the peer fields before it, like
+        // tcp_send does, so nothing reads k afterwards.
+        let (pport, pip) = (k.peer_port, k.peer_ip);
+        if k.dead {
+            t.ctx.rax = ECONNRESET;
+        } else if k.rxl > 0 {
+            let n = core::cmp::min(k.rxl, t.wait_len as usize);
+            if !write_task_bytes(t.pml4, t.wait_ptr, &tcp_rxb(ci)[..n]) {
+                continue; // sleeper's pages vanished — try the next
+            }
+            tcp_rxb(ci).copy_within(n..k.rxl, 0);
+            k.rxl -= n;
+            // Consumed bytes reopen the receive window — the
+            // peer may be holding on a persist probe waiting to
+            // learn it, like Linux's window-update ACK.
+            let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+            t.ctx.rax = n as u64;
+        } else if k.fin_rx {
+            t.ctx.rax = 0;
+        } else {
+            return; // nothing left for any waiter on this conn
+        }
+        if t.wait_ptr2 != 0 {
+            // recvfrom asked for the peer's sockaddr.
+            let _ = write_task_bytes(
+                t.pml4,
+                t.wait_ptr2,
+                &sockaddr_in(pport, pip),
+            );
+            t.wait_ptr2 = 0;
+        }
+        t.wait_on = WaitOn::None;
+        t.wait_deadline = 0;
+        t.state = TaskState::Runnable;
     }
 }
 
@@ -43845,7 +43999,8 @@ fn reparent_orphans(
     // so the single-CPU statics are race-free under the irqsave
     // discipline every other kernel ledger already uses.
     static mut NS_REAPER: [u64; 256] = [0u64; 256];
-    static mut ZOM: [(u64, u64, u64, u32); MAX_TASKS] = [(0, 0, 0, 0); MAX_TASKS];
+    static mut ZOM: [(u64, u64, u64, u32, u64); MAX_TASKS] =
+        [(0, 0, 0, 0, 0); MAX_TASKS];
     // SAFETY: single CPU, death path non-reentrant (see above).
     let ns_reaper = unsafe { &mut *core::ptr::addr_of_mut!(NS_REAPER) };
     ns_reaper.fill(0);
@@ -43867,34 +44022,36 @@ fn reparent_orphans(
             let attached = t.tracer == cpid
                 && t.rppid != cpid
                 && t.rppid != 0;
+            let nsr = if t.pidni != 0 {
+                ns_reaper[t.pidni as usize]
+            } else {
+                0
+            };
+            let target_reaper =
+                if nsr != 0 && nsr != cpid { nsr } else { reaper };
             if t.ppid == cpid && !attached {
-                if t.state == TaskState::Exited {
-                    zom[nz] = (t.pid, t.pgid, t.exit_status, t.uid);
+                if t.state == TaskState::Exited && target_reaper != 0 {
+                    let report_pid =
+                        if nsr != 0 && target_reaper == nsr { t.vpid } else { t.pid };
+                    zom[nz] = (t.pid, t.pgid, t.exit_status, t.uid, (target_reaper << 32) | (report_pid & 0xffff_ffff));
                     nz += 1;
                 }
-                let nsr = if t.pidni != 0 {
-                    ns_reaper[t.pidni as usize]
-                } else {
-                    0
-                };
-                let r = if nsr != 0 && nsr != cpid { nsr } else { reaper };
-                t.ppid = r;
+                t.ppid = target_reaper;
                 if t.pidni != 0 {
                     // ns-local parent pid: vpid 1 when adopted by the
                     // namespace init; 0 when orphaned out of the ns.
-                    t.vppid = if r == nsr && nsr != 0 { 1 } else { 0 };
+                    t.vppid = if target_reaper == nsr && nsr != 0 { 1 } else { 0 };
                 }
             }
             if t.rppid == cpid {
-                t.rppid = reaper;
+                t.rppid = target_reaper;
             }
         }
     }
-    if reaper == 0 {
-        return;
-    }
-    for &(zpid, zpgid, zst, zuid) in zom.iter().take(nz) {
-        if let Some(r) = tasks.iter_mut().flatten().find(|t| t.pid == reaper)
+    for &(zpid, zpgid, zst, zuid, packed) in zom.iter().take(nz) {
+        let zreaper = packed >> 32;
+        let zrep_pid = (packed & 0xffff_ffff) as u32;
+        if let Some(r) = tasks.iter_mut().flatten().find(|t| t.pid == zreaper)
         {
             let (code, st) = cld_code(zst);
             pend_one(
@@ -43902,13 +44059,13 @@ fn reparent_orphans(
                 SIGCHLD as u64,
                 SigSrc {
                     code,
-                    pid: zpid as u32,
+                    pid: zrep_pid,
                     uid: zuid,
                     aux: st as u64,
                 },
             );
         }
-        if wake_waiter_for_child(tasks, reaper, zpid, zpgid, zst, zuid) {
+        if wake_waiter_for_child(tasks, zreaper, zpid, zpgid, zst, zuid) {
             if let Some(z) =
                 tasks.iter_mut().flatten().find(|t| t.pid == zpid)
             {
@@ -44877,8 +45034,15 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         mnttab_share(p.mnti);
         p.mnti
     };
-    if newns {
-        mnt_copy_tree(p.mnti, cmnti);
+    if newns && !mnt_copy_tree(p.mnti, cmnti) {
+        mnttab_release(cmnti);
+        nettab_release(cnetni);
+        ipctab_release(cipci);
+        utstab_release(cutsi);
+        fstab_release(cfsi);
+        fdtab_release(cfdi);
+        sigtab_release(csigh);
+        return ENOMEM;
     }
     // unshare(CLONE_NEWPID) arming consumable: the next child enters
     // a fresh namespace. Refused flat-nesting inside a non-root ns
@@ -45230,8 +45394,17 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         mnttab_share(p.mnti);
         p.mnti
     };
-    if newns {
-        mnt_copy_tree(p.mnti, cmnti);
+    if newns && !mnt_copy_tree(p.mnti, cmnti) {
+        mnttab_release(cmnti);
+        nettab_release(cnetni);
+        ipctab_release(cipci);
+        utstab_release(cutsi);
+        fstab_release(cfsi);
+        fdtab_release(cfdi);
+        sigtab_release(csigh);
+        mm_release(p.pml4);
+        unsafe { kalloc::kfree(ks as *mut u8) };
+        return ENOMEM;
     }
     let newpid_eff = (newpid || p.pidns_pending) && !thread;
     let Some(cpidni) = pidns_slot_for(p.pidni, newpid_eff) else {

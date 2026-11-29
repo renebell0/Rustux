@@ -60,20 +60,35 @@ int main(void) {
         printf("pidns2test: in-ns /proc numeric entries=%d self-at-1=%d\n", n, found);
 
         // proof 2: orphan adoption. child -> grandchild; child exits.
+        int orph[2];
+        check(pipe(orph) == 0);
         pid_t ch = fork();
         if (ch != 0) check(ch == 2);
         if (ch == 0) {
+            close(orph[0]);
             pid_t g = fork();
             if (g == 0) {
-                // grandchild: wait for parent death then check ppid
-                usleep(200000);
-                long pp = getppid();
+                close(orph[1]);
+                // Wait for middle child's fd close at exit, plus reaping
+                char oc = 0;
+                if (read(orph[0], &oc, 1) < 0) { /* ignore */ }
+                close(orph[0]);
+                long pp = 0;
+                for (int tries = 0; tries < 50; tries++) {
+                    pp = getppid();
+                    if (pp == 1) break;
+                    usleep(10000);
+                }
                 printf("pidns2test: orphan grandchild getppid=%ld\n", pp);
                 check(pp == 1); // adopted by ns-init, visible as vpid 1
                 _exit(fails ? 1 : 0);
             }
-            _exit(0); // middle child exits immediately — orphaning g
+            check(g > 0);
+            close(orph[1]);
+            _exit(fails ? 1 : 0); // middle child exits immediately — orphaning g
         }
+        close(orph[0]);
+        close(orph[1]);
         int st = 0;
         waitpid(ch, &st, 0); // reap middle child
         // reap the grandchild when it finishes
@@ -90,27 +105,38 @@ int main(void) {
     printf("pidns2test: reparent+proc proofs done\n");
 
     // ---- proof 3: ns-init death SIGKILLs the members ----
-    // The member heartbeats into a pipe; after the init dies the
-    // heartbeats must STOP — direct cross-namespace proof of the kill.
-    int pipefd[2];
+    // Synchronize on the member's first heartbeat byte over a gate pipe
+    // so heavy suite round-robin load cannot let init exit before the
+    // member gets its first timeslice; after init dies, heartbeats stop.
+    int pipefd[2], gate[2];
     check(pipe(pipefd) == 0);
+    check(pipe(gate) == 0);
     check(xunshare(CLONE_NEWPID) == 0);
     pid_t c2 = fork();
     if (c2 != 0) check(c2 > 1);
     if (c2 == 0) {
         close(pipefd[0]);
+        close(gate[1]);
         // ns-init of the second namespace
         pid_t member = fork();
         if (member == 0) {
+            close(gate[0]);
             for (;;) {
                 if (write(pipefd[1], "x", 1) != 1) _exit(2);
                 usleep(50000);
             }
         }
-        usleep(150000); // let the member heartbeat a few times
+        char gch = 0;
+        if (read(gate[0], &gch, 1) < 0) { /* parent closed gate */ }
+        close(gate[0]);
         _exit(0);       // init dies -> member must be SIGKILLed
     }
     close(pipefd[1]);
+    close(gate[0]);
+    char first = 0;
+    ssize_t fr = read(pipefd[0], &first, 1);
+    int pre = (fr == 1) ? 1 : 0;
+    close(gate[1]); // release ns-init to exit now that member proved live
     st = 0;
     w = waitpid(c2, &st, 0);
     check(w == c2);
@@ -122,7 +148,6 @@ int main(void) {
     // drain whatever buffered before death
     int flags = fcntl(pipefd[0], 3, 0); // F_GETFL
     fcntl(pipefd[0], 4, flags | 04000); // F_SETFL O_NONBLOCK
-    int pre = 0;
     ssize_t r;
     while ((r = read(pipefd[0], buf, sizeof buf)) > 0) pre += (int)r;
     printf("pidns2test: pre-death heartbeats=%d\n", pre);
@@ -133,11 +158,12 @@ int main(void) {
     check(extra <= 0); // EOF or nothing — member is dead
     close(pipefd[0]);
 
-    // /proc from root: many entries visible (system-wide view)
+    // /proc from root: global pid of self visible (init pid 1 in the
+    // full suite is short-lived hello.elf and has already exited).
     int found = 0;
-    int nroot = proc_scan(1, &found);
+    int nroot = proc_scan((long)getpid(), &found);
     check(nroot >= 1);
-    check(found == 1); // root sees global pid 1
+    check(found == 1); // root sees own global pid
     printf("pidns2test: root /proc numeric entries=%d\n", nroot);
 
     if (fails == 0) printf("pidns2test: 0 failures, done\n");

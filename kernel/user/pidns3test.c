@@ -28,13 +28,18 @@ int main(void) {
     if (c != 0) check(c > 1);
     if (c == 0) {
         close(pfd[1]);
-        // in-ns init: read the global pid the parent knows us by
-        long gpid = 0;
-        check(read(pfd[0], &gpid, sizeof gpid) == (ssize_t)sizeof gpid);
-        printf("pidns3test: in-ns init learned its global pid=%ld\n", gpid);
-        // 1: that global pid is INVISIBLE here — ESRCH
+        // in-ns init: read our global pid + parent's global pid
+        long gpids[2] = {0, 0};
+        check(read(pfd[0], gpids, sizeof gpids) == (ssize_t)sizeof gpids);
+        long gpid = gpids[0], ppid_g = gpids[1];
+        printf("pidns3test: in-ns init learned its global pid=%ld parent=%ld\n", gpid, ppid_g);
+        // 1: both outside/global pids are INVISIBLE here — ESRCH
         errno = 0;
         check(xgetsched((int)gpid) == -1 && errno == ESRCH);
+        if (ppid_g != 1) {
+            errno = 0;
+            check(xgetsched((int)ppid_g) == -1 && errno == ESRCH);
+        }
         // 2: the in-ns vpid 1 (ourselves) resolves fine
         errno = 0;
         check(xgetsched(1) >= 0);
@@ -51,16 +56,17 @@ int main(void) {
         _exit(fails ? 1 : 0);
     }
     close(pfd[0]);
-    long g = (long)c;
-    check(write(pfd[1], &g, sizeof g) == (ssize_t)sizeof g);
+    long gpids[2] = {(long)c, (long)getpid()};
+    check(write(pfd[1], gpids, sizeof gpids) == (ssize_t)sizeof gpids);
     close(pfd[1]);
     int st = 0;
     pid_t w = waitpid(c, &st, 0);
     check(w == c);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    // root side sanity: global pid visible here
+    // root side sanity: own global pid visible here (boot pid 1 hello.elf
+    // has already exited earlier in the suite).
     errno = 0;
-    check(xgetsched(1) >= 0 || errno != ESRCH);
+    check(xgetsched((int)getpid()) >= 0);
 
     if (fails == 0) printf("pidns3test: 0 failures, done\n");
     else printf("pidns3test: %d failures\n", fails);

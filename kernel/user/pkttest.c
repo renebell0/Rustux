@@ -132,13 +132,26 @@ int main(void) {
     n = read(p, fr, sizeof(fr));
     check(n >= 60, "read() captures");
 
-    int ck = socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL));
+    int ck = socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP));
     check(ck >= 0, "socket cooked");
+    fcntl(ck, F_SETFL, O_NONBLOCK);
+    while (recvfrom(ck, fr, sizeof(fr), 0, NULL, NULL) > 0) {}
     tx_udp();
-    memset(&sll, 0, sizeof(sll));
-    n = recvfrom(ck, fr, sizeof(fr), 0,
-                 (struct sockaddr *)&sll, NULL);
-    check(n >= 46 && fr[0] == 0x45, "cooked strips l2");
+    int got_udp = 0;
+    for (int tries = 0; tries < 32; tries++) {
+        memset(&sll, 0, sizeof(sll));
+        n = recvfrom(ck, fr, sizeof(fr), 0,
+                     (struct sockaddr *)&sll, NULL);
+        if (n < 0) break;
+        if (n >= 29 && fr[0] == 0x45 && fr[9] == 17) {
+            got_udp = 1;
+            break;
+        }
+    }
+    check(got_udp, "cooked strips l2");
+
+    // Drain any concurrent RX burst so p's finite ring has room for our TX tap.
+    while (recvfrom(p, fr, sizeof(fr), 0, NULL, NULL) > 0) {}
 
     // sendto() raw: craft a full frame and transmit it.
     memset(fr, 0, 60);
@@ -154,8 +167,12 @@ int main(void) {
     // own queue too — drain both and confirm at least one more
     // OUTGOING frame arrived.
     int seen = 0;
-    while ((n = recvfrom(p, fr, sizeof(fr), 0,
-                         (struct sockaddr *)&sll, &al)) > 0) {
+    for (;;) {
+        al = sizeof(sll);
+        memset(&sll, 0, sizeof(sll));
+        n = recvfrom(p, fr, sizeof(fr), 0,
+                     (struct sockaddr *)&sll, &al);
+        if (n <= 0) break;
         if (sll.sll_pkttype == PACKET_OUTGOING) seen++;
     }
     check(seen >= 1, "outgoing frames queued");

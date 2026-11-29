@@ -110,11 +110,33 @@ int main(void) {
     check(fsb_out == (unsigned long)faketls,
           "SETTLS fs_base live in thread");
 
-    /* Still honest: an unimplemented flag class ENOSYSs. */
+    /* Still honest: an unimplemented flag class ENOSYSs, invalid
+       namespace+sharing combos EINVAL, and unpriv CLONE_NEW* EPERMs. */
     errno = 0;
-    long e = syscall(SYS_clone, CLONE_VM | 0x20000 /*NEWNS*/,
+    long e = syscall(SYS_clone, CLONE_VM | 0x02000000 /*CLONE_NEWCGROUP*/,
                      s3 + sizeof(s3), 0, 0, 0);
-    check(e == -1 && errno == ENOSYS, "CLONE_NEWNS -> ENOSYS");
+    check(e == -1 && errno == ENOSYS, "CLONE_NEWCGROUP -> ENOSYS");
+
+    errno = 0;
+    e = syscall(SYS_clone, CLONE_VM | CLONE_FS | 0x20000 /*CLONE_NEWNS*/,
+                s3 + sizeof(s3), 0, 0, 0);
+    check(e == -1 && errno == EINVAL, "CLONE_NEWNS|CLONE_FS -> EINVAL");
+
+    errno = 0;
+    e = syscall(SYS_clone, CLONE_VM | CLONE_SIGHAND | 0x20000000 /*CLONE_NEWPID*/,
+                s3 + sizeof(s3), 0, 0, 0);
+    check(e == -1 && errno == EINVAL, "CLONE_NEWPID|CLONE_SIGHAND -> EINVAL");
+
+    pid_t uc = fork();
+    if (uc == 0) {
+        if (setuid(1000) != 0) _exit(2);
+        errno = 0;
+        long r = syscall(SYS_clone, 0x20000 /*CLONE_NEWNS*/ | SIGCHLD, 0, 0, 0, 0);
+        _exit((r == -1 && errno == EPERM) ? 0 : 3);
+    }
+    st = 0;
+    check(uc > 0 && waitpid(uc, &st, 0) == uc && WIFEXITED(st)
+          && WEXITSTATUS(st) == 0, "unpriv clone(CLONE_NEWNS) -> EPERM");
 
     printf("clftest: %d failure%s, done\n", fails, fails == 1 ? "" : "s");
     return fails;
