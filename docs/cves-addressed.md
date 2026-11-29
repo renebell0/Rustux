@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**542 unique CVEs recorded.**
+**544 unique CVEs recorded.**
 
 ## klib ports
 
@@ -307,6 +307,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-2585 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2022-29582 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
 | CVE-2022-4378 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
+| CVE-2022-48631 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2022-48651 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… | audit run-100 scoped quick (security-audit skill, two hunter waves): 1 in-diff confirmed (clone_vm CLONE_SETTLS updated c.tls but not c.tls_raw -> stale raw on get_thread_area, fi… |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… | audit run-100 scoped quick (security-audit skill, two hunter waves): 1 in-diff confirmed (clone_vm CLONE_SETTLS updated c.tls but not c.tls_raw -> stale raw on get_thread_area, fi… |
@@ -342,6 +343,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49264 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
 | CVE-2022-49264 | shebang-exec rung: `#!` scripts all exec'd ENOENT — the shebang's absolute interp path ("… | audit run-260 scoped quick (security-audit skill): bounds verified (interp <=127, bn/sn <= CAP-2, shift <= MAX_EXEC_ARGS); cve-now exec-argv/binfmt classes checked (CVE-2022-49264… |
 | CVE-2022-49264 | shebang-exec rung: `#!` scripts all exec'd ENOENT — the shebang's absolute interp path ("… | audit run-260 scoped quick (security-audit skill): bounds verified (interp <=127, bn/sn <= CAP-2, shift <= MAX_EXEC_ARGS); cve-now exec-argv/binfmt classes checked (CVE-2022-49264… |
+| CVE-2022-49349 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2022-49349 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
@@ -820,6 +822,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-90057 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… | audit run-95 scoped quick (security-audit skill): 0 confirmed; cve-now tty-hangup class sweep — driver/ldisc races all absent-subsystem. Verified: minimal image vhtest 0 failures… |
 | CVE-2026-90138 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-90305 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
+| CVE-2026-92499 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2026-93191 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16 | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-93191 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16 | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-93241 | signal-restart semantics CORRECTION — runs 350/351's remainder-resume premise was wrong:… | audit run-110 scoped quick (security-audit skill): two hunter waves + coverage-critic + fresh verifier: wave-1 F1/F2 exposed the premise error; wave-2 found a HIGH (restart_apply… |
