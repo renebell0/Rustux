@@ -11181,3 +11181,35 @@ so one wedged boot names the premature closer. Reproducer source at
 - cheap next experiment: pipetest4 — pthreaded writer mimicking
   xz's threaded output pattern (N writer threads appending ordered
   chunks into one pipe fd) with byte-exact verification, in-suite.
+
+## run-369h — failure position VARIES: timing-correlated, member loss is selective
+
+- The failing member is NOT fixed: hunt-loop1 hit `lv`, espverify
+  hit `pt_BR`, fin-serial hit `nl` (the original observation was
+  `sl`). Stream-position-correlation is DEAD. The failure hits
+  whatever member is mid-extraction at the interference moment —
+  timing/event-correlated.
+- CRITICAL structural detail: the failing member is a FILE whose
+  PARENT DIR member was lost — selective member loss, not clean
+  truncation. A plain stream truncation ends extraction silently
+  (members after the cut simply never arrive). Losing the dir entry
+  while the file entry still extracts means either (a) the tar
+  stream is MISALIGNED — bytes lost mid-stream so tar member
+  boundaries shift, some members become unparseable/skipped while
+  later ones resync on 512-block boundaries — note tar headers are
+  512-byte-aligned so resync after loss is plausible; or (b) the
+  extraction process itself skips members under an error/timeout
+  condition then continues.
+- with pipes byte-exact-cleared (run-369g), prime suspects: (1)
+  xz/liblzma mis-decompressing under interference — the decompressor
+  process hit by signal spillover (the suite is full of broadcast
+  kills) or thread/futex misbehavior, producing a byte-shifted
+  stream — a lost flush boundary in xz block output drops compressed
+  bytes; (2) the decompressor INPUT path — the compressed bytes read
+  from the .deb through a shared-offset inherited fd or a second
+  pipe (dpkg-deb's input plumbing unexamined — READ IT next rung);
+  (3) extraction-side skip-restart logic in dpkg itself.
+- pipetest4 (pthreaded-writer, libc cond/futex-heavy) registered
+  in-suite, hunt running: /tmp/pt4hunt.sh, results
+  /tmp/pt4-progress.txt — compare pipetest4 vs dpkgtest outcomes
+  per boot.
