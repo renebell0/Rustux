@@ -130,12 +130,24 @@ pub fn madt() -> Option<Madt> {
     let rev = rd::<u8>(rsdp, 15);
 
     // Walk the table-of-tables. XSDT entries are 8-byte, RSDT 4-byte.
-    let (sdt, esz): (u64, u64) = if rev >= 2 {
+    // ACPI 2.0+ (`rev >= 2`) covers bytes 0..36 with an extended checksum
+    // and `Length >= 36` @+20; fall back to v1 RSDT if the extended
+    // header fails validation so a corrupt XSDT pointer is never chased.
+    let use_xsdt = if rev >= 2 && rd::<u32>(rsdp, 20) >= 36 {
+        let mut xsum = 0u8;
+        for i in 0..36u64 {
+            xsum = xsum.wrapping_add(rd::<u8>(rsdp, i));
+        }
+        xsum == 0 && rd::<u64>(rsdp, 24) != 0
+    } else {
+        false
+    };
+    let (sdt, esz): (u64, u64) = if use_xsdt {
         (rd::<u64>(rsdp, 24), 8)
     } else {
         (rd::<u32>(rsdp, 16) as u64, 4)
     };
-    let len = sdt_ok(sdt, if rev >= 2 { b"XSDT" } else { b"RSDT" })?;
+    let len = sdt_ok(sdt, if use_xsdt { b"XSDT" } else { b"RSDT" })?;
     let n = (len as u64 - 36) / esz;
     let mut apic = None::<u64>;
     for i in 0..n.min(64) {
@@ -166,8 +178,8 @@ pub fn madt() -> Option<Madt> {
     while off + 2 <= end {
         let ty = rd::<u8>(madt, off);
         let l = rd::<u8>(madt, off + 1) as u64;
-        if l < 2 {
-            break; // corrupt record
+        if l < 2 || off + l > end {
+            break; // corrupt or truncated subtable record (CVE-2026-92522)
         }
         match ty {
             // Processor Local APIC (8-byte record) — count enabled ones.

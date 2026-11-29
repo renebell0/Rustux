@@ -1200,6 +1200,9 @@ pub(crate) fn rustux_main(
         "rustux: klib::mm: SLAB_FREELIST_HARDENED + double-free/overflow selftest {slab_hard}"
     );
     assert!(slab_hard);
+    let net_bounds = net::wire_bounds_selftest();
+    kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
+    assert!(net_bounds);
     let (wx_rx, wx_ro, wx_rw) = surgeon::enforce_wx(pml4);
     if wx_rx > 0 {
         kprintln!(

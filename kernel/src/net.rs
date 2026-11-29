@@ -191,8 +191,10 @@ pub fn build_ipv8_echo(
     seq: u16,
     payload: &[u8],
 ) -> usize {
-    let total = 28 + 8 + payload.len(); // IPv8 total length
-    if f.len() < 14 + total {
+    let Some(total) = payload.len().checked_add(36) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
         return 0;
     }
     f[..6].copy_from_slice(&dst_mac);
@@ -238,8 +240,10 @@ pub fn build_echo_request(
     seq: u16,
     payload: &[u8],
 ) -> usize {
-    let total = 20 + 8 + payload.len(); // IP total length
-    if f.len() < 14 + total {
+    let Some(total) = payload.len().checked_add(28) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
         return 0;
     }
     f[..6].copy_from_slice(&dst.mac);
@@ -478,8 +482,10 @@ pub fn build_echo6(
     seq: u16,
     payload: &[u8],
 ) -> usize {
-    let plen = 8 + payload.len();
-    if f.len() < 14 + 40 + plen {
+    let Some(plen) = payload.len().checked_add(8) else {
+        return 0;
+    };
+    if plen > u16::MAX as usize || f.len() < 14 + 40 + plen {
         return 0;
     }
     let at = put_eth_v6(f, dst_mac, src_mac);
@@ -531,9 +537,12 @@ pub fn parse_udp(buf: &[u8]) -> Option<Udp<'_>> {
 /// plus the datagram. Same negative-zero residual caveat as csum6
 /// — validate with csum6_ok, or accept field == 0 (v4 legal).
 pub fn csum4(src: [u8; 4], dst: [u8; 4], proto: u8, udp: &[u8]) -> u16 {
+    let Ok(l16) = u16::try_from(udp.len()) else {
+        return 0xffff;
+    };
     let mut tail = [0u8; 4];
     tail[1] = proto;
-    tail[2..4].copy_from_slice(&(udp.len() as u16).to_be_bytes());
+    tail[2..4].copy_from_slice(&l16.to_be_bytes());
     let s = csum16(&src) as u32
         + csum16(&dst) as u32
         + csum16(&tail) as u32
@@ -555,9 +564,13 @@ pub fn build_udp4(
     dport: u16,
     payload: &[u8],
 ) -> usize {
-    let ulen = 8 + payload.len();
-    let total = 20 + ulen;
-    if f.len() < 14 + total {
+    let Some(ulen) = payload.len().checked_add(8) else {
+        return 0;
+    };
+    let Some(total) = ulen.checked_add(20) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
         return 0;
     }
     f[..6].copy_from_slice(&dst_mac);
@@ -660,9 +673,13 @@ pub fn build_tcp4(
         return 0;
     }
     let hlen = 20 + options.len();
-    let tlen = hlen + payload.len();
-    let total = 20 + tlen;
-    if f.len() < 14 + total {
+    let Some(tlen) = hlen.checked_add(payload.len()) else {
+        return 0;
+    };
+    let Some(total) = tlen.checked_add(20) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
         return 0;
     }
     f[..6].copy_from_slice(&dst_mac);
@@ -699,4 +716,35 @@ pub fn build_tcp4(
     f[t + 16..t + 18].copy_from_slice(&ck.to_be_bytes());
 
     14 + total
+}
+
+/// Boot-time wire-builder bounds self-test: proves oversized (`> u16::MAX`)
+/// payloads are rejected cleanly (`0`) across IPv4/IPv6/IPv8/UDP/TCP
+/// builders rather than emitting truncated header lengths.
+pub fn wire_bounds_selftest() -> bool {
+    let f_len = 70_000usize;
+    let buf_ptr = crate::kalloc::kmalloc_zalloc(f_len * 2);
+    if buf_ptr.is_null() {
+        return false;
+    }
+    let ok = unsafe {
+        let f = core::slice::from_raw_parts_mut(buf_ptr, f_len);
+        let pay = core::slice::from_raw_parts(buf_ptr.add(f_len), 66_000);
+        let a4 = NetAddr {
+            mac: [2, 0, 0, 0, 0, 1],
+            ip: [10, 0, 2, 15],
+        };
+        let a8 = Addr8 {
+            rn: 1,
+            local: [10, 0, 2, 15],
+        };
+        let v6 = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        build_ipv8_echo(f, 8, a4.mac, a4.mac, &a8, &a8, 1, 1, pay) == 0
+            && build_echo_request(f, &a4, &a4, 1, 1, pay) == 0
+            && build_echo6(f, 128, a4.mac, a4.mac, &v6, &v6, 1, 1, pay) == 0
+            && build_udp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 53, pay) == 0
+            && build_tcp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 80, 1, 1, TCP_ACK, &[], pay) == 0
+    };
+    unsafe { crate::kalloc::kfree(buf_ptr) };
+    ok
 }
