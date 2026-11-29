@@ -10996,3 +10996,46 @@ writers still have data in flight, tagged with the closer's pid/exe)
 so one wedged boot names the premature closer. Reproducer source at
 /tmp/pipetest2.c, boot assets /tmp/pt2-*, harness boot script
 /tmp/bootpt2.sh.
+
+## run-369c — dpkg broken-pipe: EOF theory dead, lzma EPIPE is a SYMPTOM
+
+- The pipe false-EOF theory is DISPROVEN, mechanism re-learned:
+  `block_switch`/`switch_to` are both `-> !` — switch_to ends in
+  `sched_iret(ctx, pml4)` straight into USER mode. A task blocked
+  mid-syscall NEVER resumes its body; the waker copies data through
+  the blocked task's own tables and answers in ctx.rax. ALL post-
+  block_switch code in pipe/pty bodies is dead in the wake flow
+  (single-CPU boot — no -smp). pipetest2 (committed, passes) proves
+  blocked reads work: do not re-litigate.
+- Instrumented hunt caught the flake live: `pipe-early-close id=0
+  inflight=4096 writers=1 by pid 181` then `pid 181 usr/bin/dpkg
+  exit(1)` 0.26s later. Pipe-early-close inflight is always exactly
+  4096 (the writer fills then blocks once the reader stalls — any
+  premature close shows a full pipe, not diagnostic by itself).
+- KEY REFRAME: dpkg prints `error while cleaning up:` BEFORE the
+  decompression error — the lzma EPIPE is downstream noise of dpkg
+  aborting for some other reason, NOT the root cause. The cleanup
+  error text is truncated/interleaved in the ring (`t empty` —
+  maybe "...not empty" = rmdir ENOTEMPTY?). Next rung's first job:
+  extract the FULL untruncated dpkg error line (widen the print
+  drain or strace the dpkgtest pipeline inside the guest).
+- pid/pipe-id reuse confounds static log correlation (both recycle
+  in seconds under suite load) — evidence needs per-instance
+  tracking: pipe creation/destruction prints tagged with creator
+  pid + generation counter.
+- open candidate families, ranked: (1) whatever makes dpkg error
+  FIRST (fs-side: mkdir/rmdir/rename/extract semantics in the ext2
+  or vfile layer), pipe close is just cleanup; (2) tar stream
+  corruption (data ordering/duplication in the waker handoff with
+  multiple waiters or splice/sendfile extraction paths — sys_splice
+  pipe-to-file at user.rs 127xx has its own EOF logic worth
+  reviewing); (3) readers/writers counting — design comment says
+  counts track endpoints not ofd refs, only minted at creation,
+  decremented at last-ofd close — no minting paths found beyond
+  sys_pipe, likely sound but unverified under dup2/dup3/cloexec
+  edge cases.
+- pipetest2 committed (test-only). The tree is clean of all
+  instrumentation; hunt scripts live in /tmp/pipehunt.sh (updated
+  to collect pipe-eof evidence), /tmp/bootfin.sh boots
+  /tmp/fin-esp.img — REBUILD that image after any kernel change
+  (`make esp.img && cp esp.img /tmp/fin-esp.img`).
