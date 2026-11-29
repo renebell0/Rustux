@@ -43766,13 +43766,28 @@ fn reparent_orphans(
     // the boot init — Linux's pidns reaper rule. When the ns-init is
     // itself gone the namespace is already being SIGKILLed, so the
     // fallback barely matters.
-    let mut ns_reaper = [0u64; 256];
+    // These scratch arrays are static, not stack: reparent runs
+    // inside exit_bookkeeping, which a fatal-at-pick delivery reaches
+    // on whatever kernel stack the IRQ found — a blocked task's
+    // syscall frames already own the top of it, and ~6 KiB of arrays
+    // here tipped the deep nestings past the 48 KiB kstack wall
+    // (return addresses landed in the adjacent allocation — the CPU
+    // jumped into the weeds mid-scan). The death path never nests —
+    // a dying task's bookkeeping cannot synchronously kill another —
+    // so the single-CPU statics are race-free under the irqsave
+    // discipline every other kernel ledger already uses.
+    static mut NS_REAPER: [u64; 256] = [0u64; 256];
+    static mut ZOM: [(u64, u64, u64, u32); MAX_TASKS] = [(0, 0, 0, 0); MAX_TASKS];
+    // SAFETY: single CPU, death path non-reentrant (see above).
+    let ns_reaper = unsafe { &mut *core::ptr::addr_of_mut!(NS_REAPER) };
+    ns_reaper.fill(0);
     for t in tasks.iter().flatten() {
         if t.pidni != 0 && t.vpid == 1 && t.state != TaskState::Exited {
             ns_reaper[t.pidni as usize] = t.pid;
         }
     }
-    let mut zom = [(0u64, 0u64, 0u64, 0u32); MAX_TASKS];
+    // SAFETY: single CPU, death path non-reentrant (see above).
+    let zom = unsafe { &mut *core::ptr::addr_of_mut!(ZOM) };
     let mut nz = 0usize;
     for s in tasks.iter_mut() {
         if let Some(t) = s.as_mut() {
@@ -43869,7 +43884,58 @@ fn find_subreaper(
     0
 }
 
+/// Death bookkeeping is NOT reentrant-safe to run inline: the exit
+/// path's own wake/pend machinery (pend_one on a paused reaper,
+/// sigwait_end on a stopped tracee, zap_pid_ns, pdeathsig chains)
+/// can synchronously deliver a fatal signal to ANOTHER task and land
+/// back here mid-scan — before run-364's static scratch arrays that
+/// aliasing corrupted the zombie ledger, and before that the raw
+/// recursion was itself the 48KiB-kstack overflow vector (each level
+/// frames exit+reparent+release on top of the last). Linux's answer
+/// is the same shape: deaths there never nest either — the fatal
+/// delivery path is user-context-only and the kernel-side chains
+/// iterate. Nested entries queue; the outermost drains iteratively,
+/// so every death still completes its bookkeeping synchronously
+/// before the outermost unwind returns — no waiter ever observes a
+/// missed wake.
+static mut EXIT_BK_ACTIVE: bool = false;
+static mut EXIT_BK_QUEUE: [usize; MAX_TASKS] = [0; MAX_TASKS];
+static mut EXIT_BK_NQ: usize = 0;
+
 fn exit_bookkeeping(n: usize) {
+    // SAFETY: single CPU; the active flag and queue are only touched
+    // from death paths, which irqsave-serialize like every ledger.
+    unsafe {
+        if *core::ptr::addr_of!(EXIT_BK_ACTIVE) {
+            let q = &mut *core::ptr::addr_of_mut!(EXIT_BK_QUEUE);
+            let nq = *core::ptr::addr_of!(EXIT_BK_NQ);
+            // Dedupe: a task can be queued only once — a second
+            // pend_exit_sweep for the same corpse is a no-op.
+            if nq < MAX_TASKS && !q[..nq].contains(&n) {
+                q[nq] = n;
+                *core::ptr::addr_of_mut!(EXIT_BK_NQ) = nq + 1;
+            }
+            return;
+        }
+        *core::ptr::addr_of_mut!(EXIT_BK_ACTIVE) = true;
+    }
+    let mut cur = Some(n);
+    while let Some(m) = cur.take() {
+        exit_bookkeeping_body(m);
+        // SAFETY: single CPU, see above.
+        unsafe {
+            let nq = *core::ptr::addr_of!(EXIT_BK_NQ);
+            if nq > 0 {
+                *core::ptr::addr_of_mut!(EXIT_BK_NQ) = nq - 1;
+                cur = Some((*core::ptr::addr_of!(EXIT_BK_QUEUE))[nq - 1]);
+            }
+        }
+    }
+    // SAFETY: single CPU, see above.
+    unsafe { *core::ptr::addr_of_mut!(EXIT_BK_ACTIVE) = false };
+}
+
+fn exit_bookkeeping_body(n: usize) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
         return;
@@ -47226,7 +47292,13 @@ pub fn ptrace_exec_stop(ctx: &mut UCtx) {
 /// orphans when rppid's owner is also gone).
 fn ptrace_release_tracer(pid: u64) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let mut zom = [(0u64, 0u64, 0u64, 0u64, 0u32); MAX_TASKS];
+    // Same static-scratch rule as reparent_orphans: this runs inside
+    // exit_bookkeeping on whatever kernel stack the fatal-delivery
+    // IRQ found — 5 KiB of stack-resident zombies here is the same
+    // overflow vector. The death path never nests.
+    static mut ZOM: [(u64, u64, u64, u64, u32); MAX_TASKS] = [(0, 0, 0, 0, 0); MAX_TASKS];
+    // SAFETY: single CPU, death path non-reentrant.
+    let zom = unsafe { &mut *core::ptr::addr_of_mut!(ZOM) };
     let mut nz = 0usize;
     for s in tasks.iter_mut().flatten() {
         if s.tracer != pid {
