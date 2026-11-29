@@ -117,6 +117,26 @@ int main(int argc, char **argv) {
         ptrace(PT_GETREGS, c, 0, &rg);
         check(rg.orig_rax == 0x5a5a, "setregs: orig_rax landed");
 
+        // FIX_EFLAGS & canonical-RIP hardening (CVE-2014-4699 / CVE-2014-9322):
+        // clearing IF (0x200) or setting NT/VM/reserved [63:22] via SETREGS
+        // must keep IF|0x2 (0x202) forced on and strip privileged/reserved bits;
+        // POKEUSER of a non-canonical/kernel RIP (slot 16) must fail with EIO.
+        unsigned long saved_efl = rg.eflags, saved_rip = rg.rip;
+        rg.eflags = (1ULL << 40) | 0x24000ULL; // IF=0, NT=1, VM=1, bit40=1
+        check(ptrace(PT_SETREGS, c, 0, &rg) == 0, "setregs: forged eflags call");
+        ptrace(PT_GETREGS, c, 0, &rg);
+        check((rg.eflags & 0x202ULL) == 0x202ULL &&
+              (rg.eflags & ~0x00253fffULL) == 0,
+              "setregs: FIX_EFLAGS keeps IF=1 and strips NT/VM/high bits");
+        rg.eflags = saved_efl;
+        ptrace(PT_SETREGS, c, 0, &rg);
+        errno = 0;
+        check(ptrace(PT_POKEUSER, c, (void *)(16 * 8),
+                     (void *)0xffff800000000000ULL) == -1 && errno == EIO,
+              "pokeuser: kernel/non-canonical RIP -> EIO");
+        ptrace(PT_GETREGS, c, 0, &rg);
+        check(rg.rip == saved_rip, "pokeuser: rejected RIP leaves tracee rip intact");
+
         // PEEKUSER at the orig_rax offset (15*8) agrees
         long v = ptrace(PT_PEEKUSER, c, (void *)(15 * 8), 0);
         check(v == 0x5a5a, "peekuser: orig_rax window");

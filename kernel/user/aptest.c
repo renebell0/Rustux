@@ -232,6 +232,66 @@ int main(void) {
               "timer preemption with DF=1: cld safe + DF kept");
     }
 
+    /* Forged 64-bit SROP `rt_sigreturn` frame (CVE-2014-9322 / FIX_EFLAGS):
+       attempting to restore CS=0x08 (Ring 0), SS=0x10, RFLAGS with IF=0,
+       IOPL=3, NT, VM, and high bit 42 must resume cleanly in Ring 3 with
+       CS=0x33, IF=1 forced on (0x202), IOPL=0, and NT/VM/high bits zeroed. */
+    {
+        pid_t srp = -1;
+        for (int t = 0; t < 100; t++) {
+            errno = 0;
+            srp = fork();
+            if (srp >= 0 || errno != EAGAIN) break;
+            usleep(20000);
+        }
+        if (srp == 0) {
+            extern char srop_trampoline[];
+            static uint64_t alt_stk[512] __attribute__((aligned(16)));
+            static uint64_t sf[44] __attribute__((aligned(16)));
+            memset(sf, 0, sizeof(sf));
+            sf[0] = 10; /* SIGUSR1 */
+            sf[1 + 15] = (uint64_t)(uintptr_t)srop_trampoline;
+            sf[1 + 16] = 0x08ULL; /* forged Ring-0 CS */
+            sf[1 + 17] = (1ULL << 42) | 0x24000ULL | 0x3000ULL; /* IF=0, IOPL=3, NT, VM */
+            sf[1 + 18] = (uint64_t)(uintptr_t)&alt_stk[480];
+            sf[1 + 19] = 0x10ULL; /* forged Ring-0 SS */
+            __asm__ volatile(
+                "mov %0, %%rsp\n\t"
+                "mov $15, %%eax\n\t" /* SYS_rt_sigreturn */
+                "syscall\n\t"
+                "jmp 3f\n\t"
+                ".global srop_trampoline\n"
+                "srop_trampoline:\n\t"
+                "pushfq\n\t"
+                "popq %%rax\n\t"
+                "mov %%cs, %%rcx\n\t"
+                "xor %%edi, %%edi\n\t"
+                "cmp $0x33, %%rcx\n\t"
+                "jne 1f\n\t"
+                "mov %%rax, %%rdx\n\t"
+                "and $0x202, %%rdx\n\t"
+                "cmp $0x202, %%rdx\n\t"
+                "jne 1f\n\t"
+                "test $0x3000, %%rax\n\t"
+                "jnz 1f\n\t"
+                "mov $0xffffffffffdbf000, %%rdx\n\t"
+                "test %%rdx, %%rax\n\t"
+                "jz 2f\n"
+                "1: mov $2, %%edi\n"
+                "2: mov $60, %%eax\n\t"
+                "syscall\n"
+                "3:"
+                :
+                : "r"(sf)
+                : "memory");
+            _exit(99);
+        }
+        int srst = 0;
+        pid_t srw = srp > 0 ? waitpid(srp, &srst, 0) : -1;
+        check(srw == srp && WIFEXITED(srst) && WEXITSTATUS(srst) == 0,
+              "SROP rt_sigreturn pins CS=0x33, forces IF=1, strips IOPL/NT/VM");
+    }
+
     printf("aptest: %d failure%s, done\n", fails, fails == 1 ? "" : "s");
     return fails;
 }

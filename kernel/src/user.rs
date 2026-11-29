@@ -1710,6 +1710,17 @@ fn i386_sigframe_write(
     }
 }
 
+/// Linux `FIX_EFLAGS` (`arch/x86/include/asm/ptrace.h`): permit only
+/// unprivileged status/control bits (`CF|PF|AF|ZF|SF|DF|OF|AC|ID`, plus
+/// `TF|RF` when `allow_tf` is set for ptrace), force `IF | 0x2` (`0x202`)
+/// on so Ring-3 can never disable hardware IRQs and freeze the CPU, strip
+/// `NT`/`VM`/`VIF`/`VIP`/reserved `[63:22]` (`iretq` `#GP` vectors), and
+/// preserve the task's own `IOPL`.
+fn fix_user_rflags(user_fl: u64, cur_fl: u64, allow_tf: bool) -> u64 {
+    let mask = if allow_tf { 0x0025_0dd5 } else { 0x0024_0cd5 };
+    ((user_fl & mask) | 0x202) | (cur_fl & 0x3000)
+}
+
 /// rt_sigreturn for i386: the trampoline popped pretcode, so rsp is
 /// frame+4 and the sigcontext sits at rsp+4. Privilege fields are
 /// PINNED (cs/ss to the compat user selectors) — a forged frame can
@@ -1736,10 +1747,7 @@ pub fn rt_sigreturn32(ctx: &mut UCtx) -> u64 {
     ctx.rax = r32(44);
     ctx.rip = r32(56);
     ctx.cs = cpu::UC32_SEL as u64; // pinned
-    // IOPL is never frame-restorable — take the task's current bits
-    // like Linux's FIX_EFLAGS, or sigframe forgery grants itself
-    // IOPL=3 and every port opens with no CAP_SYS_RAWIO anywhere.
-    ctx.rflags = (r32(64) & 0x0030_ffff) | (ctx.rflags & 0x3000) | 0x200;
+    ctx.rflags = fix_user_rflags(r32(64), ctx.rflags, false);
     ctx.rsp = r32(68); // sp_at_signal
     ctx.ss = 0x2b | 3; // pinned
     t.sigmask = r32(80) as u32 & !PEND_FORCE; // oldmask
@@ -2866,12 +2874,7 @@ pub fn sigreturn(ctx: &mut UCtx) -> u64 {
     };
     saved.cs = 0x33;
     saved.ss = 0x2b;
-    // TF/NT never come back from a user frame, and IOPL is never
-    // frame-restorable — carry the task's own bits over (the frame
-    // can't raise it, and a legit iopl'd task keeps it, same as
-    // Linux's FIX_EFLAGS handling in restore_sigcontext).
-    saved.rflags =
-        ((saved.rflags | 0x2) & !(0x100 | 0x3000 | 0x4000)) | (ctx.rflags & 0x3000);
+    saved.rflags = fix_user_rflags(saved.rflags, ctx.rflags, false);
     // rsp == stack_top is legal (empty stack): require the byte
     // BELOW rsp — the first push target — to be writable user space.
     if saved.rip >= 0x0800_00000_0000
@@ -48153,7 +48156,10 @@ fn ptr_regs(t: &Task) -> [u64; 27] {
 /// Apply a regs array back onto a stopped tracee — cs/ss stay (a
 /// tracer-forged segment would #GP the tracee's sysret), and rflags
 /// keeps the task's own IOPL like sigreturn's FIX_EFLAGS handling.
-fn ptr_regs_apply(t: &mut Task, r: &[u64; 27]) {
+fn ptr_regs_apply(t: &mut Task, r: &[u64; 27]) -> bool {
+    if r[16] >= (1u64 << 47) || r[19] >= (1u64 << 47) {
+        return false; // Linux `putreg`: non-canonical/kernel RIP or RSP -> EIO
+    }
     let c = &mut t.ctx;
     c.r15 = r[0];
     c.r14 = r[1];
@@ -48172,7 +48178,7 @@ fn ptr_regs_apply(t: &mut Task, r: &[u64; 27]) {
     c.rdi = r[14];
     t.orig_rax = r[15];
     c.rip = r[16];
-    c.rflags = (r[18] & !0x3000) | (c.rflags & 0x3000);
+    c.rflags = fix_user_rflags(r[18], c.rflags, true);
     c.rsp = r[19];
     // fs/gs_base are CPL0 wrmsr targets on every switch — a tracer
     // must not hand the kernel a non-canonical value to write
@@ -48184,6 +48190,7 @@ fn ptr_regs_apply(t: &mut Task, r: &[u64; 27]) {
     if r[22] == 0 || (elf::USER_VA_LO..elf::USER_VA_HI).contains(&r[22]) {
         t.gs_base = r[22];
     }
+    true
 }
 
 /// CONT/SYSCALL/SINGLESTEP/LISTEN/DETACH's shared tail: repend the
@@ -48501,7 +48508,9 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             }
             let mut r = ptr_regs(t);
             r[(addr / 8) as usize] = data;
-            ptr_regs_apply(t, &r);
+            if !ptr_regs_apply(t, &r) {
+                return EIO_;
+            }
             0
         }
         PTRACE_GETREGS => {
@@ -48522,7 +48531,9 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             for (i, v) in r.iter_mut().enumerate() {
                 *v = unsafe { ((data as *const u64).add(i)).read_unaligned() };
             }
-            ptr_regs_apply(t, &r);
+            if !ptr_regs_apply(t, &r) {
+                return EIO_;
+            }
             0
         }
         PTRACE_GETSIGINFO => {
