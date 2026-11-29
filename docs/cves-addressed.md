@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**572 unique CVEs recorded.**
+**573 unique CVEs recorded.**
 
 ## klib ports
 
@@ -48,6 +48,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2005-3805 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2006-0744 | execve image replacement | user rip round-trips SAVED_UIP so sysret can be redirected; canonicality holds — only stub (CPU-saved rip) and exec_return (elf-bounded entry) write it; ZERO_CTX gives exec'd imag… |
 | CVE-2006-0744 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
+| CVE-2006-0744 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF |
 | CVE-2006-0744 | syscall reg preservation + boundary selftest | stub now saves/restores the full Windows-volatile set (rdx/rsi/r8-r10) so syscall clobbers only rax/rcx/r11 per Linux ABI; sysret rcx is CPU-saved rip, canonical by construction (… |
 | CVE-2006-1056 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2006-1056 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
@@ -153,6 +154,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | real dpkg -i end-to-end: fcntl/flock POSIX+OFD byte-range locks (FLockReq table MAX_FLOCK… | audit run-106 manual scoped (rubric + cve.now MCP absent on this host — re-verify once configured): verified live locks always imply a live owner OFD or tgid so LockTag::Ram slots… |
 | CVE-2014-4699 | run-390 | fixed in-tree — `cld` before Rust calls in `dispatch`, `sched_dispatch`, `syscall_entry`, and `int80_entry` (preserving user `DF` in `TrapFrame`/`UCtx`); `MSR_SFMASK` widened to `… |
+| CVE-2014-4699 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF |
 | CVE-2014-9090 | run-341 stall-flake fix — per-task ds/es save/restore on every switch path (PRE-EXISTING… | audit run-84 scoped quick (security-audit skill): 3 confirmed, all fixed in-run — (1) unvalidated load_gs: set_thread_area seg_not_present desc + unconditional gs_sel -> mov gs #N… |
 | CVE-2014-9090 | run-341 stall-flake fix — per-task ds/es save/restore on every switch path (PRE-EXISTING… | audit run-84 scoped quick (security-audit skill): 3 confirmed, all fixed in-run — (1) unvalidated load_gs: set_thread_area seg_not_present desc + unconditional gs_sel -> mov gs #N… |
 | CVE-2014-9090 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… | audit run-83 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2020-29534, CVE-2017-17053, CVE-2019-13233, CVE-2014-9090, CVE-2010-3698 — absent-subsystem cla… |
@@ -161,6 +163,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-9322 | fault-driven signals (catchable SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP) | interrupted UCtx is CPU/stub-captured, never user-shaped; the sigframe is the same [signo][UCtx] format sigreturn already treats as hostile (cs/ss pinned, TF/NT/IOPL cleared, rip/… |
 | CVE-2014-9322 | i386 TLS rung: set_thread_area (ia32 nr 243) + per-task GDT TLS slots — GDT grown to 12 s… | audit run-174 scoped quick (security-audit skill, run-2) + cve.now MCP entities.search (TLS/GDT/segment-descriptor + IRET-confusion classes): verified the 16-byte user_desc valida… |
 | CVE-2014-9322 | ia32 signal frames rung: compat signal delivery — i386_sigframe_write builds [pretcode][s… | 0x200, and the frame range-checked before any read); restorer-injection class (a user-supplied restorer becoming an arbitrary resume address — sigaction32 never stores it; deliver… |
+| CVE-2014-9322 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF |
 | CVE-2014-9322 | signals: rt_sigaction/rt_sigreturn/kill + EINTR | frame = [signo][UCtx] pushed onto the task's own stack through its own tables; sigreturn treats it as hostile: cs=0x33/ss=0x2b pinned not restored, TF/NT/IOPL cleared, rip canonic… |
 | CVE-2014-9718 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… | audit run-86 scoped quick: 0 confirmed, 1 needs_validation (real-hardware COMRESET phy recovery past CLO — QEMU cannot validate). Verified: isolated QEMU gate PASS (private esp/so… |
 | CVE-2015-0247 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… | audit run-259 scoped quick (security-audit skill): cve-now e2fsprogs class — CVE-2022-1304, CVE-2019-5188, CVE-2019-5094, CVE-2015-0247, CVE-2015-1572, CVE-2007-5497 all crafted-i… |
@@ -228,6 +231,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-7616 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2017-9687 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2017-9687 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
+| CVE-2018-1000199 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF |
 | CVE-2018-1000200 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2018-1000200 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2018-1000204 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… | audit run-44 scoped quick (security-audit skill): 0 confirmed, 3 fixed in-run; cve-now checked: CVE-2018-1000204, CVE-2011-4127 — handled; CVE-2012-4542, CVE-2015-8962, CVE-2021-4… |
