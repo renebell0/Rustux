@@ -53,6 +53,33 @@ int main(void) {
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
 
-    puts("winspawn: create/wait/exitcode/suspend-resume all ok");
+    /* 3. cross-process TerminateProcess: invalid handle -> FALSE,
+     *    suspended child killed with code 77 -> BOTH process and thread
+     *    handles signal immediately, GetExitCodeProcess reports 77, and
+     *    a second TerminateProcess on the dead process fails cleanly
+     *    (STATUS_PROCESS_IS_TERMINATING -> FALSE) without clobbering 77. */
+    if (TerminateProcess((HANDLE)(uintptr_t)0xdead, 1))
+        return 13;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA("winchild.exe", "winchild.exe arg42",
+                        NULL, NULL, FALSE, CREATE_SUSPENDED,
+                        NULL, NULL, &si, &pi))
+        return 14;
+    if (!TerminateProcess(pi.hProcess, 77))
+        return 15;
+    if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_OBJECT_0)
+        return 16;
+    if (WaitForSingleObject(pi.hThread, 5000) != WAIT_OBJECT_0)
+        return 17;
+    if (!GetExitCodeProcess(pi.hProcess, &code) || code != 77)
+        return 18;
+    if (TerminateProcess(pi.hProcess, 88))
+        return 19;
+    if (!GetExitCodeProcess(pi.hProcess, &code) || code != 77)
+        return 20;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    puts("winspawn: create/wait/exitcode/suspend-resume/terminate all ok");
     return 44;
 }

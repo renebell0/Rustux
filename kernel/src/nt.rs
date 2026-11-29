@@ -37,6 +37,7 @@ pub const STATUS_NO_MORE_FILES: u64 = 0x8000_0006;
 pub const STATUS_BUFFER_TOO_SMALL: u64 = 0xC000_0023;
 pub const STATUS_DIRECTORY_NOT_EMPTY: u64 = 0xC000_0101;
 pub const STATUS_NAME_TOO_LONG: u64 = 0xC000_0106;
+pub const STATUS_PROCESS_IS_TERMINATING: u64 = 0xC000_010A;
 /// STATUS_MAPPED_FILE_SIZE_ZERO — file-backed section requested
 /// with no size on an empty file.
 pub const STATUS_MAPPED_FILE_SIZE_ZERO: u64 = 0xC000_011E;
@@ -1346,17 +1347,7 @@ pub fn dispatch(ctx: &mut UCtx, nr: u32) -> u64 {
             arg(ctx, 2),
             arg(ctx, 3),
         ),
-        NT_TERMINATE_PROCESS => {
-            // hProcess == (HANDLE)-1 means self; anything else is a
-            // kill we don't model yet — the common case is self-exit.
-            let status = arg(ctx, 1);
-            crate::log::printk(format_args!(
-                "rustux: user: pid {} {} exit({status})",
-                user::getpid(),
-                user::cur_exe()
-            ));
-            user::task_exit(status);
-        }
+        NT_TERMINATE_PROCESS => user::nt_terminate_process(arg(ctx, 0), arg(ctx, 1)),
         _ => STATUS_NOT_IMPLEMENTED,
     }
 }

@@ -7300,6 +7300,20 @@ fn k32_emit(buf: &mut [u8], name: &[u8]) -> Option<usize> {
                 0xc3, //                         ret
             ]);
         }
+        // TerminateProcess(hProcess, uExitCode) -> NT_TERMINATE_PROCESS (0x2C)
+        // returning BOOL (STATUS_SUCCESS -> TRUE, error -> FALSE).
+        b"TerminateProcess" => {
+            e.raw(&[
+                0x4c, 0x8b, 0xd1, //             mov r10,rcx
+                0x89, 0xd2, //                   mov edx,edx (zero-ext uExitCode)
+                0xb8, 0x2c, 0, 0, 0, //         mov eax,0x2C
+                0x0f, 0x05, //                   syscall
+                0x85, 0xc0, //                   test eax,eax
+                0x0f, 0x94, 0xc0, //             sete al
+                0x0f, 0xb6, 0xc0, //             movzx eax,al
+                0xc3, //                         ret
+            ]);
+        }
         // Time/system-info services — RUX_SYS_INFO 0xFF:
         // r10 = sub, rdx = out pointer (arg0).
         // GetSystemInfo/GetNativeSystemInfo(lpSI) -> sub 0, void.
@@ -22185,6 +22199,123 @@ pub fn nt_proc_query(h: u64, out_va: u64) -> u64 {
     if !write_task_bytes(ct.pml4, out_va, &code.to_le_bytes()) {
         return STATUS_ACCESS_VIOLATION;
     }
+    STATUS_SUCCESS
+}
+
+/// Kill all live tasks belonging to NT process `target_tgid` except
+/// `skip_pid` (`0` kills every member, including a suspended leader).
+fn nt_kill_group_members(target_tgid: u64, skip_pid: u64, code: u64) {
+    let mut victims = [(usize::MAX, 0u64); MAX_TASKS];
+    let mut nv = 0usize;
+    {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        for (i, s) in tasks.iter().enumerate() {
+            let Some(t) = s.as_ref() else { continue };
+            if t.tgid == target_tgid
+                && t.pid != skip_pid
+                && t.state != TaskState::Exited
+                && nv < MAX_TASKS
+            {
+                victims[nv] = (i, t.pid);
+                nv += 1;
+            }
+        }
+    }
+    for &(vi, vpid) in victims.iter().take(nv) {
+        nt_thread_dead(vpid, code);
+        {
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            if let Some(t) = tasks.get_mut(vi).and_then(|s| s.as_mut()) {
+                if t.pid != vpid || t.state == TaskState::Exited {
+                    continue;
+                }
+                t.wait_on = WaitOn::None;
+                t.exit_status = (code & 0xff) << 8;
+            } else {
+                continue;
+            }
+        }
+        perf_task_died(vpid);
+        exit_bookkeeping(vi);
+    }
+}
+
+/// NtTerminateProcess(ProcessHandle, ExitStatus) (`0x2C`):
+/// - `h == 0` (`NULL`): NT `PspTerminateProcess` sibling-thread drain —
+///   terminates all other threads in the caller's group, records `code`,
+///   and returns `STATUS_SUCCESS` without exiting the caller.
+/// - `h == u64::MAX` (`NtCurrentProcess()`) or a handle naming caller's
+///   own `tgid`: drains all sibling threads, then exits the caller.
+/// - Foreign `NTH_PROCESS` handle: returns `STATUS_PROCESS_IS_TERMINATING`
+///   if already dead, else terminates every thread of the target process,
+///   signals its `NT_PROCS` object with `code`, wakes `NtWaitProc`
+///   waiters, and returns `STATUS_SUCCESS`.
+pub fn nt_terminate_process(h: u64, status: u64) -> u64 {
+    use crate::nt::*;
+    let code = status & 0xffff_ffff;
+    let Some((my_pid, my_tgid)) = cur_mut().map(|t| (t.pid, t.tgid)) else {
+        return STATUS_INVALID_HANDLE;
+    };
+    if h == 0 {
+        nt_kill_group_members(my_tgid, my_pid, code);
+        let tab = unsafe { &mut *core::ptr::addr_of_mut!(NT_PROCS) };
+        if let Some(e) = tab.iter_mut().find(|e| e.0 == my_tgid && e.2 == 1) {
+            e.1 = code;
+        }
+        nt_wait_expire();
+        return STATUS_SUCCESS;
+    }
+    if h == u64::MAX {
+        nt_kill_group_members(my_tgid, my_pid, code);
+        crate::log::printk(format_args!(
+            "rustux: user: pid {} {} exit({code})",
+            getpid(),
+            cur_exe()
+        ));
+        task_exit(code);
+    }
+    let Some(idx) = nt_handle_proc_idx(h) else {
+        return STATUS_INVALID_HANDLE;
+    };
+    let (target_tgid, state) = {
+        let tab = unsafe { &*core::ptr::addr_of!(NT_PROCS) };
+        let Some(e) = tab.get(idx) else {
+            return STATUS_INVALID_HANDLE;
+        };
+        (e.0, e.2)
+    };
+    if target_tgid == 0 || state == 0 {
+        return STATUS_INVALID_HANDLE;
+    }
+    if state != 1 {
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
+    if target_tgid == my_tgid {
+        nt_kill_group_members(my_tgid, my_pid, code);
+        crate::log::printk(format_args!(
+            "rustux: user: pid {} {} exit({code})",
+            getpid(),
+            cur_exe()
+        ));
+        task_exit(code);
+    }
+    nt_kill_group_members(target_tgid, 0, code);
+    {
+        let tab = unsafe { &mut *core::ptr::addr_of_mut!(NT_PROCS) };
+        if let Some(e) = tab.get_mut(idx) {
+            if e.0 == target_tgid {
+                e.1 = code;
+                e.2 = 2;
+                if e.3 == 0 {
+                    *e = (0, 0, 0, 0);
+                }
+            }
+        }
+    }
+    nt_wait_expire();
+    crate::log::printk(format_args!(
+        "rustux: user: pid {target_tgid} nt-terminate exit({code})"
+    ));
     STATUS_SUCCESS
 }
 
