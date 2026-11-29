@@ -1427,6 +1427,9 @@ pub(crate) fn rustux_main(
             None => false,
         };
         kprintln!(con, "rustux: ext4: real image {e4_ok} (extents incl. depth>0)");
+        let ext_adv = ext2::hostile_selftest(e4);
+        kprintln!(con, "rustux: ext4: hostile-image bounds selftest {ext_adv}");
+        assert!(ext_adv);
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only

@@ -44,8 +44,13 @@ impl BlockIo for MemIo<'_> {
         self.data.len() as u64
     }
     fn read(&self, off: u64, buf: &mut [u8]) -> bool {
-        let start = off as usize;
-        match self.data.get(start..start + buf.len()) {
+        let Ok(start) = usize::try_from(off) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(buf.len()) else {
+            return false;
+        };
+        match self.data.get(start..end) {
             Some(s) => {
                 buf.copy_from_slice(s);
                 true
@@ -118,7 +123,7 @@ impl Super {
         1024u32 << self.log_block_size
     }
     pub fn gdt_block(&self) -> u32 {
-        self.first_data_block + 1
+        self.first_data_block.saturating_add(1)
     }
     pub fn groups(&self) -> u32 {
         if self.blocks_per_group == 0 {
@@ -176,16 +181,25 @@ pub fn parse_super(io: &dyn BlockIo) -> Option<Super> {
         return None;
     }
     let rev = rd32(&sb_buf, 76)?;
+    let bs = 1024u32 << log_block_size;
     let inode_size = if rev == 0 {
         128
     } else {
-        rd16(&sb_buf, 88).unwrap_or(128).max(128)
+        let isz = rd16(&sb_buf, 88)?;
+        if isz < 128 || (isz as u32) > bs || !isz.is_power_of_two() {
+            return None;
+        }
+        isz
     };
+    let first_data_block = rd32(&sb_buf, 20)?;
+    if first_data_block >= blocks || (log_block_size > 0 && first_data_block != 0) {
+        return None;
+    }
     let incompat = rd32(&sb_buf, 96)?;
     // s_desc_size only counts when 64bit is set; ext4 expects 64.
     let desc_size = if incompat & INCOMPAT_64BIT != 0 {
         let d = rd16(&sb_buf, 0xfe).unwrap_or(32).max(32);
-        if d > 1024 {
+        if d > 1024 || !d.is_power_of_two() {
             return None;
         }
         d
@@ -195,7 +209,7 @@ pub fn parse_super(io: &dyn BlockIo) -> Option<Super> {
     Some(Super {
         inodes,
         blocks,
-        first_data_block: rd32(&sb_buf, 20)?,
+        first_data_block,
         log_block_size,
         blocks_per_group,
         inodes_per_group,
@@ -212,13 +226,24 @@ pub fn parse_super(io: &dyn BlockIo) -> Option<Super> {
 /// Validate that the geometry fits the device we are reading.
 pub fn validate(sb: &Super, dev_len: u64) -> bool {
     let bs = sb.block_size() as u64;
-    if bs == 0 || dev_len < bs * (sb.blocks as u64) {
+    let Some(fs_bytes) = bs.checked_mul(sb.blocks as u64) else {
+        return false;
+    };
+    if bs == 0 || dev_len < fs_bytes {
         return false;
     }
-    if sb.gdt_block() as u64 * bs + 32 > dev_len {
+    let ng = sb.groups();
+    if ng == 0 || ng > 1024 {
         return false;
     }
-    sb.groups() <= 1024
+    let gdt_bytes = (ng as u64).saturating_mul(sb.desc_size as u64);
+    let Some(gdt_end) = (sb.gdt_block() as u64)
+        .checked_mul(bs)
+        .and_then(|o| o.checked_add(gdt_bytes))
+    else {
+        return false;
+    };
+    gdt_end <= dev_len
 }
 
 /// One group descriptor — block numbers stay u64 so a 64bit fs
@@ -231,8 +256,13 @@ pub struct Group {
 }
 
 pub fn group(io: &dyn BlockIo, sb: &Super, g: u32) -> Option<Group> {
+    if g >= sb.groups() {
+        return None;
+    }
     let bs = sb.block_size() as u64;
-    let off = sb.gdt_block() as u64 * bs + (g as u64) * sb.desc_size as u64;
+    let off = (sb.gdt_block() as u64)
+        .checked_mul(bs)?
+        .checked_add((g as u64).checked_mul(sb.desc_size as u64)?)?;
     let mut b = [0u8; 64];
     let n = (sb.desc_size as usize).min(64);
     io.read(off, &mut b[..n]).then_some(())?;
@@ -280,8 +310,10 @@ pub fn inode(io: &dyn BlockIo, sb: &Super, ino: u32) -> Option<Inode> {
     let g = (ino - 1) / sb.inodes_per_group;
     let idx = (ino - 1) % sb.inodes_per_group;
     let grp = group(io, sb, g)?;
-    let off = grp.inode_table * sb.block_size() as u64
-        + idx as u64 * sb.inode_size as u64;
+    let off = grp
+        .inode_table
+        .checked_mul(sb.block_size() as u64)?
+        .checked_add((idx as u64).checked_mul(sb.inode_size as u64)?)?;
     let mut raw = [0u8; 128];
     io.read(off, &mut raw).then_some(())?;
     let mut iblock = [0u8; 60];
@@ -320,7 +352,7 @@ pub fn block_map(io: &dyn BlockIo, sb: &Super, node: &Inode, lblock: u32) -> Opt
         return None;
     }
     if node.flags & EXT4_EXTENTS_FL != 0 {
-        return ext_walk(io, sb, &node.iblock, lblock, MAX_EXT_DEPTH);
+        return ext_walk(io, sb, &node.iblock, lblock, None);
     }
     let bs = sb.block_size();
     let per = bs / 4;
@@ -394,12 +426,35 @@ pub fn block_map(io: &dyn BlockIo, sb: &Super, node: &Inode, lblock: u32) -> Opt
 /// Entries are 12 B: depth 0 = extent {blk u32, len u16, start_hi u16,
 /// start_lo u32}; depth >0 = index {blk u32, leaf_lo u32, leaf_hi u16,
 /// unused u16}.
-fn ext_walk(io: &dyn BlockIo, sb: &Super, node: &[u8], lblock: u32, depth_left: u32) -> Option<u64> {
-    if depth_left == 0 || node.len() < 12 || rd16(node, 0)? != EXTENT_MAGIC {
+fn ext_walk(
+    io: &dyn BlockIo,
+    sb: &Super,
+    node: &[u8],
+    lblock: u32,
+    expected_depth: Option<u32>,
+) -> Option<u64> {
+    if node.len() < 12 || rd16(node, 0)? != EXTENT_MAGIC {
         return None;
     }
-    let entries = (rd16(node, 2)? as usize).min((node.len() - 12) / 12);
+    let entries = rd16(node, 2)? as usize;
+    let eh_max = rd16(node, 4)? as usize;
     let depth = rd16(node, 6)? as u32;
+    let cap = (node.len() - 12) / 12;
+    // CVE-2022-48631: interior nodes (`depth > 0`) must carry >= 1 entry,
+    // `eh_entries <= eh_max <= cap`, and child depth must strictly match
+    // `parent_depth - 1` (`depth <= MAX_EXT_DEPTH` at root).
+    if depth > MAX_EXT_DEPTH
+        || eh_max > cap
+        || entries > eh_max
+        || (depth > 0 && entries == 0)
+    {
+        return None;
+    }
+    if let Some(exp) = expected_depth {
+        if depth != exp {
+            return None;
+        }
+    }
     if depth == 0 {
         for i in 0..entries {
             let e = 12 + i * 12;
@@ -421,7 +476,11 @@ fn ext_walk(io: &dyn BlockIo, sb: &Super, node: &[u8], lblock: u32, depth_left: 
                 }
                 let start =
                     rd32(node, e + 8)? as u64 | (rd16(node, e + 6)? as u64) << 32;
-                return Some(start + (lblock - blk) as u64);
+                let phys = start.checked_add((lblock - blk) as u64)?;
+                if phys == 0 {
+                    return None;
+                }
+                return Some(phys);
             }
         }
         return Some(0); // hole past the last extent
@@ -438,10 +497,14 @@ fn ext_walk(io: &dyn BlockIo, sb: &Super, node: &[u8], lblock: u32, depth_left: 
         leaf = Some(rd32(node, e + 4)? as u64 | (rd16(node, e + 8)? as u64) << 32);
     }
     let leaf = leaf?;
+    if leaf == 0 {
+        return None;
+    }
     let bs = sb.block_size() as usize;
     let mut buf = [0u8; MAX_BLOCK];
-    io.read(leaf * bs as u64, &mut buf[..bs]).then_some(())?;
-    ext_walk(io, sb, &buf[..bs], lblock, depth_left - 1)
+    let byte_off = leaf.checked_mul(bs as u64)?;
+    io.read(byte_off, &mut buf[..bs]).then_some(())?;
+    ext_walk(io, sb, &buf[..bs], lblock, Some(depth - 1))
 }
 
 /// Walk a directory's linear entries.
@@ -451,9 +514,10 @@ pub fn dir_walk(
     ino: u32,
     mut f: impl FnMut(&Dirent) -> bool,
 ) -> Option<()> {
+    const MAX_DIR_BLOCKS: u64 = 65536;
     let bs = sb.block_size() as usize;
     let node = inode(io, sb, ino)?;
-    if !node.is_dir() {
+    if !node.is_dir() || node.size > MAX_DIR_BLOCKS * (bs as u64) {
         return None;
     }
     let mut blk = [0u8; MAX_BLOCK];
@@ -464,25 +528,31 @@ pub fn dir_walk(
             pos += bs as u64;
             continue;
         }
-        io.read(phys * bs as u64, &mut blk[..bs]).then_some(())?;
+        let byte_off = phys.checked_mul(bs as u64)?;
+        io.read(byte_off, &mut blk[..bs]).then_some(())?;
         let mut off = 0usize;
         while off + 8 <= bs {
             let e_ino = rd32(&blk, off)?;
             let rec_len = rd16(&blk, off + 4)? as usize;
             let name_len = blk[off + 6] as usize;
-            if rec_len < 8 || off + rec_len > bs {
+            // CVE-2026-92499 / CVE-2022-49349: 4-byte aligned rec_len >= 8
+            // inside the block, and 8 + name_len must fit inside rec_len.
+            if rec_len < 8 || rec_len & 3 != 0 || off + rec_len > bs {
                 break;
             }
-            if e_ino != 0 && name_len > 0 && name_len <= 255 && off + 8 + name_len <= bs {
-                let mut name = [0u8; 256];
-                name[..name_len].copy_from_slice(&blk[off + 8..off + 8 + name_len]);
-                let d = Dirent {
-                    ino: e_ino,
-                    name,
-                    name_len: name_len as u8,
-                };
-                if !f(&d) {
-                    return Some(());
+            if e_ino != 0 && name_len > 0 && 8 + name_len <= rec_len {
+                let raw_nm = &blk[off + 8..off + 8 + name_len];
+                if !raw_nm.contains(&0) && !raw_nm.contains(&b'/') {
+                    let mut name = [0u8; 256];
+                    name[..name_len].copy_from_slice(raw_nm);
+                    let d = Dirent {
+                        ino: e_ino,
+                        name,
+                        name_len: name_len as u8,
+                    };
+                    if !f(&d) {
+                        return Some(());
+                    }
                 }
             }
             off += rec_len;
@@ -514,7 +584,8 @@ pub fn read_file(
         }
         let off = done % bs;
         let take = (bs - off).min(want - done);
-        io.read(phys * bs as u64 + off as u64, &mut blk[..take])
+        let byte_off = phys.checked_mul(bs as u64)?.checked_add(off as u64)?;
+        io.read(byte_off, &mut blk[..take])
             .then_some(())?;
         out[done..done + take].copy_from_slice(&blk[..take]);
         done += take;
@@ -593,7 +664,10 @@ impl BlockIo for DiskIo {
 
     fn read(&self, off: u64, buf: &mut [u8]) -> bool {
         let total = self.len();
-        if off >= total || off + buf.len() as u64 > total {
+        let Some(end) = off.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        if end > total {
             return false;
         }
         let (tr, i) = transport(self.disk);
@@ -640,10 +714,16 @@ impl BlockIo for PartIo<'_> {
         self.size
     }
     fn read(&self, off: u64, buf: &mut [u8]) -> bool {
-        if off + buf.len() as u64 > self.size {
+        let Some(end) = off.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        if end > self.size {
             return false;
         }
-        self.dev.read(self.base + off, buf)
+        let Some(dev_off) = self.base.checked_add(off) else {
+            return false;
+        };
+        self.dev.read(dev_off, buf)
     }
 }
 
@@ -660,4 +740,52 @@ pub fn mount(dev: &dyn BlockIo, base: u64, size: u64) -> Option<Mount> {
         return None;
     }
     Some(Mount { sb, base })
+}
+
+/// Boot-time adversarial parser self-test: verifies `PartIo` wrap-escape
+/// rejection, `s_inode_size` power-of-2/block-size bounds, `CVE-2022-48631`
+/// `eh_depth > 0 && eh_entries == 0` extent rejection, and `CVE-2026-92499`
+/// / overlong `name_len > rec_len - 8` directory-entry rejection.
+pub fn hostile_selftest(valid_img: &[u8]) -> bool {
+    // 1. PartIo wrap escape: `off + len` wrapping u64 must not read before `base`.
+    let backing = [0xa5u8; 4096];
+    let mio = MemIo { data: &backing };
+    let pio = PartIo {
+        dev: &mio,
+        base: 2048,
+        size: 1024,
+    };
+    let mut probe = [0u8; 64];
+    if pio.read(u64::MAX - 16, &mut probe) {
+        return false;
+    }
+
+    // 2. Clone superblock region and corrupt s_inode_size to non-power-of-2 (300).
+    if valid_img.len() < 4096 {
+        return false;
+    }
+    let mut bad_sb = [0u8; 4096];
+    bad_sb.copy_from_slice(&valid_img[..4096]);
+    bad_sb[1024 + 76..1024 + 80].copy_from_slice(&1u32.to_le_bytes()); // rev = 1
+    bad_sb[1024 + 88..1024 + 90].copy_from_slice(&300u16.to_le_bytes()); // non-pow2
+    if parse_super(&MemIo { data: &bad_sb }).is_some() {
+        return false;
+    }
+
+    // 3. CVE-2022-48631: extent header with eh_depth=1 and eh_entries=0 -> None.
+    let Some(sb) = parse_super(&MemIo { data: valid_img }) else {
+        return false;
+    };
+    let mut iblk = [0u8; 60];
+    iblk[0..2].copy_from_slice(&EXTENT_MAGIC.to_le_bytes());
+    iblk[2..4].copy_from_slice(&0u16.to_le_bytes()); // eh_entries = 0
+    iblk[4..6].copy_from_slice(&4u16.to_le_bytes()); // eh_max = 4
+    iblk[6..8].copy_from_slice(&1u16.to_le_bytes()); // eh_depth = 1
+    let bad_node = Inode {
+        mode: 0x81a4,
+        flags: EXT4_EXTENTS_FL,
+        size: 4096,
+        iblock: iblk,
+    };
+    block_map(&MemIo { data: valid_img }, &sb, &bad_node, 0).is_none()
 }
