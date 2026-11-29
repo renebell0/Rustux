@@ -11014,11 +11014,19 @@ so one wedged boot names the premature closer. Reproducer source at
   premature close shows a full pipe, not diagnostic by itself).
 - KEY REFRAME: dpkg prints `error while cleaning up:` BEFORE the
   decompression error — the lzma EPIPE is downstream noise of dpkg
-  aborting for some other reason, NOT the root cause. The cleanup
-  error text is truncated/interleaved in the ring (`t empty` —
-  maybe "...not empty" = rmdir ENOTEMPTY?). Next rung's first job:
-  extract the FULL untruncated dpkg error line (widen the print
-  drain or strace the dpkgtest pipeline inside the guest).
+  aborting for some other reason, NOT the root cause. Full line
+  extracted from raw serial bytes: `unable to remove newly-installed
+  version of '/usr/share/locale/sl': Directory not empty`. NOTE:
+  this cleanup failure is itself SECONDARY (dpkg already reverting
+  after an earlier error — the cleanup can't remove sl/ because
+  sl/LC_MESSAGES or files inside exist). The PRIMARY error is still
+  earlier in the chain and unextracted — next rung: capture dpkg's
+  full stderr unmixed (run dpkgtest isolated with only its own
+  tasks in the initrd, or redirect dpkg stderr to a file inside the
+  guest and dump it). Strong hypothesis class: an extraction-time
+  filesystem error (mkdir/rename/unlink/write semantics in ext2 or
+  the vfile copy-up layer) OR a short/corrupt write in the pipe
+  handoff truncating the tar stream mid-member.
 - pid/pipe-id reuse confounds static log correlation (both recycle
   in seconds under suite load) — evidence needs per-instance
   tracking: pipe creation/destruction prints tagged with creator
