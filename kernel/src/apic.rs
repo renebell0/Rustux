@@ -210,7 +210,10 @@ pub fn init() -> Option<u64> {
         outb(0x61, (a & 0xfc) | 0x01); // GATE2 on, speaker off
         outb(0x42, (PIT_CAL_TICKS & 0xff) as u8);
         outb(0x42, (PIT_CAL_TICKS >> 8) as u8);
-        while inb(0x61) & 0x20 == 0 {} // OUT2 goes high at terminal count
+        let mut cal_spin = 0u32;
+        while inb(0x61) & 0x20 == 0 && cal_spin < 10_000_000 {
+            cal_spin += 1;
+        }
     }
     let elapsed = u32::MAX - lread(LAPIC_TMRCUR);
     let hz = (elapsed as u128 * PIT_HZ / PIT_CAL_TICKS as u128) as u64;
@@ -284,7 +287,10 @@ pub fn lapic_id() -> u32 {
 /// the high (PCI-hole) region and the GSI inside the hardware's
 /// redirection-entry count.
 pub fn ioapic_route(ioapic_addr: u64, gsi: u32, vec: u64, iso_flags: u16) -> bool {
-    if ioapic_addr & 0xfff != 0 || !(0x8000_0000..=0xffff_f000).contains(&ioapic_addr) {
+    if !(0x20..=0xfe).contains(&vec)
+        || ioapic_addr & 0xfff != 0
+        || !(0x8000_0000..=0xffff_f000).contains(&ioapic_addr)
+    {
         return false;
     }
     IOAPIC_BASE.store(ioapic_addr, Ordering::Relaxed);

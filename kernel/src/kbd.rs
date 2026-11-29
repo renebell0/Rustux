@@ -16,6 +16,7 @@ const CMD: u16 = 0x64; // i8042 status(read)/command(write)
 const DATA: u16 = 0x60; // i8042 data port
 const STS_OBF: u8 = 0x01; // output buffer full — a byte waits at DATA
 const STS_IBF: u8 = 0x02; // input buffer full — controller busy
+const STS_AUX: u8 = 0x20; // output byte belongs to PS/2 AUX (mouse) port
 
 /// IRQs seen on the keyboard vector.
 pub static IRQS: AtomicU64 = AtomicU64::new(0);
@@ -115,19 +116,27 @@ fn ev_e0(code: u8) -> u16 {
 /// Reads OBF-guarded data so a spurious vector can't fabricate a key.
 pub fn on_irq() {
     IRQS.fetch_add(1, Ordering::Relaxed);
-    // SAFETY: i8042 ports are fixed hardware addresses.
+    let irq = crate::pio::irq_save();
+    // SAFETY: i8042 ports are fixed hardware addresses; irq_save
+    // serializes `poll()`'s opportunistic call against `IRQ_KBD`.
     unsafe {
-        if inb(CMD) & STS_OBF == 0 {
+        let sts = inb(CMD);
+        if sts & STS_OBF == 0 {
+            crate::pio::irq_restore(irq);
             return;
         }
         let code = inb(DATA);
+        if sts & STS_AUX != 0 {
+            crate::pio::irq_restore(irq);
+            return; // drain AUX/mouse packet byte without polluting kbd ring
+        }
         let head = HEAD.load(Ordering::Relaxed);
         let next = (head + 1) % RING_SIZE;
         if next != TAIL.load(Ordering::Acquire) {
             RING[head].store(code, Ordering::Relaxed);
             HEAD.store(next, Ordering::Release);
         }
-        // Ring full: drop the scancode — better than spinning in an IRQ.
+        crate::pio::irq_restore(irq);
     }
 }
 

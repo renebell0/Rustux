@@ -25,11 +25,13 @@ fn rsel(r: u8) -> u8 {
     }
 }
 
-fn dec(v: u8, bin: bool) -> u64 {
+fn dec(v: u8, bin: bool) -> Option<u64> {
     if bin {
-        v as u64
+        Some(v as u64)
+    } else if (v >> 4) <= 9 && (v & 0x0f) <= 9 {
+        Some(((v >> 4) * 10 + (v & 0x0f)) as u64)
     } else {
-        ((v >> 4) * 10 + (v & 0x0f)) as u64
+        None
     }
 }
 
@@ -47,28 +49,47 @@ fn days_from_civil(y: i64, m: u64, d: u64) -> i64 {
 /// (year, month, day, hour, min, sec, weekday 0=Sun) from the RTC —
 /// None when the fields read back nonsense (no battery-backed clock).
 pub fn rtc_datetime() -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
-    // Update-in-progress bit (reg A.7): the fields are only stable
-    // while clear. Bound the spin so a dead RTC cannot hang boot.
-    let mut spin = 0u32;
-    while rsel(0x0a) & 0x80 != 0 {
-        spin += 1;
-        if spin > 4_000_000 {
-            return None;
+    // Linux `mc146818_get_time` discipline: wait for UIP==0 and read two
+    // consecutive identical snapshots so a rollover mid-read can never
+    // return a torn date/time tuple.
+    let snap = || -> Option<[u8; 9]> {
+        let mut spin = 0u32;
+        while rsel(0x0a) & 0x80 != 0 {
+            spin += 1;
+            if spin > 4_000_000 {
+                return None;
+            }
         }
+        Some([
+            rsel(0x0b),
+            rsel(0x00),
+            rsel(0x02),
+            rsel(0x04),
+            rsel(0x06),
+            rsel(0x07),
+            rsel(0x08),
+            rsel(0x09),
+            rsel(0x32),
+        ])
+    };
+    let mut prev = snap()?;
+    let mut matched = false;
+    for _ in 0..4 {
+        let cur = snap()?;
+        if cur == prev {
+            matched = true;
+            break;
+        }
+        prev = cur;
     }
-    let b = rsel(0x0b);
+    if !matched {
+        return None;
+    }
+    let [b, sec, min, hr, dow, dom, mon, yr, cen] = prev;
     let bin = b & 0x04 != 0;
     let h24 = b & 0x02 != 0;
-    let sec = rsel(0x00);
-    let min = rsel(0x02);
-    let hr = rsel(0x04);
-    let dow = rsel(0x06);
-    let dom = rsel(0x07);
-    let mon = rsel(0x08);
-    let yr = rsel(0x09);
-    let cen = rsel(0x32);
     let pm = hr & 0x80 != 0;
-    let mut h = dec(hr & 0x7f, bin);
+    let mut h = dec(hr & 0x7f, bin)?;
     if !h24 {
         h = match (pm, h) {
             (true, 12) => 12,
@@ -78,16 +99,15 @@ pub fn rtc_datetime() -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
         };
     }
     let y = {
-        let c = dec(cen, bin);
-        let yy = dec(yr, bin);
-        if (19..=99).contains(&c) {
+        let yy = dec(yr, bin)?;
+        if let Some(c) = dec(cen, bin).filter(|c| (19..=99).contains(c)) {
             c * 100 + yy
         } else {
             2000 + yy
         }
     };
-    let (mo, d, mi, s) = (dec(mon, bin), dec(dom, bin), dec(min, bin), dec(sec, bin));
-    let w = dec(dow, bin);
+    let (mo, d, mi, s) = (dec(mon, bin)?, dec(dom, bin)?, dec(min, bin)?, dec(sec, bin)?);
+    let w = dec(dow, bin)?;
     if !(1..=12).contains(&mo)
         || !(1..=31).contains(&d)
         || h > 23
