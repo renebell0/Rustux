@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**573 unique CVEs recorded.**
+**575 unique CVEs recorded.**
 
 ## klib ports
 
@@ -130,6 +130,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2012-4542 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… | audit run-44 scoped quick (security-audit skill): 0 confirmed, 3 fixed in-run; cve-now checked: CVE-2018-1000204, CVE-2011-4127 — handled; CVE-2012-4542, CVE-2015-8962, CVE-2021-4… |
 | CVE-2012-6701 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2013-0871 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
+| CVE-2013-1427 | run-392 | fixed in-tree — per-run `0700` `mktemp -d` directories (`EXIT`-cleaned) for QMP/HVC sockets, logs, and `cdroot`, `600`-cycle feeder windows in `hvcfeed.py` & `kbdfeed.py`, and `&… |
 | CVE-2013-1792 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2013-1792 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2013-1959 | run-370 | fixed in-tree — `surgeon_sole_tenant()` `EAGAIN` quiescence gate (`WaitOn::Stdin` infinite-wait only), `AtomicUsize`/`AtomicU64` `.swap(..., SeqCst)` (`xchg`, excluded from `is_st… |
@@ -137,6 +138,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
+| CVE-2013-4259 | run-392 | fixed in-tree — per-run `0700` `mktemp -d` directories (`EXIT`-cleaned) for QMP/HVC sockets, logs, and `cdroot`, `600`-cycle feeder windows in `hvcfeed.py` & `kbdfeed.py`, and `&… |
 | CVE-2013-7026 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2013-7026 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2013-7348 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
