@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/un.h>
@@ -46,6 +47,8 @@ static int fails;
 static volatile int sfd, sop, sdone, sarm, srevents;
 static volatile long sres;
 static struct sockaddr_in saddr;
+static char sdata[16];
+static void say(const char *s);
 static int strand_thr(void *p) {
     (void)p;
     long r;
@@ -80,6 +83,29 @@ static int strand_thr(void *p) {
     } else if (sop == 12) {
         static char rbuf[8192];
         r = read(sfd, rbuf, sizeof rbuf);
+    } else if (sop == 19) {
+        r = recv(sfd, sdata, sizeof sdata, MSG_PEEK);
+    } else if (sop == 20) {
+        r = recv(sfd, sdata, 8, MSG_WAITALL);
+    } else if (sop == 21) {
+        /* WAITALL with an EMPTY rxb: the first call itself must
+           park, and partial arrivals must not release it. */
+        r = recv(sfd, sdata, 8, MSG_WAITALL);
+    } else if (sop == 22) {
+        /* WAITALL recvmsg scatter: two iovecs {3,5} parked on an
+           empty rxb — the wake must fill BOTH, not just the
+           current entry. */
+        static struct iovec iov2[2];
+        static struct msghdr mh2;
+        memset(sdata, 0, sizeof sdata);
+        iov2[0].iov_base = sdata;
+        iov2[0].iov_len = 3;
+        iov2[1].iov_base = sdata + 3;
+        iov2[1].iov_len = 5;
+        memset(&mh2, 0, sizeof mh2);
+        mh2.msg_iov = iov2;
+        mh2.msg_iovlen = 2;
+        r = recvmsg(sfd, &mh2, MSG_WAITALL);
     } else if (sop == 9) {
         char one;
         struct iovec iov = { &one, 1 };
@@ -1525,9 +1551,247 @@ int main(void) {
         close(as7);
         close(cb);
         close(bl6);
+        /* MSG_PEEK snapshots without consuming: two peeks return
+         * the same bytes, the real recv then gets them once. */
+        int bl7 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4406);
+        check(bl7 >= 0 &&
+              bind(bl7, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl7, 1) == 0, "pk listener");
+        int ck6 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4406);
+        check(ck6 >= 0 &&
+              connect(ck6, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "pk connect");
+        int as8 = accept(bl7, NULL, NULL);
+        check(as8 >= 0, "pk accept");
+        check(send(as8, "hello", 5, 0) == 5, "pk send");
+        char pk[8] = {0};
+        check(recv(ck6, pk, 8, MSG_PEEK) == 5 &&
+              memcmp(pk, "hello", 5) == 0, "pk peek once");
+        memset(pk, 0, sizeof(pk));
+        check(recv(ck6, pk, 8, MSG_PEEK) == 5 &&
+              memcmp(pk, "hello", 5) == 0, "pk peek twice");
+        /* recvfrom's peer sockaddr lands on the immediate path
+         * too, not only after a parked wake. */
+        memset(pk, 0, sizeof(pk));
+        struct sockaddr_in pka;
+        memset(&pka, 0, sizeof(pka));
+        socklen_t pkal = sizeof(pka);
+        check(recvfrom(ck6, pk, 8, MSG_PEEK,
+                       (struct sockaddr *)&pka, &pkal) == 5,
+              "pk recvfrom ret");
+        /* peer_ip canonicalizes loopback to our_ip() — just
+         * prove the sockaddr was written: family + nonzero
+         * port/addr. */
+        check(pka.sin_family == AF_INET && pka.sin_port != 0 &&
+              pka.sin_addr.s_addr != 0, "pk recvfrom sa");
+        memset(pk, 0, sizeof(pk));
+        check(recv(ck6, pk, 8, 0) == 5 &&
+              memcmp(pk, "hello", 5) == 0, "pk consume");
+        check(recv(ck6, pk, 8, MSG_PEEK | MSG_DONTWAIT) == -1 &&
+              errno == EAGAIN, "pk empty EAGAIN");
+        close(ck6);
+        close(as8);
+        close(bl7);
+        /* recvmsg MSG_PEEK distributes the snapshot across iovecs
+         * and MSG_WAITALL fills short iovecs to completion. */
+        int bl8 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4407);
+        check(bl8 >= 0 &&
+              bind(bl8, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl8, 1) == 0, "pm listener");
+        int ck7 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4407);
+        check(ck7 >= 0 &&
+              connect(ck7, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "pm connect");
+        int as9 = accept(bl8, NULL, NULL);
+        check(as9 >= 0, "pm accept");
+        check(send(as9, "hello", 5, 0) == 5, "pm send");
+        char i1[3] = {0}, i2[4] = {0};
+        struct iovec iov[2] = {
+            { .iov_base = i1, .iov_len = 3 },
+            { .iov_base = i2, .iov_len = 4 },
+        };
+        struct msghdr pm = { .msg_iov = iov, .msg_iovlen = 2 };
+        check(recvmsg(ck7, &pm, MSG_PEEK) == 5 &&
+              memcmp(i1, "hel", 3) == 0 && memcmp(i2, "lo", 2) == 0,
+              "pm peek iovecs");
+        memset(i1, 0, 3); memset(i2, 0, 4);
+        check(recvmsg(ck7, &pm, MSG_PEEK) == 5 &&
+              memcmp(i1, "hel", 3) == 0, "pm peek again");
+        /* Drain the peeked "hello" so WAITALL sees only "abc". */
+        memset(pk, 0, sizeof(pk));
+        check(recv(ck7, pk, 8, 0) == 5, "pm drain hello");
+        /* WAITALL: 3 bytes arrive, peer FINs — recv(8,WAITALL)
+         * returns the 3 at EOF rather than hanging. */
+        check(send(as9, "abc", 3, 0) == 3, "pm send3");
+        check(shutdown(as9, SHUT_WR) == 0, "pm peer fin");
+        memset(pk, 0, sizeof(pk));
+        check(recv(ck7, pk, 8, MSG_WAITALL) == 3 &&
+              memcmp(pk, "abc", 3) == 0, "pm waitall eof");
+        check(recv(ck7, pk, 8, MSG_WAITALL) == 0, "pm waitall eof2");
+        close(ck7);
+        close(as9);
+        close(bl8);
         close(s);
         close(u);
     }
+
+    /* A parked MSG_PEEK must wake on new data and serve the
+     * snapshot WITHOUT consuming — the woken bytes stay in rxb
+     * for the next real recv. */
+    int bl9 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4408);
+    check(bl9 >= 0 &&
+          bind(bl9, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(bl9, 1) == 0, "pkp listener");
+    int ck8 = socket(AF_INET, SOCK_STREAM, 0);
+    d2.sin_port = htons(4408);
+    check(ck8 >= 0 &&
+          connect(ck8, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+          "pkp connect");
+    int as10 = accept(bl9, NULL, NULL);
+    check(as10 >= 0, "pkp accept");
+    char pkp[8] = {0};
+    sfd = ck8; sop = 19; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[7] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "pkp clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(send(as10, "peekme", 6, 0) == 6, "pkp send");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 6 &&
+              memcmp(sdata, "peekme", 6) == 0,
+              "pkp parked peek wake");
+        memset(pkp, 0, sizeof(pkp));
+        check(recv(ck8, pkp, 8, 0) == 6 &&
+              memcmp(pkp, "peekme", 6) == 0,
+              "pkp peek did not consume");
+    }
+    /* Peek at EOF: drained buffer + peer FIN answers 0. */
+    check(shutdown(as10, SHUT_WR) == 0, "pkp peer fin");
+    memset(pkp, 0, sizeof(pkp));
+    check(recv(ck8, pkp, 8, MSG_PEEK | MSG_DONTWAIT) == 0,
+          "pkp peek eof");
+    close(ck8);
+    close(as10);
+    close(bl9);
+
+    /* WAITALL continuation vs sk_err: 3 bytes satisfy part of an
+     * 8-byte waitall, the rest parks; the peer's linger0 RST must
+     * answer the continuation with EOF (returning the 3) WITHOUT
+     * consuming sk_err — the NEXT recv still sees ECONNRESET. */
+    int blA = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4409);
+    check(blA >= 0 &&
+          bind(blA, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(blA, 1) == 0, "wa listener");
+    int ckA = socket(AF_INET, SOCK_STREAM, 0);
+    d2.sin_port = htons(4409);
+    check(ckA >= 0 &&
+          connect(ckA, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+          "wa connect");
+    int asA = accept(blA, NULL, NULL);
+    check(asA >= 0, "wa accept");
+    check(send(asA, "abc", 3, 0) == 3, "wa send");
+    sfd = ckA; sop = 20; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[7] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "wa clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000); /* let the waitall park for the remainder */
+        struct linger lz = { .l_onoff = 1, .l_linger = 0 };
+        check(setsockopt(asA, SOL_SOCKET, SO_LINGER, &lz, 8) == 0,
+              "wa linger0 set");
+        check(close(asA) == 0, "wa linger0 close");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 3 &&
+              memcmp(sdata, "abc", 3) == 0,
+              "wa waitall partial on rst");
+        check(recv(ckA, pkp, 8, MSG_DONTWAIT) == -1 &&
+              errno == ECONNRESET, "wa err still latched");
+        check(recv(ckA, pkp, 8, MSG_DONTWAIT) == 0,
+              "wa err consumed once");
+    }
+    close(ckA);
+    close(blA);
+
+    /* WAITALL parked on an EMPTY rxb: the first call itself parks
+       (pre-fix the first wake returned the short count as the
+       whole syscall result). "abc" must NOT release it; "defgh"
+       completes the 8. */
+    int blB = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4410);
+    check(blB >= 0 &&
+          bind(blB, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(blB, 1) == 0, "waf listener");
+    int ckB = socket(AF_INET, SOCK_STREAM, 0);
+    d2.sin_port = htons(4410);
+    check(ckB >= 0 &&
+          connect(ckB, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+          "waf connect");
+    int asB = accept(blB, NULL, NULL);
+    check(asB >= 0, "waf accept");
+    memset(sdata, 0, sizeof sdata);
+    sfd = ckB; sop = 21; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[7] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "waf clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000); /* let the waitall park on the empty rxb */
+        check(send(asB, "abc", 3, 0) == 3, "waf send3");
+        usleep(50000); /* a short wake must NOT complete it */
+        check(sdone == 0, "waf still parked on partial");
+        check(send(asB, "defgh", 5, 0) == 5, "waf send5");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 8 &&
+              memcmp(sdata, "abcdefgh", 8) == 0,
+              "waf waitall full after park");
+    }
+    close(ckB);
+    close(asB);
+    close(blB);
+
+    /* WAITALL recvmsg scatter: two iovecs {3,5} parked on an empty
+       rxb — the wake must fill BOTH entries (pre-fix it completed
+       only the current iovec's share). */
+    int blC = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4411);
+    check(blC >= 0 &&
+          bind(blC, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(blC, 1) == 0, "was listener");
+    int ckC = socket(AF_INET, SOCK_STREAM, 0);
+    d2.sin_port = htons(4411);
+    check(ckC >= 0 &&
+          connect(ckC, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+          "was connect");
+    int asC = accept(blC, NULL, NULL);
+    check(asC >= 0, "was accept");
+    sfd = ckC; sop = 22; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[7] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "was clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(send(asC, "abc", 3, 0) == 3, "was send3");
+        usleep(50000);
+        check(sdone == 0, "was still parked on partial");
+        check(send(asC, "defgh", 5, 0) == 5, "was send5");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 8 &&
+              memcmp(sdata, "abcdefgh", 8) == 0,
+              "was waitall scatter full");
+    }
+    close(ckC);
+    close(asC);
+    close(blC);
 
     close(c);
     close(u);

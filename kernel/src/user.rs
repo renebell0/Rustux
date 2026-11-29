@@ -25414,7 +25414,9 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 None => EBADF,
             }
         }
-        FdKind::Tcp(i) => tcp_recv_or_block(ctx, *i, buf, len, 0, o.nonblock),
+        FdKind::Tcp(i) => {
+            tcp_recv_or_block(ctx, *i, buf, len, 0, o.nonblock, 0)
+        }
         FdKind::File(data) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -32952,8 +32954,18 @@ fn poll_expire() {
                 | WaitOn::UnixSend(..)
                 | WaitOn::UnixConn(..)
                 | WaitOn::UnixAccept(_)
-                | WaitOn::TcpRecv(..)
                 | WaitOn::TcpAccept(..) => t.ctx.rax = (-11i64) as u64,
+                // SO_RCVTIMEO expiry: a WAITALL park answers its
+                // delivered total like Linux's copied>0 rule —
+                // EAGAIN only at zero progress.
+                WaitOn::TcpRecv(..) => {
+                    let got = if t.wait_len & TCPW_ALL != 0 {
+                        (t.wait_len >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK
+                    } else {
+                        0
+                    };
+                    t.ctx.rax = if got > 0 { got } else { (-11i64) as u64 };
+                }
                 _ => continue,
             }
             t.wait_on = WaitOn::None;
@@ -38319,8 +38331,11 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
 pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
-    if flags & !((1u64 << 30) | 0x40 | 0x20 | 0x800) != 0 {
-        return EINVAL; // MSG_CMSG_CLOEXEC|DONTWAIT|TRUNC|WAITALL
+    // MSG_CMSG_CLOEXEC|DONTWAIT|TRUNC|WAITALL|PEEK|CONFIRM
+    if flags & !((1u64 << 30) | 0x40 | 0x20 | 0x800 | 0x100 | 0x2)
+        != 0
+    {
+        return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
     if !range_ok_w(msg, 56) {
@@ -38340,6 +38355,11 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
         || ofd(t, fd).map(|o| o.nonblock).unwrap_or(false);
     match ofd(t, fd).map(|o| &o.kind) {
         Some(&FdKind::Nl(ni)) => {
+            // PEEK/WAITALL are TCP-only for now — admitting them
+            // here would silently consume like a plain recv.
+            if flags & 0x102 != 0 {
+                return EINVAL;
+            }
             let take = nl_q(ni)
                 .iter_mut()
                 .find(|s| s.is_some())
@@ -38364,6 +38384,9 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             block_switch()
         }
         Some(&FdKind::Unix(ui)) => {
+            if flags & 0x102 != 0 {
+                return EINVAL;
+            }
             let kind = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
                 .get(ui)
                 .and_then(|s| s.as_ref())
@@ -38477,6 +38500,9 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             }
         }
         Some(&FdKind::Udp(i)) => {
+            if flags & 0x102 != 0 {
+                return EINVAL;
+            }
             // First iovec carries the datagram (glibc resolver's
             // shape); oversized dgrams truncate like recvfrom.
             let (Some(base), Some(l)) = (
@@ -38493,9 +38519,30 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
         }
         Some(&FdKind::Tcp(i)) => {
             // Stream: feed each iovec until one shorts or the
-            // first error after progress.
+            // first error after progress. MSG_PEEK distributes a
+            // single rxb snapshot across the iovecs via the
+            // packed offset (got == bytes already delivered);
+            // MSG_WAITALL keeps filling short iovecs until the
+            // whole set completes, EOF, or error.
+            let (peek, waitall) =
+                (flags & 0x2 != 0, flags & 0x100 != 0);
+            // A parked WAITALL must know when the whole set is
+            // full — sum the entry lengths once (MAX_RW_COUNT cap
+            // like recvfrom).
+            let mut total = 0u64;
+            if waitall {
+                for e in 0..m.iovlen {
+                    let Some(l) =
+                        read_task_u(t.pml4, m.iov + e * 16 + 8, 8)
+                    else {
+                        return EFAULT;
+                    };
+                    total = total.saturating_add(l);
+                }
+                total = total.min(TCPW_MAX);
+            }
             let mut got = 0u64;
-            for e in 0..m.iovlen {
+            'outer: for e in 0..m.iovlen {
                 let (Some(base), Some(l)) = (
                     read_task_u(t.pml4, m.iov + e * 16, 8),
                     read_task_u(t.pml4, m.iov + e * 16 + 8, 8),
@@ -38505,15 +38552,52 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 if l == 0 {
                     continue;
                 }
-                let r = tcp_recv_or_block(
-                    ctx, i, base, l, 0, dw || got > 0,
-                );
-                if (r as i64) < 0 {
-                    return if got > 0 { got } else { r };
+                let mut off = 0u64;
+                loop {
+                    let r = tcp_recv_or_block(
+                        ctx,
+                        i,
+                        base + off,
+                        l - off,
+                        0,
+                        // WAITALL inner calls never park — the
+                        // EAGAIN below diverts to tcp_recv_park_all,
+                        // whose wake scatter-serves the whole set
+                        // (the abandoned frame can't resume this
+                        // loop). Non-WAITALL keeps the first-call-
+                        // only park rule.
+                        dw || waitall || got > 0,
+                        // peek bit | snapshot offset = delivered so far
+                        (peek as u64) | (got << 1),
+                    );
+                    if (r as i64) < 0 {
+                        if waitall && r == EAGAIN_ && !dw {
+                            return tcp_recv_park_all(
+                                ctx, i, m.iov, total - got, got,
+                                peek, true, m.iovlen, 0,
+                            );
+                        }
+                        return if got > 0 { got } else { r };
+                    }
+                    if r == 0 {
+                        break 'outer; // EOF ends the whole read
+                    }
+                    got += r;
+                    off += r;
+                    if waitall && got >= total {
+                        break 'outer; // capped total reached
+                    }
+                    if off >= l {
+                        break; // iovec full — next one
+                    }
+                    if !waitall {
+                        break; // short read — done unless WAITALL
+                    }
+                    // WAITALL: loop fills this iovec's remainder,
+                    // re-blocking for more stream data.
                 }
-                got += r;
-                if (r as usize) < l as usize {
-                    break;
+                if off < l {
+                    break; // EOF or short read ends the set
                 }
             }
             if (got as i64) >= 0 {
@@ -38522,6 +38606,9 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             got
         }
         Some(&FdKind::Packet(i)) => {
+            if flags & 0x102 != 0 {
+                return EINVAL;
+            }
             let (Some(base), Some(l)) = (
                 read_task_u(t.pml4, m.iov, 8),
                 read_task_u(t.pml4, m.iov + 8, 8),
@@ -39360,7 +39447,45 @@ pub fn fd_recvfrom(
                 None => EBADF,
             }
         }
-        FdKind::Tcp(i) => tcp_recv_or_block(ctx, *i, buf, len, sa, dw),
+        FdKind::Tcp(i) => {
+            // MSG_WAITALL keeps reading until the buffer fills,
+            // EOF, or error. Inner calls never park (dw forced) —
+            // on EAGAIN the whole remaining request parks once via
+            // tcp_recv_park_all, whose wake serves to completion:
+            // a parked frame is abandoned at block_switch, so the
+            // wake's rax must be the grand total (MAX_RW_COUNT
+            // caps a single recv like Linux).
+            if flags & 0x100 == 0 {
+                return tcp_recv_or_block(
+                    ctx, *i, buf, len, sa, dw,
+                    (flags >> 1) & 1,
+                );
+            }
+            let len = len.min(TCPW_MAX);
+            let peek = flags & 0x2 != 0;
+            let mut got = 0u64;
+            loop {
+                let r = tcp_recv_or_block(
+                    ctx, *i, buf + got, len - got, sa, true,
+                    // PEEK's rxb offset tracks delivered bytes so
+                    // WAITALL|PEEK advances through the snapshot.
+                    (peek as u64) | (got << 1),
+                );
+                if (r as i64) < 0 {
+                    if r == (-11i64) as u64 && !dw {
+                        return tcp_recv_park_all(
+                            ctx, *i, buf + got, len - got, got,
+                            peek, false, 0, sa,
+                        );
+                    }
+                    return if got > 0 { got } else { r };
+                }
+                got += r;
+                if r == 0 || got >= len {
+                    return got;
+                }
+            }
+        }
         _ => EBADF,
     }
 }
@@ -43398,6 +43523,28 @@ const TCP_RX_CAP: usize = 65536;
 const TCP_BACKLOG: usize = 4;
 /// connect() timeout, ~10s at 100Hz ticks.
 const TCP_CONN_TICKS: u64 = 1000;
+/// TcpRecv wait_len packing — two layouts selected by bit 31.
+/// Legacy per-call park: low 32 bits = byte count (≤ TCP_RX_CAP),
+/// bit 32 = MSG_PEEK, bits 33..=63 = delivered-byte offset (the
+/// peek snapshot position / WAITALL progress base).
+/// WAITALL park (TCPW_ALL): bits 0..=30 = bytes still wanted (REM),
+/// bit 32 = MSG_PEEK, bits 33..=63 = bytes already delivered (GOT —
+/// also the eventual rax). A parked task's kernel frame is abandoned
+/// at block_switch — sched_iret returns the wake's rax as the whole
+/// syscall result — so a WAITALL park must be served to completion
+/// (rem==0, EOF, or error), never a per-call short read. wait_ptr2
+/// bit63 (TCPW_SCATTER) marks the recvmsg form: wait_ptr is the user
+/// iovec array VA and wait_ptr2's low bits the iovlen, versus
+/// recvfrom's contiguous buf + peer sockaddr.
+const TCPW_PEEK: u64 = 1 << 32;
+const TCPW_LEN: u64 = 0xFFFF_FFFF;
+const TCPW_ALL: u64 = 1 << 31;
+const TCPW_REM_MASK: u64 = 0x7FFF_FFFF;
+const TCPW_OFF_SHIFT: u32 = 33;
+const TCPW_OFF_MASK: u64 = 0x7FFF_FFFF;
+const TCPW_SCATTER: u64 = 1 << 63;
+/// Linux MAX_RW_COUNT — a single recv never asks past this.
+const TCPW_MAX: u64 = 0x7FFF_F000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TcpState {
@@ -43603,7 +43750,17 @@ fn tcp_sweep_waiters(si: usize) {
             _ => false,
         };
         if hit {
-            t.ctx.rax = EBADF_;
+            // A WAITALL park already delivered bytes answers their
+            // count like Linux's copied>0 rule; zero progress (and
+            // every other waiter kind) gets EBADF.
+            let wall_got = matches!(t.wait_on, WaitOn::TcpRecv(..))
+                && t.wait_len & TCPW_ALL != 0
+                && ((t.wait_len >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK) > 0;
+            t.ctx.rax = if wall_got {
+                (t.wait_len >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK
+            } else {
+                EBADF_
+            };
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
@@ -43806,32 +43963,130 @@ fn wake_tcp_recv(ci: usize) {
         // documents the same disarm-before-attach rule).
         let (pport, pip) = (k.peer_port, k.peer_ip);
         let mut winup = false;
-        if k.dead {
-            // sock_error() xchg: the first woken reader gets
-            // -sk_err, the rest see EOF like Linux's TCP_CLOSE.
-            let e = core::mem::take(&mut k.err);
-            t.ctx.rax = if e != 0 { (-(e as i64)) as u64 } else { 0 };
-        } else if k.rxl > 0 {
-            let n = core::cmp::min(k.rxl, t.wait_len as usize);
-            if !write_task_bytes(t.pml4, t.wait_ptr, &tcp_rxb(ci)[..n]) {
-                continue; // sleeper's pages vanished — try the next
+        // wait_len's packed offset is the caller's delivered-byte
+        // count: 0 for a fresh recv, >0 only for a WAITALL/recvmsg
+        // continuation. A parked task's kernel frame is abandoned
+        // at block_switch — sched_iret returns THIS rax as the
+        // whole syscall result — so continuations must be served
+        // cumulative totals and wait-for-full-or-EOF, never a
+        // per-call short read.
+        let wl = t.wait_len;
+        if wl & TCPW_ALL != 0 {
+            // WAITALL park: the wake must drive the request to
+            // completion — the parked frame is gone, so rax is the
+            // grand total (or the partial count on EOF/dead), never
+            // a per-call share the abandoned loop could resume.
+            let mut consumed = false;
+            if let Some(v) = tcp_wall_serve(t, k, ci, &mut consumed) {
+                if t.wait_ptr2 & TCPW_SCATTER == 0
+                    && t.wait_ptr2 != 0
+                    && (v as i64) >= 0
+                {
+                    // recvfrom's peer sockaddr — success only,
+                    // EFAULT like move_addr_to_user on a bad copy.
+                    if !write_task_bytes(
+                        t.pml4,
+                        t.wait_ptr2,
+                        &sockaddr_in(pport, pip),
+                    ) {
+                        t.ctx.rax = (-14i64) as u64;
+                    } else {
+                        t.ctx.rax = v;
+                    }
+                } else {
+                    t.ctx.rax = v;
+                }
+                t.wait_ptr2 = 0;
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.state = TaskState::Runnable;
+                if consumed {
+                    // Consumed bytes reopen the receive window.
+                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                }
             }
-            tcp_rxb(ci).copy_within(n..k.rxl, 0);
-            k.rxl -= n;
-            winup = true;
-            t.ctx.rax = n as u64;
-        } else if k.fin_rx || k.shut & 1 != 0 {
-            t.ctx.rax = 0;
+            continue;
+        }
+        let off =
+            ((wl >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK) as usize;
+        let cont = off > 0;
+        let eof = k.fin_rx
+            || k.shut & 1 != 0
+            || k.state == TcpState::Closed;
+        if k.dead {
+            if cont {
+                // Progress already delivered — Linux keeps
+                // sk_err latched for the NEXT recv when
+                // copied > 0; report the total, don't consume.
+                t.ctx.rax = off as u64;
+            } else {
+                // sock_error() xchg: the first woken reader gets
+                // -sk_err, the rest see EOF like Linux's
+                // TCP_CLOSE.
+                let e = core::mem::take(&mut k.err);
+                t.ctx.rax =
+                    if e != 0 { (-(e as i64)) as u64 } else { 0 };
+            }
+        } else if k.rxl > 0 {
+            // MSG_PEEK waiters read the rxb snapshot at their
+            // recorded offset without consuming — every parked
+            // peeker sees the same bytes, like Linux's MSG_PEEK.
+            let peek = wl & TCPW_PEEK != 0;
+            let src = if peek { off } else { 0 };
+            let avail = k.rxl.saturating_sub(src);
+            let need = (wl & TCPW_LEN) as usize;
+            if avail == 0 {
+                // A sibling consumed the peeked prefix — answer
+                // like a drained recv: EOF/error, else keep
+                // waiting for bytes past the snapshot.
+                if eof {
+                    t.ctx.rax = if cont { off as u64 } else { 0 };
+                } else {
+                    continue;
+                }
+            } else {
+                let n = core::cmp::min(avail, need);
+                if cont && n < need && !eof {
+                    continue; // WAITALL: keep waiting for the rest
+                }
+                if !write_task_bytes(
+                    t.pml4,
+                    t.wait_ptr,
+                    &tcp_rxb(ci)[src..src + n],
+                ) {
+                    continue; // sleeper's pages vanished — try next
+                }
+                if !peek {
+                    tcp_rxb(ci).copy_within(n..k.rxl, 0);
+                    k.rxl -= n;
+                    winup = true;
+                }
+                t.ctx.rax = if cont {
+                    (off + n) as u64
+                } else {
+                    n as u64
+                };
+            }
+        } else if eof {
+            t.ctx.rax = if cont { off as u64 } else { 0 };
         } else {
             return; // nothing left for any waiter on this conn
         }
         if t.wait_ptr2 != 0 {
-            // recvfrom asked for the peer's sockaddr.
-            let _ = write_task_bytes(
-                t.pml4,
-                t.wait_ptr2,
-                &sockaddr_in(pport, pip),
-            );
+            // recvfrom asked for the peer's sockaddr — only on
+            // a non-negative result (Linux moves the address
+            // after a successful recv, never on -sk_err). A
+            // failed copy is EFAULT like Linux's
+            // move_addr_to_user.
+            if (t.ctx.rax as i64) >= 0 {
+                if !write_task_bytes(
+                    t.pml4,
+                    t.wait_ptr2,
+                    &sockaddr_in(pport, pip),
+                ) {
+                    t.ctx.rax = (-14i64) as u64; // EFAULT
+                }
+            }
             t.wait_ptr2 = 0;
         }
         t.wait_on = WaitOn::None;
@@ -44645,8 +44900,247 @@ pub fn fd_accept(ctx: &mut UCtx, fd: u64, sa: u64, _alen: u64, flags: u64) -> u6
     block_switch()
 }
 
+/// Locate linear position `pos` in a scatter WAITALL iovec array —
+/// returns (entry index, dest VA, bytes remaining in that entry).
+fn wall_iov_locate(
+    pml4: u64,
+    iov: u64,
+    n: u64,
+    pos: u64,
+) -> Option<(u64, u64, u64)> {
+    let mut left = pos;
+    for e in 0..n {
+        let b = read_task_u(pml4, iov + e * 16, 8)?;
+        let l = read_task_u(pml4, iov + e * 16 + 8, 8)?;
+        if left < l {
+            return Some((e, b + left, l - left));
+        }
+        left -= l;
+    }
+    None
+}
+
+/// Serve one WAITALL park's outstanding request from conn `ci`'s
+/// rxb into the task's wait destination — a contiguous user buffer
+/// (recvfrom; wait_ptr advances per chunk) or the user iovec array
+/// (recvmsg scatter; wait_ptr2 = TCPW_SCATTER|iovlen, position
+/// recomputed from the packed GOT). Returns Some(rax) when the wait
+/// resolves — rem filled, EOF, dead, or a terminal fault — else
+/// None with progress committed back into wait_len/wait_ptr. Sets
+/// `consumed` when rxb bytes were eaten so the caller can emit the
+/// window-update ACK after disarm.
+fn tcp_wall_serve(
+    t: &mut Task,
+    k: &mut TcpSock,
+    ci: usize,
+    consumed: &mut bool,
+) -> Option<u64> {
+    const EFAULT_: u64 = (-14i64) as u64;
+    let wl = t.wait_len;
+    let peek = wl & TCPW_PEEK != 0;
+    let scat = t.wait_ptr2 & TCPW_SCATTER != 0;
+    let scat_len = if scat { t.wait_ptr2 & !TCPW_SCATTER } else { 0 };
+    let pml4 = t.pml4;
+    let mut got = (wl >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK;
+    let mut rem = wl & TCPW_REM_MASK;
+    // Scatter cursor: (iov index, write va, bytes left in entry).
+    let mut cur: Option<(u64, u64, u64)> = None;
+    if scat {
+        match wall_iov_locate(pml4, t.wait_ptr, scat_len, got) {
+            Some((e, b, l)) => cur = Some((e, b, l)),
+            // iov space exhausted under us — deliver what we have.
+            None => return Some(got),
+        }
+    }
+    loop {
+        if rem == 0 {
+            return Some(got);
+        }
+        if k.dead {
+            // Progress keeps sk_err latched for the NEXT recv
+            // (Linux's copied>0 rule); none consumes it once.
+            return Some(if got > 0 {
+                got
+            } else {
+                let e = core::mem::take(&mut k.err);
+                if e != 0 { (-(e as i64)) as u64 } else { 0 }
+            });
+        }
+        let eof =
+            k.fin_rx || k.shut & 1 != 0 || k.state == TcpState::Closed;
+        let src = if peek { got as usize } else { 0 };
+        let avail = k.rxl.saturating_sub(src);
+        if avail == 0 {
+            if eof {
+                return Some(got);
+            }
+            // Partial progress persists in wait_len — the next
+            // wake resumes from it.
+            t.wait_len = (rem & TCPW_REM_MASK) | TCPW_ALL
+                | if peek { TCPW_PEEK } else { 0 }
+                | ((got & TCPW_OFF_MASK) << TCPW_OFF_SHIFT);
+            return None;
+        }
+        let (wva, wcap) = if scat {
+            match cur {
+                Some((_, b, l)) if l > 0 => (b, l),
+                _ => return Some(got),
+            }
+        } else {
+            (t.wait_ptr, rem)
+        };
+        let n = core::cmp::min(
+            core::cmp::min(rem, avail as u64),
+            wcap,
+        ) as usize;
+        if n == 0 {
+            return Some(got);
+        }
+        if !write_task_bytes(
+            pml4,
+            wva,
+            &tcp_rxb(ci)[src..src + n],
+        ) {
+            return Some(if got > 0 { got } else { EFAULT_ });
+        }
+        if !peek {
+            tcp_rxb(ci).copy_within(n..k.rxl, 0);
+            k.rxl -= n;
+            *consumed = true;
+        }
+        got += n as u64;
+        rem -= n as u64;
+        if scat {
+            let (e, b, l) = cur.unwrap();
+            let n64 = n as u64;
+            if l > n64 {
+                cur = Some((e, b + n64, l - n64));
+            } else {
+                // Entry filled — scan forward past zero-length
+                // iovecs to the next writable span.
+                let mut ne = e + 1;
+                cur = loop {
+                    if ne >= scat_len {
+                        break None;
+                    }
+                    let nb = read_task_u(pml4, t.wait_ptr + ne * 16, 8);
+                    let nl =
+                        read_task_u(pml4, t.wait_ptr + ne * 16 + 8, 8);
+                    match (nb, nl) {
+                        (Some(b2), Some(l2)) if l2 > 0 => {
+                            break Some((ne, b2, l2));
+                        }
+                        (Some(_), Some(_)) => ne += 1,
+                        _ => return Some(if got > 0 { got } else { EFAULT_ }),
+                    }
+                };
+            }
+        } else {
+            t.wait_ptr += n as u64;
+        }
+    }
+}
+
+/// Park a MSG_WAITALL recv: the wake (or the armed recheck below)
+/// serves the full remaining `rem` bytes — contiguous at `dst`
+/// (recvfrom) or scattered across the user iovec array `dst` /
+/// `scat_len` (recvmsg, wait_ptr2 = TCPW_SCATTER|iovlen) — because
+/// a parked frame is abandoned at block_switch and the wake's rax
+/// IS the syscall result: the grand total `got`+served, never a
+/// per-call share. `sa` is recvfrom's peer-sockaddr out ptr.
+#[allow(clippy::too_many_arguments)]
+fn tcp_recv_park_all(
+    ctx: &mut UCtx,
+    si: usize,
+    dst: u64,
+    rem: u64,
+    got: u64,
+    peek: bool,
+    scat: bool,
+    scat_len: u64,
+    sa: u64,
+) -> u64 {
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EINTR_: u64 = (-4i64) as u64;
+    if rem == 0 {
+        return got;
+    }
+    crate::e1000::rx_drain();
+    let Some(t) = cur_mut() else { return EBADF };
+    if deliverable(t) {
+        return if got > 0 { got } else { EINTR_ };
+    }
+    if scat {
+        // fd_recvmsg already range-checked the whole iov array;
+        // re-checking guards direct callers.
+        if scat_len == 0
+            || scat_len > 1024
+            || !range_ok(dst, scat_len * 16)
+        {
+            return if got > 0 { got } else { EFAULT_ };
+        }
+    } else if !range_ok_w(dst, rem.min(TCP_RX_CAP as u64).max(1)) {
+        return EFAULT_;
+    }
+    let gen = tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0);
+    if gen == 0 {
+        return EBADF;
+    }
+    t.wait_on = WaitOn::TcpRecv(si, gen);
+    t.wait_ptr = dst;
+    t.wait_len = (rem & TCPW_REM_MASK) | TCPW_ALL
+        | if peek { TCPW_PEEK } else { 0 }
+        | ((got & TCPW_OFF_MASK) << TCPW_OFF_SHIFT);
+    t.wait_ptr2 = if scat { TCPW_SCATTER | scat_len } else { sa };
+    t.wait_deadline = sock_deadline(tcp_timeo(si, false));
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    // Same arm-then-recheck race window as tcp_recv_or_block: a
+    // timer IRQ or loopback drain between the wait_on store and
+    // Blocked can already have served this waiter.
+    if t.state == TaskState::Blocked {
+        let mut consumed = false;
+        let done = {
+            let socks = tcp_socks();
+            match socks[si].as_mut() {
+                Some(k) => tcp_wall_serve(t, k, si, &mut consumed),
+                None => Some(EBADF),
+            }
+        };
+        if let Some(v) = done {
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            let mut ret = v;
+            if !scat && sa != 0 && (v as i64) >= 0 {
+                let (pip, pport) = tcp_socks()[si]
+                    .as_ref()
+                    .map(|k| (k.peer_ip, k.peer_port))
+                    .unwrap_or(([0; 4], 0));
+                if !write_task_bytes(t.pml4, sa, &sockaddr_in(pport, pip)) {
+                    ret = EFAULT_;
+                }
+            }
+            if consumed {
+                if let Some(k) = tcp_socks()[si].as_mut() {
+                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                }
+            }
+            return ret;
+        }
+    } else {
+        // Already woken — rax holds the grand total directly (no
+        // per-call conversion: there is no live outer loop).
+        return t.ctx.rax;
+    }
+    block_switch()
+}
+
 /// Stream receive shared by read()/recvfrom() on a TCP fd.
-/// `sa` (when nonzero) gets the peer's sockaddr.
+/// `sa` (when nonzero) gets the peer's sockaddr. `pv` carries
+/// MSG_PEEK (bit 0) and the rxb snapshot offset (bits 1+) that
+/// recvmsg's iovec loop uses to distribute one peek across
+/// buffers — non-peek callers always pass 0.
 fn tcp_recv_or_block(
     ctx: &mut UCtx,
     si: usize,
@@ -44654,20 +45148,45 @@ fn tcp_recv_or_block(
     len: u64,
     sa: u64,
     dw: bool,
+    pv: u64,
 ) -> u64 {
     const ENOTCONN: u64 = (-107i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
+    let (peek, poff) = (pv & 1 != 0, (pv >> 1) as usize);
     if cur_mut().is_none() {
         return EBADF;
+    }
+    // recvfrom's peer-sockaddr out-param validates upfront like
+    // buf — Linux's move_addr_to_kernel runs before the copy.
+    if sa != 0 && !range_ok_w(sa, 16) {
+        return EFAULT;
     }
     crate::e1000::rx_drain();
     {
         let socks = tcp_socks();
         let Some(k) = socks[si].as_mut() else { return EBADF };
         if k.dead {
+            // A WAITALL/iovec continuation (poff > 0) already
+            // delivered bytes — Linux keeps sk_err latched for
+            // the NEXT recv when copied > 0, so answer EOF here
+            // without consuming.
+            if poff > 0 {
+                return 0;
+            }
             // First consumer gets -sk_err once; later reads hit
             // EOF (Linux's post-consume TCP_CLOSE answer).
             let e = core::mem::take(&mut k.err);
+            if e == 0 && sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(
+                        t.pml4,
+                        sa,
+                        &sockaddr_in(k.peer_port, k.peer_ip),
+                    ) {
+                        return EFAULT;
+                    }
+                }
+            }
             return if e != 0 { (-(e as i64)) as u64 } else { 0 };
         }
         match k.state {
@@ -44679,33 +45198,76 @@ fn tcp_recv_or_block(
             _ => return ENOTCONN, // no data stream yet
         }
         if len == 0 {
+            if sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(
+                        t.pml4,
+                        sa,
+                        &sockaddr_in(k.peer_port, k.peer_ip),
+                    ) {
+                        return EFAULT;
+                    }
+                }
+            }
             return 0; // recv(…, 0) never parks nor ACKs
         }
         if k.rxl > 0 {
-            let n = core::cmp::min(k.rxl, len as usize);
-            if n > 0 && !range_ok_w(buf, n as u64) {
-                return EFAULT;
+            // MSG_PEEK reads the snapshot at poff without
+            // consuming; a poff at/past rxl means a sibling
+            // recv already ate the prefix — no data for us.
+            let src = if peek { poff } else { 0 };
+            let avail = k.rxl.saturating_sub(src);
+            if avail > 0 {
+                let n = core::cmp::min(avail, len as usize);
+                if n > 0 && !range_ok_w(buf, n as u64) {
+                    return EFAULT;
+                }
+                // SAFETY: buf validated writable under this task's
+                // page table; rxb holds received bytes only.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        tcp_rxb(si).as_ptr().add(src),
+                        buf as *mut u8,
+                        n,
+                    );
+                }
+                if !peek {
+                    tcp_rxb(si).copy_within(n..k.rxl, 0);
+                    k.rxl -= n;
+                    // Window update: the peer's last-seen window
+                    // may be 0.
+                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                }
+                if sa != 0 {
+                    if let Some(t) = cur_mut() {
+                        if !write_task_bytes(
+                            t.pml4,
+                            sa,
+                            &sockaddr_in(k.peer_port, k.peer_ip),
+                        ) {
+                            return EFAULT;
+                        }
+                    }
+                }
+                return n as u64;
             }
-            // SAFETY: buf validated writable under this task's
-            // page table; rxb holds received bytes only.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    tcp_rxb(si).as_ptr(),
-                    buf as *mut u8,
-                    n,
-                );
-            }
-            tcp_rxb(si).copy_within(n..k.rxl, 0);
-            k.rxl -= n;
-            // Window update: the peer's last-seen window may be 0.
-            let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
-            return n as u64;
         }
         // fin_rx covers peer FIN and post-connect SHUT_RD; the
         // raw mask bit also catches a SHUT_RD latched back in
         // TCP_CLOSE that survived connect() (inet_shutdown's
         // fallthrough latches before answering ENOTCONN).
         if k.fin_rx || k.shut & 1 != 0 || k.state == TcpState::Closed {
+            if sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(
+                        t.pml4,
+                        sa,
+                        &sockaddr_in(k.peer_port, k.peer_ip),
+                    ) {
+                        return EFAULT;
+                    }
+                }
+            }
             return 0; // EOF
         }
     }
@@ -44724,7 +45286,9 @@ fn tcp_recv_or_block(
         tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0),
     );
     t.wait_ptr = buf;
-    t.wait_len = len.min(TCP_RX_CAP as u64);
+    t.wait_len = len.min(TCP_RX_CAP as u64)
+        | if peek { TCPW_PEEK } else { 0 }
+        | (((poff as u64) & TCPW_OFF_MASK) << TCPW_OFF_SHIFT);
     t.wait_ptr2 = sa;
     t.wait_deadline = sock_deadline(tcp_timeo(si, false));
     t.ctx = *ctx;
@@ -44742,24 +45306,66 @@ fn tcp_recv_or_block(
             let socks = tcp_socks();
             match socks[si].as_mut() {
                 Some(k) if k.dead => {
-                    let e = core::mem::take(&mut k.err);
-                    Some(if e != 0 { (-(e as i64)) as u64 } else { 0 })
+                    // Continuation progress keeps sk_err latched
+                    // for the next recv (Linux copied>0 rule).
+                    let off = ((t.wait_len >> TCPW_OFF_SHIFT)
+                        & TCPW_OFF_MASK) as usize;
+                    if off > 0 {
+                        Some(0)
+                    } else {
+                        let e = core::mem::take(&mut k.err);
+                        Some(if e != 0 {
+                            (-(e as i64)) as u64
+                        } else {
+                            0
+                        })
+                    }
                 }
                 Some(k) if k.rxl > 0 => {
-                    let n = core::cmp::min(k.rxl, t.wait_len as usize);
-                    // SAFETY: buf was validated writable above; the
-                    // bytes come from this task's own socket queue.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            tcp_rxb(si).as_ptr(),
-                            buf as *mut u8,
-                            n,
+                    // Same MSG_PEEK decode as wake_tcp_recv —
+                    // snapshot at the packed offset, consume only
+                    // for real reads.
+                    let wl = t.wait_len;
+                    let (pk, off) = (
+                        wl & TCPW_PEEK != 0,
+                        ((wl >> TCPW_OFF_SHIFT) & TCPW_OFF_MASK)
+                            as usize,
+                    );
+                    let src = if pk { off } else { 0 };
+                    let avail = k.rxl.saturating_sub(src);
+                    if avail == 0 {
+                        // Prefix consumed — EOF/error like a
+                        // drained recv, else stay armed.
+                        if k.fin_rx
+                            || k.shut & 1 != 0
+                            || k.state == TcpState::Closed
+                        {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    } else {
+                        let n = core::cmp::min(
+                            avail,
+                            (wl & TCPW_LEN) as usize,
                         );
+                        // SAFETY: buf was validated writable above;
+                        // the bytes come from this task's own
+                        // socket queue.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                tcp_rxb(si).as_ptr().add(src),
+                                buf as *mut u8,
+                                n,
+                            );
+                        }
+                        if !pk {
+                            tcp_rxb(si).copy_within(n..k.rxl, 0);
+                            k.rxl -= n;
+                            winup = true;
+                        }
+                        Some(n as u64)
                     }
-                    tcp_rxb(si).copy_within(n..k.rxl, 0);
-                    k.rxl -= n;
-                    winup = true;
-                    Some(n as u64)
                 }
                 Some(k)
                     if k.fin_rx
@@ -44775,17 +45381,45 @@ fn tcp_recv_or_block(
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
+            let mut ret = v;
+            if t.wait_ptr2 != 0 {
+                // recvfrom asked for the peer's sockaddr — only
+                // on a non-negative result; a failed copy is
+                // EFAULT like move_addr_to_user.
+                if (v as i64) >= 0 {
+                    let (pip, pport) = tcp_socks()[si]
+                        .as_ref()
+                        .map(|k| (k.peer_ip, k.peer_port))
+                        .unwrap_or(([0; 4], 0));
+                    if !write_task_bytes(
+                        t.pml4,
+                        t.wait_ptr2,
+                        &sockaddr_in(pport, pip),
+                    ) {
+                        ret = (-14i64) as u64; // EFAULT
+                    }
+                }
+                t.wait_ptr2 = 0;
+            }
             if winup {
                 let socks = tcp_socks();
                 if let Some(k) = socks[si].as_mut() {
                     let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
                 }
             }
-            return v;
+            return ret;
         }
     } else {
-        // Already woken by the race — rax holds the result.
-        return t.ctx.rax;
+        // Already woken by the race — rax holds the wake's
+        // cumulative result (continuation offset + served). This
+        // frame is still live, so hand the loop its per-call
+        // share; negative errnos pass through untouched.
+        let v = t.ctx.rax;
+        return if (v as i64) >= 0 {
+            v.wrapping_sub(poff as u64)
+        } else {
+            v
+        };
     }
     block_switch()
 }
