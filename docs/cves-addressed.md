@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**590 unique CVEs recorded.**
+**591 unique CVEs recorded.**
 
 ## klib ports
 
@@ -103,6 +103,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2010-3698 | run-341 stall-flake fix — per-task ds/es save/restore on every switch path (PRE-EXISTING… | audit run-84 scoped quick (security-audit skill): 3 confirmed, all fixed in-run — (1) unvalidated load_gs: set_thread_area seg_not_present desc + unconditional gs_sel -> mov gs #N… |
 | CVE-2010-3698 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… | audit run-83 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2020-29534, CVE-2017-17053, CVE-2019-13233, CVE-2014-9090, CVE-2010-3698 — absent-subsystem cla… |
 | CVE-2010-3698 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… | audit run-83 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2020-29534, CVE-2017-17053, CVE-2019-13233, CVE-2014-9090, CVE-2010-3698 — absent-subsystem cla… |
+| CVE-2010-4083 | run-402 | fixed in-tree — `sem_id_resolve_ns(a.semid, ns)` + `sem_undo_all(cpid, cipci)` in `exit_bookkeeping_body` before `release_ipc` & `wait4` wake; `ipcns_purge(i)` reclaiming `SHMSEGS… |
 | CVE-2010-5328 | process groups + sessions + job control: Task.pgid/sid/did_exec, TaskState::Stopped, Wait… | run-63 scoped audit: 4 confirmed all fixed — (c1) no-runnable teardown/hang: Stopped made "no runnable != run over" false, and hlt-idle kernel frames skipped poll_expire/rx_drain/… |
 | CVE-2011-1020 | procfs breadth 2: fd/fdinfo dirs + fd-link share-open, exe/cwd/root links, statm/environ/… | 1020 n/a by construction: Rustux has no uids/setuid/credentials — no privilege boundary exists for the missing check to cross; single-tenant, all tasks already see all files. Shar… |
 | CVE-2011-1082 | epoll EPOLLET+EPOLLONESHOT (depth rung — syscall surface already wired): the documented "… | audit run-99 scoped quick (security-audit skill): 0 confirmed; cve-now epoll class sweep — all kernel epoll CVEs are nesting/lifetime classes absent in the OFD-pin model; ET/ONESH… |
@@ -708,6 +709,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52923 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2026-52923 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16 | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-52923 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16) | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
+| CVE-2026-52923 | run-402 | fixed in-tree — `sem_id_resolve_ns(a.semid, ns)` + `sem_undo_all(cpid, cipci)` in `exit_bookkeeping_body` before `release_ipc` & `wait4` wake; `ipcns_purge(i)` reclaiming `SHMSEGS… |
 | CVE-2026-52928 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-52928 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
 | CVE-2026-52928 | unix-seqpacket + recvmmsg rung: SOCK_SEQPACKET (5) for AF_UNIX — socketpair + bind/listen… | audit run-52 scoped quick (security-audit skill): 0 confirmed, 2 hardened in-run; cve-now checked: CVE-2026-52928 — n/a. Verified: make run exit 33, 83 tasks, frames equal; unixte… |
