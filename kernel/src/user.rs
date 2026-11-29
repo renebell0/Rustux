@@ -35539,14 +35539,16 @@ pub static UDP_RX_HIT: core::sync::atomic::AtomicU64 =
 pub static UDP_RX_DROP: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
-pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8]) {
+/// `ins` is the netns the frame arrived in — 0 for wire ingress,
+/// the sender's tag for loopback. Only sockets in it can match.
+pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8], ins: u8) {
     use core::sync::atomic::Ordering::Relaxed;
     let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
     // NET-ns: wire packets demux only to root-netns sockets — the
     // physical interface lives there. A namespaced socket bound to
     // the same port never steals root's ingress.
     let Some(si) = socks.iter().position(|s| {
-        s.as_ref().is_some_and(|k| k.ns == 0 && k.port == dport)
+        s.as_ref().is_some_and(|k| k.ns == ins && k.port == dport)
     }) else {
         UDP_RX_DROP.fetch_add(1, Relaxed);
         return; // nobody bound to this port — drop
@@ -36509,11 +36511,13 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
         return EMSGSIZE;
     }
     // NET-ns: a non-root namespace has no route to the wire —
-    // rustux has no veth, so the honest Linux-fresh-netns semantics
-    // is ENETUNREACH on every egress attempt, wire state aside.
+    // rustux has no veth. Loopback IS up per-namespace though
+    // (slice 2): 127/8 egress is the one reachable destination.
     {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0)
+            && dip[0] != 127
+        {
             return (-101i64) as u64; // ENETUNREACH
         }
     }
@@ -36548,7 +36552,11 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
         r.or_else(crate::e1000::gw_mac)
     };
     let Some(mac) = mac else { return EHOSTUNREACH };
-    if !crate::e1000::udp_tx(mac, dip, sport, dport, pay) {
+    let uns = {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+        socks[si].as_ref().map(|k| k.ns).unwrap_or(0)
+    };
+    if !crate::e1000::udp_tx(mac, dip, sport, dport, pay, uns) {
         return (-5i64) as u64; // EIO — tx ring rejected
     }
     pay.len() as u64
@@ -40438,10 +40446,10 @@ fn tun_write(ti: usize, buf: u64, len: u64) -> u64 {
         m.copy_from_slice(&pay[6..12]);
         pkt_tap(pay, 3, false);
         if pay[12] == 8 && pay[13] == 0 && pay.len() >= 34 {
-            crate::e1000::ip_demux(&pay[14..], m);
+            crate::e1000::ip_demux(&pay[14..], m, 0);
         }
     } else if pay.len() >= 20 && pay[0] >> 4 == 4 {
-        crate::e1000::ip_demux(pay, TUN_MAC);
+        crate::e1000::ip_demux(pay, TUN_MAC, 0);
     } else {
         return EINVAL;
     }
@@ -41471,6 +41479,7 @@ fn tcp_seg(
         k.peer_mac, k.peer_ip, k.port, k.peer_port, k.snd_nxt,
         k.rcv_nxt, flags, payload,
         (TCP_RX_CAP - k.rxl).min(0xffff) as u16,
+        k.ns,
     )
 }
 
@@ -41485,6 +41494,7 @@ fn tcp_rst(
     ack: u32,
     flags: u8,
     plen: usize,
+    ins: u8,
 ) {
     if flags & crate::net::TCP_RST != 0 {
         return;
@@ -41498,7 +41508,7 @@ fn tcp_rst(
         (0, seq.wrapping_add(used), crate::net::TCP_RST | crate::net::TCP_ACK)
     };
     let _ = crate::e1000::tcp_tx(
-        src_mac, src_ip, dport, sport, s, a, fl, &[], 1460,
+        src_mac, src_ip, dport, sport, s, a, fl, &[], 1460, ins,
     );
 }
 
@@ -41740,14 +41750,14 @@ fn tcp_rx_conn(
                     wake_pollers();
                 } else {
                     // Listener gone or backlog full — RST the child.
-                    let (pm, pi, sp, dp, sn) = {
+                    let (pm, pi, sp, dp, sn, xns) = {
                         let k = socks[ci].as_ref().unwrap();
                         (k.peer_mac, k.peer_ip, k.port, k.peer_port,
-                         k.snd_nxt)
+                         k.snd_nxt, k.ns)
                     };
                     let _ = crate::e1000::tcp_tx(
                         pm, pi, sp, dp, sn, 0, crate::net::TCP_RST, &[],
-                        1460,
+                        1460, xns,
                     );
                     tcp_free(ci);
                 }
@@ -41841,11 +41851,12 @@ pub fn tcp_rx(
     ack: u32,
     flags: u8,
     payload: &[u8],
+    ins: u8,
 ) {
     let socks = tcp_socks();
     if let Some(ci) = socks.iter().position(|s| {
         s.as_ref().is_some_and(|k| {
-            k.ns == 0 // wire ingress belongs to the root netns
+            k.ns == ins // frames match sockets in their own netns only
                 && !matches!(k.state, TcpState::Listen | TcpState::Init)
                 && k.port == dport
                 && k.peer_port == sport
@@ -41858,12 +41869,12 @@ pub fn tcp_rx(
     if flags & crate::net::TCP_SYN != 0 && flags & crate::net::TCP_ACK == 0 {
         let Some(li) = socks.iter().position(|s| {
             s.as_ref().is_some_and(|k| {
-                k.ns == 0 && k.state == TcpState::Listen && k.port == dport
+                k.ns == ins && k.state == TcpState::Listen && k.port == dport
             })
         }) else {
             // SYN to a closed port — refuse, so connect() sees it.
             tcp_rst(src_ip, src_mac, sport, dport, seq, ack, flags,
-                    payload.len());
+                    payload.len(), ins);
             return;
         };
         // Bound half-open + accepted children per listener.
@@ -41912,7 +41923,7 @@ pub fn tcp_rx(
         let _ = crate::e1000::tcp_tx(
             src_mac, src_ip, dport, sport, isn,
             seq.wrapping_add(1),
-            crate::net::TCP_SYN | crate::net::TCP_ACK, &[], 1460,
+            crate::net::TCP_SYN | crate::net::TCP_ACK, &[], 1460, cins,
         );
         // If the peer vanishes the child reaps when the listener
         // closes; the ACK completing it moves it to the backlog.
@@ -41920,7 +41931,7 @@ pub fn tcp_rx(
     }
     // Nothing to catch it — closed-port RST.
     tcp_rst(src_ip, src_mac, sport, dport, seq, ack, flags,
-            payload.len());
+            payload.len(), ins);
 }
 
 /// Initiate a connection: SYN out, then block (with a ~10s
@@ -41990,12 +42001,13 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
     let Some((dport, dip)) = parse_sockaddr(t.pml4, sa) else {
         return EAFNOSUPPORT;
     };
-    // NET-ns: a non-root namespace has no route anywhere — rustux
-    // has no veth and no per-ns loopback yet, so the honest
-    // Linux-fresh-netns semantics is ENETUNREACH for every peer.
+    // NET-ns: a non-root namespace has no wire route — but its
+    // loopback is up, so 127/8 peers connect per-namespace.
     {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0)
+            && dip[0] != 127
+        {
             return (-101i64) as u64; // ENETUNREACH
         }
     }
@@ -42030,9 +42042,11 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             .load(core::sync::atomic::Ordering::Relaxed);
         k.ctl_tries = 0;
         let isn = k.snd_nxt.wrapping_sub(1);
+        let xns = k.ns;
+        let xp = k.port;
         let _ = crate::e1000::tcp_tx(
-            mac, dip, k.port, dport, isn, 0, crate::net::TCP_SYN, &[],
-            1460,
+            mac, dip, xp, dport, isn, 0, crate::net::TCP_SYN, &[],
+            1460, xns,
         );
         // Loopback may have completed the handshake inside the tx.
         match k.state {
@@ -42096,19 +42110,20 @@ fn tcp_retx() {
                 {
                     continue;
                 }
-                let (pm, pi, sp, dp, isn) = (
+                let (pm, pi, sp, dp, isn, xns) = (
                     k.peer_mac,
                     k.peer_ip,
                     k.port,
                     k.peer_port,
                     k.snd_nxt.wrapping_sub(1),
+                    k.ns,
                 );
                 // tcp_tx may complete (or RST) the handshake on
                 // loopback — re-borrow rather than hold `k` across
                 // it, and re-verify slot identity: a drain could have
                 // freed AND reallocated this slot to a different conn.
                 let _ = crate::e1000::tcp_tx(pm, pi, sp, dp, isn, 0,
-                    crate::net::TCP_SYN, &[], 1460);
+                    crate::net::TCP_SYN, &[], 1460, xns);
                 if let Some(k) = s.as_mut() {
                     if k.state == TcpState::SynSent
                         && k.port == sp
@@ -42128,13 +42143,13 @@ fn tcp_retx() {
                     // the slot under the deferred free. RST kills its
                     // end, then the slot is reclaimed.
                     k.dead = true;
-                    let (pm, pi, sp, dp, sn, an) = (
+                    let (pm, pi, sp, dp, sn, an, xns) = (
                         k.peer_mac, k.peer_ip, k.port, k.peer_port,
-                        k.snd_nxt, k.rcv_nxt,
+                        k.snd_nxt, k.rcv_nxt, k.ns,
                     );
                     let _ = crate::e1000::tcp_tx(pm, pi, sp, dp, sn, an,
                         crate::net::TCP_RST | crate::net::TCP_ACK, &[],
-                        1460);
+                        1460, xns);
                     stale[nstale] = si;
                     nstale += 1;
                     continue;
@@ -42148,13 +42163,13 @@ fn tcp_retx() {
                     && k.ctl_tries < MAX_TRIES
                     && elapsed >= RTO0 << k.ctl_tries
                 {
-                    let (pm, pi, sp, dp, sn, an) = (
+                    let (pm, pi, sp, dp, sn, an, xns) = (
                         k.peer_mac, k.peer_ip, k.port, k.peer_port,
-                        k.snd_nxt.wrapping_sub(1), k.rcv_nxt,
+                        k.snd_nxt.wrapping_sub(1), k.rcv_nxt, k.ns,
                     );
                     let _ = crate::e1000::tcp_tx(pm, pi, sp, dp, sn, an,
                         crate::net::TCP_FIN | crate::net::TCP_ACK, &[],
-                        1460);
+                        1460, xns);
                     if let Some(k) = s.as_mut() {
                         // Same slot-identity check as the SYN arm.
                         if k.port == sp && k.peer_port == dp {
@@ -42558,10 +42573,15 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     if dead {
         return EPIPE_;
     }
-    // NET-ns: non-root namespaces have no wire route.
+    // NET-ns: non-root sockets may only reach loopback peers —
+    // the peer canonicalizes to our own address at connect time.
     {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+        if socks[si].as_ref().is_some_and(|k| {
+            k.ns != 0
+                && k.peer_ip[0] != 127
+                && k.peer_ip != crate::e1000::our_ip()
+        }) {
             return (-101i64) as u64; // ENETUNREACH
         }
     }
@@ -42576,16 +42596,16 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     };
     // Snapshot what the segment needs — the tx path can re-enter
     // the table (loopback drain) so no borrow crosses it.
-    let (pm, pi, sp, dp, sn, rn, wnd) = {
+    let (pm, pi, sp, dp, sn, rn, wnd, xns) = {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
         let k = socks[si].as_ref().unwrap();
         (k.peer_mac, k.peer_ip, k.port, k.peer_port, k.snd_nxt,
-         k.rcv_nxt, (TCP_RX_CAP - k.rxl).min(0xffff) as u16)
+         k.rcv_nxt, (TCP_RX_CAP - k.rxl).min(0xffff) as u16, k.ns)
     };
     if !crate::e1000::tcp_tx(
         pm, pi, sp, dp, sn, rn,
         crate::net::TCP_PSH | crate::net::TCP_ACK,
-        pay, wnd,
+        pay, wnd, xns,
     ) {
         return (-5i64) as u64; // EIO — tx ring rejected
     }

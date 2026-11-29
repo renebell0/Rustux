@@ -139,6 +139,71 @@ int main(void) {
             check(cr2 == 0); // now resolves to the in-ns binding
             printf("netnstest: in-ns abstract connect resolves locally\n");
 
+            // 7. slice-2: per-ns loopback is UP. UDP first: bind a
+            // receiver, send to 127.0.0.1, get the datagram back.
+            int urx = socket(AF_INET, SOCK_DGRAM, 0);
+            check(urx >= 0);
+            struct sockaddr_in la;
+            memset(&la, 0, sizeof(la));
+            la.sin_family = AF_INET;
+            la.sin_port = htons(45680);
+            la.sin_addr.s_addr = htonl(INADDR_ANY);
+            check(bind(urx, (struct sockaddr *)&la, sizeof(la)) == 0);
+            int utx = socket(AF_INET, SOCK_DGRAM, 0);
+            check(utx >= 0);
+            struct sockaddr_in dst;
+            memset(&dst, 0, sizeof(dst));
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(45680);
+            inet_aton("127.0.0.1", &dst.sin_addr);
+            char msg = 'L';
+            ssize_t ss = sendto(utx, &msg, 1, 0, (struct sockaddr *)&dst, sizeof(dst));
+            check(ss == 1); // loopback egress no longer ENETUNREACH
+            char rb = 0;
+            int got = 0;
+            for (int t = 0; t < 2000 && !got; t++) {
+                ssize_t r = recv(urx, &rb, 1, MSG_DONTWAIT);
+                if (r == 1) got = 1;
+            }
+            check(got && rb == 'L');
+            printf("netnstest: in-ns udp loopback works\n");
+
+            // 8. TCP loopback: listen+connect+accept+data in-ns.
+            int tl = socket(AF_INET, SOCK_STREAM, 0);
+            check(tl >= 0);
+            struct sockaddr_in ta;
+            memset(&ta, 0, sizeof(ta));
+            ta.sin_family = AF_INET;
+            ta.sin_port = htons(45681);
+            ta.sin_addr.s_addr = htonl(INADDR_ANY);
+            check(bind(tl, (struct sockaddr *)&ta, sizeof(ta)) == 0);
+            check(listen(tl, 4) == 0);
+            int tc2 = socket(AF_INET, SOCK_STREAM, 0);
+            check(tc2 >= 0);
+            struct sockaddr_in td;
+            memset(&td, 0, sizeof(td));
+            td.sin_family = AF_INET;
+            td.sin_port = htons(45681);
+            inet_aton("127.0.0.1", &td.sin_addr);
+            int cr3 = connect(tc2, (struct sockaddr *)&td, sizeof(td));
+            check(cr3 == 0); // loopback connect succeeds in-ns
+            // loopback is synchronous here — the backlog is
+            // populated by the time connect returns.
+            int acc = accept(tl, 0, 0);
+            check(acc >= 0);
+            if (acc >= 0) {
+                char w = 'T';
+                check(write(tc2, &w, 1) == 1);
+                char rb2 = 0;
+                int got2 = 0;
+                for (int t = 0; t < 2000 && !got2; t++) {
+                    ssize_t r = recv(acc, &rb2, 1, MSG_DONTWAIT);
+                    if (r == 1) got2 = 1;
+                }
+                check(got2 && rb2 == 'T');
+            }
+            printf("netnstest: in-ns tcp loopback works\n");
+
             char ok = 'K';
             if (write(pfd[1], &ok, 1) != 1) fails++;
             _exit(fails ? 1 : 0);

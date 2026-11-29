@@ -2009,7 +2009,7 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
             let buf = unsafe {
                 core::slice::from_raw_parts(p.add(14), len as usize - 14)
             };
-            ip_demux(buf, m);
+            ip_demux(buf, m, 0);
         }
     }
     // Repost: the consumed slot becomes the new one-descriptor gap.
@@ -2096,7 +2096,7 @@ fn virtio_rx_one() -> Option<([u8; 4], [u8; 6])> {
     } else if et == 0x0800 {
         let mut m = [0u8; 6];
         m.copy_from_slice(&fr[6..12]);
-        ip_demux(&fr[14..n], m);
+        ip_demux(&fr[14..n], m, 0);
     }
     None
 }
@@ -2125,10 +2125,14 @@ pub fn rx_drain() {
 /// `pkt` is the IP packet (eth already stripped), `src_mac` the
 /// sender's link address — replies and accepted children keep it
 /// as their peer MAC.
-pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6]) {
+/// `lons` is the netns the frame belongs to — 0 for wire ingress,
+/// the sender's tag for loopback. Demux matches sockets in it only.
+pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
     let Some(ip) = crate::net::parse_ipv4(pkt) else { return };
     let our = our_ip();
-    if ip.proto == crate::net::NH_UDP && for_us(ip.dst, our, our_mask()) {
+    if ip.proto == crate::net::NH_UDP
+        && (for_us(ip.dst, our, our_mask()) || ip.dst[0] == 127)
+    {
         if let Some(u) = crate::net::parse_udp(ip.payload) {
             UDP_DEMUX.fetch_add(1, Ordering::Relaxed);
             if u.cksum_field == 0
@@ -2139,7 +2143,7 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6]) {
                     &ip.payload[..8 + u.payload.len()],
                 ))
             {
-                crate::user::udp_rx(ip.src, u.sport, u.dport, u.payload);
+                crate::user::udp_rx(ip.src, u.sport, u.dport, u.payload, lons);
             } else {
                 UDP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
             }
@@ -2158,7 +2162,7 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6]) {
             if let Some(t) = crate::net::parse_tcp(ip.payload) {
                 crate::user::tcp_rx(
                     ip.src, src_mac, t.sport, t.dport, t.seq, t.ack,
-                    t.flags, t.payload,
+                    t.flags, t.payload, lons,
                 );
             }
         }
@@ -2169,7 +2173,9 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6]) {
 /// iteratively because nested demux->tx->demux recursion would
 /// overflow the 8KiB syscall stacks — Linux's lo defers through
 /// softirq the same way.
-static mut LO_Q: [([u8; 1600], u16); 4] = [([0; 1600], 0); 4];
+/// Queue entries carry the sender's netns slot — loopback is
+/// per-namespace in Linux, and the tag is what demux matches on.
+static mut LO_Q: [([u8; 1600], u16, u8); 4] = [([0; 1600], 0, 0); 4];
 static mut LO_N: usize = 0;
 static mut LO_DRAIN: bool = false;
 /// Shared build/pop buffers — dead once the frame is queued or
@@ -2181,7 +2187,7 @@ static mut DRAIN_F: [u8; 1600] = [0; 1600];
 static mut VDRAIN_F: [u8; 1600] = [0; 1600];
 
 /// Pop the oldest queued loopback frame into a caller buffer.
-fn lo_pop(out: &mut [u8]) -> Option<u16> {
+fn lo_pop(out: &mut [u8]) -> Option<(u16, u8)> {
     unsafe {
         let n = *core::ptr::addr_of!(LO_N);
         if n == 0 {
@@ -2189,12 +2195,13 @@ fn lo_pop(out: &mut [u8]) -> Option<u16> {
         }
         let q = &mut *core::ptr::addr_of_mut!(LO_Q);
         let len = q[0].1;
+        let tag = q[0].2;
         out[..1600].copy_from_slice(&q[0].0);
         for i in 1..n {
             q[i - 1] = q[i];
         }
         *core::ptr::addr_of_mut!(LO_N) = n - 1;
-        Some(len)
+        Some((len, tag))
     }
 }
 
@@ -2209,13 +2216,13 @@ fn lo_drain() {
         *core::ptr::addr_of_mut!(LO_DRAIN) = true;
     }
     let fr = unsafe { &mut *core::ptr::addr_of_mut!(DRAIN_F) };
-    while let Some(l) = lo_pop(fr) {
+    while let Some((l, tag)) = lo_pop(fr) {
         let l = l as usize;
         if l >= 14 {
             crate::user::pkt_tap(&fr[..l], 1, false);
             let mut m = [0u8; 6];
             m.copy_from_slice(&fr[6..12]);
-            ip_demux(&fr[14..l], m);
+            ip_demux(&fr[14..l], m, tag);
         }
     }
     unsafe { *core::ptr::addr_of_mut!(LO_DRAIN) = false };
@@ -2234,6 +2241,7 @@ pub fn tcp_tx(
     flags: u8,
     payload: &[u8],
     wnd: u16,
+    txns: u8,
 ) -> bool {
     if !nic_live() {
         return false;
@@ -2273,6 +2281,7 @@ pub fn tcp_tx(
             if len < q.len() {
                 q[len].0[..n].copy_from_slice(&f[..n]);
                 q[len].1 = n as u16;
+                q[len].2 = txns;
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
             }
         }
@@ -2373,7 +2382,7 @@ pub fn arp_resolve(target: [u8; 4]) -> Option<[u8; 6]> {
 
 /// Transmit one UDP datagram through the live ring — checksums
 /// computed by build_udp4, our leased address as the source.
-pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> bool {
+pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload: &[u8], txns: u8) -> bool {
     if !nic_live() {
         return false;
     }
@@ -2382,6 +2391,24 @@ pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload
     m.copy_from_slice(&mac[2..8]);
     let mut f = [0u8; 1600];
     let n = crate::net::build_udp4(&mut f, dst_mac, m, our_ip(), dst_ip, sport, dport, payload);
+    // Loopback: queue for the deferred drain exactly like tcp_tx,
+    // tagged with the sender's netns so demux stays per-namespace.
+    let our = our_ip();
+    if n != 0 && (dst_ip == our || dst_ip[0] == 127) {
+        unsafe {
+            let q = &mut *core::ptr::addr_of_mut!(LO_Q);
+            let len = *core::ptr::addr_of!(LO_N);
+            if len < q.len() {
+                q[len].0[..n].copy_from_slice(&f[..n]);
+                q[len].1 = n as u16;
+                q[len].2 = txns;
+                *core::ptr::addr_of_mut!(LO_N) = len + 1;
+            }
+        }
+        lo_drain();
+        UDP_TX_OK.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     let ok = n != 0 && tx_eth(&mut f[..n.max(60)]);
     if ok {
         UDP_TX_OK.fetch_add(1, Ordering::Relaxed);
