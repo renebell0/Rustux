@@ -12338,12 +12338,16 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64) -> u64 {
 /// replace the epoch base so wall_now reports the requested second
 /// forward; the tick delta keeps it monotonic from there.
 pub fn sys_clock_settime(clk: u64, ts: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
     const EFAULT_: u64 = EFAULT;
     if clk != 0 {
         return EINVAL;
     }
     if !range_ok(ts, 16) {
         return EFAULT_;
+    }
+    if cur_mut().is_none_or(|t| t.uid != 0) {
+        return EPERM_; // CAP_SYS_TIME
     }
     // SAFETY: validated user timespec under cur cr3.
     let (sec, nsec) = unsafe {
@@ -12775,8 +12779,12 @@ pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx) -> u64 {
 /// the timezone arg is validated readable but ignored like every
 /// post-2.6 kernel that keeps tz only for ABI (glibc passes NULL).
 pub fn sys_settimeofday(tv: u64, tz: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
     if tz != 0 && !range_ok(tz, 8) {
         return EFAULT;
+    }
+    if cur_mut().is_none_or(|t| t.uid != 0) {
+        return EPERM_; // CAP_SYS_TIME
     }
     if tv == 0 {
         // tv==NULL is the timezone-only form — accepted, inert.
@@ -13648,8 +13656,27 @@ pub fn sys_getpriority(which: u64, who: u64) -> u64 {
 }
 
 pub fn sys_setpriority(which: u64, who: u64, prio: i64) -> u64 {
+    let prio = prio as i32 as i64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const EACCES_: u64 = (-13i64) as u64;
     if let Some(e) = pri_check(which, who) {
         return e;
+    }
+    let Some(my_uid) = cur_mut().map(|t| t.uid) else {
+        return EPERM_;
+    };
+    if which == 0 && who != 0 && my_uid != 0 {
+        if let Some(gp) = vpid_resolve(who) {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if let Some(i) = task_slot_by_pid(gp) {
+                if tasks[i].as_ref().is_some_and(|rt| rt.uid != my_uid) {
+                    return EPERM_;
+                }
+            }
+        }
+    }
+    if prio < 0 && my_uid != 0 {
+        return EACCES_; // CAP_SYS_NICE required to lower nice value
     }
     let _ = prio.clamp(-20, 19);
     0
@@ -15057,7 +15084,11 @@ fn uts_set(dst: &mut [u8; 64], dstlen: &mut usize, name: u64, len: u64) -> u64 {
 
 /// sethostname(name, len): writes utsname's nodename slot.
 pub fn sys_sethostname(name: u64, len: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
+    if t.uid != 0 {
+        return EPERM_; // CAP_SYS_ADMIN
+    }
     let tb = utst(t);
     let UtsTab { nlen, node, .. } = tb;
     let mut l = *nlen as usize;
@@ -15068,7 +15099,11 @@ pub fn sys_sethostname(name: u64, len: u64) -> u64 {
 
 /// setdomainname(name, len): writes utsname's domainname slot.
 pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
+    if t.uid != 0 {
+        return EPERM_; // CAP_SYS_ADMIN
+    }
     let tb = utst(t);
     let UtsTab { dlen, domain, .. } = tb;
     let mut l = *dlen as usize;
@@ -17910,12 +17945,52 @@ pub fn sys_set_robust_list32(_head: u64, len: u64) -> u64 {
 /// prlimit64(pid, res, new, old): report RLIM_INFINITY for `old`;
 /// `new` is accepted and ignored (bounded resources are enforced by
 /// the allocator tables, not rlimit).
-pub fn sys_prlimit64(_pid: u64, _res: u64, _new: u64, old: u64) -> u64 {
-    if old != 0 {
-        if !range_ok_w(old, 16) {
+pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    if res >= 16 {
+        return EINVAL; // RLIM_NLIMITS = 16
+    }
+    let pid_i = pid as u32 as i32;
+    if pid_i < 0 {
+        return EINVAL;
+    }
+    if new != 0 {
+        if !range_ok(new, 16) {
             return EFAULT;
         }
-        // SAFETY: validated writable user range.
+        let (cur_lim, max_lim) = unsafe {
+            (
+                (new as *const u64).read_unaligned(),
+                (new as *const u64).add(1).read_unaligned(),
+            )
+        };
+        if cur_lim > max_lim {
+            return EINVAL;
+        }
+    }
+    if old != 0 && !range_ok_w(old, 16) {
+        return EFAULT;
+    }
+    let Some(my_uid) = cur_mut().map(|t| t.uid) else {
+        return EINVAL;
+    };
+    if pid_i > 0 {
+        let Some(gp) = vpid_resolve(pid_i as u64) else {
+            return ESRCH_;
+        };
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let Some(i) = task_slot_by_pid(gp) else {
+            return ESRCH_;
+        };
+        let Some(rt) = tasks[i].as_ref().filter(|r| r.state != TaskState::Exited) else {
+            return ESRCH_;
+        };
+        if my_uid != 0 && my_uid != rt.uid {
+            return EPERM_;
+        }
+    }
+    if old != 0 {
         unsafe {
             (old as *mut u64).write_unaligned(u64::MAX);
             (old as *mut u64).add(1).write_unaligned(u64::MAX);
@@ -19427,6 +19502,9 @@ pub fn sys_fsconfig(
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
+    if t.uid != 0 {
+        return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
+    }
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::FsCtx(si) = o.kind else { return EINVAL_ };
     let fscs = unsafe { &mut *core::ptr::addr_of_mut!(FSCS) };
@@ -19481,6 +19559,9 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
+    if t.uid != 0 {
+        return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
+    }
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::FsCtx(si) = o.kind else { return EINVAL_ };
     let fscs = unsafe { &mut *core::ptr::addr_of_mut!(FSCS) };

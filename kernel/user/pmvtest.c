@@ -148,6 +148,39 @@ int main(void) {
     struct timespec want = { .tv_sec = 1730000000, .tv_nsec = 0 };
     check(syscall(SYS_clock_settime, CLOCK_REALTIME, &want) == 0,
           "clock_settime REALTIME ok");
+    {
+        int fsfd = (int)syscall(430, "tmpfs", 0); // fsopen as root before fork
+        pid_t uc = fork();
+        if (uc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            errno = 0;
+            if (syscall(SYS_clock_settime, CLOCK_REALTIME, &want) != -1 || errno != EPERM) bad++;
+            errno = 0;
+            if (syscall(170, "evil", 4) != -1 || errno != EPERM) bad++; // sethostname
+            errno = 0;
+            if (syscall(171, "evil", 4) != -1 || errno != EPERM) bad++; // setdomainname
+            errno = 0;
+            if (syscall(164, &want, 0) != -1 || errno != EPERM) bad++; // settimeofday
+            if (fsfd >= 0) {
+                errno = 0;
+                if (syscall(431, fsfd, 6, 0, 0, 0) != -1 || errno != EPERM) bad++; // inherited fsconfig
+                errno = 0;
+                if (syscall(432, fsfd, 0, 0) != -1 || errno != EPERM) bad++; // inherited fsmount
+            }
+            errno = 0;
+            if (syscall(141, 0, 0, -5) != -1 || errno != EACCES) bad++; // setpriority(-5) CAP_SYS_NICE
+            uint64_t rl[2] = {0, 0};
+            errno = 0;
+            if (syscall(302, getppid(), 7, 0, rl) != -1 || errno != EPERM) bad++; // cross-uid prlimit64
+            _exit(bad);
+        }
+        if (fsfd >= 0) close(fsfd);
+        int ust = 0;
+        waitpid(uc, &ust, 0);
+        check(WIFEXITED(ust) && WEXITSTATUS(ust) == 0,
+              "unpriv time/uts/mount/nice/prlimit64 -> EPERM/EACCES");
+    }
     /* stest writes 1740000000 and iotest jumps the wall by its own
        epoch-relative deltas — a foreign write can land between our
        settime and this read. Re-write + re-read until it lands in
