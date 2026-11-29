@@ -4264,7 +4264,7 @@ pub fn root_copy_dir(path: &[u8], mode: u16) -> bool {
         path: [0; 128],
         nlen: path.len(),
         mode: mode & 0o7777,
-        uid: 0,
+        uid: cur_mut().map_or(0, |t| t.uid),
         gid: 0,
         atime: s,
         atime_ns: ns,
@@ -4291,7 +4291,7 @@ fn now() -> (u64, u32) {
 fn vfile_stamp(v: &mut VFile, mode: u64, umask: u16) {
     let (s, ns) = now();
     v.mode = (mode & 0o7777 & !(umask as u64)) as u16;
-    v.uid = 0;
+    v.uid = cur_mut().map_or(0, |t| t.uid);
     v.gid = 0;
     v.atime = s;
     v.atime_ns = ns;
@@ -20844,6 +20844,9 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    if !dir_wx_allow(p) {
+        return (-13i64) as u64; // EACCES — may_create_in_dir
+    }
     let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
     let Some(i) = ds.iter().position(Option::is_none) else {
         crate::log::printk(format_args!(
@@ -20858,7 +20861,7 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
         path: [0; 128],
         nlen: p.len(),
         mode: (mode & 0o7777 & !(umask as u64)) as u16,
-        uid: 0,
+        uid: cur_mut().map_or(0, |t| t.uid),
         gid: 0,
         atime: s,
         atime_ns: ns,
@@ -20892,6 +20895,9 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
         Err(e) => return e,
     };
     let p = &rb[..rn];
+    if !dir_wx_allow(p) {
+        return (-13i64) as u64; // EACCES
+    }
     if is_file(p) {
         return ENOTDIR_;
     }
@@ -26811,6 +26817,9 @@ pub fn fs_symlink(dfd: u64, target: &[u8], linkpath: &[u8]) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    if !dir_wx_allow(p) {
+        return (-13i64) as u64; // EACCES — may_create_in_dir
+    }
     let r = vfile_create(p);
     if (r as i64) < 0 {
         return r;
@@ -26885,6 +26894,9 @@ pub fn fs_mknod(dfd: u64, path: &[u8], mode: u64, rdev: u64) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    if !dir_wx_allow(p) {
+        return (-13i64) as u64; // EACCES — may_create_in_dir
+    }
     let r = vfile_create(p);
     if (r as i64) < 0 {
         return r;
@@ -26909,7 +26921,7 @@ pub fn dev_init() {
             path: [0; 128],
             nlen: 3,
             mode: 0o755,
-            uid: 0,
+            uid: cur_mut().map_or(0, |t| t.uid),
             gid: 0,
             atime: s,
             atime_ns: ns,
@@ -26928,7 +26940,7 @@ pub fn dev_init() {
             path: [0; 128],
             nlen: 7,
             mode: 0o755,
-            uid: 0,
+            uid: cur_mut().map_or(0, |t| t.uid),
             gid: 0,
             atime: s,
             atime_ns: ns,
@@ -26947,7 +26959,7 @@ pub fn dev_init() {
             path: [0; 128],
             nlen: 7,
             mode: 0o755,
-            uid: 0,
+            uid: cur_mut().map_or(0, |t| t.uid),
             gid: 0,
             atime: s,
             atime_ns: ns,
@@ -26966,7 +26978,7 @@ pub fn dev_init() {
             path: [0; 128],
             nlen: 9,
             mode: 0o755,
-            uid: 0,
+            uid: cur_mut().map_or(0, |t| t.uid),
             gid: 0,
             atime: s,
             atime_ns: ns,
@@ -28228,6 +28240,69 @@ fn cloexec_set(t: &mut Task, fi: usize, on: bool) {
 /// on either namespace; O_TRUNC needs write access (ignored on
 /// O_RDONLY per Linux); O_APPEND sets per-OFD append. Unknown flag
 /// bits → EINVAL, ENOENT when absent, EMFILE at the table bounds.
+/// Collapsed-Linux inode_permission: uid 0 is CAP_DAC_OVERRIDE —
+/// read/write always pass, exec still needs one x bit anywhere in
+/// the mode. Non-root picks the owner class when the uid matches,
+/// else the group class (every egid is 0 in the collapsed model, so
+/// a 0-gid object's group class always applies), else other.
+/// `need` bits are rwx-positioned: 4 read, 2 write, 1 exec.
+fn dac_check(uid: u32, ouid: u32, ogid: u32, mode: u16, need: u16) -> bool {
+    if uid == 0 {
+        return (need & 1) == 0 || mode & 0o111 != 0;
+    }
+    let shift = if uid == ouid {
+        6u16
+    } else if ogid == 0 {
+        3u16
+    } else {
+        0u16
+    };
+    ((mode >> shift) & need) == need
+}
+
+/// write+exec DAC on one directory path — the object itself, not
+/// its parent. Untracked prefixes (the flat model's implicit root
+/// and archive-only dirs) carry no metadata to enforce -> allow.
+fn vdir_wx_allow(dir: &[u8]) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.uid == 0 {
+        return true;
+    }
+    if dir.is_empty() {
+        return true;
+    }
+    let Some(i) = vdir_find(dir) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[i].as_ref() else { return true };
+    dac_check(t.uid, d.uid, d.gid, d.mode, 2 | 1)
+}
+
+/// write+exec DAC on the parent directory of `path` — the
+/// creation/unlink/rename gate (Linux's may_create_in_dir /
+/// inode_permission on the parent).
+fn dir_wx_allow(path: &[u8]) -> bool {
+    match path.iter().rposition(|&c| c == b'/') {
+        Some(pos) => vdir_wx_allow(&path[..pos]),
+        None => true, // top-level — the implicit root dir
+    }
+}
+
+/// exec-bit DAC on a resolved regular vfile — archive/proc images
+/// carry no owner metadata and keep the mode-only test in
+/// sys_execveat. Anything but a regular file passes through.
+pub fn exec_x_allow(name: &[u8]) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if let Some(i) = vfile_find(name) {
+        let i = vfile_real(i);
+        if let Some(v) = vfile(i) {
+            if v.fmt == 0o100000 {
+                return dac_check(t.uid, v.uid, v.gid, v.mode, 1);
+            }
+        }
+    }
+    true
+}
+
 pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     const EROFS: u64 = (-30i64) as u64;
     const ENOTDIR: u64 = (-20i64) as u64;
@@ -28347,6 +28422,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             vn[vn_n + 1] = b"0123456789abcdef"[(d >> 4) as usize];
             vn_n += 2;
         }
+        if !vdir_wx_allow(path) {
+            return (-13i64) as u64; // EACCES
+        }
         let i = vfile_create_anon(&vn[..vn_n]);
         if (i as i64) < 0 {
             return i;
@@ -28423,6 +28501,21 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // A hard alias opens the inode it names — the OFD pins the
         // real slot, so every op shares data and meta.
         let i = vfile_real(i);
+        // DAC: the inode's class rwx bits gate the access mode —
+        // EACCES before truncation or driver dispatch, like
+        // inode_permission inside may_open.
+        if let Some(v) = vfile(i) {
+            let mut need = 0u16;
+            if acc != 1 {
+                need |= 4;
+            }
+            if acc != 0 {
+                need |= 2;
+            }
+            if !dac_check(t.uid, v.uid, v.gid, v.mode, need) {
+                return (-13i64) as u64; // EACCES
+            }
+        }
         let dev_node = vfile(i).is_some_and(|v| v.fmt != 0o100000);
         if flags & O_TRUNC != 0 && writing && !dev_node {
             let Some(v) = vfile(i) else { return ENOENT };
@@ -28612,7 +28705,17 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         };
         kind
     } else if dir_exists(path) {
-        // A real directory: read-only opens only, like Linux.
+        // A real directory: read-only opens only, like Linux — and
+        // only with the class read bit, like Linux's inode_permission
+        // on the final component.
+        if let Some(di) = vdir_find(path) {
+            let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+            if let Some(d) = ds[di].as_ref() {
+                if !dac_check(t.uid, d.uid, d.gid, d.mode, 4) {
+                    return (-13i64) as u64; // EACCES
+                }
+            }
+        }
         if writing || flags & O_CREAT != 0 {
             return EISDIR;
         }
@@ -28630,6 +28733,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             if !dir_exists(par) {
                 return if is_file(par) { ENOTDIR } else { ENOENT };
             }
+        }
+        if !dir_wx_allow(path) {
+            return (-13i64) as u64; // EACCES — may_create_in_dir
         }
         let r = vfile_create(path);
         if (r as i64) < 0 {
@@ -29218,6 +29324,9 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
     if new.is_empty() {
         return ENOENT;
     }
+    if !dir_wx_allow(new) {
+        return (-13i64) as u64; // EACCES — may_create_in_dir
+    }
     if dir_exists(old) {
         return EPERM_; // dirs never hardlink
     }
@@ -29292,6 +29401,9 @@ pub fn fs_unlink(path: &[u8]) -> u64 {
         Err(e) => return e,
     };
     let path = &rb[..rn];
+    if !dir_wx_allow(path) {
+        return (-13i64) as u64; // EACCES — inode_permission(parent)
+    }
     if dir_exists(path) {
         return EISDIR_;
     }
@@ -29335,6 +29447,9 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
         return ENAMETOOLONG_;
     }
     let new = &nb[..nc];
+    if !dir_wx_allow(old) || !dir_wx_allow(new) {
+        return (-13i64) as u64; // EACCES
+    }
     if mount_ro(old) || mount_ro(new) {
         return EROFS_;
     }
@@ -29558,6 +29673,14 @@ pub fn fs_truncate(path: &[u8], len: u64) -> u64 {
     if v.fmt != 0o100000 && !v.is_link {
         return EINVAL;
     }
+    // truncate(2) is a write — Linux answers EACCES without the
+    // class write bit (inode_permission inside do_sys_truncate).
+    {
+        let cuid = cur_mut().map_or(0, |t| t.uid);
+        if !dac_check(cuid, v.uid, v.gid, v.mode, 2) {
+            return (-13i64) as u64; // EACCES
+        }
+    }
     let r = vfile_truncate(v, len);
     if r == 0 {
         ino_report(path, IN_MODIFY, 0);
@@ -29610,6 +29733,10 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
     let (s, ns) = now();
     if let Some(i) = vfile_find(p) {
         let Some(v) = vfile(vfile_real(i)) else { return ENOENT };
+        let cuid = cur_mut().map_or(0, |t| t.uid);
+        if cuid != 0 && cuid != v.uid {
+            return (-1i64) as u64; // EPERM — owner or CAP_FOWNER
+        }
         v.mode = (mode & 0o7777) as u16;
         v.ctime = s;
         v.ctime_ns = ns;
@@ -29619,6 +29746,10 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
     if let Some(i) = vdir_find(p) {
         let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
         let Some(d) = ds[i].as_mut() else { return ENOENT };
+        let cuid = cur_mut().map_or(0, |t| t.uid);
+        if cuid != 0 && cuid != d.uid {
+            return (-1i64) as u64; // EPERM
+        }
         d.mode = (mode & 0o7777) as u16;
         d.ctime = s;
         d.ctime_ns = ns;
@@ -29657,6 +29788,9 @@ pub fn fd_chmod(fd: u64, mode: u64) -> u64 {
             if mount_ro(&v.name[..v.nlen]) {
                 return EROFS_;
             }
+            if t.uid != 0 && t.uid != v.uid {
+                return (-1i64) as u64; // EPERM — owner or CAP_FOWNER
+            }
             v.mode = (mode & 0o7777) as u16;
             v.ctime = s;
             v.ctime_ns = ns;
@@ -29672,6 +29806,9 @@ pub fn fd_chmod(fd: u64, mode: u64) -> u64 {
             let Some(i) = vdir_find(dp.bytes()) else { return EROFS_ };
             let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
             let Some(d) = ds[i].as_mut() else { return ENOENT };
+            if t.uid != 0 && t.uid != d.uid {
+                return (-1i64) as u64; // EPERM
+            }
             d.mode = (mode & 0o7777) as u16;
             d.ctime = s;
             d.ctime_ns = ns;
@@ -29693,8 +29830,20 @@ fn chown_obj(p: &[u8], uid: u32, gid: u32) -> u64 {
         return EROFS_;
     }
     let (s, ns) = now();
+    // CAP_CHOWN: only root changes ownership. The collapsed-gid
+    // model additionally permits the owner a literal no-op (chown
+    // to the inode's own uid/gid), matching Linux's owner-to-self
+    // corner closely enough for cpio/dpkg probes.
     if let Some(i) = vfile_find(p) {
         let Some(v) = vfile(vfile_real(i)) else { return ENOENT };
+        let cuid = cur_mut().map_or(0, |t| t.uid);
+        if cuid != 0
+            && (cuid != v.uid
+                || (uid != u32::MAX && uid != v.uid)
+                || (gid != u32::MAX && gid != v.gid))
+        {
+            return (-1i64) as u64; // EPERM
+        }
         if uid != u32::MAX {
             v.uid = uid;
         }
@@ -29709,6 +29858,14 @@ fn chown_obj(p: &[u8], uid: u32, gid: u32) -> u64 {
     if let Some(i) = vdir_find(p) {
         let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
         let Some(d) = ds[i].as_mut() else { return ENOENT };
+        let cuid = cur_mut().map_or(0, |t| t.uid);
+        if cuid != 0
+            && (cuid != d.uid
+                || (uid != u32::MAX && uid != d.uid)
+                || (gid != u32::MAX && gid != d.gid))
+        {
+            return (-1i64) as u64; // EPERM
+        }
         if uid != u32::MAX {
             d.uid = uid;
         }
@@ -29753,6 +29910,13 @@ pub fn fd_chown(fd: u64, uid: u64, gid: u64) -> u64 {
             if mount_ro(&v.name[..v.nlen]) {
                 return EROFS_;
             }
+            if t.uid != 0
+                && (t.uid != v.uid
+                    || (uid != u32::MAX && uid != v.uid)
+                    || (gid != u32::MAX && gid != v.gid))
+            {
+                return (-1i64) as u64; // EPERM — CAP_CHOWN
+            }
             if uid != u32::MAX {
                 v.uid = uid;
             }
@@ -29773,6 +29937,13 @@ pub fn fd_chown(fd: u64, uid: u64, gid: u64) -> u64 {
             let Some(i) = vdir_find(dp.bytes()) else { return EROFS_ };
             let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
             let Some(d) = ds[i].as_mut() else { return ENOENT };
+            if t.uid != 0
+                && (t.uid != d.uid
+                    || (uid != u32::MAX && uid != d.uid)
+                    || (gid != u32::MAX && gid != d.gid))
+            {
+                return (-1i64) as u64; // EPERM — CAP_CHOWN
+            }
             if uid != u32::MAX {
                 d.uid = uid;
             }
@@ -29837,6 +30008,26 @@ pub fn fs_utimens(
     let nw = now();
     if let Some(i) = vfile_find(p) {
         let Some(v) = vfile(vfile_real(i)) else { return ENOENT };
+        {
+            let now_class = (at.1 == UTIME_NOW || at.1 == UTIME_OMIT)
+                && (mt.1 == UTIME_NOW || mt.1 == UTIME_OMIT);
+            let cuid = cur_mut().map_or(0, |t| t.uid);
+            if cuid != 0 {
+                let ok = if now_class {
+                    cuid == v.uid
+                        || dac_check(cuid, v.uid, v.gid, v.mode, 2)
+                } else {
+                    cuid == v.uid
+                };
+                if !ok {
+                    return if now_class {
+                        (-13i64) as u64 // EACCES — not owner, no write bit
+                    } else {
+                        (-1i64) as u64 // EPERM — explicit times, not owner
+                    };
+                }
+            }
+        }
         (v.atime, v.atime_ns) =
             utspec(at, (v.atime, v.atime_ns), nw);
         (v.mtime, v.mtime_ns) =
@@ -29849,6 +30040,26 @@ pub fn fs_utimens(
     if let Some(i) = vdir_find(p) {
         let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
         let Some(d) = ds[i].as_mut() else { return ENOENT };
+        {
+            let now_class = (at.1 == UTIME_NOW || at.1 == UTIME_OMIT)
+                && (mt.1 == UTIME_NOW || mt.1 == UTIME_OMIT);
+            let cuid = cur_mut().map_or(0, |t| t.uid);
+            if cuid != 0 {
+                let ok = if now_class {
+                    cuid == d.uid
+                        || dac_check(cuid, d.uid, d.gid, d.mode, 2)
+                } else {
+                    cuid == d.uid
+                };
+                if !ok {
+                    return if now_class {
+                        (-13i64) as u64 // EACCES
+                    } else {
+                        (-1i64) as u64 // EPERM
+                    };
+                }
+            }
+        }
         (d.atime, d.atime_ns) =
             utspec(at, (d.atime, d.atime_ns), nw);
         (d.mtime, d.mtime_ns) =
@@ -29888,6 +30099,23 @@ pub fn fd_utimens(fd: u64, ts: Option<[[u64; 2]; 2]>) -> u64 {
             if mount_ro(&v.name[..v.nlen]) {
                 return EROFS_;
             }
+            let now_class = (at.1 == UTIME_NOW || at.1 == UTIME_OMIT)
+                && (mt.1 == UTIME_NOW || mt.1 == UTIME_OMIT);
+            if t.uid != 0 {
+                let ok = if now_class {
+                    t.uid == v.uid
+                        || dac_check(t.uid, v.uid, v.gid, v.mode, 2)
+                } else {
+                    t.uid == v.uid
+                };
+                if !ok {
+                    return if now_class {
+                        (-13i64) as u64 // EACCES
+                    } else {
+                        (-1i64) as u64 // EPERM
+                    };
+                }
+            }
             (v.atime, v.atime_ns) =
                 utspec(at, (v.atime, v.atime_ns), nw);
             (v.mtime, v.mtime_ns) =
@@ -29906,6 +30134,23 @@ pub fn fd_utimens(fd: u64, ts: Option<[[u64; 2]; 2]>) -> u64 {
             let Some(i) = vdir_find(dp.bytes()) else { return EROFS_ };
             let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
             let Some(d) = ds[i].as_mut() else { return ENOENT };
+            let now_class = (at.1 == UTIME_NOW || at.1 == UTIME_OMIT)
+                && (mt.1 == UTIME_NOW || mt.1 == UTIME_OMIT);
+            if t.uid != 0 {
+                let ok = if now_class {
+                    t.uid == d.uid
+                        || dac_check(t.uid, d.uid, d.gid, d.mode, 2)
+                } else {
+                    t.uid == d.uid
+                };
+                if !ok {
+                    return if now_class {
+                        (-13i64) as u64 // EACCES
+                    } else {
+                        (-1i64) as u64 // EPERM
+                    };
+                }
+            }
             (d.atime, d.atime_ns) =
                 utspec(at, (d.atime, d.atime_ns), nw);
             (d.mtime, d.mtime_ns) =

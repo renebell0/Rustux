@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <time.h>
+#include <sys/stat.h>
 
 /* no sys/capability.h in this toolchain — raw ABI values */
 #define CAP_V1 0x19980330u
@@ -614,6 +615,66 @@ int main(int argc, char **argv) {
             waitpid(tr2, &st2, 0);
             while (waitpid(-1, &st2, 0) > 0) {}
         }
+    }
+
+    // --- DAC enforcement: class rwx bits gate open/unlink/create,
+    // ownership gates chmod/chown/utimens (run-411)
+    {
+        mkdir("dacprobe", 0755);
+        int df = open("dacprobe/secret", O_CREAT | O_WRONLY, 0600);
+        check(df >= 0, "dacprobe secret created");
+        if (df >= 0) close(df);
+        int wf = open("dacprobe/world", O_CREAT | O_WRONLY, 0644);
+        if (wf >= 0) close(wf);
+        mkdir("dacw", 0777);
+        chmod("dacw", 0777); // umask masked world-write off the mkdir
+        pid_t dc = fork();
+        if (dc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int n = 0;
+#define DACCK(cond) do { n++; errno = 0; long _r = (long)(cond); \
+            if (!_r) { printf("credtest: daccheck %d failed errno=%d\n", n, errno); \
+            bad++; } } while (0)
+            errno = 0;
+            DACCK(open("dacprobe/secret", O_RDONLY) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(open("dacprobe/secret", O_WRONLY) == -1 && errno == EACCES);
+            { int fd = open("dacprobe/world", O_RDONLY); if (fd >= 0) close(fd); DACCK(fd >= 0); }
+            errno = 0;
+            DACCK(open("dacprobe/world", O_WRONLY) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(chmod("dacprobe/secret", 0666) == -1 && errno == EPERM);
+            errno = 0;
+            DACCK(chown("dacprobe/secret", 1000, 0) == -1 && errno == EPERM);
+            errno = 0;
+            struct timespec xt[2] = {{1, 0}, {1, 0}};
+            DACCK(utimensat(AT_FDCWD, "dacprobe/secret", xt, 0) == -1 && errno == EPERM);
+            errno = 0;
+            DACCK(mkdir("dacprobe/evil", 0777) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(unlink("dacprobe/secret") == -1 && errno == EACCES);
+            /* positive: create, use, chmod, unlink own files in 0777 dir */
+            int of = open("dacw/mine", O_CREAT | O_RDWR, 0600);
+            if (of >= 0) close(of);
+            DACCK(of >= 0);
+            DACCK(chmod("dacw/mine", 0600) == 0);
+            int of2 = open("dacw/mine", O_RDWR);
+            if (of2 >= 0) close(of2);
+            DACCK(of2 >= 0);
+            DACCK(unlink("dacw/mine") == 0);
+            /* negative: explicit utimens on a root-owned file EPERMs */
+            DACCK(utimensat(AT_FDCWD, "dacprobe/world", xt, 0) == -1 && errno == EPERM);
+            _exit(bad);
+        }
+        int dst2 = 0;
+        waitpid(dc, &dst2, 0);
+        check(WIFEXITED(dst2) && WEXITSTATUS(dst2) == 0,
+              "DAC non-root EACCES/EPERM matrix");
+        unlink("dacprobe/secret");
+        unlink("dacprobe/world");
+        rmdir("dacprobe");
+        rmdir("dacw");
     }
 
     printf("credtest: %d failures\n", fails);

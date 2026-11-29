@@ -1392,6 +1392,11 @@ fn sys_execveat(
             return (-13i64) as u64; // EACCES
         }
     }
+    // Class-correct exec DAC on vfile inodes — a non-owner non-root
+    // task needs ITS class x bit, not just any x bit.
+    if !user::exec_x_allow(name) {
+        return (-13i64) as u64; // EACCES
+    }
     // #! scripts: exec the interpreter and hand it the script path as
     // its first argument. Without this an installed init cannot run
     // /etc/rcS (busybox reports "can't run ... No such file").
