@@ -143,11 +143,8 @@ pub fn msix_cap(bus: u8, dev: u8, f: u8) -> Option<MsixCap> {
     } else {
         (bar & !0xf) as usize
     };
-    Some(MsixCap {
-        off,
-        table: base + (tbl & !7) as usize,
-        nvec,
-    })
+    let table = base.checked_add((tbl & !7) as usize)?;
+    Some(MsixCap { off, table, nvec })
 }
 
 /// One 16-byte MSI-X table entry: {addr_lo, addr_hi, data, ctrl}.
@@ -157,7 +154,10 @@ pub unsafe fn msix_set(cap: &MsixCap, v: u32, vec: u8, dest: u8, masked: bool) {
     if v >= cap.nvec {
         return;
     }
-    let e = (cap.table + v as usize * 16) as *mut u32;
+    let Some(pa) = (cap.table as u64).checked_add((v as u64) * 16) else {
+        return;
+    };
+    let e = crate::mm::pmap(pa) as *mut u32;
     // SAFETY: caller guarantees `table` is the MSI-X MMIO window.
     unsafe {
         e.write_volatile(0xfee0_0000 | (dest as u32) << 12);
@@ -185,7 +185,7 @@ pub fn read8(bus: u8, dev: u8, f: u8, off: u8) -> u8 {
 }
 
 /// Decode one BAR slot: (is_io, base, consumes_next_slot).
-fn decode_bar(bus: u8, dev: u8, f: u8, off: u8) -> Option<(bool, u64, bool)> {
+fn decode_bar(bus: u8, dev: u8, f: u8, off: u8, bar_max: u8) -> Option<(bool, u64, bool)> {
     let lo = read32(bus, dev, f, off);
     if lo == 0 || lo == u32::MAX {
         return None;
@@ -194,6 +194,9 @@ fn decode_bar(bus: u8, dev: u8, f: u8, off: u8) -> Option<(bool, u64, bool)> {
         return Some((true, (lo & !3) as u64, false));
     }
     let mem64 = (lo >> 1) & 3 == 2;
+    if mem64 && off + 4 > bar_max {
+        return None;
+    }
     let base = if mem64 {
         (lo & !0xf) as u64 | (read32(bus, dev, f, off + 4) as u64) << 32
     } else {
@@ -222,10 +225,16 @@ fn class_name(class: u8, sub: u8) -> &'static str {
 }
 
 /// Depth-first walk of one bus; follows bridges recursively.
-fn scan_bus(bus: u8, depth: u8) -> u32 {
+fn scan_bus(bus: u8, depth: u8, seen: &mut [u64; 4]) -> u32 {
     if depth > 4 {
         return 0;
     }
+    let bit = 1u64 << (bus & 63);
+    let word = (bus >> 6) as usize;
+    if seen[word] & bit != 0 {
+        return 0;
+    }
+    seen[word] |= bit;
     let mut n = 0;
     for dev in 0..32u8 {
         let mut f = 0u8;
@@ -246,11 +255,17 @@ fn scan_bus(bus: u8, depth: u8) -> u32 {
                  class {class:02x}{sub:02x}.{progif:02x} {}",
                 class_name(class, sub)
             ));
-            // First two implemented BARs — what a driver binds on.
+            // Type-0 endpoints carry 6 BARs (0x10..=0x24); Type-1 bridges
+            // carry only 2 (0x10..=0x14), and Type-2 CardBus has none.
+            let bar_max = match hdr & 0x7f {
+                0 => 0x24u8,
+                1 => 0x14u8,
+                _ => 0x0cu8,
+            };
             let mut off = 0x10u8;
             let mut shown = 0;
-            while off <= 0x24 && shown < 2 {
-                if let Some((is_io, base, mem64)) = decode_bar(bus, dev, f, off) {
+            while off <= bar_max && shown < 2 {
+                if let Some((is_io, base, mem64)) = decode_bar(bus, dev, f, off, bar_max) {
                     printk(format_args!(
                         "rustux: pci:   BAR{} {} @{base:#x}",
                         (off - 0x10) / 4,
@@ -268,7 +283,7 @@ fn scan_bus(bus: u8, depth: u8) -> u32 {
                 let sec = read8(bus, dev, f, 0x19);
                 if sec != 0 && sec != bus {
                     printk(format_args!("rustux: pci:   -> secondary bus {sec:02x}"));
-                    n += scan_bus(sec, depth + 1);
+                    n += scan_bus(sec, depth + 1, seen);
                 }
             }
             // The multi-function bit lives in function 0's header type.
@@ -283,5 +298,6 @@ fn scan_bus(bus: u8, depth: u8) -> u32 {
 
 /// Enumerate every PCI function. Returns the count found.
 pub fn scan() -> u32 {
-    scan_bus(0, 0)
+    let mut seen = [0u64; 4];
+    scan_bus(0, 0, &mut seen)
 }

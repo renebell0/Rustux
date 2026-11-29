@@ -140,8 +140,11 @@ pub fn init() -> u32 {
 }
 
 pub fn sectors_d(d: usize) -> u32 {
+    if d >= 2 {
+        return 0;
+    }
     // SAFETY: written once at init before tasks exist.
-    unsafe { SECTORS[d.min(1)] }
+    unsafe { SECTORS[d] }
 }
 
 pub fn sectors() -> u32 {
@@ -183,10 +186,10 @@ pub fn read_d(lba: u32, buf: &mut [u8; 512], d: usize) -> bool {
         reset(); // unwedge for the next command
         return false;
     }
-    // SAFETY: 128 dwords is one sector; DRQ is asserted.
-    let d = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u32, 128) };
-    for w in d {
-        *w = unsafe { inl(IO) };
+    // Read 128 dwords without casting 1-byte-aligned `&mut [u8; 512]` to `&mut [u32]`.
+    for chunk in buf.chunks_exact_mut(4) {
+        let w = unsafe { inl(IO) };
+        chunk.copy_from_slice(&w.to_ne_bytes());
     }
     true
 }
@@ -208,8 +211,11 @@ pub fn write_d(lba: u32, count: u32, buf: *const u8, d: usize) -> bool {
 
 
 fn try_write(lba: u32, count: u32, buf: *const u8, d: usize) -> bool {
-    let total = sectors();
-    if count == 0 || count > 256 || lba >= total || lba + count > total || !wait(false) {
+    let total = sectors_d(d);
+    let Some(end) = lba.checked_add(count) else {
+        return false;
+    };
+    if count == 0 || count > 256 || lba >= total || end > total || !wait(false) {
         return false;
     }
     cmd(lba, count as u8, CMD_WRITE, d);
@@ -218,12 +224,10 @@ fn try_write(lba: u32, count: u32, buf: *const u8, d: usize) -> bool {
             return false;
         }
         // SAFETY: DRQ is asserted for this sector; `buf` covers
-        // count*512 bytes per the contract.
-        let d = unsafe {
-            core::slice::from_raw_parts(buf.add(s * 512) as *const u32, 128)
-        };
-        for w in d {
-            unsafe { outl(IO, *w) };
+        // count*512 bytes per the contract (read unaligned, never `&[u32]`).
+        for w in 0..128usize {
+            let v = unsafe { (buf.add(s * 512 + w * 4) as *const u32).read_unaligned() };
+            unsafe { outl(IO, v) };
         }
     }
     // The write completes when BSY falls after the last sector;

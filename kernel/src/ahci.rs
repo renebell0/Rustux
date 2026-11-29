@@ -544,7 +544,10 @@ pub const BATCH: usize = 8;
 /// Read `count` sectors (1..=BATCH) starting at `lba` into `buf`,
 /// which must hold count*512 bytes.
 pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
-    if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < count * 512 {
+    let Some(bytes) = count.checked_mul(512) else {
+        return false;
+    };
+    if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < bytes {
         return false;
     }
     let secs = disk_sectors(i) as u64;
@@ -565,7 +568,10 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
 
 /// Write `count` sectors (1..=BATCH) from `buf`.
 pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
-    if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < count * 512 {
+    let Some(bytes) = count.checked_mul(512) else {
+        return false;
+    };
+    if i >= MAX_DISKS || count == 0 || count > BATCH || buf.len() < bytes {
         return false;
     }
     let secs = disk_sectors(i) as u64;
@@ -614,6 +620,9 @@ fn atapi_mem() -> Option<&'static PortMem> {
 /// LBA mid/high FIS fields, and returned data DMAs into buf then
 /// copies out to `din`. din.len() <= 4096 is enforced by callers.
 fn issue_packet(p: usize, m: &PortMem, cdb: &[u8; 12], din: &mut [u8]) -> bool {
+    if din.len() > 4096 {
+        return false;
+    }
     // Same ordering rule as issue(): park the engine before the
     // command structures are rewritten.
     if !port_stop(p) {
