@@ -10,9 +10,9 @@ before the guest posts virtio-input event buffers, so the feed
 runs long enough for the kernel selftest and vintest's poll window
 to catch live ones. Exits when QEMU closes the socket.
 """
-import json, socket, sys, time
+import json, os, socket, sys, time
 
-SOCK = "/tmp/vkbd-qmp.sock"
+SOCK = os.environ.get("VKBD_SOCK", "/tmp/vkbd-qmp.sock")
 KEY = "shift"
 
 
@@ -43,7 +43,7 @@ def main() -> None:
         s.recv(4096)  # greeting
         qmp(s, {"execute": "qmp_capabilities"})
         taps = 0
-        while taps < 60:
+        while taps < 600:
             qmp(s, {
                 "execute": "send-key",
                 "arguments": {

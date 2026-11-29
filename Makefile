@@ -154,13 +154,17 @@ $(ESP_IMG): $(KERNEL) $(INITRD)
 TEST_ISO := kernel/src/cdtest.iso
 
 $(TEST_ISO):
-	mkdir -p /tmp/cdroot && printf 'cdrom-proof\n' > /tmp/cdroot/proof.txt
-	mkisofs -quiet -o $@ -V RUSTUX-TEST /tmp/cdroot
+	rdir=$$(mktemp -d /tmp/rustux-cdroot.XXXXXX); \
+	trap 'rm -rf "$$rdir"' EXIT; \
+	printf 'cdrom-proof\n' > "$$rdir/proof.txt"; \
+	mkisofs -quiet -o $@ -V RUSTUX-TEST "$$rdir"
 
 run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
-	rm -f /tmp/hvc.sock /tmp/hvc_captured.log; python3 tools/hvcfeed.py & \
-	rm -f /tmp/vkbd-qmp.sock; python3 tools/kbdfeed.py & \
-	rm -f /tmp/balloon-qmp.sock /tmp/balloon_proof.log; python3 tools/balloonfeed.py & \
+	rdir=$$(mktemp -d /tmp/rustux-run.XXXXXX); \
+	trap 'rm -rf "$$rdir"' EXIT; \
+	HVC_SOCK="$$rdir/hvc.sock" HVC_LOG="$$rdir/hvc.log" python3 tools/hvcfeed.py & \
+	VKBD_SOCK="$$rdir/vkbd.sock" python3 tools/kbdfeed.py & \
+	BAL_SOCK="$$rdir/bal.sock" BAL_LOG="$$rdir/bal.log" python3 tools/balloonfeed.py & \
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
@@ -180,15 +184,15 @@ run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
 		-netdev user,id=n1 -device virtio-net-pci-non-transitional,netdev=n1 \
 		-device virtio-rng-pci \
 		-device virtio-serial-pci \
-		-chardev socket,path=/tmp/hvc.sock,server=on,wait=off,id=vc0 \
+		-chardev socket,path="$$rdir/hvc.sock",server=on,wait=off,id=vc0 \
 		-device virtconsole,chardev=vc0 \
 		-device virtio-keyboard-pci \
-		-qmp unix:/tmp/vkbd-qmp.sock,server=on,wait=off \
+		-qmp unix:"$$rdir/vkbd.sock",server=on,wait=off \
 		-device virtio-balloon-pci \
 		-device virtio-scsi-pci \
 		-drive file=$(VIRTIO_DISK),format=raw,if=none,id=sc0 \
 		-device scsi-hd,drive=sc0 \
-		-qmp unix:/tmp/balloon-qmp.sock,server=on,wait=off \
+		-qmp unix:"$$rdir/bal.sock",server=on,wait=off \
 		-snapshot \
 		-serial stdio -display none \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \

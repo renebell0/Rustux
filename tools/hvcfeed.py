@@ -6,10 +6,10 @@ QEMU's socket chardev listens on /tmp/hvc.sock; this client connects
 the guest's console input, and captures whatever the guest writes
 back to /tmp/hvc_captured.log. Exits when QEMU closes the socket.
 """
-import socket, sys, time
+import os, socket, sys, time
 
-SOCK = "/tmp/hvc.sock"
-LOG = "/tmp/hvc_captured.log"
+SOCK = os.environ.get("HVC_SOCK", "/tmp/hvc.sock")
+LOG = os.environ.get("HVC_LOG", "/tmp/hvc_captured.log")
 FEED = b"rx-proof-line\n"
 
 
@@ -40,7 +40,7 @@ def main() -> None:
         except OSError:
             break
         now = time.time()
-        if now - last_feed >= 0.25 and feeds < 40:
+        if now - last_feed >= 0.25 and feeds < 600:
             try:
                 s.sendall(FEED)
             except OSError:

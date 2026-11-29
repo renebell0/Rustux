@@ -38,7 +38,7 @@ for path, arc in zip(sys.argv[1::2], sys.argv[2::2]):
     # Record the source's real perm bits — stat/access/exec on the
     # archive member honor them. ELF payloads get the exec bit
     # regardless (a quarantined .gz source may carry 0644).
-    mode = os.stat(path).st_mode & 0o7777
+    mode = (os.stat(path).st_mode & 0o7777) & ~0o022
     if data[:4] == b"\x7fELF":
         mode |= 0o111
     out += entry(arc, data, ino, 0o100000 | mode)

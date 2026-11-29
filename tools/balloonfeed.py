@@ -11,10 +11,10 @@ deflate path until `actual` returns to full RAM, so the run's
 zero-leak gate still holds. Proofs land in /tmp/balloon_proof.log.
 Exits when QEMU closes the socket.
 """
-import json, socket, sys, time
+import json, os, socket, sys, time
 
-SOCK = "/tmp/balloon-qmp.sock"
-LOG = "/tmp/balloon_proof.log"
+SOCK = os.environ.get("BAL_SOCK", "/tmp/balloon-qmp.sock")
+LOG = os.environ.get("BAL_LOG", "/tmp/balloon_proof.log")
 MIB = 1024 * 1024
 
 
