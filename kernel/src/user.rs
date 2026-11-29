@@ -27866,6 +27866,11 @@ fn vfile_free_if_dead(i: usize) {
         // right after so nothing can reach it.
         unsafe { kalloc::kfree(data) };
     }
+    // Inode teardown kills the lock namespace (Linux frees
+    // file_locks with the inode): POSIX reqs are tgid-owned, so
+    // held records and parked waiters on this tag would outlive
+    // the slot and alias its reuser — drop/resolve them first.
+    flock_purge_tag(LockTag::Ram(i));
     xattr_purge(i);
     vs[i] = None;
 }
@@ -28972,6 +28977,34 @@ fn lock_conflict(req: &FLockReq) -> Option<FLockReq> {
     })
 }
 
+/// A dead lock target's purge: every held record on `tag` drops and
+/// parked FLock tasks whose wait_lock rides it resolve EBADF —
+/// called when the tagged inode itself dies (vfile free), the one
+/// death POSIX owners don't sweep via their own close/exit paths.
+fn flock_purge_tag(tag: LockTag) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let ls = unsafe { &mut *core::ptr::addr_of_mut!(FLOCKS) };
+    for l in ls.iter_mut() {
+        if matches!(l, Some(h) if h.tag == tag) {
+            *l = None;
+        }
+    }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state == TaskState::Blocked
+            && t.wait_on == WaitOn::FLock
+            && t.wait_lock.tag == tag
+        {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_lock = FLockReq::EMPTY;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
 /// Drop [start,end) out of every `owner` record on `tag` in this
 /// namespace — Linux's F_UNLCK split: remnants on either side stay.
 fn lock_subtract(tag: LockTag, start: u64, end: u64, posix: bool, owner: u64) {
@@ -29887,6 +29920,12 @@ fn pipe_end_closed(id: usize, write: bool) {
     }
     let gone = if write { p.writers == 0 } else { p.readers == 0 };
     if p.readers == 0 && p.writers == 0 {
+        // The ring dies: a parked reader sees EOF (no writers), a
+        // parked writer EPIPE (no readers) — resolve both BEFORE
+        // the free, else a shared-table close under a parked op
+        // strands it on the dead slot (critic F-NEW-1).
+        wake_pipe_waiters(WaitOn::PipeRead(id), 0);
+        wake_pipe_waiters(WaitOn::PipeWrite(id), (-32i64) as u64);
         kalloc::free_frame(p.buf);
         pipes[id] = None;
         return;
@@ -32760,7 +32799,10 @@ pub fn fd_pidfd_send_signal(fd: u64, sig: u64, info: u64, flags: u64) -> u64 {
     if !pidfd_alive(pid) {
         return ESRCH;
     }
-    kill(pid as i64, sig)
+    // The payload is already a GLOBAL pid — kill_impl directly, not
+    // the translating kill() entry: double translation mismatches
+    // every namespaced caller and can hit a wrong same-vpid task.
+    kill_impl(pid as i64, sig, 0)
 }
 
 /// pidfd_getfd(pidfd, targetfd, flags): clone the target's fd out
@@ -33979,8 +34021,8 @@ fn mq_clear_notify(pid: u64) {
     }
 }
 
-/// mqd close: refs down; an unlinked queue dies at last close.
-/// Blocked waiters can't exist then — each holds an mqd itself.
+/// mqd close: refs down; an unlinked queue dies at last close —
+/// parked waiters hold no ref, so the teardown must sweep them.
 /// The dead-queue teardown's waiter sweep: a shared-table close can
 /// drop the last mqd ref while a sibling still sleeps in receive or
 /// a full-queue send — resolve EBADF, freeing MqSnd's staged record
@@ -43343,7 +43385,7 @@ fn wake_waiter_for_child(
                         SIGCHLD as u64,
                         SigSrc {
                             code,
-                            pid: cpid as u32,
+                            pid: (if p.pidni == 0 { cpid } else { cvpid }) as u32,
                             uid: cuid,
                             aux: st as u64,
                         },
@@ -45082,11 +45124,12 @@ fn waitid_report(t: &Task, code: i32, st: i32, infop: u64, pml4: u64) -> u64 {
         if !range_ok_w(infop, 128) {
             return EFAULT_;
         }
+        let rpidni = cur_mut().map(|c| c.pidni).unwrap_or(0);
         let rec = fill_sig_rec(
             SIGCHLD as u64,
             SigSrc {
                 code,
-                pid: t.pid as u32,
+                pid: vpid_out(t, rpidni) as u32,
                 uid: t.uid,
                 aux: st as u64,
             },
