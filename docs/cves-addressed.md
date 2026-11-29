@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**532 unique CVEs recorded.**
+**535 unique CVEs recorded.**
 
 ## klib ports
 
@@ -633,6 +633,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43445 | `e1000` TX | **design note** — no multi-buffer skb mapping yet; when TX gains error paths, unmap exactly the buffers mapped |
 | CVE-2026-43472 | pivot_root(155) + fsopen(430)/fsconfig(431)/fsmount(432) + quotactl_fd(443): pivot_root r… | audit run-87 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-98985, CVE-2026-43472 — absent-subsystem classes (no parent pointers, no CLONE_NEWNS). Ver… |
 | CVE-2026-43472 | pivot_root(155) + fsopen(430)/fsconfig(431)/fsmount(432) + quotactl_fd(443): pivot_root r… | audit run-87 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-98985, CVE-2026-43472 — absent-subsystem classes (no parent pointers, no CLONE_NEWNS). Ver… |
+| CVE-2026-43472 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-43499 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-43499 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-45536 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
@@ -726,6 +727,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68294 | run-105 | fixed in-tree, hunter-verified |
 | CVE-2026-68294 | run-105 | fixed in-tree, hunter-verified |
 | CVE-2026-68335 | run-105 | fixed in-tree, hunter-verified |
+| CVE-2026-68335 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68477 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
@@ -848,14 +850,18 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98983 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2026-98985 | pivot_root(155) + fsopen(430)/fsconfig(431)/fsmount(432) + quotactl_fd(443): pivot_root r… | audit run-87 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-98985, CVE-2026-43472 — absent-subsystem classes (no parent pointers, no CLONE_NEWNS). Ver… |
 | CVE-2026-98985 | pivot_root(155) + fsopen(430)/fsconfig(431)/fsmount(432) + quotactl_fd(443): pivot_root r… | audit run-87 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-98985, CVE-2026-43472 — absent-subsystem classes (no parent pointers, no CLONE_NEWNS). Ver… |
+| CVE-2026-98985 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
+| CVE-2026-98988 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-98989 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-98992 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-98992 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
+| CVE-2026-98994 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-99088 | ipv6/ndp/icmpv6 | no direct CVEs; frag-header CVEs reinforce the no-extension-headers/no-fragments design; hop==255 + solicited-dst + target==us enforced; pseudo-header csum validated (neg-zero res… |
 | CVE-2026-99116 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-99137 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
+| CVE-2026-99170 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… | audit run-76 scoped quick (security-audit skill): 0 confirmed, 7 in-run fixes (NR off-by-one, name ABI, abstime epoch, notify accept-set+THREAD_ID, name bound, test drains, clippy… |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… | audit run-76 scoped quick (security-audit skill): 0 confirmed, 7 in-run fixes (NR off-by-one, name ABI, abstime epoch, notify accept-set+THREAD_ID, name bound, test drains, clippy… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
