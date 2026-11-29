@@ -86,6 +86,16 @@ int main(void) {
                                            .mode = 1 }) == -1
               && errno == EINVAL,
           "REGISTER: unaligned EINVAL");
+    check(ioctl(fd, UFFDIO_COPY,
+                &(struct uffdio_copy){ .dst = 0xfffffffffffff000ULL,
+                                       .src = (uint64_t)"x", .len = 0x2000 }) == -1
+              && errno == EINVAL,
+          "COPY: u64 dst+len wraparound -> EINVAL");
+    check(ioctl(fd, UFFDIO_WAKE,
+                &(struct uffdio_range){ .start = 0xfffffffffffff000ULL,
+                                        .len = 0x2000 }) == -1
+              && errno == EINVAL,
+          "WAKE: u64 start+len wraparound -> EINVAL");
 
     // --- phase 1: child faults, parent COPYs ---------------------------
     // The blocking phases need a child slot — retry for headroom as

@@ -91,6 +91,11 @@ int main(void) {
     // Out-of-range slot + an untouched slot's selector is not valid.
     struct udesc bad = { 16, 0, 0, (1u << 6) };
     check(mldt(1, &bad, 16) == -1 && errno == EINVAL, "slot 16 -> EINVAL");
+    struct udesc lm_bad = { 3, 0, 0xfff, (1u << 6) | (1u << 7) }; // lm bit 7 forbidden!
+    errno = 0;
+    check(mldt(0x11, &lm_bad, 16) == -1 && errno == EINVAL, "lm=1 64-bit LDT CS -> EINVAL");
+    errno = 0;
+    check(mldt(1, (void *)0x1, 16) == -1 && errno == EFAULT, "bad ptr -> EFAULT");
     check(!verr(5 * 8 | 7), "verr: empty slot not readable");
 
     // seg_not_present -> present bit clear: lsl fails.

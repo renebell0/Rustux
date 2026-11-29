@@ -50226,8 +50226,11 @@ pub fn sys_modify_ldt_real(func: u64, ptr: u64, bytecount: u64) -> u64 {
         }
         2 => 0, // default LDT is empty
         1 | 0x11 => {
-            if bytecount != 16 || !range_ok(ptr, 16) {
+            if bytecount != 16 {
                 return EINVAL;
+            }
+            if !range_ok(ptr, 16) {
+                return EFAULT;
             }
             // SAFETY: ptr is a validated readable user window.
             let ud = unsafe {
@@ -50239,6 +50242,12 @@ pub fn sys_modify_ldt_real(func: u64, ptr: u64, bytecount: u64) -> u64 {
                 ]
             };
             let (mut entry, base, limit, flags) = (ud[0], ud[1], ud[2], ud[3]);
+            // Linux `write_ldt` (`allow_lm = false`): reject 64-bit `lm`
+            // (`bit 7 = 0x80`) and any reserved upper flag bits (`CVE-2015-5157`
+            // / LDT 64-bit CS privilege-boundary class).
+            if flags & !0x7f != 0 {
+                return EINVAL;
+            }
             let (seg32, contents, rex_only, lim_pages, not_present, useable) = (
                 flags & 1,
                 (flags >> 1) & 3,
@@ -50258,11 +50267,11 @@ pub fn sys_modify_ldt_real(func: u64, ptr: u64, bytecount: u64) -> u64 {
                 if free == usize::MAX {
                     return ENOMEM_;
                 }
-                entry = free as u32;
-                // Linux writes the chosen entry_number back.
-                if range_ok_w(ptr, 4) {
-                    unsafe { (ptr as *mut u32).write_unaligned(entry) };
+                if !range_ok_w(ptr, 4) {
+                    return EFAULT;
                 }
+                entry = free as u32;
+                unsafe { (ptr as *mut u32).write_unaligned(entry) };
             }
             if entry as usize >= t.ldt.len() {
                 return EINVAL;
@@ -50508,16 +50517,16 @@ fn uffd_fill(i: usize, va0: u64, va1: u64, src: u64, zero: bool, wake: bool) -> 
         let Some(phys) = map_page(ft, pos, USER | WRITE) else {
             return if done > 0 { done } else { ENOMEM_ };
         };
+        let dst_kva = crate::mm::pmap(phys) as *mut u8;
         if zero {
-            // SAFETY: phys is a fresh frame behind the kernel alias.
-            unsafe { core::ptr::write_bytes(phys as *mut u8, 0, 4096) };
+            // SAFETY: `pmap(phys)` addresses the fresh frame in supervisor physmap space
+            // (never aliasing compat `PML4[0]` or faulting above the identity map).
+            unsafe { core::ptr::write_bytes(dst_kva, 0, 4096) };
         } else {
-            // SAFETY: src window range_ok'd under the caller's cr3;
-            // phys is the freshly mapped frame.
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     (src + (pos - va0)) as *const u8,
-                    phys as *mut u8,
+                    dst_kva,
                     4096,
                 )
             };
@@ -50592,11 +50601,14 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                     (arg as *const u64).add(2).read(),
                 )
             };
-            if mode != 1 || len == 0 || len % 4096 != 0
-                || start % 4096 != 0
+            if mode != 1
+                || len == 0
+                || !len.is_multiple_of(4096)
+                || !start.is_multiple_of(4096)
+                || start == 0
                 || start
                     .checked_add(len)
-                    .is_none_or(|end| end >= crate::elf::USER_VA_HI)
+                    .is_none_or(|end| end > crate::elf::USER_VA_HI)
             {
                 return EINVAL;
             }
@@ -50625,22 +50637,25 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
             if !range_ok(arg, 16) {
                 return EFAULT;
             }
-            // SAFETY: arg validated for uffdio_range{start,len}.
             let (start, len) = unsafe {
                 (
-                    (arg as *const u64).read(),
-                    (arg as *const u64).add(1).read(),
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
                 )
             };
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0 || !start.is_multiple_of(4096) || !len.is_multiple_of(4096) {
+                return EINVAL;
+            }
             let us = uffds();
             let Some(u) = us.get_mut(i).and_then(|s| s.as_mut()) else {
                 return EBADF;
             };
             let mut n = 0;
             for r in u.ranges.iter_mut() {
-                if r.0 != 0 && r.2 == t.pml4
-                    && start < r.0 + r.1 && r.0 < start + len
-                {
+                if r.0 != 0 && r.2 == t.pml4 && start < r.0 + r.1 && r.0 < end {
                     *r = (0, 0, 0);
                     n += 1;
                 }
@@ -50648,40 +50663,49 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
             if n == 0 {
                 return EINVAL;
             }
-            // Blocked faulters in the dropped window re-fault into a
-            // normal disposition.
-            uffd_wake_range(i, start, start + len);
+            uffd_wake_range(i, start, end);
             0
         }
         UFFDIO_WAKE => {
             if !range_ok(arg, 16) {
                 return EFAULT;
             }
-            // SAFETY: arg validated for uffdio_range{start,len}.
             let (start, len) = unsafe {
                 (
-                    (arg as *const u64).read(),
-                    (arg as *const u64).add(1).read(),
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
                 )
             };
-            uffd_wake_range(i, start, start + len);
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0 || !start.is_multiple_of(4096) || !len.is_multiple_of(4096) {
+                return EINVAL;
+            }
+            uffd_wake_range(i, start, end);
             0
         }
         UFFDIO_COPY => {
             if !range_ok(arg, 40) {
                 return EFAULT;
             }
-            // SAFETY: arg validated for uffdio_copy{dst,src,len,mode}.
             let (dst, src, len, mode) = unsafe {
                 (
-                    (arg as *const u64).read(),
-                    (arg as *const u64).add(1).read(),
-                    (arg as *const u64).add(2).read(),
-                    (arg as *const u64).add(3).read(),
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
+                    (arg as *const u64).add(3).read_unaligned(),
                 )
             };
-            if len == 0 || len % 4096 != 0 || dst % 4096 != 0
-                || mode & !1 != 0 || dst + len >= crate::elf::USER_VA_HI
+            let Some(dst_end) = dst.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !dst.is_multiple_of(4096)
+                || mode & !1 != 0
+                || dst == 0
+                || dst_end > crate::elf::USER_VA_HI
             {
                 return EINVAL;
             }
@@ -50693,32 +50717,37 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 return EBADF;
             }
             if us[i].as_ref().unwrap().ranges.iter().all(|&(a, l, _)| {
-                a == 0 || dst < a || dst + len > a + l
+                a == 0 || dst < a || dst_end > a + l
             }) {
-                return EAGAIN_; // outside every registered range
+                return EAGAIN_;
             }
-            let n = uffd_fill(i, dst, dst + len, src, false, mode & 1 == 0);
+            let n = uffd_fill(i, dst, dst_end, src, false, mode & 1 == 0);
             if !range_ok_w(arg, 40) {
                 return EFAULT;
             }
-            // SAFETY: validated writable window — copy result out.
-            unsafe { (arg as *mut u64).add(4).write(n as i64 as u64) };
+            unsafe { (arg as *mut u64).add(4).write_unaligned(n as i64 as u64) };
             0
         }
         UFFDIO_ZEROPAGE => {
             if !range_ok(arg, 32) {
                 return EFAULT;
             }
-            // SAFETY: arg validated for uffdio_zeropage{range,mode}.
             let (start, len, mode) = unsafe {
                 (
-                    (arg as *const u64).read(),
-                    (arg as *const u64).add(1).read(),
-                    (arg as *const u64).add(2).read(),
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
                 )
             };
-            if len == 0 || len % 4096 != 0 || start % 4096 != 0
-                || mode & !1 != 0 || start + len >= crate::elf::USER_VA_HI
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !start.is_multiple_of(4096)
+                || mode & !1 != 0
+                || start == 0
+                || end > crate::elf::USER_VA_HI
             {
                 return EINVAL;
             }
@@ -50727,11 +50756,11 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 return EBADF;
             }
             if us[i].as_ref().unwrap().ranges.iter().all(|&(a, l, _)| {
-                a == 0 || start < a || start + len > a + l
+                a == 0 || start < a || end > a + l
             }) {
                 return EAGAIN_;
             }
-            let n = uffd_fill(i, start, start + len, 0, true, mode & 1 == 0);
+            let n = uffd_fill(i, start, end, 0, true, mode & 1 == 0);
             if !range_ok_w(arg, 32) {
                 return EFAULT;
             }
