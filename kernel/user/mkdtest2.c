@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -18,14 +19,14 @@ static void say(const char *s) {
 
 static int install_cycle(int iter, int *enoent, int *othererr) {
     /* mimic dpkg: reuse one locale dir across all iterations */
-    const char *base = "/usr/share/locale/mkd2";
-    char sub[96], tmp[112], fin[112];
+    const char *base = "/mkdt2/share/locale/mkd2";
+    char sub[96], tmp[128], fin[128];
     snprintf(sub, sizeof sub, "%s/LC_MESSAGES", base);
     snprintf(tmp, sizeof tmp, "%s/hello.mo.dpkg-new", sub);
     snprintf(fin, sizeof fin, "%s/hello.mo", sub);
-    mkdir("/usr", 0755);
-    mkdir("/usr/share", 0755);
-    mkdir("/usr/share/locale", 0755);
+    mkdir("/mkdt2", 0755);
+    mkdir("/mkdt2/share", 0755);
+    mkdir("/mkdt2/share/locale", 0755);
     mkdir(base, 0755);
     mkdir(sub, 0755);
     int fd = open(tmp, O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -55,13 +56,13 @@ int main(void) {
         int ce = 0, co = 0;
         for (int i = 0; i < 150; i++) {
             /* child concurrently walks+creates in the same tree */
-            const char *base = "/usr/share/locale/mkd2";
-            char sub[96], f[112];
+            const char *base = "/mkdt2/share/locale/mkd2";
+            char sub[96], f[128];
             snprintf(sub, sizeof sub, "%s/LC_MESSAGES", base);
             snprintf(f, sizeof f, "%s/child.mo.dpkg-new", sub);
-            mkdir("/usr", 0755);
-            mkdir("/usr/share", 0755);
-            mkdir("/usr/share/locale", 0755);
+            mkdir("/mkdt2", 0755);
+            mkdir("/mkdt2/share", 0755);
+            mkdir("/mkdt2/share/locale", 0755);
             mkdir(base, 0755);
             mkdir(sub, 0755);
             int fd = open(f, O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -81,6 +82,11 @@ int main(void) {
         child_enoent = atoi(rbuf);
     close(pipefd[0]);
     waitpid(pid, NULL, 0);
+    rmdir("/mkdt2/share/locale/mkd2/LC_MESSAGES");
+    rmdir("/mkdt2/share/locale/mkd2");
+    rmdir("/mkdt2/share/locale");
+    rmdir("/mkdt2/share");
+    rmdir("/mkdt2");
     char buf[180];
     snprintf(buf, sizeof buf,
              "mkdtest2: parent-enoent=%d other=%d child-enoent=%d\n",

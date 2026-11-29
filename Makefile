@@ -58,7 +58,7 @@ kernel/user/peitest: kernel/user/peitest.S tools/mkpe.py
 # kernel just maps PT_LOADs at LOAD_BIAS and jumps to entry.
 # pipetest3 is libc-free raw syscalls — small enough for the esp
 kernel/user/pipetest3.elf: kernel/user/pipetest3.c
-	gcc -static -nostdlib -fno-builtin -O2 -o $@ $<
+	gcc -static -nostdlib -no-pie -Wl,-Ttext-segment,0x555500000000 -e _start -fno-builtin -O2 -o $@ $<
 
 kernel/user/%.elf: kernel/user/%.c
 	gcc -static-pie -O2 -o $@ $<

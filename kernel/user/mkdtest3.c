@@ -19,13 +19,13 @@ static void say(const char *s) {
 
 int main(void) {
     int enoent = 0, othererr = 0, renfail = 0;
-    mkdir("/usr", 0755);
-    mkdir("/usr/share", 0755);
-    mkdir("/usr/share/locale", 0755);
+    mkdir("/mkdt3", 0755);
+    mkdir("/mkdt3/share", 0755);
+    mkdir("/mkdt3/share/locale", 0755);
     for (int i = 0; i < 200; i++) {
-        const char *base = "/usr/share/locale/mk3";
-        char tmp[96], fin[96], subtmp[112], subfin[112];
-        char ftmp[128], ffin[128], bt[128], bf[128];
+        const char *base = "/mkdt3/share/locale/mk3";
+        char tmp[96], fin[96], subtmp[128], subfin[128];
+        char ftmp[160], ffin[160], bt[128], bf[128];
         snprintf(tmp, sizeof tmp, "%s.dpkg-new", base);
         snprintf(fin, sizeof fin, "%s", base);
         snprintf(subtmp, sizeof subtmp, "%s/LC_MESSAGES.dpkg-new", base);
@@ -56,7 +56,7 @@ int main(void) {
         chmod(subtmp, 0755);
         if (rename(subtmp, subfin) != 0) renfail++;
         /* file member */
-        char fbt[144];
+        char fbt[160];
         snprintf(fbt, sizeof fbt, "%s/hello.mo.dpkg-tmp", subfin);
         rename(fbt, ffin);
         rmdir(ftmp);
@@ -74,6 +74,9 @@ int main(void) {
         rmdir(subfin);
         rmdir(fin);
     }
+    rmdir("/mkdt3/share/locale");
+    rmdir("/mkdt3/share");
+    rmdir("/mkdt3");
     char buf[160];
     snprintf(buf, sizeof buf,
              "mkdtest3: enoent=%d renfail=%d other=%d\n",

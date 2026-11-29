@@ -20001,12 +20001,7 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
     if let Some(pi) = p.iter().rposition(|&c| c == b'/') {
         let par = &p[..pi];
         if !dir_exists(par) {
-            let e = if is_file(par) { ENOTDIR_ } else { ENOENT };
-            crate::log::printk(format_args!(
-                "mkdir-fail e{} path={}\n",
-                e as i64, core::str::from_utf8(p).unwrap_or("?")
-            ));
-            return e;
+            return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
     let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
@@ -20034,12 +20029,6 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
     };
     d.path[..p.len()].copy_from_slice(p);
     ds[i] = Some(d);
-    if p.len() > 6 && p.windows(6).any(|w| w == b"locale") {
-        crate::log::printk(format_args!(
-            "mkdir-ok path={} slot={}\n",
-            core::str::from_utf8(p).unwrap_or("?"), i
-        ));
-    }
     ino_report(p, IN_CREATE | IN_ISDIR, 0);
     0
 }
@@ -20093,13 +20082,6 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
     }
     match vdir_find(p) {
         Some(i) => {
-            if p.len() > 6 && p.windows(6).any(|w| w == b"locale") {
-                let pidl = cur_mut().map(|t| t.pid).unwrap_or(0);
-                crate::log::printk(format_args!(
-                    "rmdir-locale path={} pid={}\n",
-                    core::str::from_utf8(p).unwrap_or("?"), pidl
-                ));
-            }
             vdir_remove(i);
             ino_report(p, IN_DELETE | IN_ISDIR, 0);
             ino_report_self_loss(p, IN_DELETE_SELF, 0);
@@ -27554,49 +27536,6 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if let Some(pi) = path.iter().rposition(|&c| c == b'/') {
             let par = &path[..pi];
             if !dir_exists(par) {
-                if par.len() > 6 && par.windows(6).any(|w| w == b"locale") {
-                    let vd = vdir_find(par).is_some();
-                    let mut under = 0usize;
-                    let mut pre = [0u8; 256];
-                    if par.len() + 1 <= pre.len() {
-                        pre[..par.len()].copy_from_slice(par);
-                        pre[par.len()] = b'/';
-                        let pp = &pre[..par.len() + 1];
-                        under += unsafe { &*core::ptr::addr_of!(VDIRS) }
-                            .iter().flatten()
-                            .filter(|d| d.path[..d.nlen].starts_with(pp))
-                            .count();
-                        under += unsafe { &*core::ptr::addr_of!(VFILES) }
-                            .iter().flatten()
-                            .filter(|v| !v.unlinked && v.name[..v.nlen].starts_with(pp))
-                            .count();
-                    }
-                    crate::log::printk(format_args!(
-                        "open-enoent path={} par={} vdir={} under={}\n",
-                        core::str::from_utf8(path).unwrap_or("?"),
-                        core::str::from_utf8(par).unwrap_or("?"),
-                        vd, under
-                    ));
-                    // Dump the locale subtree's actual vdir state —
-                    // shows whether the parent exists mangled/misplaced.
-                    if let Some(gp) = par.iter().rposition(|&c| c == b'/') {
-                        let gpre = &par[..gp];
-                        for (si, d) in unsafe { &*core::ptr::addr_of!(VDIRS) }
-                            .iter().enumerate()
-                        {
-                            if let Some(d) = d {
-                                let dp = &d.path[..d.nlen];
-                                if dp.starts_with(gpre) || dp == gpre {
-                                    crate::log::printk(format_args!(
-                                        "  enoent-vdir slot={} nlen={} parlen={} hex={:02x?}\n",
-                                        si, d.nlen, par.len(),
-                                        &d.path[..d.nlen.min(48)]
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
                 return if is_file(par) { ENOTDIR } else { ENOENT };
             }
         }
@@ -28316,25 +28255,7 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
     }
     // Directories move too — vdir_rename rewrites the subtree.
     if vdir_find(old).is_some() {
-        let r = vdir_rename(old, new);
-        if old.len() > 6 && old.windows(6).any(|w| w == b"locale") {
-            crate::log::printk(format_args!(
-                "rename-dir old={} new={} rc={}\n",
-                core::str::from_utf8(old).unwrap_or("?"),
-                core::str::from_utf8(new).unwrap_or("?"),
-                r as i64
-            ));
-        }
-        return r;
-    }
-    if old.len() > 6 && old.windows(6).any(|w| w == b"locale")
-        && new.len() > 6 && new.windows(6).any(|w| w == b"locale")
-    {
-        crate::log::printk(format_args!(
-            "rename-nonvdir old={} new={}\n",
-            core::str::from_utf8(old).unwrap_or("?"),
-            core::str::from_utf8(new).unwrap_or("?")
-        ));
+        return vdir_rename(old, new);
     }
     let Some(i) = vfile_find(old) else {
         return if fs_lookup(old).is_some() { EROFS_ } else { ENOENT };
@@ -28479,16 +28400,7 @@ fn vdir_rename(old: &[u8], new: &[u8]) -> u64 {
         return ENOENT;
     };
     let d = ds[i].as_mut().unwrap();
-    {
-        let nin = d.nlen;
-        swap(&mut d.path, &mut d.nlen);
-        if d.nlen != new.len() {
-            crate::log::printk(format_args!(
-                "rename-nlen-bug oldlen={} newlen={} nin={} nout={}\n",
-                old.len(), new.len(), nin, d.nlen
-            ));
-        }
-    }
+    swap(&mut d.path, &mut d.nlen);
     d.ctime = ts;
     d.ctime_ns = tns;
     let cookie = INO_COOKIE
@@ -44102,6 +44014,13 @@ fn exit_bookkeeping_body(n: usize) {
             t.rppid,
         );
     let (cpidni, cvpid1) = (t.pidni, t.vpid);
+    if !tasks
+        .iter()
+        .flatten()
+        .any(|s| s.tgid == ctgid && s.state != TaskState::Exited)
+    {
+        crate::surgeon::fuzz_cleanup_tgid(ctgid);
+    }
     // PID-ns init death (Linux zap_pid_ns_processes): when the
     // namespace's vpid-1 init dies, every remaining member of its
     // namespace is SIGKILLed — a container cannot outlive its init.
@@ -48988,4 +48907,43 @@ pub(crate) fn surgeon_kill_task() -> ! {
         }
     }
     task_exit_inner()
+}
+
+pub(crate) fn surgeon_cur_tgid() -> u64 {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    if cur == usize::MAX {
+        return 0;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks
+        .get(cur)
+        .and_then(|s| s.as_ref())
+        .map_or(0, |t| t.tgid)
+}
+
+/// Live .text store-elision fuzzing (surgeon ops 4/5) may only run
+/// when no unrelated active task can be scheduled into the NOP sled —
+/// otherwise bystander tasks (e.g. dpkg vdir_rename) execute syscalls
+/// with load-bearing stores elided and corrupt shared structures.
+/// Permanent infinite-deadline console waiters match `run_over`.
+pub(crate) fn surgeon_sole_tenant() -> bool {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    if cur == usize::MAX {
+        return false;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let Some(me) = tasks.get(cur).and_then(|s| s.as_ref()) else {
+        return false;
+    };
+    if me.state == TaskState::Exited {
+        return false;
+    }
+    let my_tgid = me.tgid;
+    tasks.iter().flatten().all(|t| {
+        t.tgid == my_tgid
+            || t.state == TaskState::Exited
+            || (t.state == TaskState::Blocked
+                && t.wait_deadline == 0
+                && matches!(t.wait_on, WaitOn::Stdin))
+    })
 }

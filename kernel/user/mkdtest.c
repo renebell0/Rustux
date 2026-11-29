@@ -20,13 +20,13 @@ static void say(const char *s) {
 int main(void) {
     int mkfail = 0, enoent = 0, othererr = 0, rounds = 0;
     for (int i = 0; i < 300; i++) {
-        char base[64], sub[80], file[96];
-        snprintf(base, sizeof base, "/usr/share/locale/mkdt%d", i);
+        char base[64], sub[96], file[128];
+        snprintf(base, sizeof base, "/mkdt1/share/locale/mkdt%d", i);
         snprintf(sub, sizeof sub, "%s/LC_MESSAGES", base);
         snprintf(file, sizeof file, "%s/hello.mo.dpkg-new", sub);
-        mkdir("/usr", 0755);        /* chain may EEXIST — fine */
-        mkdir("/usr/share", 0755);
-        mkdir("/usr/share/locale", 0755);
+        mkdir("/mkdt1", 0755);      /* chain may EEXIST — fine */
+        mkdir("/mkdt1/share", 0755);
+        mkdir("/mkdt1/share/locale", 0755);
         if (mkdir(base, 0755) != 0 && errno != EEXIST) mkfail++;
         if (mkdir(sub, 0755) != 0 && errno != EEXIST) mkfail++;
         int fd = open(file, O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -42,6 +42,9 @@ int main(void) {
         rmdir(base);
         rounds++;
     }
+    rmdir("/mkdt1/share/locale");
+    rmdir("/mkdt1/share");
+    rmdir("/mkdt1");
     char buf[160];
     snprintf(buf, sizeof buf,
              "mkdtest: rounds=%d mkfail=%d create-enoent=%d create-other=%d\n",

@@ -12,7 +12,7 @@
 //! diagnostics in Phase A: the report names the class/length/bytes so a
 //! crash log carries what the surgeon would have had to work with.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// IRQ nesting depth: nonzero means the faulting context is an interrupt
 /// handler, where killing "the current task" would shoot a bystander —
@@ -194,6 +194,27 @@ pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
     }
 }
 
+/// Intel SDM Vol. 3A 9.1.3 same-core self-modifying-code barrier:
+/// `cpuid` serializes the instruction fetch/decode pipeline so an
+/// immediately-following kernel path cannot execute stale prefetched
+/// bytes before the next `iretq`.
+#[inline(always)]
+fn serialize_icache() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "xor eax, eax",
+            "cpuid",
+            "pop rbx",
+            out("eax") _,
+            out("ecx") _,
+            out("edx") _,
+            options(nomem),
+        );
+    }
+}
+
 /// PATCH: overwrite `len` bytes at `rip` with canonical NOPs. Returns
 /// false without writing if the length is implausible — the caller
 /// falls back to KILL_TASK.
@@ -212,6 +233,7 @@ pub fn patch_nops(rip: u64, len: usize) -> bool {
     unsafe {
         core::ptr::copy_nonoverlapping(sled.as_ptr(), rip as *mut u8, len);
     }
+    serialize_icache();
     true
 }
 
@@ -440,6 +462,9 @@ pub fn publish(
 /// negated errno-ish small value when dst is too small — the user.rs
 /// dispatch arm translates.
 pub fn channel_read(dst: *mut u8, len: usize) -> u64 {
+    if crate::user::sys_geteuid() != 0 {
+        return (-1i64) as u64; // EPERM — root-only across inherited fds
+    }
     if len < RECORD_LEN {
         return (-22i64) as u64; // EINVAL — fixed-size protocol
     }
@@ -494,7 +519,10 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
 ///   [16..31] expected insn bytes
 /// Returns bytes consumed or a negated errno.
 pub fn channel_write(src: *const u8, len: usize) -> u64 {
-    if len == 0 || len % 32 != 0 || len > 32 * 64 {
+    if crate::user::sys_geteuid() != 0 {
+        return (-1i64) as u64; // EPERM — root-only across inherited fds
+    }
+    if len == 0 || !len.is_multiple_of(32) || len > 32 * 64 {
         return (-22i64) as u64; // EINVAL — whole commands only
     }
     let mut off = 0usize;
@@ -628,11 +656,16 @@ struct FuzzSite {
     rip: u64,
     len: u8,
     orig: [u8; 15],
-    patched: bool,
 }
 
 static mut SITES: [Option<FuzzSite>; FUZZ_SITES] = [None; FUZZ_SITES];
 static mut SITE_COUNT: usize = 0;
+/// Active patched site index (`usize::MAX` = none) and owning thread-group
+/// id (`0` = none). Mutated via `.swap(..., SeqCst)` (`xchg` opcode 0x87),
+/// which `is_store` excludes — `fuzz_scan` can never select the harness's
+/// own state-tracking stores as fuzz targets regardless of `.text` layout.
+static FUZZ_PATCHED_IDX: AtomicUsize = AtomicUsize::new(usize::MAX);
+static FUZZ_OWNER_TGID: AtomicU64 = AtomicU64::new(0);
 
 /// Scan kernel .text for whitelisted store instructions. Returns the
 /// number of sites discovered. Idempotent: re-scanning rebuilds the
@@ -640,12 +673,11 @@ static mut SITE_COUNT: usize = 0;
 /// first, or the original bytes would be lost).
 pub fn fuzz_scan() -> u64 {
     unsafe {
-        if (*core::ptr::addr_of!(SITES))
-            .iter()
-            .flatten()
-            .any(|s| s.patched)
-        {
+        if FUZZ_PATCHED_IDX.load(Ordering::Acquire) != usize::MAX {
             return (-16i64) as u64; // EBUSY — restore first
+        }
+        if !crate::user::surgeon_sole_tenant() {
+            return (-11i64) as u64; // EAGAIN — concurrent tasks still active
         }
         let base = *core::ptr::addr_of!(IMAGE_BASE);
         let size = *core::ptr::addr_of!(IMAGE_SIZE);
@@ -719,7 +751,6 @@ pub fn fuzz_scan() -> u64 {
                             rip,
                             len: dec.len,
                             orig: bytes,
-                            patched: false,
                         });
                         count += 1;
                     }
@@ -740,31 +771,48 @@ pub fn fuzz_scan() -> u64 {
 /// NOP out site `idx` (exact-length sled, original bytes already
 /// saved by the scan). Returns 0 or a negated errno.
 pub fn fuzz_patch(idx: usize) -> i64 {
+    let caller = crate::user::surgeon_cur_tgid();
+    if caller == 0 {
+        return -1; // EPERM — require live task context
+    }
     unsafe {
-        let ss = &mut *core::ptr::addr_of_mut!(SITES);
-        let Some(Some(s)) = ss.get_mut(idx) else {
+        let ss = &*core::ptr::addr_of!(SITES);
+        let Some(Some(s)) = ss.get(idx) else {
             return -22; // EINVAL — past the scanned count
         };
-        if s.patched {
-            return -16; // EBUSY
+        if FUZZ_PATCHED_IDX.load(Ordering::Acquire) != usize::MAX {
+            return -16; // EBUSY — at most one site patched at a time
+        }
+        if !crate::user::surgeon_sole_tenant() {
+            return -11; // EAGAIN — concurrent tasks would run elided stores
         }
         if !patch_nops(s.rip, s.len as usize) {
             return -22;
         }
-        s.patched = true;
+        let _ = FUZZ_OWNER_TGID.swap(caller, Ordering::SeqCst);
+        let _ = FUZZ_PATCHED_IDX.swap(idx, Ordering::SeqCst);
         0
     }
 }
 
 /// Restore site `idx`'s original bytes. Returns 0 or a negated errno.
 pub fn fuzz_restore(idx: usize) -> i64 {
+    let caller = crate::user::surgeon_cur_tgid();
+    let owner = FUZZ_OWNER_TGID.load(Ordering::Acquire);
+    if owner != 0 && owner != caller {
+        return -1; // EPERM — only the patching thread group may restore
+    }
     unsafe {
-        let ss = &mut *core::ptr::addr_of_mut!(SITES);
-        let Some(Some(s)) = ss.get_mut(idx) else {
+        let ss = &*core::ptr::addr_of!(SITES);
+        let Some(Some(s)) = ss.get(idx) else {
             return -22;
         };
-        if !s.patched {
+        let active = FUZZ_PATCHED_IDX.load(Ordering::Acquire);
+        if active == usize::MAX {
             return 0; // already clean — idempotent
+        }
+        if active != idx {
+            return -22; // EINVAL — different site currently active
         }
         // SAFETY: s.rip is a scanned .text store site; the write is
         // exactly the bytes the scan read there, exact-length.
@@ -773,7 +821,33 @@ pub fn fuzz_restore(idx: usize) -> i64 {
             s.rip as *mut u8,
             s.len as usize,
         );
-        s.patched = false;
+        serialize_icache();
+        let _ = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
+        let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
         0
+    }
+}
+
+/// Automatically restore any live .text NOP sled if the owning thread
+/// group exits (crash, SIGKILL, or surgeon KILL_TASK mid-storm).
+pub fn fuzz_cleanup_tgid(tgid: u64) {
+    if tgid == 0 || FUZZ_OWNER_TGID.load(Ordering::Acquire) != tgid {
+        return;
+    }
+    let active = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
+    let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
+    if active >= FUZZ_SITES {
+        return;
+    }
+    unsafe {
+        let ss = &*core::ptr::addr_of!(SITES);
+        if let Some(Some(s)) = ss.get(active) {
+            core::ptr::copy_nonoverlapping(
+                s.orig.as_ptr(),
+                s.rip as *mut u8,
+                s.len as usize,
+            );
+            serialize_icache();
+        }
     }
 }

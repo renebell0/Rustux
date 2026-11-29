@@ -102,7 +102,14 @@ static int roundtrip(int wchunk, int rchunk, int burst) {
     return pos == TOTAL ? 0 : 1;
 }
 
-void _start(void) {
+__asm__(
+    ".globl _start\n"
+    "_start:\n"
+    "    andq $-16, %rsp\n"
+    "    call c_main\n"
+);
+
+void c_main(void) {
     static const int shapes[6][3] = {
         {4096, 4096, 0}, {8192, 4096, 0}, {4096, 1024, 0},
         {1024, 4096, 1}, {8192, 65536, 1}, {512, 2048, 1},

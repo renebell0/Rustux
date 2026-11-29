@@ -242,19 +242,89 @@ int main(void) {
     int fd2 = open("/dev/surgeon", O_RDWR);
     check(fd2 >= 0, "fuzz: channel opens");
     if (fd2 >= 0) {
+        // Inherited-fd privilege drop must refuse channel read/write (EPERM).
+        pid_t udrop = fork();
+        if (udrop == 0) {
+            if (setuid(1000) != 0) _exit(10);
+            uint8_t ubuf[128] = {0};
+            errno = 0;
+            if (read(fd2, ubuf, sizeof ubuf) != -1 || errno != EPERM) _exit(11);
+            uint8_t ucmd[32] = {0};
+            ucmd[0] = 2;
+            errno = 0;
+            if (write(fd2, ucmd, sizeof ucmd) != -1 || errno != EPERM) _exit(12);
+            _exit(0);
+        }
+        st = 0;
+        waitpid(udrop, &st, 0);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+              "channel: setuid drop refuses inherited-fd read/write EPERM");
+
+        // Sole-tenant gate: while an unrelated sibling process is live,
+        // fuzz_scan (op 4) must refuse with EAGAIN so live .text NOP
+        // sleds never corrupt concurrent tasks.
+        pid_t bg = fork();
+        if (bg == 0) {
+            usleep(500000);
+            _exit(0);
+        }
         uint8_t cmd[32] = {0};
         cmd[0] = 4; // scan .text
+        errno = 0;
         long w = write(fd2, cmd, 32);
+        check(w == -1 && errno == EAGAIN,
+              "fuzz: concurrent live task refuses scan EAGAIN");
+        kill(bg, 9);
+        waitpid(bg, &st, 0);
+
+        // Drain wait: in the full boot suite, wait for sibling test tasks
+        // to finish before mutating shared kernel .text.
+        for (int tries = 0; tries < 3600; tries++) {
+            memset(cmd, 0, 32);
+            cmd[0] = 4;
+            errno = 0;
+            w = write(fd2, cmd, 32);
+            if (w == 32 || errno != EAGAIN) break;
+            usleep(50000);
+        }
         check(w == 32, "fuzz: scan accepted");
 
         int total = 0, clean = 0, degraded = 0, bad_post = 0;
         for (long v = 0; v < 256; v++) {
-            memset(cmd, 0, 32);
-            cmd[0] = 5;
-            memcpy(cmd + 8, &v, 8);
-            if (write(fd2, cmd, 32) != 32) break;
+            long pw = -1;
+            for (int pt = 0; pt < 100; pt++) {
+                memset(cmd, 0, 32);
+                cmd[0] = 5;
+                memcpy(cmd + 8, &v, 8);
+                errno = 0;
+                pw = write(fd2, cmd, 32);
+                if (pw == 32 || errno != EAGAIN) break;
+                usleep(10000);
+            }
+            if (pw != 32) break;
             if (v == 0) {
-                // count table size on the first pass probe below
+                // Single-active-site EBUSY + owner-tgid EPERM proofs.
+                uint8_t dup[32] = {0};
+                long one = 1;
+                dup[0] = 5;
+                memcpy(dup + 8, &one, 8);
+                errno = 0;
+                check(write(fd2, dup, 32) == -1 && errno == EBUSY,
+                      "fuzz: second concurrent patch refused EBUSY");
+                pid_t other = fork();
+                if (other == 0) {
+                    uint8_t rcmd[32] = {0};
+                    rcmd[0] = 6;
+                    errno = 0;
+                    if (write(fd2, rcmd, 32) != -1 || errno != EPERM) _exit(21);
+                    _exit(0);
+                }
+                int ost = 0;
+                if (other > 0) {
+                    waitpid(other, &ost, 0);
+                    check(WIFEXITED(ost) && WEXITSTATUS(ost) == 0,
+                          "fuzz: non-owner child restore refused EPERM");
+                }
             }
             total++;
 
@@ -306,6 +376,7 @@ int main(void) {
 
             printf("surgeontest: fuzz site %ld\n", v);
         }
+        unlink("/fztmp");
         printf("surgeontest: cross-site fuzz %d sites: %d clean, %d degraded-storm, %d post-restore-incoherent\n",
                total, clean, degraded, bad_post);
         check(total >= 64, "fuzz: meaningful site count");
