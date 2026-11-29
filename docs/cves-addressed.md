@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**599 unique CVEs recorded.**
+**600 unique CVEs recorded.**
 
 ## klib ports
 
@@ -189,6 +189,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2015-9004 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2016-0728 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2016-0728 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
+| CVE-2016-0728 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2016-10044 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… | audit run-82 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2024-47745, CVE-2016-10044, CVE-2022-50211 — absent-subsystem or unrelated classes; adjtimex/ac… |
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… | audit run-82 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2024-47745, CVE-2016-10044, CVE-2022-50211 — absent-subsystem or unrelated classes; adjtimex/ac… |
@@ -372,6 +373,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49700 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2022-49823 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… | audit run-86 scoped quick: 0 confirmed, 1 needs_validation (real-hardware COMRESET phy recovery past CLO — QEMU cannot validate). Verified: isolated QEMU gate PASS (private esp/so… |
+| CVE-2022-49892 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2022-50095 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2022-50211 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… | audit run-82 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2024-47745, CVE-2016-10044, CVE-2022-50211 — absent-subsystem or unrelated classes; adjtimex/ac… |
 | CVE-2022-50284 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… | audit run-76 scoped quick (security-audit skill): 0 confirmed, 7 in-run fixes (NR off-by-one, name ABI, abstime epoch, notify accept-set+THREAD_ID, name bound, test drains, clippy… |
@@ -555,6 +557,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-23161 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2025-37739 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2025-37747 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
+| CVE-2025-37747 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
@@ -653,6 +656,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23077 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-23077 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-23115 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
+| CVE-2026-23127 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2026-23127 | shm-anon rung: MAP_SHARED\ | refcount-lifecycle class (double-free in shm_mmap rollback — unmap_page freed mapped frames then s.frames freed again; fixed by single-free-path); ownership-attribution class (ran… |
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -965,6 +969,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99211 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99223 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2026-99223 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
+| CVE-2026-99223 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2026-99227 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-99227 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-99231 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
