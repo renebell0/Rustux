@@ -2903,6 +2903,7 @@ pub struct Task {
     fsi: u8,
     utsi: u8,
     ipci: u8,
+    netni: u8,
     mnti: u8,
     pidni: u8,
     /// ns-local pid in the task's own pid namespace (== pid in
@@ -3583,6 +3584,70 @@ fn ipctab_dup(_src: u8) -> Option<u8> {
 
 fn ipctab_share(i: u8) {
     unsafe { (*core::ptr::addr_of_mut!(IPCTABS))[i as usize].users += 1 };
+}
+
+/// Network namespace identity table — same discipline as IPCTABS.
+/// No payload yet (no per-ns interface config exists in rustux);
+/// identity is what scoping needs: sockets stamp their creator's
+/// slot, bind conflicts and wire access filter on it. A fresh ns
+/// is genuinely networkless — rustux has no veth/loopback
+/// abstraction, so the honest Linux-fresh-netns semantics (only a
+/// down loopback, no routes) is no wire access at all.
+struct NetTab {
+    users: u8,
+}
+const NET_EMPTY: NetTab = NetTab { users: 0 };
+const MAX_NETTABS: usize = MAX_TASKS;
+const NETI_NONE: u8 = u8::MAX;
+static mut NETTABS: [NetTab; MAX_NETTABS] = [NET_EMPTY; MAX_NETTABS];
+
+/// Boot namespace handle: pins slot 0 with a permanent user.
+fn net_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+    if ts[0].users == 0 {
+        ts[0].users = 1;
+    }
+    0
+}
+
+fn nettab_alloc() -> Option<u8> {
+    net_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = NET_EMPTY;
+        ts[i].users = 1;
+        i as u8
+    })
+}
+
+/// unshare/CLONE_NEWNET: a fresh empty identity slot.
+fn nettab_dup(_src: u8) -> Option<u8> {
+    nettab_alloc()
+}
+
+fn nettab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(NETTABS))[i as usize].users += 1 };
+}
+
+fn nettab_release(i: u8) {
+    if i == NETI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = NET_EMPTY;
+    }
+}
+
+/// Current task's net namespace slot — root as fallback for
+/// taskless early-boot contexts.
+fn net_cur() -> u8 {
+    match cur_mut() {
+        Some(t) => t.netni,
+        None => net_root(),
+    }
 }
 
 fn ipctab_release(i: u8) {
@@ -4503,7 +4568,10 @@ impl Task {
     fn release_ipc(&mut self) {
         let i = self.ipci;
         self.ipci = IPCI_NONE;
+        let nn = self.netni;
+        self.netni = NETI_NONE;
         ipctab_release(i);
+        nettab_release(nn);
     }
 
     fn release_mnt(&mut self) {
@@ -9386,6 +9454,8 @@ fn load(img: &[u8]) -> Option<Task> {
     utstab_share(utsi);
     let ipci = ipc_root();
     ipctab_share(ipci);
+    let netni = net_root();
+    nettab_share(netni);
     let mnti = mnt_root();
     mnttab_share(mnti);
     let pidni = pidns_root();
@@ -9397,6 +9467,7 @@ fn load(img: &[u8]) -> Option<Task> {
         fsi,
         utsi,
         ipci,
+        netni,
         mnti,
         pidni,
         vpid: 0, // spawn() backfills pid/vpid/vppid once the pid exists
@@ -12246,7 +12317,7 @@ pub fn sys_syncfs(fd: u64) -> u64 {
 /// Raw fork(2) syscall entry: fork() returns the global pid for
 /// internal consumers; the user-visible report is parent-ns.
 pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
-    let g = fork(ctx, false, false, false, false, false, false);
+    let g = fork(ctx, false, false, false, false, false, false, false);
     if (g as i64) < 0 {
         return g;
     }
@@ -12270,10 +12341,11 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_SYSVSEM: u64 = 0x0004_0000;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
     const CLONE_NEWIPC: u64 = 0x0800_0000;
+    const CLONE_NEWNET: u64 = 0x4000_0000;
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
     const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000
-        | 0x1000_0000 | 0x4000_0000;
+        | 0x1000_0000;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
         | CLONE_SIGHAND
@@ -12282,6 +12354,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         | CLONE_SYSVSEM
         | CLONE_NEWUTS
         | CLONE_NEWIPC
+        | CLONE_NEWNET
         | CLONE_NEWNS
         | CLONE_NEWPID
         | CLONE_NEW;
@@ -12315,6 +12388,11 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let Some(n) = ipctab_dup(t.ipci) else { return ENOMEM_ };
         let old = core::mem::replace(&mut t.ipci, n);
         ipctab_release(old);
+    }
+    if flags & CLONE_NEWNET != 0 {
+        let Some(n) = nettab_dup(t.netni) else { return ENOMEM_ };
+        let old = core::mem::replace(&mut t.netni, n);
+        nettab_release(old);
     }
     if flags & CLONE_NEWNS != 0 {
         let Some(n) = mnttab_dup(t.mnti) else { return ENOMEM_ };
@@ -16202,6 +16280,7 @@ fn sys_clone_g(
     const SIGMASK: u64 = 0xff;
     const CLONE_NEWUTS: u64 = 0x0400_0000;
     const CLONE_NEWIPC: u64 = 0x0800_0000;
+    const CLONE_NEWNET: u64 = 0x4000_0000;
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
     const KNOWN: u64 = SIGMASK
@@ -16214,6 +16293,7 @@ fn sys_clone_g(
         | CLONE_SETTLS
         | CLONE_NEWUTS
         | CLONE_NEWIPC
+        | CLONE_NEWNET
         | CLONE_NEWNS
         | CLONE_NEWPID
         | PARENT_SETTID
@@ -16275,11 +16355,12 @@ fn sys_clone_g(
             fs,
             flags & CLONE_NEWUTS != 0,
             flags & CLONE_NEWIPC != 0,
+            flags & CLONE_NEWNET != 0,
             flags & CLONE_NEWNS != 0,
             flags & CLONE_NEWPID != 0,
         )
     } else {
-        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0, flags & CLONE_NEWIPC != 0, flags & CLONE_NEWNS != 0, flags & CLONE_NEWPID != 0)
+        fork(ctx, files, fs, flags & CLONE_NEWUTS != 0, flags & CLONE_NEWIPC != 0, flags & CLONE_NEWNET != 0, flags & CLONE_NEWNS != 0, flags & CLONE_NEWPID != 0)
     };
     if (child as i64) < 0 {
         return child;
@@ -16361,7 +16442,7 @@ pub fn sys_clone(
 /// stack is safe: the parent is suspended, so the child pushing
 /// below its rsp cannot corrupt anything the parent still needs.
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
-    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false, false);
+    let child = clone_vm(ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false, false, false);
     if (child as i64) < 0 {
         return child;
     }
@@ -22452,6 +22533,10 @@ pub fn nt_thread_create(
             ipctab_share(p.ipci);
             p.ipci
         },
+        netni: {
+            nettab_share(p.netni);
+            p.netni
+        },
         mnti: {
             mnttab_share(p.mnti);
             p.mnti
@@ -22603,6 +22688,7 @@ pub fn nt_thread_create(
         nt_free_pages(win, total);
         pidtab_release(c.pidni);
         mnttab_release(c.mnti);
+        nettab_release(c.netni);
         ipctab_release(c.ipci);
         utstab_release(c.utsi);
         fstab_release(cfsi);
@@ -22629,6 +22715,7 @@ pub fn nt_thread_create(
             nt_free_pages(win, total);
             pidtab_release(c.pidni);
             mnttab_release(c.mnti);
+            nettab_release(c.netni);
             ipctab_release(c.ipci);
             utstab_release(c.utsi);
             fstab_release(cfsi);
@@ -22643,6 +22730,7 @@ pub fn nt_thread_create(
         nt_free_pages(win, total);
         pidtab_release(c.pidni);
         mnttab_release(c.mnti);
+        nettab_release(c.netni);
         ipctab_release(c.ipci);
         utstab_release(c.utsi);
         fstab_release(cfsi);
@@ -27361,6 +27449,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             if vfile(dev_idx)
                 .is_some_and(|v| v.rdev == (10 << 8 | 200))
             {
+                // NET-ns: tun writes inject into the root network
+                // stack's ingress below every socket gate — confine
+                // the device to the root netns (the same init_net
+                // pattern as AF_PACKET, audit finding T2).
+                if net_cur() != 0 {
+                    return (-1i64) as u64; // EPERM
+                }
                 match tun_alloc() {
                     Some(ti) => FdKind::Tun(ti),
                     None => return EMFILE,
@@ -29883,7 +29978,12 @@ fn ofd_release(oi: usize) {
         // (a sibling shared-table close leaves the waiter's fd
         // slot dead), so sweep it before the slot frees.
         udp_sweep_waiters(i);
+        let uns = unsafe { &*core::ptr::addr_of!(UDPSOCKS) }[i]
+            .as_ref().map(|k| k.ns);
         unsafe { (*core::ptr::addr_of_mut!(UDPSOCKS))[i] = None };
+        if let Some(x) = uns {
+            nettab_release(x);
+        }
     }
     if let FdKind::Packet(i) = kind {
         // The capture dies with its last fd — queued frames free
@@ -35381,6 +35481,8 @@ struct Dgram {
 /// first send/bind), the connect()ed peer when set, and a one-deep
 /// receive queue.
 struct UdpSock {
+    /// net namespace slot — stamped at socket() creation.
+    ns: u8,
     port: u16,
     /// connect() pins the peer (dport, ip): send/write target it
     /// implicitly and recv drops datagrams from anyone else — the
@@ -35440,8 +35542,11 @@ pub static UDP_RX_DROP: core::sync::atomic::AtomicU64 =
 pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8]) {
     use core::sync::atomic::Ordering::Relaxed;
     let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+    // NET-ns: wire packets demux only to root-netns sockets — the
+    // physical interface lives there. A namespaced socket bound to
+    // the same port never steals root's ingress.
     let Some(si) = socks.iter().position(|s| {
-        s.as_ref().is_some_and(|k| k.port == dport)
+        s.as_ref().is_some_and(|k| k.ns == 0 && k.port == dport)
     }) else {
         UDP_RX_DROP.fetch_add(1, Relaxed);
         return; // nobody bound to this port — drop
@@ -35594,6 +35699,15 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
     let base = ty & 0x7;
     if domain == 17 {
         const ESOCKTNOSUPPORT: u64 = (-94i64) as u64;
+        // NET-ns: packet sockets capture+inject on the physical
+        // interface, which lives in the root namespace — and rustux's
+        // packet state is global, not per-ns. Confine the family to
+        // the root netns exactly like Linux confines non-namespace-
+        // aware families to init_net (the CVE-2026-68294 qrtr class:
+        // global-state socket families are cross-namespace escapes).
+        if net_cur() != 0 {
+            return EAFNOSUPPORT;
+        }
         if base != 2 && base != 3 {
             // packet sockets are SOCK_RAW or SOCK_DGRAM only.
             return ESOCKTNOSUPPORT;
@@ -35654,9 +35768,20 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             passcred: false,
             gen: unix_sock_next_gen(),
             err: 0,
+            ns: {
+                let x = net_cur();
+                nettab_share(x);
+                x
+            },
         });
         FdKind::Unix(si)
     } else if domain == 16 {
+        // NET-ns: netlink-route state is global (the one eth0/lo
+        // pair) — a fresh namespace has no honest interfaces to
+        // report, so confine the family rather than leak root's.
+        if net_cur() != 0 {
+            return EAFNOSUPPORT;
+        }
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(NLSOCKS) };
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
@@ -35693,7 +35818,10 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        let sockns = net_cur();
+        nettab_share(sockns); // the socket pins its netns (Linux sock_net lifetime)
         socks[si] = Some(UdpSock {
+            ns: sockns,
             port: 0,
             peer: None,
             q: None,
@@ -35707,7 +35835,10 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        let sockns = net_cur();
+        nettab_share(sockns);
         socks[si] = Some(TcpSock {
+            ns: sockns,
             port: 0,
             peer_ip: [0; 4],
             peer_port: 0,
@@ -35926,8 +36057,14 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
             return EAFNOSUPPORT;
         };
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
+        // NET-ns: abstract names conflict only within the binder's
+        // own namespace; pathnames stay global (filesystem objects).
+        let bns = net_cur();
+        let bsc = unix_name_abstract(&n);
         if socks.iter().enumerate().any(|(j, o)| {
-            j != si && o.as_ref().is_some_and(|o| o.name == Some(n))
+            j != si && o.as_ref().is_some_and(|o| {
+                o.name == Some(n) && (!bsc || o.ns == bns)
+            })
         }) {
             return EADDRINUSE;
         }
@@ -35996,7 +36133,10 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
                 };
                 e
             } else {
-                if socks.iter().flatten().any(|s| s.port == port) {
+                // NET-ns: port conflicts are per-namespace — a port
+                // bound in another netns does not block this bind.
+                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
+                if socks.iter().flatten().any(|s| s.ns == myns && s.port == port) {
                     return EADDRINUSE;
                 }
                 port
@@ -36016,7 +36156,8 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
                 };
                 e
             } else {
-                if socks.iter().flatten().any(|s| s.port == port) {
+                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
+                if socks.iter().flatten().any(|s| s.ns == myns && s.port == port) {
                     return EADDRINUSE;
                 }
                 port
@@ -36366,6 +36507,15 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
     // staging buffer in udp_tx.
     if pay.len() > 1400 {
         return EMSGSIZE;
+    }
+    // NET-ns: a non-root namespace has no route to the wire —
+    // rustux has no veth, so the honest Linux-fresh-netns semantics
+    // is ENETUNREACH on every egress attempt, wire state aside.
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+            return (-101i64) as u64; // ENETUNREACH
+        }
     }
     if !crate::e1000::net_up() {
         return EHOSTUNREACH;
@@ -37227,6 +37377,9 @@ enum UnixKind {
 }
 
 struct UnixSock {
+    /// net namespace slot — Linux scopes the ABSTRACT unix namespace
+    /// per netns (pathnames are filesystem objects, unscoped).
+    ns: u8,
     /// bind()ed name — None is the unnamed/autobind case.
     name: Option<UnixName>,
     kind: UnixKind,
@@ -37384,11 +37537,23 @@ fn sockaddr_un(n: &UnixName) -> [u8; 110] {
 }
 
 /// Resolve a bound name to its socket index.
+/// Abstract unix names (sun_path[0] == 0) live in the network
+/// namespace; pathnames are filesystem objects visible everywhere.
+fn unix_name_abstract(n: &UnixName) -> bool {
+    n.len > 0 && n.addr[0] == 0
+}
+
 fn unix_find_name(n: &UnixName) -> Option<usize> {
     let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+    // NET-ns: abstract-name resolution is confined to the caller's
+    // own namespace — the same bytes are distinct names per netns.
+    let vns = net_cur();
+    let scoped = unix_name_abstract(n);
     socks
         .iter()
-        .position(|s| s.as_ref().is_some_and(|k| k.name == Some(*n)))
+        .position(|s| s.as_ref().is_some_and(|k| {
+            k.name == Some(*n) && (!scoped || k.ns == vns)
+        }))
 }
 
 /// msghdr on x86_64: name@0 namelen@8 iov@16 iovlen@24
@@ -38735,6 +38900,11 @@ fn unix_mint_fd(
         pcred: None,
         gen: unix_sock_next_gen(),
         err: 0,
+        ns: {
+            let x = net_cur();
+            nettab_share(x);
+            x
+        },
     });
     ofds[oi] = Some(OpenFile {
         kind: FdKind::Unix(si),
@@ -38894,6 +39064,7 @@ fn unix_sock_close(si: usize) {
     let Some(k) = socks.get_mut(si).and_then(|s| s.take()) else {
         return;
     };
+    nettab_release(k.ns); // drop the socket's namespace pin
     // A blocked syscall holds no fd ref — a shared-table close
     // can kill the sock under a waiter armed on THIS index
     // (parked connect/accept/dgram-recv): resolve it EBADF
@@ -41088,6 +41259,9 @@ enum TcpState {
 }
 
 struct TcpSock {
+    /// net namespace slot — stamped at socket() creation, inherited
+    /// by accepted children (Linux sk_clone keeps the same netns).
+    ns: u8,
     port: u16,
     peer_ip: [u8; 4],
     peer_port: u16,
@@ -41482,7 +41656,11 @@ fn tcp_free(ci: usize) {
     tcp_sweep_waiters(ci);
     let socks = tcp_socks();
     let parent = socks[ci].as_ref().map_or(usize::MAX, |k| k.parent);
+    let cns = socks[ci].as_ref().map(|k| k.ns);
     socks[ci] = None;
+    if let Some(x) = cns {
+        nettab_release(x);
+    }
     if parent != usize::MAX {
         if let Some(l) = socks[parent].as_mut() {
             if let Some(j) = l.backlog[..l.blen].iter().position(|&c| c == ci)
@@ -41667,7 +41845,8 @@ pub fn tcp_rx(
     let socks = tcp_socks();
     if let Some(ci) = socks.iter().position(|s| {
         s.as_ref().is_some_and(|k| {
-            !matches!(k.state, TcpState::Listen | TcpState::Init)
+            k.ns == 0 // wire ingress belongs to the root netns
+                && !matches!(k.state, TcpState::Listen | TcpState::Init)
                 && k.port == dport
                 && k.peer_port == sport
                 && k.peer_ip == src_ip
@@ -41679,7 +41858,7 @@ pub fn tcp_rx(
     if flags & crate::net::TCP_SYN != 0 && flags & crate::net::TCP_ACK == 0 {
         let Some(li) = socks.iter().position(|s| {
             s.as_ref().is_some_and(|k| {
-                k.state == TcpState::Listen && k.port == dport
+                k.ns == 0 && k.state == TcpState::Listen && k.port == dport
             })
         }) else {
             // SYN to a closed port — refuse, so connect() sees it.
@@ -41703,7 +41882,10 @@ pub fn tcp_rx(
             .as_ref()
             .map(|k| (k.rcvtimeo, k.sndtimeo))
             .unwrap_or((0, 0));
+        let cins = socks[li].as_ref().map(|k| k.ns).unwrap_or(0);
+        nettab_share(cins);
         socks[ci] = Some(TcpSock {
+            ns: cins,
             port: dport,
             peer_ip: src_ip,
             peer_port: sport,
@@ -41808,6 +41990,15 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
     let Some((dport, dip)) = parse_sockaddr(t.pml4, sa) else {
         return EAFNOSUPPORT;
     };
+    // NET-ns: a non-root namespace has no route anywhere — rustux
+    // has no veth and no per-ns loopback yet, so the honest
+    // Linux-fresh-netns semantics is ENETUNREACH for every peer.
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+            return (-101i64) as u64; // ENETUNREACH
+        }
+    }
     if !crate::e1000::net_up() {
         return EHOSTUNREACH;
     }
@@ -42367,6 +42558,13 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     if dead {
         return EPIPE_;
     }
+    // NET-ns: non-root namespaces have no wire route.
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0) {
+            return (-101i64) as u64; // ENETUNREACH
+        }
+    }
     if !matches!(state, TcpState::Estab | TcpState::CloseWait) {
         return ENOTCONN;
     }
@@ -42453,8 +42651,13 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
         k.fin_rx = true; // reads EOF now
         // A parked reader on a shared-table sibling must see the
         // EOF now, not at its deadline — same resolve a peer FIN
-        // drives (wake_tcp_recv's fin_rx arm answers 0).
+        // drives (wake_tcp_recv's fin_rx arm answers 0). The
+        // readiness change rescans pollers here too so the
+        // ENOTCONN path below (how==2 on an unconnectable state)
+        // doesn't strand them on the already-applied fin_rx.
         wake_tcp_recv(si);
+        epoll_edge(&FdKind::Tcp(si));
+        wake_pollers();
     }
     if how >= 1 {
         match k.state {
@@ -42526,6 +42729,9 @@ fn tcp_sock_close(si: usize) {
             for ci in kids {
                 if ci != usize::MAX {
                     if let Some(c) = socks[ci].as_mut() {
+                        if c.parent != si {
+                            continue; // slot recycled mid-sweep
+                        }
                         if !c.dead && c.state != TcpState::Closed {
                             let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
                         }
@@ -44400,7 +44606,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
 /// address-space copy, copied fd table pointing at the SAME global
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
-pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, newns: bool, newpid: bool) -> u64 {
+pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, newnet: bool, newns: bool, newpid: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -44472,10 +44678,27 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         ipctab_share(p.ipci);
         p.ipci
     };
+    let cnetni = if newnet {
+        match nettab_dup(p.netni) {
+            Some(i) => i,
+            None => {
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        nettab_share(p.netni);
+        p.netni
+    };
     let cmnti = if newns {
         match mnttab_dup(p.mnti) {
             Some(i) => i,
             None => {
+                nettab_release(cnetni);
                 ipctab_release(cipci);
                 utstab_release(cutsi);
                 fstab_release(cfsi);
@@ -44497,6 +44720,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     let newpid_eff = newpid || p.pidns_pending;
     let Some(cpidni) = pidns_slot_for(p.pidni, newpid_eff) else {
         mnttab_release(cmnti);
+        nettab_release(cnetni);
         ipctab_release(cipci);
         utstab_release(cutsi);
         fstab_release(cfsi);
@@ -44522,6 +44746,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
             None => {
                 pidtab_release(cpidni);
                 mnttab_release(cmnti);
+                nettab_release(cnetni);
                 ipctab_release(cipci);
                 utstab_release(cutsi);
                 fstab_release(cfsi);
@@ -44545,6 +44770,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fsi: cfsi,
         utsi: cutsi,
         ipci: cipci,
+        netni: cnetni,
         mnti: cmnti,
         pidni: cpidni,
         vpid: cvpid,
@@ -44663,6 +44889,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         kalloc::free_frame(c.pml4);
         pidtab_release(cpidni);
         mnttab_release(cmnti);
+        nettab_release(cnetni);
         ipctab_release(cipci);
         utstab_release(cutsi);
         fstab_release(cfsi);
@@ -44676,6 +44903,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         kalloc::free_frame(c.pml4);
         pidtab_release(cpidni);
         mnttab_release(cmnti);
+        nettab_release(cnetni);
         ipctab_release(cipci);
         utstab_release(cutsi);
         fstab_release(cfsi);
@@ -44700,7 +44928,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
 /// and SETTLS wiring when asked. The task is still a distinct
 /// process for wait4 (no CLONE_THREAD group semantics yet).
 #[allow(clippy::too_many_arguments)]
-fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool, newns: bool, newpid: bool) -> u64 {
+fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool, newnet: bool, newns: bool, newpid: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
@@ -44799,10 +45027,29 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         ipctab_share(p.ipci);
         p.ipci
     };
+    let cnetni = if newnet {
+        match nettab_dup(p.netni) {
+            Some(i) => i,
+            None => {
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                unsafe { kalloc::kfree(ks as *mut u8) };
+                return ENOMEM;
+            }
+        }
+    } else {
+        nettab_share(p.netni);
+        p.netni
+    };
     let cmnti = if newns {
         match mnttab_dup(p.mnti) {
             Some(i) => i,
             None => {
+                nettab_release(cnetni);
                 ipctab_release(cipci);
                 utstab_release(cutsi);
                 fstab_release(cfsi);
@@ -44823,6 +45070,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
     let newpid_eff = (newpid || p.pidns_pending) && !thread;
     let Some(cpidni) = pidns_slot_for(p.pidni, newpid_eff) else {
         mnttab_release(cmnti);
+        nettab_release(cnetni);
         ipctab_release(cipci);
         utstab_release(cutsi);
         fstab_release(cfsi);
@@ -44866,6 +45114,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         fsi: cfsi,
         utsi: cutsi,
         ipci: cipci,
+        netni: cnetni,
         mnti: cmnti,
         pidni: cpidni,
         vpid: cvpid,
