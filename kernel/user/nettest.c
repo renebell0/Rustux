@@ -15,11 +15,23 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/file.h>
+#include <sys/timerfd.h>
+#include <sys/inotify.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <mqueue.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <linux/netlink.h>
 #include <linux/if_packet.h>
 #include <linux/if_ether.h>
+
+#ifndef SYS_fanotify_init
+#define SYS_fanotify_init 300
+#endif
+#define FAN_REPORT_FID    0x200
 
 static int fails;
 
@@ -45,6 +57,25 @@ static int strand_thr(void *p) {
         struct pollfd p = { sfd, POLLIN, 0 };
         r = poll(&p, 1, -1);
         srevents = p.revents;
+    } else if (sop == 16) {
+        r = flock(sfd, LOCK_EX);
+    } else if (sop == 17) {
+        char one;
+        r = read(sfd, &one, 1);
+    } else if (sop == 18) {
+        static char wbuf[4096];
+        r = write(sfd, wbuf, 1);
+    } else if (sop == 15) {
+        static char mbuf[8192];
+        r = mq_receive((mqd_t)sfd, mbuf, sizeof mbuf, NULL);
+    } else if (sop == 14) {
+        r = mq_send((mqd_t)sfd, "x", 1, 0);
+    } else if (sop == 13) {
+        uint64_t v = 1;
+        r = write(sfd, &v, 8);
+    } else if (sop == 12) {
+        static char rbuf[8192];
+        r = read(sfd, rbuf, sizeof rbuf);
     } else if (sop == 9) {
         char one;
         struct iovec iov = { &one, 1 };
@@ -383,6 +414,223 @@ int main(void) {
         check(close(ep) == 0, "strand epoll close");
         for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
         check(sdone == 1 && sres == EBADF, "parked epoll EBADF");
+    }
+
+    /* run-367: the same stranded-parked-read close sweep for the
+       non-socket fd families — every case parks a sibling on the
+       fd then kills it through the shared table. */
+    int ef = eventfd(0, 0);
+    check(ef >= 0, "strand evfd");
+    if (ef >= 0) {
+        sfd = ef; sop = 12; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[3] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand evfd clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(ef) == 0, "strand evfd close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked evfd EBADF");
+        }
+    }
+    /* the write side: fill the counter to EFD_MAX-1 so the
+       sibling's add blocks. */
+    int ef2 = eventfd(0, 0);
+    check(ef2 >= 0, "strand evfdw");
+    if (ef2 >= 0) {
+        uint64_t big = ~0ULL - 1;
+        check(write(ef2, &big, 8) == 8, "strand evfdw fill");
+        sfd = ef2; sop = 13; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[4] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand evfdw clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(ef2) == 0, "strand evfdw close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked evfdw EBADF");
+        }
+    }
+    int tf = timerfd_create(CLOCK_MONOTONIC, 0);
+    check(tf >= 0, "strand tfd");
+    if (tf >= 0) {
+        sfd = tf; sop = 12; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[5] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand tfd clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(tf) == 0, "strand tfd close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked tfd EBADF");
+        }
+    }
+    int ino = inotify_init1(0);
+    check(ino >= 0, "strand ino");
+    if (ino >= 0) {
+        sfd = ino; sop = 12; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[6] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand ino clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(ino) == 0, "strand ino close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked ino EBADF");
+        }
+    }
+    int fg = syscall(SYS_fanotify_init, FAN_REPORT_FID, O_RDONLY);
+    check(fg >= 0, "strand fano");
+    if (fg >= 0) {
+        sfd = fg; sop = 12; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[3] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand fano clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(fg) == 0, "strand fano close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked fano EBADF");
+        }
+    }
+    /* mq waiters park on the QUEUE, not the fd — only a dead
+       (unlinked) queue frees at last close, so unlink first. */
+    char mqn[64];
+    snprintf(mqn, sizeof mqn, "/strmq_%d", getpid());
+    mqd_t q1 = mq_open(mqn, O_CREAT | O_EXCL | O_RDWR, 0600, NULL);
+    check(q1 != (mqd_t)-1, "strand mq open");
+    if (q1 != (mqd_t)-1) {
+        check(mq_unlink(mqn) == 0, "strand mq unlink");
+        sfd = q1; sop = 15; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[4] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand mq clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(mq_close(q1) == 0, "strand mq close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked mqrcv EBADF");
+        }
+    }
+    /* the send side on a full queue — the parked MqSnd carries a
+       staged record the sweep must free (frames gate proves it). */
+    struct mq_attr ma = { 0 };
+    ma.mq_maxmsg = 1; ma.mq_msgsize = 8;
+    char mqn2[64];
+    snprintf(mqn2, sizeof mqn2, "/strmq2_%d", getpid());
+    mqd_t q2 = mq_open(mqn2, O_CREAT | O_EXCL | O_RDWR, 0600, &ma);
+    check(q2 != (mqd_t)-1, "strand mqsnd open");
+    if (q2 != (mqd_t)-1) {
+        check(mq_send(q2, "x", 1, 0) == 0, "strand mqsnd fill");
+        check(mq_unlink(mqn2) == 0, "strand mqsnd unlink");
+        sfd = q2; sop = 14; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[5] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand mqsnd clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(mq_close(q2) == 0, "strand mqsnd close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked mqsnd EBADF");
+        }
+    }
+    /* the other free path: close first (refs->0 but the named queue
+       survives — the parked recv legitimately waits for later sends),
+       then unlink -> sys_mq_unlink frees at refs==0 and must sweep. */
+    char mqn3[64];
+    snprintf(mqn3, sizeof mqn3, "/strmq3_%d", getpid());
+    mqd_t q3 = mq_open(mqn3, O_CREAT | O_EXCL | O_RDWR, 0600, NULL);
+    check(q3 != (mqd_t)-1, "strand mqu open");
+    if (q3 != (mqd_t)-1) {
+        sfd = q3; sop = 15; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[6] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand mqu clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(mq_close(q3) == 0, "strand mqu close");
+            check(sdone == 0, "mqu still parked on named queue");
+            check(mq_unlink(mqn3) == 0, "strand mqu unlink");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked mqu EBADF");
+        }
+    }
+    /* a parked flock holds no fd pin either: close the waiter's
+       own slot, then release the blocking lock — the wake must
+       answer EBADF on the dead owner OFD, not plant an orphan
+       OFD-namespaced lock (run-367 flock_wake_all check). */
+    /* /etc, not / — a create in / lands in iotest's parent-dir
+       IN_CREATE watch and false-FAILs it. */
+    int l1 = open("/etc/strlk.tmp", O_CREAT | O_RDWR, 0600);
+    int l2 = open("/etc/strlk.tmp", O_CREAT | O_RDWR, 0600);
+    check(l1 >= 0 && l2 >= 0, "strand flock opens");
+    if (l1 >= 0 && l2 >= 0) {
+        check(flock(l1, LOCK_EX) == 0, "strand flock hold");
+        sfd = l2; sop = 16; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[6] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand flock clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(l2) == 0, "strand flock close");
+            check(flock(l1, LOCK_UN) == 0, "strand flock unlock");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EBADF, "parked flock EBADF");
+        }
+        close(l1);
+        unlink("/etc/strlk.tmp");
+    }
+    /* the pipe free path: a parked read survives its own fd's
+       close (readers 1->0 wakes only writers), then the last
+       writer close frees the ring — the both-zero free must
+       resolve the parked read EOF, not strand it (critic
+       F-NEW-1). */
+    int pf[2];
+    check(pipe(pf) == 0, "strand pipe");
+    if (pf[0] >= 0) {
+        sfd = pf[0]; sop = 17; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[3] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand pipe clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(pf[0]) == 0, "strand pipe r close");
+            check(close(pf[1]) == 0, "strand pipe w close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == 0, "parked pipe read EOF");
+        }
+    }
+    /* and the writer twin on a full ring — last reader close
+       frees it, the parked write resolves EPIPE. */
+    int pw[2];
+    check(pipe(pw) == 0, "strand pipew");
+    if (pw[0] >= 0) {
+        static char fill[4096];
+        check(write(pw[1], fill, sizeof fill) == 4096,
+              "strand pipew fill");
+        sfd = pw[1]; sop = 18; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[4] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "strand pipew clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000);
+            check(close(pw[1]) == 0, "strand pipew w close");
+            check(close(pw[0]) == 0, "strand pipew r close");
+            for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+            check(sdone == 1 && sres == EPIPE,
+                  "parked pipe write EPIPE");
+        }
     }
 
     close(c);
