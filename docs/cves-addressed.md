@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**526 unique CVEs recorded.**
+**529 unique CVEs recorded.**
 
 ## klib ports
 
@@ -127,6 +127,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2013-0871 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2013-1792 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2013-1792 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
+| CVE-2013-1959 | run-370 | fixed in-tree — `surgeon_sole_tenant()` `EAGAIN` quiescence gate (`WaitOn::Stdin` infinite-wait only), `AtomicUsize`/`AtomicU64` `.swap(..., SeqCst)` (`xchg`, excluded from `is_st… |
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
@@ -558,6 +559,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40026 | klib::x86dec — x86-64 instruction length/class decoder + static patch verifier for Ring 0… | audit run-87 scoped quick: 0 confirmed, 1 needs_validation (touches_rsp_dest conservative coverage — verify at Phase B integration). Verified: 331 klib tests pass incl. objdump di… |
 | CVE-2025-40038 | Ring 0 Surgeon Phase B — SKIP/PATCH self-surgery on whitelisted stores. Survivable CPL0 f… | audit run-89 scoped quick: 0 confirmed, 1 needs_validation (production whitelist beyond injection site — Phase C fuzzing scope); informational: W^X absent pre-existing, future W^X… |
 | CVE-2025-40038 | klib::x86dec — x86-64 instruction length/class decoder + static patch verifier for Ring 0… | audit run-87 scoped quick: 0 confirmed, 1 needs_validation (touches_rsp_dest conservative coverage — verify at Phase B integration). Verified: 331 klib tests pass incl. objdump di… |
+| CVE-2025-40042 | run-370 | fixed in-tree — `surgeon_sole_tenant()` `EAGAIN` quiescence gate (`WaitOn::Stdin` infinite-wait only), `AtomicUsize`/`AtomicU64` `.swap(..., SeqCst)` (`xchg`, excluded from `is_st… |
 | CVE-2025-40047 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2025-40047 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2025-40072 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
@@ -712,6 +714,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68120 | ipv6/ndp/icmpv6 | no direct CVEs; frag-header CVEs reinforce the no-extension-headers/no-fragments design; hop==255 + solicited-dst + target==us enforced; pseudo-header csum validated (neg-zero res… |
 | CVE-2026-68124 | terminal ABI: ioctl(16) dispatch — TCGETS/TCSETS-family on the console pair, TIOCGWINSZ r… | every ioctl arg extent is range_ok(_w)-gated with the exact struct size BEFORE any copy (36/8/4B) — the run-68 translate bound already confines arg to the user window; termios is… |
 | CVE-2026-68124 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
+| CVE-2026-68146 | run-370 | fixed in-tree — `surgeon_sole_tenant()` `EAGAIN` quiescence gate (`WaitOn::Stdin` infinite-wait only), `AtomicUsize`/`AtomicU64` `.swap(..., SeqCst)` (`xchg`, excluded from `is_st… |
 | CVE-2026-68151 | PT_INTERP dynamic ELF: Elf::interp() (first-PT_INTERP-only, absolute NUL path bounded 4Ki… | RUN-TIME BUG CAUGHT BY REAL ld.so: glibc ld.so dedupes shared objects by (st_dev,st_ino) — sys_fstat reported ino=0 for every cpio member, so libc.so.6 aliased ld.so's own object,… |
 | CVE-2026-68184 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2026-68184 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
