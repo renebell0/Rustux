@@ -11213,3 +11213,30 @@ so one wedged boot names the premature closer. Reproducer source at
   in-suite, hunt running: /tmp/pt4hunt.sh, results
   /tmp/pt4-progress.txt — compare pipetest4 vs dpkgtest outcomes
   per boot.
+
+## run-369i — pipetest4 cleared too; input-side/shared-fd suspect rises
+
+- Boot with dpkgtest flaking (5 failures) had pipetest4 (4 pthreads,
+  condvar-serialized ordered writes into one pipe, 20 rounds × 128KB)
+  byte-exact CLEAN. The pthread/condvar/futex/pipe-write machinery
+  is cleared under suite concurrency.
+- CLEARED so far: pipe transport (pt3), threaded-writer patterns
+  (pt4), mkdir error returns. NOT cleared: (1) the decompressor
+  INPUT path — how compressed bytes flow .deb → decompressor. PRIME
+  UNEXAMINED TRANSPORT. In particular the classic shared-ofd-offset
+  trap: if the decompressor child reads the .deb through an
+  inherited fd SHARING the parent's offset, any concurrent read/
+  seek by the parent skips compressed bytes — xz then emits a
+  byte-shifted stream = selective member loss with tar resync,
+  EXACTLY the observed signature. rustux ofds are shared across
+  fork with a single pos — verify what Linux dpkg-deb relies on
+  (does the parent pre-position then not touch the fd? does it
+  feed the child through a pipe instead?) and audit rustux's
+  shared-pos read/seek behavior under concurrent use; (2) signal
+  spillover — non-fatal/handled signals don't print sig-death, so
+  absence in logs proves nothing. Instrument sig DELIVERY (any
+  signal, any type) tagged with target pid+comm, hunt again;
+  (3) xz output flush-boundary loss inside liblzma itself.
+- NOTE dpkg-deb xz decompression is likely SINGLE-threaded
+  (lzma_stream_decoder not the mt variant) — the threads angle is
+  weaker than initially ranked.
