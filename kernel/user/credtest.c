@@ -43,30 +43,79 @@ int main(int argc, char **argv) {
     check(syscall(SYS_getgid) == 0, "getgid root 0");
     check(syscall(SYS_getegid) == 0, "getegid root 0");
 
-    // --- setuid stores; getuid reports it
-    check(syscall(SYS_setuid, 1000L) == 0, "setuid 1000 ok");
-    check(syscall(SYS_getuid) == 1000, "getuid after setuid");
+    // --- setuid permission matrix (Linux r/e/s semantics): every
+    // drop runs in a forked child so the parent keeps root.
     errno = 0;
     check(syscall(SYS_setuid, 4294967295L) == -1 && errno == EINVAL,
           "setuid -1 EINVAL");
-    // --- setreuid/setresuid: -1 keeps, effective wins
-    check(syscall(SYS_setreuid, -1L, 1001L) == 0, "setreuid euid");
-    check(syscall(SYS_getuid) == 1001, "setreuid effective wins");
-    check(syscall(SYS_setresuid, -1L, -1L, -1L) == 0, "setresuid all-keep");
-    check(syscall(SYS_getuid) == 1001, "setresuid keep leaves uid");
-    check(syscall(SYS_setresuid, -1L, -1L, 0L) == 0, "setresuid suid");
-    check(syscall(SYS_getuid) == 0, "setresuid suid restores");
-    check(syscall(SYS_setuid, 0L) == 0, "setuid back to 0");
-    // fork inherits the stored uid — Linux creds copy at fork
-    check(syscall(SYS_setuid, 1002L) == 0, "setuid 1002 for fork");
+    // root's setuid rewrites r/e/s permanently; a dropped task can
+    // only reach back into its own r/e/s values.
+    pid_t dp = fork();
+    if (dp == 0) {
+        int bad = 0;
+        if (syscall(SYS_setuid, 1000L) != 0) bad++;
+        if (syscall(SYS_getuid) != 1000) bad++;
+        uint32_t r3 = 0, e3 = 0, s3 = 0;
+        syscall(SYS_getresuid, &r3, &e3, &s3);
+        if (r3 != 1000 || e3 != 1000 || s3 != 1000) bad++;
+        errno = 0;
+        if (syscall(SYS_setuid, 0L) != -1 || errno != EPERM) bad++;
+        errno = 0;
+        if (syscall(SYS_setuid, 1001L) != -1 || errno != EPERM) bad++;
+        if (syscall(SYS_setuid, 1000L) != 0) bad++;
+        errno = 0;
+        if (syscall(SYS_setreuid, -1L, 0L) != -1 || errno != EPERM) bad++;
+        errno = 0;
+        if (syscall(SYS_setreuid, -1L, 1001L) != -1 || errno != EPERM) bad++;
+        if (syscall(SYS_setreuid, -1L, 1000L) != 0) bad++;
+        errno = 0;
+        if (syscall(SYS_setresuid, -1L, -1L, 0L) != -1 || errno != EPERM) bad++;
+        if (syscall(SYS_setresuid, 1000L, 1000L, 1000L) != 0) bad++;
+        errno = 0;
+        if (syscall(SYS_setgid, 1000L) != -1 || errno != EPERM) bad++;
+        if (syscall(SYS_setgid, 0L) != 0) bad++;
+        errno = 0;
+        if (syscall(SYS_setresgid, -1L, 1000L, -1L) != -1 || errno != EPERM) bad++;
+        errno = 0;
+        if (syscall(SYS_setgroups, 0L, 0) != -1 || errno != EPERM) bad++;
+        _exit(bad);
+    }
+    int dst = 0;
+    waitpid(dp, &dst, 0);
+    check(WIFEXITED(dst) && WEXITSTATUS(dst) == 0,
+          "nonroot r/e/s EPERM matrix");
+    // root setreuid(-1, e) keeps ruid 0 — the classic daemon dance:
+    // a dropped euid can swap back into ruid without privilege.
+    pid_t sp = fork();
+    if (sp == 0) {
+        int bad = 0;
+        if (syscall(SYS_setreuid, -1L, 1001L) != 0) bad++;
+        if (syscall(SYS_getuid) != 1001) bad++;
+        if (syscall(SYS_setuid, 0L) != 0) bad++;
+        if (syscall(SYS_getuid) != 0) bad++;
+        _exit(bad);
+    }
+    int sst = 0;
+    waitpid(sp, &sst, 0);
+    check(WIFEXITED(sst) && WEXITSTATUS(sst) == 0,
+          "setreuid daemon swap via ruid");
+    // fork inherits the full r/e/s creds — Linux copies all three
     pid_t fp = fork();
     if (fp == 0) {
-        _exit(syscall(SYS_getuid) == 1002 ? 7 : 8);
+        if (syscall(SYS_setuid, 1002L) != 0) _exit(9);
+        pid_t g = fork();
+        if (g == 0) {
+            uint32_t r4 = 9, e4 = 9, s4 = 9;
+            syscall(SYS_getresuid, &r4, &e4, &s4);
+            _exit(r4 == 1002 && e4 == 1002 && s4 == 1002 ? 7 : 8);
+        }
+        int gst2 = 0;
+        waitpid(g, &gst2, 0);
+        _exit(WIFEXITED(gst2) && WEXITSTATUS(gst2) == 7 ? 7 : 8);
     }
     int fst = 0;
     waitpid(fp, &fst, 0);
-    check(WIFEXITED(fst) && WEXITSTATUS(fst) == 7, "fork inherits uid");
-    check(syscall(SYS_setuid, 0L) == 0, "setuid back to 0 post");
+    check(WIFEXITED(fst) && WEXITSTATUS(fst) == 7, "fork inherits r/e/s uid");
 
     // --- getresuid/getresgid write-back
     uint32_t r = 9, e = 9, s = 9;

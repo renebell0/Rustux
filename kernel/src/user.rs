@@ -3023,10 +3023,16 @@ pub struct Task {
     sig_sp: u64,
     sig_size: u64,
     sig_sflags: u64,
-    /// The task's uid — spawn mints 0 (root), the setuid family
-    /// stores a new one. Single-slot model: real/effective/saved
-    /// collapse to this, and gid rides along unmodelled.
+    /// The task's effective uid — spawn mints 0 (root), the setuid
+    /// family stores a new one. ruid/suid track the real/saved
+    /// slots for Linux's setuid permission matrix; gid rides along
+    /// unmodelled (always 0).
     uid: u32,
+    /// Real uid — setuid as root rewrites all three slots; non-root
+    /// transitions are only ever INTO ruid/euid/suid.
+    ruid: u32,
+    /// Saved uid — fork copies, exec snapshots the effective uid.
+    suid: u32,
 
     /// apic::TICKS deadline for a timed Poll wait — 0 means none.
     wait_deadline: u64,
@@ -9969,6 +9975,8 @@ fn load(img: &[u8]) -> Option<Task> {
         wait_tv_dl: 0,
         wait_tv_ns: false,
         uid: 0,
+        ruid: 0,
+        suid: 0,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -21222,19 +21230,36 @@ pub fn sys_getegid() -> u64 {
 /// reports it. Linux uid_valid rejects (uid_t)-1.
 pub fn sys_setuid(uid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
     if uid >= u32::MAX as u64 {
         return EINVAL_;
     }
+    let new = uid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    t.uid = uid as u32;
-    0
+    if t.uid == 0 {
+        // CAP_SETUID: root's setuid rewrites all three slots.
+        t.uid = new;
+        t.ruid = new;
+        t.suid = new;
+        return 0;
+    }
+    if new == t.ruid || new == t.uid || new == t.suid {
+        t.uid = new;
+        return 0;
+    }
+    EPERM_ // unprivileged: only ruid/euid/suid are reachable
 }
 /// setgid(106): same permission collapse; no gid field receives
 /// the value, so the gate returns root's success 0.
 pub fn sys_setgid(gid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
     if gid >= u32::MAX as u64 {
         return EINVAL_;
+    }
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    if t.uid != 0 && gid != 0 {
+        return EPERM_; // CAP_SETGID — the collapsed gid is 0
     }
     0
 }
@@ -21244,18 +21269,46 @@ pub fn sys_setgid(gid: u64) -> u64 {
 /// euid, so euid wins the collapse.
 pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
-    let v = [euid, ruid]
-        .iter()
-        .map(|&x| x as u32 as i32)
-        .find(|&x| x != -1);
-    if let Some(v) = v {
-        let Some(t) = cur_mut() else { return EINVAL_ };
-        t.uid = v as u32;
+    const EPERM_: u64 = (-1i64) as u64;
+    // uid_t is u32: glibc sign-extends the -1 keep sentinel through
+    // the variadic syscall gate, so truncate before comparing.
+    let r32 = ruid as u32;
+    let e32 = euid as u32;
+    let kr = r32 == u32::MAX;
+    let ke = e32 == u32::MAX;
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let (or, oe, os) = (t.ruid, t.uid, t.suid);
+    let nr = if kr { or } else { r32 };
+    let ne = if ke { oe } else { e32 };
+    if oe != 0 {
+        // Unprivileged: every rewritten slot must already hold one
+        // of the process's own ruid/euid/suid values.
+        if (!kr && nr != or && nr != oe && nr != os)
+            || (!ke && ne != or && ne != oe && ne != os)
+        {
+            return EPERM_;
+        }
+    }
+    t.ruid = nr;
+    t.uid = ne;
+    // Linux: suid follows the new euid whenever ruid is rewritten or
+    // the new euid differs from the old ruid.
+    if !kr || (!ke && ne != or) {
+        t.suid = ne;
     }
     0
 }
 /// setregid(114): same collapse — no gid field to store into.
-pub fn sys_setregid(_rgid: u64, _egid: u64) -> u64 {
+pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    let Some(t) = cur_mut() else { return EINVAL };
+    if t.uid != 0 {
+        let r = rgid as u32;
+        let e = egid as u32;
+        if (r != u32::MAX && r != 0) || (e != u32::MAX && e != 0) {
+            return EPERM_;
+        }
+    }
     0
 }
 
@@ -21263,18 +21316,36 @@ pub fn sys_setregid(_rgid: u64, _egid: u64) -> u64 {
 /// result collapses like setreuid (euid, then ruid, then suid).
 pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
-    let v = [euid, ruid, suid]
-        .iter()
-        .map(|&x| x as u32 as i32)
-        .find(|&x| x != -1);
-    if let Some(v) = v {
-        let Some(t) = cur_mut() else { return EINVAL_ };
-        t.uid = v as u32;
+    const EPERM_: u64 = (-1i64) as u64;
+    let (r32, e32, s32) = (ruid as u32, euid as u32, suid as u32);
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let (or, oe, os) = (t.ruid, t.uid, t.suid);
+    let nr = if r32 == u32::MAX { or } else { r32 };
+    let ne = if e32 == u32::MAX { oe } else { e32 };
+    let ns = if s32 == u32::MAX { os } else { s32 };
+    if oe != 0 {
+        for v in [nr, ne, ns] {
+            if v != or && v != oe && v != os {
+                return EPERM_;
+            }
+        }
     }
+    t.ruid = nr;
+    t.uid = ne;
+    t.suid = ns;
     0
 }
 /// setresgid(119): same collapse, nothing stored.
-pub fn sys_setresgid(_rgid: u64, _egid: u64, _sgid: u64) -> u64 {
+pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    let Some(t) = cur_mut() else { return EINVAL };
+    if t.uid != 0 {
+        for x in [rgid as u32, egid as u32, sgid as u32] {
+            if x != u32::MAX && x != 0 {
+                return EPERM_;
+            }
+        }
+    }
     0
 }
 
@@ -21289,10 +21360,9 @@ pub fn sys_getresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    let u = t.uid;
-    write_task_u32(t.pml4, ruid, u);
-    write_task_u32(t.pml4, euid, u);
-    write_task_u32(t.pml4, suid, u);
+    write_task_u32(t.pml4, ruid, t.ruid);
+    write_task_u32(t.pml4, euid, t.uid);
+    write_task_u32(t.pml4, suid, t.suid);
     0
 }
 /// getresgid(120): the group-0 triple.
@@ -21316,11 +21386,16 @@ pub fn sys_getresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
 pub fn sys_setgroups(size: u64, list: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
     if size > 65536 {
         return EINVAL_;
     }
     if size > 0 && !range_ok(list, size.saturating_mul(4)) {
         return EFAULT_;
+    }
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    if t.uid != 0 {
+        return EPERM_; // CAP_SETGID — even the empty list
     }
     0
 }
@@ -23627,6 +23702,8 @@ pub fn nt_thread_create(
         wait_tv_dl: 0,
         wait_tv_ns: false,
         uid: p.uid,
+        ruid: p.ruid,
+        suid: p.suid,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -45452,6 +45529,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.wait_tv = 0;
     t.wait_tv_dl = 0;
     t.wait_tv_ns = false;
+    t.suid = t.uid; // exec snapshots the effective uid into the saved slot
     t.did_exec = true; // pgid/sid persist; parent setpgid now EACCES
     if let Some(p) = &pe_img {
         if !pe_load_inner(t, p, img) {
@@ -47207,6 +47285,8 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         wait_tv_dl: 0,
         wait_tv_ns: false,
         uid: p.uid,
+        ruid: p.ruid,
+        suid: p.suid,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -47564,6 +47644,8 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         wait_tv_dl: 0,
         wait_tv_ns: false,
         uid: p.uid,
+        ruid: p.ruid,
+        suid: p.suid,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
