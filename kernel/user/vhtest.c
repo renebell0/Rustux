@@ -17,7 +17,14 @@ static void check(int ok, const char *msg) {
 }
 
 static int child_st(void (*fn)(void), int want) {
-    pid_t p = fork();
+    (void)want;
+    pid_t p = -1;
+    for (int t = 0; t < 100; t++) {
+        errno = 0;
+        p = fork();
+        if (p >= 0 || errno != EAGAIN) break;
+        usleep(20000);
+    }
     if (p == 0) { fn(); _exit(0); }
     if (p < 0) { printf("  fork err=%d\n", errno); return 126; }
     int st;

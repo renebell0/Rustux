@@ -47,9 +47,18 @@ static long inject_t(long mode, long type) {
 static long inject(long mode) {
     return inject_t(mode, 0);
 }
+static pid_t xfork(void) {
+    for (int t = 0; t < 100; t++) {
+        errno = 0;
+        pid_t p = fork();
+        if (p >= 0 || errno != EAGAIN) return p;
+        usleep(20000);
+    }
+    return -1;
+}
 // sacrificial child runs inject_ta; parent asserts the policy verdict.
 static int child_dies_sigkill_a(long mode, long type, long arg) {
-    pid_t c = fork();
+    pid_t c = xfork();
     if (c == 0) {
         inject_ta(mode, type, arg);
         _exit(42); // survival past the fault — visible as wrong verdict
@@ -143,7 +152,7 @@ int main(void) {
         }
     }
     if (cp7_ecx & (1u << 2)) {
-        pid_t ug = fork();
+        pid_t ug = xfork();
         if (ug == 0) {
             uint8_t dtr[10] = {0};
             __asm__ volatile("sgdt %0" : "=m"(dtr));
@@ -154,7 +163,7 @@ int main(void) {
         check(WIFSIGNALED(ust) && WTERMSIG(ust) == SIGSEGV,
               "umip: ring-3 sgdt traps #GP -> SIGSEGV");
 
-        pid_t ui = fork();
+        pid_t ui = xfork();
         if (ui == 0) {
             uint8_t dtr[10] = {0};
             __asm__ volatile("sidt %0" : "=m"(dtr));

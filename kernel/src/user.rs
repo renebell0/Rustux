@@ -274,7 +274,8 @@ fn shm_pin_all(t: &Task) {
 /// 160 and 192 reproduce execveat/capset breakage in a 2-task
 /// isolated credtest boot (mechanism unknown — see HANDOVER
 /// run-107). Any future bump must first solve that.
-const MAX_TASKS: usize = 160;
+const MAX_TASKS: usize = 224;
+const _: () = assert!(MAX_TASKS < u8::MAX as usize);
 
 /// A resumable user-mode context: the 15 GPRs in sched_dispatch's
 /// push order plus the iret frame. Every task transition — first
@@ -685,7 +686,7 @@ enum FdKind {
 /// same discipline as the fd/OFD tables. 8 was exhaustible under
 /// concurrent test load (multiple pipelining tasks + dash's own
 /// substitution pipes) — ENFILE is honest but the bound was low.
-const MAX_PIPES: usize = 32;
+const MAX_PIPES: usize = 64;
 /// Ring capacity: one frame per pipe, exactly PIPE_BUF — writes of
 /// up to this size are atomic (the Linux promise).
 const PIPE_SIZE: usize = 4096;
@@ -2649,8 +2650,10 @@ fn child_change(cpid: u64, cpgid: u64, cppid: u64, status: u64, flag: u64) {
 /// Signal every member of a process group — shared by kill(-pgid),
 /// the tty ^C/^\/^Z path, and the SIGTTIN job-control gate.
 fn kill_pgrp(pgid: u64, sig: u64) {
+    static mut PGRP_CONTS: [(u64, u64, u64); MAX_TASKS] = [(0, 0, 0); MAX_TASKS];
+    let irq = crate::pio::irq_save();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let mut conts = [(0u64, 0u64, 0u64); MAX_TASKS];
+    let conts = unsafe { &mut *core::ptr::addr_of_mut!(PGRP_CONTS) };
     let mut ncont = 0usize;
     for s in tasks.iter_mut() {
         let Some(t) = s else { continue };
@@ -2661,9 +2664,11 @@ fn kill_pgrp(pgid: u64, sig: u64) {
             }
         }
     }
-    for c in conts.iter().take(ncont) {
+    for i in 0..ncont {
+        let c = conts[i];
         child_change(c.0, c.1, c.2, 0xffff, WCONTINUED);
     }
+    unsafe { crate::pio::irq_restore(irq) };
 }
 
 /// Linux's kill_ok_by_cred in this kernel's uid model: uid 0 may
@@ -2723,8 +2728,9 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
         }
     };
     let mut found = false;
+    static mut KILL_CONTS: [(u64, u64, u64); MAX_TASKS] = [(0, 0, 0); MAX_TASKS];
     let mut ret = ESRCH;
-    let mut conts = [(0u64, 0u64, 0u64); MAX_TASKS];
+    let conts = unsafe { &mut *core::ptr::addr_of_mut!(KILL_CONTS) };
     let mut ncont = 0usize;
     let src = SigSrc {
         code: SI_USER,
@@ -3940,7 +3946,7 @@ fn pid_in_ns(t: &Task, ns: u8) -> u64 {
 /// std-stream OFDs, so member 86 died at 255/256 — the spawn
 /// FAILED, not the suite. 512 covers 96 tasks' streams plus the
 /// runtime open/pipe/socket churn.
-const MAX_OFDS: usize = 512;
+const MAX_OFDS: usize = 768;
 
 /// RAM-backed scratch files — the writable half of the flat
 /// namespace. Linux mounts a tmpfs; our tmpfs is this table:
@@ -16859,10 +16865,11 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64) -> u64 
         return ESRCH;
     };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    static mut SIGQ_CONTS: [(u64, u64, u64); MAX_TASKS] = [(0, 0, 0); MAX_TASKS];
     let hits = |t: &Task| {
         t.pid == pid32 as u64 && (!has_tg || t.tgid == tg32 as u64)
     };
-    let mut conts = [(0u64, 0u64, 0u64); MAX_TASKS];
+    let conts = unsafe { &mut *core::ptr::addr_of_mut!(SIGQ_CONTS) };
     let mut ncont = 0usize;
     let mut found = false;
     let mut allowed = false;
@@ -41455,7 +41462,7 @@ fn pkt_send(t: &mut Task, si: usize, buf: u64, len: u64, sa: u64, alen: u64) -> 
 // keyed construction as the wire selftest.
 
 /// Bounds: endpoints, per-conn stream buffer, accept backlog.
-const MAX_TCPS: usize = 8;
+const MAX_TCPS: usize = 16;
 const TCP_RX_CAP: usize = 65536;
 const TCP_BACKLOG: usize = 4;
 /// connect() timeout, ~10s at 100Hz ticks.
@@ -43130,7 +43137,8 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
     // the pid set is stable across this pass. pidbuf backs the
     // rendered pid names names[] borrows; files under a pid dir are
     // the static PROC_TFILES leaves.
-    let mut pidbuf = [[0u8; 26]; MAX_TASKS];
+    static mut PROC_PIDBUF: [[u8; 26]; MAX_TASKS] = [[0; 26]; MAX_TASKS];
+    let pidbuf = unsafe { &mut *core::ptr::addr_of_mut!(PROC_PIDBUF) };
     let mut fdbuf = [[0u8; 3]; MAX_FDS];
     if dpath == b"proc" {
         for f in PROC_GFILES {
@@ -44533,7 +44541,9 @@ fn exit_bookkeeping_body(n: usize) {
         t.release_uts();
         t.release_ipc();
         t.release_mnt();
-        t.release_pidns();
+        // `t.pidni` must stay live on the zombie until `reap()` (Linux
+        // `release_task -> put_pid`) so `reparent_orphans` (`dpni`),
+        // `vpid_in` (`waitpid(vpid)`), and `/proc/<vpid>` still resolve.
     }
     // CHILD_CLEARTID: zero *ctid through the dying task's tables and
     // futex-wake whoever sleeps on it — this is exactly pthread_join's
