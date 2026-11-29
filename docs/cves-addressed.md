@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**600 unique CVEs recorded.**
+**601 unique CVEs recorded.**
 
 ## klib ports
 
@@ -363,6 +363,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49100 | virtio-console rung (/dev/hvc0): virtio.rs gains the virtio-serial channel — transitional… | audit run-37 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2025-38064, CVE-2022-49100 — n/a. Verified: make run exit 33, 77 tasks, frames equal; console c… |
 | CVE-2022-49146 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… | audit run-31 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2021-47613, CVE-2025-38048, CVE-2022-49146, CVE-2023-52839 — handled or n/a. Verified: make run… |
 | CVE-2022-49146 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… | audit run-31 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2021-47613, CVE-2025-38048, CVE-2022-49146, CVE-2023-52839 — handled or n/a. Verified: make run… |
+| CVE-2022-49171 | run-408 | my_uid == target.uid`) checks (allowing `uid != 0` to read/write root memory or clone root fds), `pidfd_open` and `pidfd_getfd` omitted mandatory `FD_CLOEXEC`, `process_vm` lacked… |
 | CVE-2022-49264 | execve image replacement | user rip round-trips SAVED_UIP so sysret can be redirected; canonicality holds — only stub (CPU-saved rip) and exec_return (elf-bounded entry) write it; ZERO_CTX gives exec'd imag… |
 | CVE-2022-49264 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
 | CVE-2022-49264 | shebang-exec rung: `#!` scripts all exec'd ENOENT — the shebang's absolute interp path ("… | audit run-260 scoped quick (security-audit skill): bounds verified (interp <=127, bn/sn <= CAP-2, shift <= MAX_EXEC_ARGS); cve-now exec-argv/binfmt classes checked (CVE-2022-49264… |
@@ -874,6 +875,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-89766 | run-395 | fixed in-tree — handle-capability-gated `nt_terminate_process` (`NULL` sibling drain, `-1`/self group exit, foreign `NTH_PROCESS` two-phase teardown + `NT_PROCS`/`NT_THREADS` sign… |
+| CVE-2026-89766 | run-408 | my_uid == target.uid`) checks (allowing `uid != 0` to read/write root memory or clone root fds), `pidfd_open` and `pidfd_getfd` omitted mandatory `FD_CLOEXEC`, `process_vm` lacked… |
 | CVE-2026-89768 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-89768 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-89831 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -951,6 +953,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98989 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-98992 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
 | CVE-2026-98992 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
+| CVE-2026-98992 | run-408 | my_uid == target.uid`) checks (allowing `uid != 0` to read/write root memory or clone root fds), `pidfd_open` and `pidfd_getfd` omitted mandatory `FD_CLOEXEC`, `process_vm` lacked… |
 | CVE-2026-98994 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
