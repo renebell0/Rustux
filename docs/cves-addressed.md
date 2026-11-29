@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**556 unique CVEs recorded.**
+**560 unique CVEs recorded.**
 
 ## klib ports
 
@@ -519,6 +519,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-23161 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2025-37739 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2025-37747 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
+| CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2025-38017 | epoll EPOLLET+EPOLLONESHOT (depth rung — syscall surface already wired): the documented "… | audit run-99 scoped quick (security-audit skill): 0 confirmed; cve-now epoll class sweep — all kernel epoll CVEs are nesting/lifetime classes absent in the OFD-pin model; ET/ONESH… |
@@ -755,6 +756,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68477 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-72020 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
+| CVE-2026-72030 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-72034 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-72034 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… | audit run-86 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-72034, CVE-2025-39717, CVE-2026-98996, CVE-2026-78409 — absent-subsystem or userspace clas… |
 | CVE-2026-72068 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
@@ -833,6 +835,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-90003 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2026-90044 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2026-90057 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… | audit run-95 scoped quick (security-audit skill): 0 confirmed; cve-now tty-hangup class sweep — driver/ldisc races all absent-subsystem. Verified: minimal image vhtest 0 failures… |
+| CVE-2026-90082 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-90138 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-90305 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2026-92499 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
@@ -866,6 +869,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98260 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2026-98260 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-98262 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… | audit run-86 scoped quick: 0 confirmed, 1 needs_validation (real-hardware COMRESET phy recovery past CLO — QEMU cannot validate). Verified: isolated QEMU gate PASS (private esp/so… |
+| CVE-2026-98545 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
 | CVE-2026-98655 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2026-98655 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
