@@ -20928,6 +20928,11 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
     }
     match vdir_find(p) {
         Some(i) => {
+            let ouid = unsafe { &*core::ptr::addr_of!(VDIRS) }[i]
+                .as_ref().map(|d| d.uid).unwrap_or(0);
+            if !sticky_check_path(p, ouid) {
+                return (-1i64) as u64; // EPERM — sticky dir, foreign object
+            }
             vdir_remove(i);
             ino_report(p, IN_DELETE | IN_ISDIR, 0);
             ino_report_self_loss(p, IN_DELETE_SELF, 0);
@@ -20955,6 +20960,11 @@ pub fn sys_chdir(path: &[u8]) -> u64 {
     }
     if !dir_exists(&rb[..rn]) {
         return ENOENT;
+    }
+    // chdir needs search (x) on the target directory itself —
+    // the walk's final-component MAY_EXEC in Linux's inode_permission.
+    if !vdir_x_allow(&rb[..rn]) {
+        return (-13i64) as u64; // EACCES
     }
     if rn > 128 {
         return (-36i64) as u64; // ENAMETOOLONG: cwd field is 128
@@ -26496,7 +26506,16 @@ pub fn canon_path(dfd: u64, path: &[u8]) -> Result<([u8; 256], usize), u64> {
     let floor = root_floor(&base[..base_n], &root[..rootlen]);
     let mut out = [0u8; 256];
     match canon(&base[..base_n], rel, &mut out, floor) {
-        Some(n) => Ok((out, n)),
+        Some(n) => {
+            // Traversal DAC at the canonicalization chokepoint:
+            // EACCES here outranks every downstream existence and
+            // type check exactly like Linux's walk never reaching
+            // the final component.
+            if !path_x_allow(&out[..n]) {
+                return Err((-13i64) as u64); // EACCES
+            }
+            Ok((out, n))
+        }
         None => Err(ENAMETOOLONG),
     }
 }
@@ -26543,6 +26562,9 @@ fn canon_beneath(
         }
         out[n..n + comp.len()].copy_from_slice(comp);
         n += comp.len();
+    }
+    if !path_x_allow(&out[..n]) {
+        return Err((-13i64) as u64); // EACCES
     }
     Ok((out, n))
 }
@@ -26771,6 +26793,13 @@ pub fn resolve_links(
                         })
                     },
                 );
+            // The rewrite chain lands on components the original
+            // canonical path never named — x-check the RESOLVED
+            // intermediates too or a symlink would launder
+            // traversal into a non-searchable directory.
+            if !path_x_allow(&cur[..cn]) {
+                return Err((-13i64) as u64); // EACCES
+            }
             return Ok((cur, cn, fl));
         }
     }
@@ -28277,6 +28306,22 @@ fn vdir_wx_allow(dir: &[u8]) -> bool {
     dac_check(t.uid, d.uid, d.gid, d.mode, 2 | 1)
 }
 
+/// exec/search DAC on one directory itself — chdir's final-
+/// component gate. Root bypasses; untracked/implicit dirs allow.
+fn vdir_x_allow(dir: &[u8]) -> bool {
+    let Some(t) = cur_mut() else { return true };
+    if t.uid == 0 {
+        return true;
+    }
+    if dir.is_empty() {
+        return true;
+    }
+    let Some(i) = vdir_find(dir) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[i].as_ref() else { return true };
+    dac_check(t.uid, d.uid, d.gid, d.mode, 1)
+}
+
 /// write+exec DAC on the parent directory of `path` — the
 /// creation/unlink/rename gate (Linux's may_create_in_dir /
 /// inode_permission on the parent).
@@ -28284,6 +28329,88 @@ fn dir_wx_allow(path: &[u8]) -> bool {
     match path.iter().rposition(|&c| c == b'/') {
         Some(pos) => vdir_wx_allow(&path[..pos]),
         None => true, // top-level — the implicit root dir
+    }
+}
+
+/// The caller's real uid for access(2)-class evaluation.
+pub fn cur_ruid() -> u32 {
+    cur_mut().map(|t| t.ruid).unwrap_or(0)
+}
+
+/// access(2)'s class evaluation — dac_check with directory-aware
+/// root semantics: CAP_DAC_OVERRIDE passes directory search/read/
+/// write outright, while regular-file exec still needs an x bit
+/// somewhere (the inode_permission exception is regular-only).
+pub fn dac_access(
+    uid: u32,
+    ouid: u32,
+    ogid: u32,
+    mode: u16,
+    need: u16,
+    is_dir: bool,
+) -> bool {
+    if uid == 0 {
+        if is_dir {
+            return true; // CAP_DAC_OVERRIDE covers directory search
+        }
+        return (need & 1) == 0 || mode & 0o111 != 0;
+    }
+    dac_check(uid, ouid, ogid, mode, need)
+}
+
+/// exec/search DAC on every intermediate directory component of a
+/// canonical path — Linux's per-component inode_permission(MAY_EXEC)
+/// during the name walk. Only tracked VDirs carry metadata; implicit
+/// prefixes (the flat model's untracked dirs) allow. Root bypasses
+/// directory x outright (CAP_DAC_OVERRIDE covers directory search —
+/// the x-bit exec exception is regular-file-only), and kernel-
+/// internal resolution without a task context allows. Divergence:
+/// the check covers the whole canonical path including the cwd/dirfd
+/// base prefix, where Linux starts the walk AT that dentry — over-
+/// enforcement in the revoked-after-chdir corner, never under.
+pub fn path_x_allow(cpath: &[u8]) -> bool {
+    let Some(t) = cur_mut() else { return true };
+    if t.uid == 0 {
+        return true;
+    }
+    for (i, &c) in cpath.iter().enumerate() {
+        if c != b'/' {
+            continue;
+        }
+        let Some(di) = vdir_find(&cpath[..i]) else { continue };
+        let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+        let Some(d) = ds[di].as_ref() else { continue };
+        if !dac_check(t.uid, d.uid, d.gid, d.mode, 1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// sticky-bit delete protection on one object inside `parent` —
+/// Linux's sticky world-writable dir rule: removal/rename requires
+/// root, the parent dir's owner, or the object's own owner.
+/// `obj_uid` is the victim's owner (vfile/vdir uid; 0 for archive
+/// objects). Untracked parents carry no sticky metadata -> allow.
+fn sticky_may_remove(parent: &[u8], obj_uid: u32) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.uid == 0 {
+        return true;
+    }
+    let Some(di) = vdir_find(parent) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[di].as_ref() else { return true };
+    if d.mode & 0o1000 == 0 {
+        return true;
+    }
+    t.uid == d.uid || t.uid == obj_uid
+}
+
+/// sticky gate for `path`'s parent — obj_uid resolved by the caller.
+fn sticky_check_path(path: &[u8], obj_uid: u32) -> bool {
+    match path.iter().rposition(|&c| c == b'/') {
+        Some(pos) => sticky_may_remove(&path[..pos], obj_uid),
+        None => true, // top-level — implicit root is not sticky
     }
 }
 
@@ -29413,6 +29540,10 @@ pub fn fs_unlink(path: &[u8]) -> u64 {
     let Some(i) = vfile_find(path) else {
         return if fs_lookup(path).is_some() { EROFS_ } else { ENOENT };
     };
+    let ouid = vfile(i).map(|v| v.uid).unwrap_or(0);
+    if !sticky_check_path(path, ouid) {
+        return (-1i64) as u64; // EPERM — sticky dir, foreign object
+    }
     vfile_remove(i);
     0
 }
@@ -29461,12 +29592,21 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
         return (-17i64) as u64; // EEXIST
     }
     // Directories move too — vdir_rename rewrites the subtree.
-    if vdir_find(old).is_some() {
+    if let Some(di) = vdir_find(old) {
+        let ouid = unsafe { &*core::ptr::addr_of!(VDIRS) }[di]
+            .as_ref().map(|d| d.uid).unwrap_or(0);
+        if !sticky_check_path(old, ouid) {
+            return (-1i64) as u64; // EPERM — sticky dir, foreign object
+        }
         return vdir_rename(old, new);
     }
     let Some(i) = vfile_find(old) else {
         return if fs_lookup(old).is_some() { EROFS_ } else { ENOENT };
     };
+    let ouid = vfile(i).map(|v| v.uid).unwrap_or(0);
+    if !sticky_check_path(old, ouid) {
+        return (-1i64) as u64; // EPERM — sticky dir, foreign object
+    }
     // A file can't rename onto an existing directory (EISDIR) —
     // implicit dirs count like explicit ones.
     if dir_exists(new) && !is_file(new) {
@@ -29475,6 +29615,12 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
     if let Some(j) = vfile_find(new) {
         if j == i {
             return 0; // rename onto self is a no-op
+        }
+        // Renaming over a live victim unlinks it — the sticky gate
+        // applies to the victim in ITS parent too, like Linux.
+        let vuid = vfile(j).map(|v| v.uid).unwrap_or(0);
+        if !sticky_check_path(new, vuid) {
+            return (-1i64) as u64; // EPERM — sticky dir, foreign victim
         }
         vfile_remove(j); // rename replaces the target
     }
@@ -29523,6 +29669,13 @@ fn vdir_rename(old: &[u8], new: &[u8]) -> u64 {
     npre[new.len()] = b'/';
     let npre = &npre[..new.len() + 1];
     if let Some(j) = vdir_find(new) {
+        // Renaming over a victim dir unlinks it — the sticky gate
+        // applies to the victim in ITS parent too, like Linux.
+        let vuid = unsafe { &*core::ptr::addr_of!(VDIRS) }[j]
+            .as_ref().map(|d| d.uid).unwrap_or(0);
+        if !sticky_check_path(new, vuid) {
+            return (-1i64) as u64; // EPERM — sticky dir, foreign victim
+        }
         // Replacing an existing dir: it must be empty — nothing in
         // either store may live beneath it.
         let occ = unsafe { &*core::ptr::addr_of!(VFILES) }

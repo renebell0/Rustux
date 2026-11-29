@@ -677,6 +677,87 @@ int main(int argc, char **argv) {
         rmdir("dacw");
     }
 
+    // --- traversal DAC, sticky-bit delete protection, access(2)
+    // ruid evaluation (run-412)
+    {
+        mkdir("dacprobe", 0755);
+        mkdir("dacprobe/trav", 0700);       // root-owned, no world x
+        chmod("dacprobe/trav", 0700);       // umask insurance
+        int tf = open("dacprobe/trav/inside", O_CREAT | O_WRONLY, 0644);
+        check(tf >= 0, "traversal probe file created");
+        if (tf >= 0) close(tf);
+        chmod("dacprobe/trav/inside", 0644); // world-readable target
+        mkdir("dacsticky", 0777);
+        chmod("dacsticky", 0777);
+        int sf = open("dacsticky/rootfile", O_CREAT | O_WRONLY, 0644);
+        if (sf >= 0) close(sf);
+        chmod("dacsticky", 01777);          // sticky world-writable
+        pid_t dc = fork();
+        if (dc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int n = 0;
+#undef DACCK
+#define DACCK(cond) do { n++; errno = 0; long _r = (long)(cond); \
+            if (!_r) { printf("credtest: dac2check %d failed errno=%d\n", n, errno); \
+            bad++; } } while (0)
+            /* traversal: x missing on an intermediate dir masks even
+               a world-readable file — and outranks ENOENT */
+            errno = 0;
+            DACCK(open("dacprobe/trav/inside", O_RDONLY) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(open("dacprobe/trav/nonexistent", O_RDONLY) == -1 && errno == EACCES);
+            struct stat stx;
+            errno = 0;
+            DACCK(stat("dacprobe/trav/inside", &stx) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(chdir("dacprobe/trav") == -1 && errno == EACCES);
+            /* access(2) evaluates the real DAC bits as non-root */
+            errno = 0;
+            DACCK(access("dacprobe/trav", X_OK) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(access("dacprobe/trav/inside", R_OK) == -1 && errno == EACCES);
+            DACCK(access("dacprobe", R_OK | X_OK) == 0);
+            /* sticky: cannot unlink/rename a foreign (root) object in
+               a sticky world-writable dir, but own objects are fine */
+            errno = 0;
+            DACCK(unlink("dacsticky/rootfile") == -1 && errno == EPERM);
+            errno = 0;
+            DACCK(rename("dacsticky/rootfile", "dacsticky/renamed") == -1 && errno == EPERM);
+            int of = open("dacsticky/own", O_CREAT | O_RDWR, 0600);
+            if (of >= 0) close(of);
+            DACCK(of >= 0);
+            DACCK(rename("dacsticky/own", "dacsticky/own2") == 0);
+            DACCK(unlink("dacsticky/own2") == 0);
+            _exit(bad);
+        }
+        int dst2 = 0;
+        waitpid(dc, &dst2, 0);
+        check(WIFEXITED(dst2) && WEXITSTATUS(dst2) == 0,
+              "traversal DAC / sticky / access matrix");
+        /* x-bit restoration flips the negative probes positive */
+        chmod("dacprobe/trav", 0755);
+        pid_t dc2 = fork();
+        if (dc2 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int fd = open("dacprobe/trav/inside", O_RDONLY);
+            if (fd < 0) bad = 1;
+            if (fd >= 0) close(fd);
+            if (access("dacprobe/trav/inside", R_OK) != 0) bad = 1;
+            _exit(bad);
+        }
+        int dst3 = 0;
+        waitpid(dc2, &dst3, 0);
+        check(WIFEXITED(dst3) && WEXITSTATUS(dst3) == 0,
+              "traversal positive control after x grant");
+        unlink("dacprobe/trav/inside");
+        rmdir("dacprobe/trav");
+        rmdir("dacprobe");
+        unlink("dacsticky/rootfile");
+        rmdir("dacsticky");
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

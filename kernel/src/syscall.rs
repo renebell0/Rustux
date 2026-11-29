@@ -1563,11 +1563,14 @@ fn sys_statfs(path: u64, buf: u64) -> u64 {
     user::statfs_path(&cb[..cn], buf)
 }
 
-/// access/faccessat(path, mode): existence plus real mode checks.
-/// Root bypasses R/W permission bits (CAP_DAC_OVERRIDE); the one
-/// check even root can't skip is X_OK on a file with no exec bit.
-/// faccessat's flags arg is ignored — AT_SYMLINK_NOFOLLOW is the
-/// only defined bit and our resolution follows links anyway.
+/// access/faccessat(path, mode): real-mode permission evaluation —
+/// Linux answers with the REAL credentials (ruid), never the
+/// effective ones. dac_check implements the class semantics for
+/// every file type: R_OK/W_OK/X_OK are rwx-positioned, root
+/// (CAP_DAC_OVERRIDE) bypasses read/write but X_OK still demands
+/// an exec bit somewhere on regular files (directories always pass
+/// for root). faccessat's flags arg is ignored — AT_SYMLINK_NOFOLLOW
+/// is the only defined bit and our resolution follows links anyway.
 fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
@@ -1583,32 +1586,31 @@ fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
         Ok(x) => x,
         Err(e) => return e,
     };
-    const X_OK: u64 = 1;
-    const W_OK: u64 = 2;
     const EACCES_: u64 = (-13i64) as u64;
     let st = match user::fill_stat(&rb[..rn], false) {
         Ok(s) => s,
         Err(e) => return e,
     };
+    if mode & !7 != 0 {
+        return (-22i64) as u64; // EINVAL — only R_OK|W_OK|X_OK|F_OK
+    }
+    if mode == 0 {
+        return 0; // F_OK — existence only (traversal already gated)
+    }
     let m = st[3];
-    if m & 0o170000 != 0o100000 {
-        return 0; // dirs/links/devs: searchable, writable by root
+    let fmode = (m & 0o7777) as u16;
+    let ouid = (m >> 32) as u32;
+    let ogid = st[4] as u32;
+    let ruid = user::cur_ruid();
+    // W_OK on the read-only archive namespace is EROFS like Linux's
+    // MAY_WRITE on an ro mount — checked before the mode bits.
+    if mode & 2 != 0 && user::fs_is_archive(&rb[..rn]) {
+        return (-30i64) as u64; // EROFS
     }
-    if mode & X_OK != 0 && m & 0o111 == 0 {
+    // R_OK=4, W_OK=2, X_OK=1 — already rwx-positioned for dac_check.
+    let is_dir = m & 0o170000 == 0o040000;
+    if !user::dac_access(ruid, ouid, ogid, fmode, mode as u16, is_dir) {
         return EACCES_;
-    }
-    // W_OK: the archive is a read-only namespace — MAY_WRITE on
-    // an ro mount is EROFS like Linux. RAM files answer by their
-    // write bits (root already bypassed the R/X questions above,
-    // but even root can't write a file with no write bits anywhere
-    // — the mode check stands for both).
-    if mode & W_OK != 0 {
-        if user::fs_is_archive(&rb[..rn]) {
-            return (-30i64) as u64; // EROFS
-        }
-        if m & 0o222 == 0 {
-            return EACCES_;
-        }
     }
     0
 }
