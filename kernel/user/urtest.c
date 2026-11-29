@@ -200,8 +200,24 @@ int main(void) {
         uint64_t cnt = 0;
         check(read(efd, &cnt, 8) == 8 && cnt == 1,
               "eventfd: +1 per cqe batch");
-        check(uring_register(fd, 5, 0, 0) == 0, "register: UNREG_EFD");
+        // Dangling-eventfd generation guard (`CVE-2023-2236` class): close
+        // `efd` WITHOUT `UNREGISTER_EVENTFD`, immediately mint a fresh
+        // `efd2` (reusing the freed EVENTFDS slot!), submit a NOP, and
+        // verify `efd2` stays un-signaled (`EAGAIN` on nonblocking read!).
         close(efd);
+        int efd2 = eventfd(0, EFD_NONBLOCK);
+        check(efd2 >= 0, "recycled eventfd minted");
+        t = rd32((char *)sq + 4);
+        put_sqe(sqes, 5, 0, -1, 0, 0, 0, 0, 0xfff);
+        arr[(t) & 7] = 5;
+        wr32((char *)sq + 4, t + 1);
+        check(uring_enter(fd, 1, 0, 0) == 1, "enter: post-close efd submit");
+        cnt = 99;
+        errno = 0;
+        check(read(efd2, &cnt, 8) == -1 && errno == EAGAIN,
+              "closed REGISTER_EVENTFD never signals recycled eventfd");
+        close(efd2);
+        check(uring_register(fd, 5, 0, 0) == 0, "register: UNREG_EFD");
     }
 
     // ---------- poll: POLLIN while cq unread ----------

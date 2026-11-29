@@ -1056,9 +1056,11 @@ const EFD_MAX: u64 = u64::MAX - 1;
 /// dup'd fds share it, matching Linux's file-status flags.
 struct Eventfd {
     count: u64,
+    gen: u64,
     sema: bool,
     nonblock: bool,
 }
+static EVENTFD_GEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 static mut EVENTFDS: [Option<Eventfd>; MAX_EVENTFDS] =
     [const { None }; MAX_EVENTFDS];
@@ -33907,8 +33909,10 @@ pub fn fd_eventfd(initval: u64, flags: u64) -> u64 {
     let Some(i) = evs.iter().position(Option::is_none) else {
         return ENFILE_;
     };
+    let egen = EVENTFD_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     evs[i] = Some(Eventfd {
         count: initval,
+        gen: egen,
         sema: flags & EFD_SEMAPHORE != 0,
         nonblock: flags & EFD_NONBLOCK != 0,
     });
@@ -48939,6 +48943,9 @@ pub fn sys_io_setup(nr_events: u64, ctxp: u64) -> u64 {
     if !range_ok_w(ctxp, 8) {
         return EFAULT;
     }
+    if unsafe { (ctxp as *const u64).read_unaligned() } != 0 {
+        return EINVAL; // Linux fs/aio.c: *ctxp must be 0 on entry
+    }
     let Some(t) = cur_mut() else { return EINVAL };
     let cs = aioctxs();
     let Some(slot) = cs.iter().position(|c| c.is_none()) else {
@@ -49163,12 +49170,12 @@ pub fn sys_io_getevents(
                 (timeout as *const i64).add(1).read_unaligned(),
             )
         };
-        if !(0..1_000_000_000).contains(&nsec) {
+        if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
             return EINVAL;
         }
         deadline = crate::apic::TICKS
             .load(core::sync::atomic::Ordering::Relaxed)
-            .saturating_add(sec.max(0) as u64 * 100)
+            .saturating_add((sec as u64).saturating_mul(100))
             .saturating_add(nsec as u64 / 10_000_000);
     }
     // io_pgetevents' aio_sigset {sigmask,sigsetsize}: validate the
@@ -49187,8 +49194,11 @@ pub fn sys_io_getevents(
                 (usig as *const u64).add(1).read_unaligned(),
             )
         };
-        if msz != 8 || (mp != 0 && !range_ok(mp, 8)) {
+        if msz != 8 {
             return EINVAL;
+        }
+        if mp != 0 && !range_ok(mp, 8) {
+            return EFAULT;
         }
         if mp != 0 {
             // SAFETY: validated user u64 under cur cr3.
@@ -49749,7 +49759,8 @@ struct Uring {
     sq_va: u64,
     cq_va: u64,
     sqes_va: u64,
-    efd: i32, // REGISTER_EVENTFD's eventfd index, -1 none
+    efd: i32,     // REGISTER_EVENTFD's eventfd index, -1 none
+    efd_gen: u64, // generation guard against dangling EVENTFDS slot reuse
 }
 static mut URINGS: [Option<Uring>; MAX_URINGS] = [const { None }; MAX_URINGS];
 fn urings() -> &'static mut [Option<Uring>; MAX_URINGS] {
@@ -49784,8 +49795,14 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
     if !range_ok_w(params, 120) {
         return EFAULT;
     }
-    // flags (params+8) must be zero — no SQPOLL/IOPOLL family.
-    if unsafe { ((params + 8) as *const u32).read_unaligned() } != 0 {
+    // flags (params+8) and resv[3] (params+28..40) must be zero.
+    let bad_hdr = unsafe {
+        ((params + 8) as *const u32).read_unaligned() != 0
+            || ((params + 28) as *const u32).read_unaligned() != 0
+            || ((params + 32) as *const u32).read_unaligned() != 0
+            || ((params + 36) as *const u32).read_unaligned() != 0
+    };
+    if bad_hdr {
         return EINVAL;
     }
     let us = urings();
@@ -49800,6 +49817,7 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         cq_va: 0,
         sqes_va: 0,
         efd: -1,
+        efd_gen: 0,
     });
     let fd = anon_fd(FdKind::Uring(i), false);
     if (fd as i64) < 0 {
@@ -49881,48 +49899,84 @@ pub fn sys_io_uring_enter(
     if flags & !1 != 0 {
         return EINVAL; // only IORING_ENTER_GETEVENTS exists
     }
-    if sig != 0 && (sz != 8 || !range_ok(sig, 8)) {
-        return EINVAL;
+    if sig != 0 {
+        if sz != 8 {
+            return EINVAL;
+        }
+        if !range_ok(sig, 8) {
+            return EFAULT;
+        }
     }
     let Some(t) = cur_mut() else { return EBADF_ };
+    let t_pml4 = t.pml4;
     let ui = match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Uring(i)) => *i,
         _ => return EBADF_,
     };
-    let us = urings();
-    let Some(u) = us[ui].as_mut() else { return EBADF_ };
-    if u.sq_va == 0 || u.cq_va == 0 || u.sqes_va == 0 || u.pml4 != t.pml4 {
+    let (upml4, entries, sq_va, cq_va, sqes_va) = {
+        let Some(u) = urings()[ui].as_ref() else { return EBADF_ };
+        (u.pml4, u.entries, u.sq_va, u.cq_va, u.sqes_va)
+    };
+    if sq_va == 0 || cq_va == 0 || sqes_va == 0 || upml4 != t_pml4 {
         return EINVAL; // rings not mapped by this task yet
     }
-    let (head, tail) = (urg_rd32(u, u.sq_va), urg_rd32(u, u.sq_va + 4));
-    // mask/entries are kernel-owned init fields — use the recorded
-    // values, never the user-writable ring words (wild-mask class).
-    let mask = u.entries - 1;
+    let rd32_pa = |va: u64| -> u32 {
+        read_task_u64(upml4, va & !7)
+            .map(|w| (w >> ((va & 7) * 8)) as u32)
+            .unwrap_or(0)
+    };
+    let wr32_pa = |va: u64, v: u32| {
+        let old = read_task_u64(upml4, va & !7).unwrap_or(0);
+        let sh = (va & 7) * 8;
+        write_task_u64(upml4, va & !7, (old & !(0xffff_ffffu64 << sh)) | ((v as u64) << sh));
+    };
+    let (head, tail) = (rd32_pa(sq_va), rd32_pa(sq_va + 4));
+    let mask = entries - 1;
     let avail = tail.wrapping_sub(head);
-    let n = (to_submit as u32).min(avail).min(mask + 1);
-    let cq_tail = urg_rd32(u, u.cq_va + 4);
-    let cq_mask = u.entries * 2 - 1;
+    let n = (to_submit as u32).min(avail).min(entries);
+    let cq_cap = entries * 2;
+    let cq_mask = cq_cap - 1;
+    let mut cq_tail = rd32_pa(cq_va + 4);
+    let mut posted = 0u32;
     for i in 0..n {
-        let idx = urg_rd32(u, u.sq_va + 32 + 4 * ((head + i) & mask) as u64);
-        if idx >= u.entries {
-            continue; // wild array entry — skip like Linux's sqe sanity
+        let idx = rd32_pa(sq_va + 32 + 4 * (head.wrapping_add(i) & mask) as u64);
+        if idx >= entries {
+            // Linux: bump sq.dropped (sq_va + 20) and skip without advancing cq.tail!
+            wr32_pa(sq_va + 20, rd32_pa(sq_va + 20).wrapping_add(1));
+            continue;
         }
         let mut sqe = [0u8; 64];
-        read_task_bytes(u.pml4, u.sqes_va + idx as u64 * 64, &mut sqe);
+        read_task_bytes(upml4, sqes_va + idx as u64 * 64, &mut sqe);
         let ud = unsafe { (sqe.as_ptr().add(32) as *const u64).read_unaligned() };
-        let res = uring_run(t, ctx, &sqe);
-        // Post the cqe at cq.tail — cqe is {user_data, res, flags}.
-        let cva = u.cq_va + 32 + 16 * (cq_tail.wrapping_add(i) & cq_mask) as u64;
-        write_task_u64(u.pml4, cva, ud);
-        write_task_u64(u.pml4, cva + 8, res as u64);
+        let Some(t_cur) = cur_mut() else { break };
+        let res = uring_run(t_cur, ctx, &sqe);
+        // Guard CQ ring against overwriting unread CQEs (`CVE-2023-52903`
+        // overflow class): if full, bump `cq.overflow` (`cq_va + 16`).
+        let cq_head = rd32_pa(cq_va);
+        if cq_tail.wrapping_sub(cq_head) >= cq_cap {
+            wr32_pa(cq_va + 16, rd32_pa(cq_va + 16).wrapping_add(1));
+        } else {
+            let cva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
+            write_task_u64(upml4, cva, ud);
+            write_task_u64(upml4, cva + 8, (res as i32 as u32) as u64);
+            cq_tail = cq_tail.wrapping_add(1);
+            posted += 1;
+        }
     }
-    urg_wr32(u, u.sq_va, head.wrapping_add(n));
-    urg_wr32(u, u.cq_va + 4, cq_tail.wrapping_add(n));
-    if n > 0 && u.efd >= 0 {
-        let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
-        if let Some(e) = evs[u.efd as usize].as_mut() {
-            e.count = e.count.saturating_add(n as u64).min(EFD_MAX);
-            eventfd_wake_readers(u.efd as usize);
+    wr32_pa(sq_va, head.wrapping_add(n));
+    wr32_pa(cq_va + 4, cq_tail);
+    if posted > 0 {
+        let efd_pair = urings()[ui].as_ref().map(|u| (u.efd, u.efd_gen));
+        if let Some((efd_i, egen)) = efd_pair {
+            if efd_i >= 0 {
+                let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
+                if let Some(e) = evs.get_mut(efd_i as usize).and_then(|s| s.as_mut()) {
+                    if e.gen == egen {
+                        e.count = e.count.saturating_add(posted as u64).min(EFD_MAX);
+                        eventfd_wake_readers(efd_i as usize);
+                    }
+                }
+            }
         }
     }
     n as u64
@@ -49951,15 +50005,17 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 .flatten()
                 .and_then(|oi| {
                     let os = unsafe { &*core::ptr::addr_of!(OFDS) };
+                    let evs = unsafe { &*core::ptr::addr_of!(EVENTFDS) };
                     os[oi as usize].as_ref().and_then(|o| match &o.kind {
-                        FdKind::Eventfd(ei) => Some(*ei as i32),
+                        FdKind::Eventfd(ei) => evs[*ei].as_ref().map(|e| (*ei as i32, e.gen)),
                         _ => None,
                     })
                 });
             match ei {
-                Some(ei) => {
+                Some((ei, egen)) => {
                     if let Some(u) = urings()[ui].as_mut() {
                         u.efd = ei;
+                        u.efd_gen = egen;
                     }
                     0
                 }
@@ -49969,17 +50025,27 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
         5 => {
             if let Some(u) = urings()[ui].as_mut() {
                 u.efd = -1;
+                u.efd_gen = 0;
             }
             0
         }
         8 => {
-            // REGISTER_PROBE: report the ops uring_run supports —
-            // NOP/READV/WRITEV/FSYNC/POLL_ADD/SENDMSG/RECVMSG/
-            // READ/WRITE flagged IO_URING_OP_SUPPORTED(1).
-            if nr_args == 0 || nr_args > 32 || !range_ok_w(arg, 8 + nr_args * 8) {
+            // REGISTER_PROBE (`CVE-2026-46315` zero-init class): zero the
+            // entire output struct first, allow `nr_args <= 256` (liburing's
+            // standard probe count), and return `EFAULT` on bad user VA.
+            if nr_args > 256 {
                 return EINVAL;
             }
-            unsafe { (arg as *mut u8).add(0).write(23) }; // last_op=23 (WRITE)
+            let total_bytes = 8 + nr_args * 8;
+            if !range_ok_w(arg, total_bytes) {
+                return EFAULT;
+            }
+            let clamp_n = (nr_args as usize).min(24);
+            unsafe {
+                core::ptr::write_bytes(arg as *mut u8, 0, total_bytes as usize);
+                (arg as *mut u8).write(23); // last_op=23 (WRITE)
+                (arg as *mut u8).add(1).write(clamp_n as u8); // ops_len
+            }
             let sup: [u8; 24] = [
                 1, 1, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 1, 1,
@@ -49987,7 +50053,7 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             for i in 0..nr_args as usize {
                 let f: u16 = if sup.get(i).copied().unwrap_or(0) != 0 { 1 } else { 0 };
                 unsafe {
-                    ((arg + 8 + i as u64 * 8) as *mut u8).write(i as u8);
+                    ((arg + 8 + i as u64 * 8) as *mut u8).write((i & 0xff) as u8);
                     ((arg + 8 + i as u64 * 8 + 2) as *mut u16)
                         .write_unaligned(f);
                 };

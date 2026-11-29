@@ -56,6 +56,13 @@ int main(void) {
     check(sc(206, 4, 0, 0,0,0,0) < 0 && errno == EFAULT,
           "setup bad ctxp EFAULT");
     check(sc(206, 8, &ctx, 0,0,0,0) == 0 && ctx != 0, "setup ok");
+    errno = 0;
+    check(sc(206, 8, &ctx, 0,0,0,0) < 0 && errno == EINVAL,
+          "setup nonzero *ctxp -> EINVAL");
+    ts.tv_sec = -1; ts.tv_nsec = 0;
+    errno = 0;
+    check(sc(210, ctx, 0, 1, ev, &ts, 0) < 0 && errno == EINVAL,
+          "getevents negative tv_sec -> EINVAL");
 
     // ---- op on a foreign/dead ctx -------------------------------
     check(sc(210, ctx + 99, 0, 4, ev, 0, 0) < 0 && errno == EINVAL,
