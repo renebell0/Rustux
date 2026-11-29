@@ -1201,6 +1201,16 @@ pub(crate) fn rustux_main(
         "rustux: klib::mm: SLAB_FREELIST_HARDENED + double-free/overflow selftest {slab_hard}"
     );
     assert!(slab_hard);
+    let bscratch = kalloc::alloc_frames(2).expect("buddy_selftest 4p scratch");
+    let buddy_ok = mm::buddy_selftest(bscratch);
+    for j in 0..4 {
+        kalloc::free_frame(bscratch + j * mm::PAGE);
+    }
+    kprintln!(
+        con,
+        "rustux: mm: Buddy canary/scrub/double-free/reserve-align selftest {buddy_ok}"
+    );
+    assert!(buddy_ok);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);

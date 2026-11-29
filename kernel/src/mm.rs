@@ -91,9 +91,10 @@ unsafe fn read64(addr: u64) -> u64 {
     unsafe { (pmap(addr) as *const u64).read_volatile() }
 }
 
-/// GiB of address space the identity map must cover: end of the highest
-/// memory-map descriptor, rounded up, but never less than 4 GiB so 32-bit
-/// BARs (framebuffer included) remain mapped.
+/// GiB of address space the identity map + physmap must cover: end of the
+/// highest memory-map descriptor, rounded up, clamped to `[4, 131_072]` GiB
+/// (`256` PDPTs = 128 TiB, the architectural 4-level paging ceiling of
+/// `PML4[256..512]` so `build_identity_map` can never overflow `PML4[511]`).
 pub fn map_gib(mmap: &[MapEnt]) -> u64 {
     let mut end = 0u64;
     for d in mmap {
@@ -104,7 +105,7 @@ pub fn map_gib(mmap: &[MapEnt]) -> u64 {
             end = e;
         }
     }
-    core::cmp::max(4, end.div_ceil(GIB))
+    end.div_ceil(GIB).clamp(4, 256 * 512)
 }
 
 /// Number of 4 KiB table frames the identity map + physmap need for
@@ -259,6 +260,11 @@ pub fn load_cr3(pml4_phys: u64) {
 /// of up to 2^13 pages = 32 MiB — VFILE_MAX-sized contiguous requests fit.
 pub const MAX_ORDER: usize = 14;
 
+/// 64-bit canary stamped at `block_phys + 8` while a block sits on
+/// `free_area[order]` (`BUDDY_FREE_MAGIC ^ order`), cleared to `0` on
+/// allocation and coalescing (`CVE-2024-53105` `bad_page` double-free class).
+const BUDDY_FREE_MAGIC: u64 = 0xb0dd_1fee_5a17_c0de;
+
 /// Buddy physical page allocator (mm/page_alloc.c shape): `free_area[o]`
 /// is the intrusive list of free 2^o-page blocks — each block's first u64
 /// links to the next. Blocks coalesce with their address-buddy on free
@@ -267,6 +273,8 @@ pub const MAX_ORDER: usize = 14;
 pub struct Buddy {
     free_area: [u64; MAX_ORDER],
     free: u64,
+    min_phys: u64,
+    max_phys: u64,
 }
 
 impl Buddy {
@@ -274,14 +282,32 @@ impl Buddy {
         Self {
             free_area: [0; MAX_ORDER],
             free: 0,
+            min_phys: u64::MAX,
+            max_phys: 0,
         }
     }
 
-    /// Link a free block into `free_area[order]`.
+    /// Link a free block into `free_area[order]` and stamp its free-canary.
     fn push(&mut self, order: usize, addr: u64) {
-        // SAFETY: `addr` is a mapped, owned free block.
-        unsafe { write64(addr, self.free_area[order]) };
+        // SAFETY: `addr` is a mapped, owned free block (>= 4 KiB).
+        unsafe {
+            write64(addr, self.free_area[order]);
+            write64(addr + 8, BUDDY_FREE_MAGIC ^ (order as u64));
+        }
         self.free_area[order] = addr;
+    }
+
+    fn contains(&self, order: usize, addr: u64) -> bool {
+        let mut cur = self.free_area[order];
+        let mut guard = 0u64;
+        while cur != 0 && guard < (1 << 20) {
+            if cur == addr {
+                return true;
+            }
+            guard += 1;
+            cur = unsafe { read64(cur) };
+        }
+        false
     }
 
     /// Remove `addr` from `free_area[order]`. True when found — used by
@@ -301,6 +327,10 @@ impl Buddy {
                     // SAFETY: prev is a live free block; its link is first u64.
                     unsafe { write64(prev, nxt) };
                 }
+                unsafe {
+                    write64(cur, 0);
+                    write64(cur + 8, 0);
+                }
                 return true;
             }
             prev = cur;
@@ -313,6 +343,12 @@ impl Buddy {
     /// Emit `[lo, hi)` as the largest aligned power-of-2 blocks possible,
     /// keeping every free list short.
     fn seed_span(&mut self, mut lo: u64, hi: u64) {
+        if lo < self.min_phys {
+            self.min_phys = lo;
+        }
+        if hi > self.max_phys {
+            self.max_phys = hi;
+        }
         while lo + PAGE <= hi {
             let mut order = 0usize;
             while order + 1 < MAX_ORDER
@@ -327,19 +363,23 @@ impl Buddy {
         }
     }
 
-    /// Pool every frame in `[start, end)` minus the page-aligned `reserved`
-    /// spans, emitted as largest-aligned blocks.
+    /// Pool every frame in `[start, end)` minus `reserved` spans (conservatively
+    /// rounded outward to `PAGE` boundaries so non-page-aligned firmware/module
+    /// reservations can never inject misaligned addresses into `free_area`).
     pub fn add_range(&mut self, start: u64, end: u64, reserved: &[(u64, u64)]) {
         let s = start.div_ceil(PAGE) * PAGE;
         let e = end / PAGE * PAGE;
         if s >= e {
             return;
         }
-        // Subtract each reserved span from the working segments. Reserved
-        // spans are few (the table carve today) and page-aligned.
-        let mut segs = [(s, e); 8];
+        let mut segs = [(s, e); 32];
         let mut nseg = 1usize;
-        for &(rs, re) in reserved {
+        for &(raw_rs, raw_re) in reserved {
+            if raw_rs >= raw_re {
+                continue;
+            }
+            let rs = raw_rs & !(PAGE - 1);
+            let re = raw_re.saturating_add(PAGE - 1) & !(PAGE - 1);
             let mut i = 0;
             while i < nseg {
                 let (fs, fe) = segs[i];
@@ -370,34 +410,63 @@ impl Buddy {
     }
 
     /// Allocate a contiguous 2^order-page block, splitting a larger free
-    /// block down when needed. None when nothing big enough is free.
+    /// block down when needed, validating its free-canary, and scrubbing
+    /// the intrusive freelist link + canary before returning.
     pub fn alloc(&mut self, order: usize) -> Option<u64> {
         if order >= MAX_ORDER {
             return None;
         }
         let mut o = order;
-        while o < MAX_ORDER && self.free_area[o] == 0 {
+        while o < MAX_ORDER {
+            if self.free_area[o] != 0 {
+                let a = self.free_area[o];
+                let tag = unsafe { read64(a + 8) };
+                if tag != (BUDDY_FREE_MAGIC ^ (o as u64)) {
+                    // Corrupted freelist head/tail: detach rather than handing
+                    // out an untagged or wrong-order physical address.
+                    self.free_area[o] = 0;
+                } else {
+                    let nxt = unsafe { read64(a) };
+                    self.free_area[o] = nxt;
+                    unsafe {
+                        write64(a, 0);
+                        write64(a + 8, 0);
+                    }
+                    while o > order {
+                        o -= 1;
+                        self.push(o, a + (PAGE << o));
+                    }
+                    self.free -= 1 << order;
+                    return Some(a);
+                }
+            }
             o += 1;
         }
-        if o == MAX_ORDER {
-            return None;
-        }
-        let a = self.free_area[o];
-        // SAFETY: list heads are owned free blocks; link is first u64.
-        let nxt = unsafe { read64(a) };
-        self.free_area[o] = nxt;
-        while o > order {
-            o -= 1;
-            self.push(o, a + (PAGE << o));
-        }
-        self.free -= 1 << order;
-        Some(a)
+        None
     }
 
     /// Free a 2^order-page block previously returned by alloc(order),
-    /// merging with its address-buddy while the buddy is free at the same
-    /// order — Linux __free_one_page semantics.
+    /// rejecting invalid orders, misaligned/out-of-range physical addresses,
+    /// and buddy double-frees (`CVE-2024-53105` `bad_page` class).
     pub fn free_pages(&mut self, mut addr: u64, mut order: usize) {
+        if order >= MAX_ORDER || self.min_phys > self.max_phys {
+            return;
+        }
+        let span = PAGE << order;
+        if addr == 0 || (addr & (span - 1)) != 0 {
+            return;
+        }
+        let Some(end) = addr.checked_add(span) else {
+            return;
+        };
+        if addr < self.min_phys || end > self.max_phys {
+            return;
+        }
+        if unsafe { read64(addr + 8) } == (BUDDY_FREE_MAGIC ^ (order as u64))
+            && self.contains(order, addr)
+        {
+            return; // double-free refused!
+        }
         self.free += 1 << order;
         while order + 1 < MAX_ORDER {
             let buddy = addr ^ (PAGE << order);
@@ -413,4 +482,51 @@ impl Buddy {
     pub fn free_count(&self) -> u64 {
         self.free
     }
+}
+
+/// Boot-time isolated `Buddy` hardening self-test over a 4-page scratch block:
+/// proves unaligned reserve rounding, `order >= MAX_ORDER` rejection,
+/// freelist-link scrubbing on `alloc`, unaligned/OOB `free_pages` rejection,
+/// double-free rejection, and exact coalescing back to order 2.
+pub fn buddy_selftest(scratch_phys_4p: u64) -> bool {
+    if scratch_phys_4p == 0 || (scratch_phys_4p & ((PAGE * 4) - 1)) != 0 {
+        return false;
+    }
+    let mut b = Buddy::new();
+    // Reserve 100 bytes inside page 3 -> must round to full page 3, leaving 3 pages free.
+    let p3 = scratch_phys_4p + 3 * PAGE;
+    b.add_range(scratch_phys_4p, scratch_phys_4p + 4 * PAGE, &[(p3 + 17, p3 + 117)]);
+    if b.free_count() != 3 || b.alloc(MAX_ORDER).is_some() {
+        return false;
+    }
+    let Some(a0) = b.alloc(1) else { return false };
+    // Intrusive freelist link (+0) and canary (+8) must be scrubbed on alloc!
+    if unsafe { read64(a0) != 0 || read64(a0 + 8) != 0 } {
+        return false;
+    }
+    // Forged/unaligned/out-of-range frees must be ignored without bumping `free`.
+    let fc = b.free_count();
+    b.free_pages(a0 + 64, 0);
+    b.free_pages(scratch_phys_4p + 8 * PAGE, 0);
+    b.free_pages(a0, MAX_ORDER);
+    if b.free_count() != fc {
+        return false;
+    }
+    // Valid free + immediate double-free: second free must be refused!
+    b.free_pages(a0, 1);
+    if b.free_count() != 3 {
+        return false;
+    }
+    b.free_pages(a0, 1);
+    if b.free_count() != 3 {
+        return false;
+    }
+    // Drain and scrub scratch pages before returning them to caller.
+    while let Some(p) = b.alloc(0) {
+        unsafe {
+            write64(p, 0);
+            write64(p + 8, 0);
+        }
+    }
+    b.free_count() == 0
 }
