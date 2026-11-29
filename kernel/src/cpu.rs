@@ -737,6 +737,7 @@ extern "C" fn dispatch() -> ! {
         // rdx = &SavedRegs (r15 lands at base, r11 at top) — the
         // second report_frame arg. Must come AFTER the pushes so
         // the rdx slot above holds the interrupted value.
+        "cld",
         "mov rdx, rsp",
         "call {r}",
         "pop r15",
@@ -849,6 +850,7 @@ extern "C" fn sched_dispatch() -> ! {
         "push r15",
         "mov rcx, rsp",
         "and rsp, -16",
+        "cld",
         "call {t}",
         "mov rsp, rax",
         "pop r15",
@@ -1087,7 +1089,7 @@ pub fn init_syscall(lstar: u64) {
         wrmsr(MSR_EFER, efer | 0x801); // SCE + NXE
         wrmsr(MSR_STAR, (0x20u64 << 48) | (0x08u64 << 32));
         wrmsr(MSR_LSTAR, lstar);
-        wrmsr(MSR_SFMASK, 0x700); // TF|IF|DF cleared on syscall entry
+        wrmsr(MSR_SFMASK, 0x44700); // TF|IF|DF|NT|AC cleared on syscall entry
         // The kernel uses no FS/GS state (no swapgs, no percpu), so
         // all three bases zero cleanly: user code must not inherit
         // firmware leftovers as its TLS/segment bases.

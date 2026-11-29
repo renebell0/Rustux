@@ -171,6 +171,67 @@ int main(void) {
         syscall(SYS_arch_prctl, 0x1001, 0UL);
     }
 
+    /* Ring-3 -> Ring-0 RFLAGS.DF=1 (`std`, CVE-2008-1367 class): SYSCALL
+       masks DF via SFMASK and restores it on sysretq; int 0x80 and timer
+       IRQ preemption execute `cld` before Rust so Ring-0 `rep movsb`
+       never walks backwards, while iretq preserves user DF=1. */
+    {
+        uint64_t rfl_sc = 0, rfl_i80 = 0;
+        long sc_pid = 0, i80_pid = 0;
+        __asm__ volatile(
+            "std\n\t"
+            "mov $39, %%eax\n\t"
+            "syscall\n\t"
+            "pushfq\n\t"
+            "popq %0\n\t"
+            "cld"
+            : "=r"(rfl_sc), "=a"(sc_pid)
+            :
+            : "rcx", "r11", "cc", "memory");
+        check(sc_pid == getpid() && (rfl_sc & 0x400ULL) != 0,
+              "SYSCALL with DF=1: Ring-0 safe, user DF restored");
+
+        __asm__ volatile(
+            "std\n\t"
+            "mov $20, %%eax\n\t"
+            "int $0x80\n\t"
+            "pushfq\n\t"
+            "popq %0\n\t"
+            "cld"
+            : "=r"(rfl_i80), "=a"(i80_pid)
+            :
+            : "cc", "memory");
+        check(i80_pid == getpid() && (rfl_i80 & 0x400ULL) != 0,
+              "int 0x80 with DF=1: cld safe, user DF restored");
+
+        pid_t dfc = -1;
+        for (int t = 0; t < 100; t++) {
+            errno = 0;
+            dfc = fork();
+            if (dfc >= 0 || errno != EAGAIN) break;
+            usleep(20000);
+        }
+        if (dfc == 0) {
+            uint64_t rfl_irq = 0;
+            __asm__ volatile(
+                "std\n\t"
+                "mov $15000000, %%ecx\n\t"
+                "1: dec %%ecx\n\t"
+                "jnz 1b\n\t"
+                "pushfq\n\t"
+                "popq %0\n\t"
+                "cld"
+                : "=r"(rfl_irq)
+                :
+                : "rcx", "cc", "memory");
+            _exit((rfl_irq & 0x400ULL) ? 0 : 1);
+        }
+        int dfst = 0;
+        pid_t dfw = dfc > 0 ? waitpid(dfc, &dfst, 0) : -1;
+        check(dfw == dfc && WIFEXITED(dfst) && WEXITSTATUS(dfst) == 0,
+              "timer preemption with DF=1: cld safe + DF kept");
+    }
+
     printf("aptest: %d failure%s, done\n", fails, fails == 1 ? "" : "s");
     return fails;
 }

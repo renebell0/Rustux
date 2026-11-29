@@ -70,6 +70,7 @@ syscall_entry:
     push r14
     push r15
     mov rcx, rsp               // arg: &mut UCtx (Windows x64 ABI)
+    cld
     call handle_syscall
     pop r15
     pop r14
@@ -85,12 +86,28 @@ syscall_entry:
     pop rsi
     pop rdx
     pop rcx
+    // Guard `sysretq` against non-canonical/kernel RIP (`CVE-2012-0217` /
+    // `CVE-2014-4699`), non-64-bit CS (compat `execve`), or `RFLAGS.TF`:
+    // `[rsp + 0]` is `ctx.rax` (not yet popped), `[rsp + 8..+48]` is the
+    // 5-qword iret frame `[rip][cs][rflags][rsp][ss]`.
+    mov rax, qword ptr [rsp + 8]
+    shr rax, 47
+    jnz .Lsyscall_iret
+    cmp qword ptr [rsp + 16], 0x33
+    jne .Lsyscall_iret
+    test qword ptr [rsp + 24], 0x100
+    jnz .Lsyscall_iret
     pop rax                    // ctx.rax = the return value
-    pop rcx                    // frame rip — exec may have redirected it
+    pop rcx                    // frame rip — canonical lower-half proven
     add rsp, 8                 // skip cs slot
     pop r11                    // frame rflags
     pop rsp                    // back to the user stack
     sysretq
+.Lsyscall_iret:
+    or qword ptr [rsp + 16], 3 // force RPL=3 on CS
+    or qword ptr [rsp + 40], 3 // force RPL=3 on SS
+    pop rax                    // ctx.rax = return value; rcx & r11 intact
+    iretq
 
     .globl int80_entry
 int80_entry:
@@ -126,6 +143,7 @@ int80_entry:
     push r14
     push r15
     mov rcx, rsp                 // arg: &mut UCtx (Windows x64 ABI)
+    cld
     call handle_int80
     pop r15
     pop r14
