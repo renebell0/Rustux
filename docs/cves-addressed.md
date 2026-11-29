@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**596 unique CVEs recorded.**
+**599 unique CVEs recorded.**
 
 ## klib ports
 
@@ -177,6 +177,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2015-1862 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
 | CVE-2015-3290 | modify_ldt(154): real per-task LDT — GDT grows to 14 slots (12-13 = 16-byte LDT system de… | audit run-96 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2010-3698 (KVM-LDT reload — absent), CVE-2015-3290 (espfix — no NMI/16-bit-SS path), descriptor… |
 | CVE-2015-3290 | modify_ldt(154): real per-task LDT — GDT grows to 14 slots (12-13 = 16-byte LDT system de… | audit run-96 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2010-3698 (KVM-LDT reload — absent), CVE-2015-3290 (espfix — no NMI/16-bit-SS path), descriptor… |
+| CVE-2015-5157 | run-406 | fixed in-tree — routed `uffd_fill` writes through `mm::pmap(phys)`, enforced `checked_add` + non-zero page alignment + `<= USER_VA_HI` across all `UFFDIO_*` ioctls, rejected `flag… |
 | CVE-2015-5364 | udp/dhcp (ipv4) | csum field zeroed before csum4 (CVE-2025-38432 fix shape); no MSG_PEEK/socket layer — 2016-10229 n/a; malformed csums dropped-and-reposted not error-looped (2015-5364/66 class abs… |
 | CVE-2015-5366 | udp/dhcp (ipv4) | csum field zeroed before csum4 (CVE-2025-38432 fix shape); no MSG_PEEK/socket layer — 2016-10229 n/a; malformed csums dropped-and-reposted not error-looped (2015-5364/66 class abs… |
 | CVE-2015-5706 | file-I/O ABI: openat(257)+dirfd int32 semantics, pread64(17), fcntl(72) FD flags, dup(32)… | RUN-TIME BUG CAUGHT BY THE REAL BINARY: glibc passes dirfd as a 32-bit int (mov edi,-100 zero-extends to 0xffffff9c) so a u64 compare vs sign-extended AT_FDCWD never matched -- ev… |
@@ -549,6 +550,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-21887 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
 | CVE-2025-21927 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… | audit run-27 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6238, CVE-2025-21927, CVE-2023-6535/6536/6356, CVE-2026-89972, CVE-2024-45013, CVE-2026-99… |
 | CVE-2025-21927 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… | audit run-28 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6536/6535/6356, CVE-2024-51566/51562, CVE-2024-45013, CVE-2025-68756, CVE-2023-6238 — n/a… |
+| CVE-2025-21984 | run-406 | fixed in-tree — routed `uffd_fill` writes through `mm::pmap(phys)`, enforced `checked_add` + non-zero page alignment + `<= USER_VA_HI` across all `UFFDIO_*` ioctls, rejected `flag… |
 | CVE-2025-22060 | Windows-personality groundwork: Task.pers dual-personality dispatch, PE32+ parser/loader… | audit run-80 quick scoped: 2 confirmed fixed pre-commit — NtAllocateVirtualMemory out-ptrs used read-side probe (range_ok) then wrote through: a read-only arg silently corrupted u… |
 | CVE-2025-23161 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2025-37739 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
@@ -572,6 +574,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38234 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2025-38236 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2025-38236 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
+| CVE-2025-38242 | run-406 | fixed in-tree — routed `uffd_fill` writes through `mm::pmap(phys)`, enforced `checked_add` + non-zero page alignment + `<= USER_VA_HI` across all `UFFDIO_*` ioctls, rejected `flag… |
 | CVE-2025-38260 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2025-38314 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… | audit run-24 scoped quick (security-audit skill): 0 confirmed; nv-24-1 RECOVER tolerated recorded; cve-now checked: CVE-2026-34961, CVE-2025-38314, CVE-2026-99682, CVE-2026-80808,… |
 | CVE-2025-38314 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… | audit run-24 scoped quick (security-audit skill): 0 confirmed; nv-24-1 RECOVER tolerated recorded; cve-now checked: CVE-2026-34961, CVE-2025-38314, CVE-2026-99682, CVE-2026-80808,… |
