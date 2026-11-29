@@ -88,6 +88,34 @@ int main(void) {
               "args: group_fd EINVAL");
         check(pe_open(&a, 0, -1, -1, 0x100) == -1 && errno == EINVAL,
               "args: bad flags EINVAL");
+        check(pe_open(&a, -2, -1, -1, 0) == -1 && errno == EINVAL,
+              "args: pid<-1 EINVAL");
+        {
+            unsigned char ext[128] = {0};
+            memcpy(ext, &a, sizeof(a) < 128 ? sizeof(a) : 128);
+            ((struct perf_event_attr *)ext)->size = 128;
+            ext[120] = 1; // nonzero unknown trailing field -> E2BIG
+            errno = 0;
+            check(pe_open((struct perf_event_attr *)ext, 0, -1, -1, 0) == -1
+                  && errno == E2BIG,
+                  "attr: nonzero trailing bytes E2BIG");
+        }
+        {
+            pid_t uc = fork();
+            if (uc == 0) {
+                if (setuid(1000) != 0) _exit(9);
+                int bad = 0;
+                errno = 0;
+                if (pe_open(&a, -1, 0, -1, 0) != -1 || errno != EACCES) bad++;
+                errno = 0;
+                if (pe_open(&a, getppid(), -1, -1, 0) != -1 || errno != EACCES) bad++;
+                _exit(bad);
+            }
+            int ust = 0;
+            waitpid(uc, &ust, 0);
+            check(WIFEXITED(ust) && WEXITSTATUS(ust) == 0,
+                  "unpriv system-wide & cross-uid target -> EACCES");
+        }
     }
 
     // --- read surface --------------------------------------------------

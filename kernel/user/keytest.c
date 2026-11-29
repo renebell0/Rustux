@@ -232,6 +232,24 @@ int main(void) {
         errno = 0;
         if (keyctl(4, ksec, 1000, -1L, 0) != -1 || errno != EPERM)
             bad++;
+        errno = 0;
+        if (keyctl(6, ksec, tb, sizeof(tb), 0) != -1 || errno != EACCES)
+            bad++; // DESCRIBE cross-uid EACCES
+        errno = 0;
+        if (keyctl(11, ur, tb, sizeof(tb), 0) != -1 || errno != EACCES)
+            bad++; // READ foreign keyring EACCES
+        errno = 0;
+        if (keyctl(7, ur, 0, 0, 0) != -1 || errno != EACCES)
+            bad++; // CLEAR foreign keyring EACCES
+        errno = 0;
+        if (keyctl(8, ksec, K_PROCESS, 0, 0) != -1 || errno != EACCES)
+            bad++; // LINK foreign key EACCES
+        errno = 0;
+        if (keyctl(9, ksec, ur, 0, 0) != -1 || errno != EACCES)
+            bad++; // UNLINK foreign ring EACCES
+        errno = 0;
+        if (keyctl(21, ksec, 0, 0, 0) != -1 || errno != EACCES)
+            bad++; // INVALIDATE foreign key EACCES
         _exit(bad);
     }
     int st;

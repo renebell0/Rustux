@@ -19548,8 +19548,36 @@ struct Keyring {
     kind: u8,
     /// The identity this ring binds to: tid, tgid, sid, or uid.
     owner: u32,
+    /// Owning uid at creation (prevents a `setuid(nonroot)` child in the
+    /// same `sid`/`tgid` from clearing or enumerating root's keyrings).
+    uid: u32,
     name: [u8; 32],
     nlen: u8,
+}
+
+fn zeroize_key_payload(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+fn ring_owned(t: &Task, r: &Keyring, ri: usize) -> bool {
+    if t.uid != r.uid {
+        return false;
+    }
+    match r.kind {
+        0 => r.owner == t.pid as u32,
+        1 => r.owner == t.tgid as u32,
+        2 => r.owner == t.sid as u32 && (t.session_ring == u16::MAX || t.session_ring as usize == ri),
+        3 | 4 => r.owner == t.uid,
+        5 => t.session_ring as usize == ri,
+        _ => false,
+    }
+}
+
+fn ring_writable(t: &Task, ri: usize) -> bool {
+    t.uid == 0 || keyrings().get(ri).and_then(|s| s.as_ref()).is_some_and(|r| ring_owned(t, r, ri))
 }
 
 static mut KEYS: [Option<Key>; MAX_KEYS] = [const { None }; MAX_KEYS];
@@ -19608,8 +19636,8 @@ fn ring_resolve(t: &Task, spec: i64, create: bool) -> Result<usize, u64> {
             }
             (2, t.sid as u32)
         }
-        -4 => (3, t.uid as u32),
-        -5 => (4, t.uid as u32),
+        -4 => (3, t.uid),
+        -5 => (4, t.uid),
         -6 => return Err(EINVAL_), // group keyrings never existed
         _ => return Err(ENOKEY_), // REQKEY_AUTH/REQUESTOR need a ctx
     };
@@ -19631,6 +19659,7 @@ fn ring_resolve(t: &Task, spec: i64, create: bool) -> Result<usize, u64> {
         serial: key_ser(),
         kind,
         owner,
+        uid: t.uid,
         name: [0; 32],
         nlen: 0,
     });
@@ -19640,14 +19669,26 @@ fn ring_resolve(t: &Task, spec: i64, create: bool) -> Result<usize, u64> {
 /// Is this serial a live key the caller may use? Search/read paths
 /// hide keys owned by another uid unless the OTHER perm nibble
 /// grants it — the single-uid model still proves the gate.
+fn key_possessed(t: &Task, k: &Key) -> bool {
+    let rs = keyrings();
+    for (ri, slot) in rs.iter().enumerate() {
+        if k.rings & (1 << ri) != 0
+            && slot.as_ref().is_some_and(|r| ring_owned(t, r, ri))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn key_usable(t: &Task, k: &Key, need: u32) -> bool {
     if k.revoked {
         return false;
     }
-    if k.owner == t.uid {
-        return true;
-    }
-    k.perm & need != 0
+    let pos_ok = key_possessed(t, k) && ((k.perm >> 24) & need) != 0;
+    let usr_ok = k.owner == t.uid && ((k.perm >> 16) & need) != 0;
+    let oth_ok = (k.perm & need) != 0;
+    pos_ok || usr_ok || oth_ok
 }
 
 /// add_key(248): type "user" only (anything else has no backend
@@ -19678,6 +19719,9 @@ pub fn sys_add_key(
         Ok(i) => i,
         Err(e) => return e,
     };
+    if !ring_writable(t, ri) {
+        return (-13i64) as u64; // EACCES
+    }
     // Update-in-place for a live (type, desc) already in the ring.
     let ks = keys();
     for k in ks.iter_mut().flatten() {
@@ -19685,6 +19729,10 @@ pub fn sys_add_key(
             && !k.revoked
             && &k.desc[..k.dlen as usize] == desc
         {
+            if !key_usable(t, k, 0x4) {
+                return (-13i64) as u64; // EACCES — KEY_NEED_WRITE
+            }
+            zeroize_key_payload(&mut k.payload[..k.plen as usize]);
             if plen > 0 {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -19711,8 +19759,9 @@ pub fn sys_add_key(
         plen: plen as u16,
         rings: 1 << ri,
         owner: t.uid,
-        // KEY_POS_ALL | KEY_USR_VIEW|READ — the real default.
-        perm: 0x3f << 24 | 0x3 << 16,
+        // KEY_POS_ALL | KEY_USR_ALL (`0x3f3f_0000`) — owner retains full
+        // USR rights unless narrowed via KEYCTL_SETPERM (e.g. `0x3f00_0000`).
+        perm: 0x3f << 24 | 0x3f << 16,
         revoked: false,
     };
     k.typ[..4].copy_from_slice(b"user");
@@ -19775,6 +19824,9 @@ pub fn sys_request_key(
             Ok(i) => i,
             Err(e) => return e,
         };
+        if !ring_writable(t, ri) {
+            return (-13i64) as u64; // EACCES
+        }
         keys()[ki].as_mut().unwrap().rings |= 1 << ri;
     }
     keys()[ki].as_ref().unwrap().serial as u64
@@ -19816,6 +19868,7 @@ pub fn sys_keyctl(
                     r.as_ref().is_some_and(|r| {
                         r.kind == 5
                             && r.owner == t.sid as u32
+                            && r.uid == t.uid
                             && &r.name[..r.nlen as usize] == name
                     })
                 }) {
@@ -19826,7 +19879,9 @@ pub fn sys_keyctl(
                 // Empty name = the unnamed session ring.
                 if let Some(i) = rs.iter().position(|r| {
                     r.as_ref().is_some_and(|r| {
-                        r.kind == 2 && r.owner == t.sid as u32
+                        r.kind == 2
+                            && r.owner == t.sid as u32
+                            && r.uid == t.uid
                             && r.nlen == 0
                     })
                 }) {
@@ -19841,6 +19896,7 @@ pub fn sys_keyctl(
                 serial: key_ser(),
                 kind: if name.is_empty() { 2 } else { 5 },
                 owner: t.sid as u32,
+                uid: t.uid,
                 name: [0; 32],
                 nlen: name.len() as u8,
             };
@@ -19868,6 +19924,7 @@ pub fn sys_keyctl(
                 return EFAULT_;
             }
             let k = keys()[ki].as_mut().unwrap();
+            zeroize_key_payload(&mut k.payload[..k.plen as usize]);
             if a4 > 0 {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -19881,15 +19938,16 @@ pub fn sys_keyctl(
             0
         }
         3 => {
-            // REVOKE(key)
+            // REVOKE(key) — requires WRITE (0x4) or SETATTR (0x20), zeroizes secret!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
             let k = keys()[ki].as_mut().unwrap();
             if k.revoked {
                 return ENOKEY_;
             }
-            if !key_usable(t, k, 0x4) {
+            if t.uid != 0 && !key_usable(t, k, 0x24) {
                 return EACCES_;
             }
+            zeroize_key_payload(&mut k.payload[..k.plen as usize]);
             k.revoked = true;
             k.plen = 0;
             0
@@ -19911,9 +19969,10 @@ pub fn sys_keyctl(
             // SETPERM(key, perm)
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
             let k = keys()[ki].as_mut().unwrap();
-            if t.uid != 0 && k.owner != t.uid
-                && k.perm & (0x20) == 0
-            {
+            if k.revoked {
+                return ENOKEY_;
+            }
+            if t.uid != 0 && k.owner != t.uid && !key_usable(t, k, 0x20) {
                 return EACCES_;
             }
             if a3 & !0x3f3f3f3f != 0 {
@@ -19923,11 +19982,14 @@ pub fn sys_keyctl(
             0
         }
         6 => {
-            // DESCRIBE(key, buf, buflen) -> needed len incl NUL.
+            // DESCRIBE(key, buf, buflen) -> requires KEY_NEED_VIEW (0x1).
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
             let k = keys()[ki].as_ref().unwrap();
             if k.revoked {
                 return ENOKEY_;
+            }
+            if t.uid != 0 && !key_usable(t, k, 0x1) {
+                return EACCES_;
             }
             let mut db = [0u8; 320];
             let mut s = klib::seqbuf::SeqBuf::new(&mut db);
@@ -19962,44 +20024,77 @@ pub fn sys_keyctl(
             need as u64
         }
         7 => {
-            // CLEAR(ring) — drop every membership in that ring;
-            // a key no ring holds dies like Linux's GC.
-            let Some(ri) = ring_i(a2 as u32) else { return ENOKEY_ };
-            for k in keys().iter_mut() {
-                if let Some(k) = k.as_mut() {
+            // CLEAR(ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE!
+            let ri = match ring_resolve(t, a2 as i64, false) {
+                Ok(i) => i,
+                Err(e) => return e,
+            };
+            if !ring_writable(t, ri) {
+                return EACCES_;
+            }
+            for slot in keys().iter_mut() {
+                if let Some(k) = slot.as_mut() {
                     k.rings &= !(1u16 << ri);
+                    if k.rings == 0 {
+                        zeroize_key_payload(&mut k.payload[..k.plen as usize]);
+                    }
                 }
-                if k.as_ref().is_some_and(|k| k.rings == 0) {
-                    *k = None;
+                if slot.as_ref().is_some_and(|k| k.rings == 0) {
+                    *slot = None;
                 }
             }
             0
         }
         8 => {
-            // LINK(key, ring)
+            // LINK(key, ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE + key LINK (0x10)!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
-            let Some(ri) = ring_i(a3 as u32) else { return ENOKEY_ };
-            let k = keys()[ki].as_mut().unwrap();
-            if k.revoked {
-                return ENOKEY_;
+            let ri = match ring_resolve(t, a3 as i64, true) {
+                Ok(i) => i,
+                Err(e) => return e,
+            };
+            if !ring_writable(t, ri) {
+                return EACCES_;
             }
-            if k.rings & (1 << ri) != 0 {
-                return EEXIST_;
+            {
+                let k = keys()[ki].as_ref().unwrap();
+                if k.revoked {
+                    return ENOKEY_;
+                }
+                if t.uid != 0 && !key_usable(t, k, 0x10) {
+                    return EACCES_;
+                }
+                if k.rings & (1 << ri) != 0 {
+                    return EEXIST_;
+                }
             }
-            k.rings |= 1 << ri;
+            keys()[ki].as_mut().unwrap().rings |= 1 << ri;
             0
         }
         9 => {
-            // UNLINK(key, ring)
+            // UNLINK(key, ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
-            let Some(ri) = ring_i(a3 as u32) else { return ENOKEY_ };
-            let k = keys()[ki].as_mut().unwrap();
-            if k.rings & (1 << ri) == 0 {
-                return ENOKEY_;
+            let ri = match ring_resolve(t, a3 as i64, false) {
+                Ok(i) => i,
+                Err(e) => return e,
+            };
+            if !ring_writable(t, ri) {
+                return EACCES_;
             }
-            k.rings &= !(1 << ri);
-            if k.rings == 0 {
-                keys()[ki] = None; // GC: unlinked keys die
+            let gc = {
+                let k = keys()[ki].as_mut().unwrap();
+                if k.rings & (1 << ri) == 0 {
+                    return ENOKEY_;
+                }
+                k.rings &= !(1 << ri);
+                if k.rings == 0 {
+                    zeroize_key_payload(&mut k.payload[..k.plen as usize]);
+                    true
+                } else {
+                    false
+                }
+            };
+            if gc {
+                keys()[ki] = None;
             }
             0
         }
@@ -20011,6 +20106,9 @@ pub fn sys_keyctl(
                 Ok(i) => i,
                 Err(e) => return e,
             };
+            if !ring_writable(t, ri) {
+                return EACCES_;
+            }
             let Some(ki) = keys().iter().position(|k| {
                 k.as_ref().is_some_and(|k| {
                     k.rings & (1 << ri) != 0
@@ -20026,6 +20124,9 @@ pub fn sys_keyctl(
                     Ok(i) => i,
                     Err(e) => return e,
                 };
+                if !ring_writable(t, dri) {
+                    return EACCES_;
+                }
                 keys()[ki].as_mut().unwrap().rings |= 1 << dri;
             }
             keys()[ki].as_ref().unwrap().serial as u64
@@ -20033,6 +20134,9 @@ pub fn sys_keyctl(
         11 => {
             // READ(key_or_ring, buf, buflen) -> payload size.
             if let Some(ri) = ring_i(a2 as u32) {
+                if !ring_writable(t, ri) {
+                    return EACCES_;
+                }
                 // Ring read: serials of member keys.
                 let need = 4 * keys().iter().flatten().filter(|k| {
                     k.rings & (1 << ri) != 0
@@ -20090,8 +20194,17 @@ pub fn sys_keyctl(
             old as u64
         }
         21 => {
-            // INVALIDATE(key) — unlink everywhere + free.
+            // INVALIDATE(key) — requires root or KEY_NEED_SEARCH (0x8), and zeroizes payload!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
+            {
+                let k = keys()[ki].as_ref().unwrap();
+                if t.uid != 0 && !key_usable(t, k, 0x8) {
+                    return EACCES_;
+                }
+            }
+            if let Some(k) = keys()[ki].as_mut() {
+                zeroize_key_payload(&mut k.payload[..k.plen as usize]);
+            }
             keys()[ki] = None;
             0
         }
@@ -50914,27 +51027,41 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
     {
         return EINVAL;
     }
-    if !range_ok(arg, 48) {
-        return EFAULT;
-    }
-    // SAFETY: arg is a validated user window — the header fields
-    // all live inside the first 48 bytes.
-    let (ty, size, cfg, sample_type, read_format, bits) = unsafe {
-        (
-            (arg as *const u32).read() as u64,
-            (arg as *const u32).add(1).read() as u64,
-            (arg as *const u64).add(1).read(),
-            (arg as *const u64).add(3).read(),
-            (arg as *const u64).add(4).read(),
-            (arg as *const u64).add(5).read(),
-        )
-    };
-    if !(64..=4096).contains(&size) || sample_type != 0 || read_format != 0 {
+    const EACCES_: u64 = (-13i64) as u64;
+    const E2BIG_: u64 = (-7i64) as u64;
+    if pid_i < -1 {
         return EINVAL;
     }
-    // Only attr.disabled (bit0) is honored — every other bit selects
-    // a mode this subset doesn't implement (sampling, mmap, comm,
-    // inherit, exclude_*, precise_ip...). EINVAL, not silent ignore.
+    if !range_ok(arg, 8) {
+        return EFAULT;
+    }
+    let size = unsafe { (arg as *const u32).add(1).read_unaligned() as u64 };
+    if !(64..=4096).contains(&size) {
+        return EINVAL;
+    }
+    if !range_ok(arg, size) {
+        return EFAULT;
+    }
+    let (ty, cfg, sample_period, sample_type, read_format, bits) = unsafe {
+        (
+            (arg as *const u32).read_unaligned() as u64,
+            (arg as *const u64).add(1).read_unaligned(),
+            (arg as *const u64).add(2).read_unaligned(),
+            (arg as *const u64).add(3).read_unaligned(),
+            (arg as *const u64).add(4).read_unaligned(),
+            (arg as *const u64).add(5).read_unaligned(),
+        )
+    };
+    // Linux `perf_copy_attr`: unknown/extended trailing bytes past offset
+    // 48 must be zero (`E2BIG` if non-zero).
+    for off in 48..size as usize {
+        if unsafe { *(arg as *const u8).add(off) } != 0 {
+            return E2BIG_;
+        }
+    }
+    if sample_period != 0 || sample_type != 0 || read_format != 0 {
+        return EINVAL;
+    }
     if bits & !1 != 0 {
         return EINVAL;
     }
@@ -50946,26 +51073,44 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
     if !ok {
         return ENODEV_;
     }
+    let Some((my_pid, my_uid)) = cur_mut().map(|t| (t.pid, t.uid)) else {
+        return EBADF;
+    };
     let (wide, ti, tpid) = if pid_i == -1 {
         if cpu_i == -1 {
-            return EINVAL; // pid==-1 && cpu==-1 — Linux EINVALs
+            return EINVAL;
         } else if cpu_i != 0 {
             return ENODEV_;
+        }
+        // System-wide perf monitoring requires CAP_PERFMON / CAP_SYS_ADMIN.
+        if my_uid != 0 {
+            return EACCES_;
         }
         (true, usize::MAX, 0)
     } else {
         if cpu_i != -1 {
             return ENODEV_;
         }
-        let Some(t) = cur_mut() else { return EBADF };
-        let want = if pid_i == 0 { t.pid } else { pid_i as u64 };
+        // Resolve caller-namespace vpid (`CLONE_NEWPID` isolation) and
+        // enforce `ptrace_may_access` (`my_uid == 0 || my_uid == target.uid`).
+        let Some(want) = (if pid_i == 0 {
+            Some(my_pid)
+        } else {
+            vpid_resolve(pid_i as u64)
+        }) else {
+            return ESRCH_;
+        };
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(i) = tasks
             .iter()
-            .position(|s| s.as_ref().is_some_and(|x| x.pid == want))
+            .position(|s| s.as_ref().is_some_and(|x| x.pid == want && x.state != TaskState::Exited))
         else {
             return ESRCH_;
         };
+        let target_uid = tasks[i].as_ref().unwrap().uid;
+        if my_uid != 0 && my_uid != target_uid {
+            return EACCES_;
+        }
         (false, i, want)
     };
     let ps = perfs();
