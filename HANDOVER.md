@@ -11417,3 +11417,77 @@ NEXT SESSION — concrete steps in order:
 State: mkdtest+mkdtest2 registered in-suite and committed; hunt
 harness intact; tree pushed through run-369n docs. All prior
 evidence chains in run-369c..m.
+
+## run-369o — BREAKTHROUGH: rename succeeds, dir vanishes; mechanism cornered
+
+Instrumented hunt (open-enoent + mkdir-ok + rmdir-locale + rename-dir
+printks, all locale-filtered) caught the flake repeatedly. Decisive
+capture from hunt3-b3:
+
+  35.730 mkdir-ok nn.dpkg-new slot=81
+  35.780 rename-dir nn.dpkg-new -> nn rc=0
+  35.840 mkdir-ok nn/LC_MESSAGES.dpkg-new slot=78
+  35.890 rename-dir nn/LC_MESSAGES.dpkg-new -> nn/LC_MESSAGES rc=0
+  35.940 rename-nonvdir hello.mo.dpkg-tmp (backup probe)
+  35.990 open-enoent par=nn/LC_MESSAGES vdir=false under=0
+
+The dir rename SUCCEEDS (rc=0) yet 100ms later the vdir is gone.
+No rmdir-locale for the path — rmdir instrumentation covers unlinkat
+AT_REMOVEDIR too (verified routing). canon_path/resolve_links are
+lexical-only — mkdir cannot silently fail: mkdir-ok prints prove
+creation. Ground truth strace of real dpkg on host captured the exact
+per-member sequence (backup rename probes, rmdir cleanups, mkdir
+mode-000, chown/chmod/utimens, immediate rename, file create with
+O_CREAT|O_EXCL) — matches what rustux sees.
+
+Also this rung: mkdtest ENOENT hits (mkdt297) explained as TEST
+ARTIFACT — dpkgtest cleanup is `rm -rf /usr /var` which races mkdtest
+still running its 300 rounds in the same tree (mkdtest/mkdtest2
+picked a bad playground — results poisoned but mechanically
+instructive: proves rm -rf CAN remove live dirs mid-use).
+
+CONFIRMED FACTS: extraction is single-process sequential inside dpkg;
+all 77 renames rc=0 in failing boot b2; extraction aborts mid-stream
+(position varies: pl, sk, nn, sl, lv); abort position correlates
+with the EPIPE (extractor error -> close -> decompressor EPIPE).
+
+OPEN: enhanced instrumentation boot (hunt4) dumps the full vdir
+subtree state at ENOENT time — discriminates: dir present but
+invisible (scan bug) vs mangled name (rename corruption) vs truly
+absent (hidden removal path). mkdtest3 replicates dpkg's exact
+strace syscall sequence including mode-000 mkdir and metadata ops.
+
+## run-369p — SMOKING GUN: dir EXISTS in vdir table yet vdir_find misses it
+
+hunt4-b1 capture (enhanced dump instrumentation, mkdtest3 reproduces
+the ENOENT in-suite — the exact-strace-sequence repro WORKS):
+
+  open-enoent par=usr/share/locale/mk3/LC_MESSAGES vdir=false under=0
+    enoent-vdir slot=85 path=usr/share/locale/mk3
+    enoent-vdir slot=90 path=usr/share/locale/mk3/LC_MESSAGES   <-- !!!!
+
+The parent vdir IS PRESENT at slot 90 with a path that PRINTS
+identically to par — yet vdir_find(par) inside dir_exists returned
+NONE at the same atomic instant (vd=false), and the open ENOENTs.
+Both checks ran in the same syscall — a scan/comparison mismatch,
+not a removal. The mismatch must be invisible in the text print:
+trailing bytes, wrong nlen, or a byte-level difference.
+
+DECISIVE NEXT INSTRUMENTATION: hex-dump par bytes + vdir bytes +
+both lengths at ENOENT time. The discrimination: if nlen > visible
+length the rename swap left trailing content; if bytes differ the
+canon path differs (perhaps a byte like 0x20 or case).
+
+ALSO KEY: mkdtest3 reproduces the ENOENT in-suite — the exact dpkg
+syscall sequence (backup renames, rmdir probes, mode-000 mkdir,
+chown/chmod/utimens, rename, O_CREAT|O_EXCL file create, teardown)
+IS sufficient — no dpkg/xz/pipes needed. The bug is fully inside
+the filesystem layer. Note mkdtest3 reproduces ONLY under suite
+concurrency (isolated clean) — timing/parallelism still required.
+
+Prime suspect now: the rename swap itself or canon edge — examine
+swap() in vdir_rename for length-handling when new.len() < old.len()
+with fresh eyes; check whether ANY path op writes trailing bytes
+into d.path beyond nlen that survive into comparisons... NOTE the
+comparison uses d.path[..d.nlen] exactly so trailing content beyond
+nlen can't matter — the mismatch must be INSIDE nlen bytes.
