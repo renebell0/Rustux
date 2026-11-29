@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**529 unique CVEs recorded.**
+**532 unique CVEs recorded.**
 
 ## klib ports
 
@@ -608,6 +608,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23394 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… | audit run-119 scoped quick (security-audit skill): hunter PASS on reorder — fixed pre-existing blast-radius defects H-1 HIGH arm-unwrap re-entrant panic, H-2 MED missing wake_poll… |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
+| CVE-2026-23450 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
+| CVE-2026-23450 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-31433 | NT directory enumeration: NtQueryDirectoryFile (FileDirectoryInformation records, wildcar… | audit run-85 quick scoped: no confirmed findings; 1 correctness fix applied - stale wildcard cell cleared on handle-slot reuse. Verified: [info,info+ilen) probed writable + <=1MiB… |
 | CVE-2026-31446 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-31446 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -694,6 +696,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64052 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… | audit run-90 scoped quick: 0 confirmed, 1 needs_validation (production whitelist — narrowed to positive direction only: refusal direction now fuzz-proven), both validators PASS. V… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
+| CVE-2026-64115 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-64283 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-64294 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-64294 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
@@ -875,6 +878,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… | audit run-27 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6238, CVE-2025-21927, CVE-2023-6535/6536/6356, CVE-2026-89972, CVE-2024-45013, CVE-2026-99… |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… | audit run-45 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-99596, CVE-2026-98814 — n/a. Verified: make run exit 33, 80 tasks, frames equal; nvmtest 2… |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… | audit run-45 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-99596, CVE-2026-98814 — n/a. Verified: make run exit 33, 80 tasks, frames equal; nvmtest 2… |
+| CVE-2026-99603 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-99652 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |

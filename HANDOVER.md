@@ -11575,3 +11575,51 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - KERNEL FIX (`kernel/src/surgeon.rs`, `kernel/src/user.rs`): `fuzz_scan` and `fuzz_patch` now require `user::surgeon_sole_tenant()` (`EAGAIN` while any task outside caller's `tgid` is live, excepting permanent untimed `WaitOn::Stdin` console shells); active patch state moved to `FUZZ_PATCHED_IDX: AtomicUsize` + `FUZZ_OWNER_TGID: AtomicU64` updated via `.swap(..., SeqCst)` (`xchg` 0x87, excluded from `is_store` so `fuzz_scan` can never NOP its own bookkeeping) enforcing global single-active-site `EBUSY` and owner-tgid `EPERM` on `fuzz_restore`; `serialize_icache()` (`cpuid`) added after `.text` writes; `exit_bookkeeping_body` calls `fuzz_cleanup_tgid` so owner crash/SIGKILL restores `.text`; `channel_read`/`channel_write` enforce `sys_geteuid() == 0` (`EPERM`) across inherited fds (`CVE-2013-1959` class); temporary run-369 diagnostic printks stripped.
 - TEST & SUITE FIXES: `surgeontest.c` proves inherited-fd `setuid` `EPERM`, live-sibling `EAGAIN`, double-patch `EBUSY`, and non-owner `fuzz_restore` `EPERM`, then drains `EAGAIN` until sibling suite tasks finish before running the 256-site `.text` storm; `Makefile` + `pipetest3.c` fixed (`-Ttext-segment,0x555500000000` + 16-byte `%rsp` alignment stub at `_start` — previously `spawn FAILED`, then `#GP` on unaligned `movaps`); `mkdtest.c`/`mkdtest2.c`/`mkdtest3.c` moved from `/usr/share/locale` to `/mkdt1..3` so `dpkgtest`'s `rm -rf /usr /var` no longer races them.
 - Audit (`~/security-audit-skill/linux-rust/run-370`, scoped `quick`): 4 hunter/critic items folded in-run; `validate-findings.cjs` + `validate-coverage-ledger.cjs` PASS; cve-now checked `CVE-2013-1959`, `CVE-2025-40042`, `CVE-2026-68146`. Verified across `make run` + 8 consecutive full-suite boots: 145 tasks, `dpkgtest`/`mkdtest1..3`/`pipetest2..5`/`surgeontest` all 0 failures, frames `207175 -> 207175` zero leak, QEMU exit 33.
+
+## run-368 — TCP lifecycle residuals: shutdown wake + accept-queue sweep + parent mint-clear
+
+- Survey verdict: the logged fd_accept/fd_connect arm->Blocked
+  "missed-IRQ-wake window" is UNREACHABLE — MSR_SFMASK clears IF
+  on syscall entry and Rustux is uniprocessor, so the arm->Blocked
+  sequence is atomic; tcp_recv_or_block's post-arm recheck is
+  defensive-only. Not fixed (would be churn).
+- fd_shutdown TCP path: SHUT_RD/SHUT_RDWR set fin_rx but never
+  woke anyone — a parked TcpRecv sibling (CLONE_FILES) slept to
+  its deadline and pollers never rescanned. Now wake_tcp_recv(si)
+  (fin_rx arm answers 0, same resolve a peer FIN drives) +
+  epoll_edge + wake_pollers in the RD arm; tail pair still fires
+  after the WR state transition. ENOTCONN path can't strand
+  pollers on an already-applied fin_rx (audit-folded).
+- tcp_mint_fd clears conn.parent on accept-mint: parent was set
+  at SYN-mint and never cleared, so (a) the kids>=TCP_BACKLOG
+  bound counted ACCEPTED conns as pending backlog — false
+  backlog-full SYN drops with >=4 live accepted children, and
+  (b) a listener-close child sweep couldn't distinguish
+  fd-owned conns from queue members.
+- tcp_sock_close Listen arm now sweeps parent==si children of
+  EVERY state (was SynRecv-only): Linux inet_csk_listen_stop
+  destroys the whole accept queue — Estab backlog children no
+  longer orphan ~12s pinning a TCPSOCKS slot; peer sees RST ->
+  ECONNRESET. RST suppressed on dead/Closed children;
+  tcp_free re-guarded by parent==si after the RST's loopback
+  drain (verifier-folded reentrancy window, same guard tcp_retx
+  uses).
+- Verified: e0737ea-worktree + HEAD gates green — nettest 0
+  failures incl. parked-recv-EOF-on-SHUT_RD + lclose-backlog-RST
+  discriminating checks, 145 tasks, frames 207175->207175 zero
+  leak, exit 33. make run at HEAD works post-run-370.
+- Audit (scoped quick, run-368): hunter PASS (2 LOW folds:
+  ENOTCONN wake-strand + sweep stale-index guard — both folded);
+  verifier FIX -> folded (loopback-drain free+realloc of sweep
+  slot ci before tcp_free — parent==si re-check added);
+  cve-now: CVE-2026-23450 (smc listener-close vs pending-conn
+  UAF) class-adjacent record, CVE-2026-99603/64115 logged.
+- Residuals logged: wake_tcp_recv single-sleeper resolve
+  (pre-existing convention, FIN path identical — multi-sleeper
+  broadcast would be a follow-up); shutdown(SHUT_RD) on a
+  listener returns 0 + poisons fin_rx rather than ENOTCONN
+  (pre-existing cosmetic); fd_accept/FD_CONNECT post-arm
+  recheck judged unreachable (documented above).
+- Commit anomaly (again): the base impl + hunter folds rode
+  inside foreign pid-ns/netns commits; only the verifier F1
+  hunk + nettest cases + docs ride this rung's own commits.
