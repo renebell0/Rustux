@@ -10907,3 +10907,26 @@ ptrace-stop-over-pause) as follow-up. NOTE for the capacity rung:
 the MAX_TASKS>136 corruption from run-107 forensics was very likely
 this same overflow — mass death cascades recurse deepest — retest
 the bump on this fix.
+
+## run-364b — MAX_TASKS 136 -> 160: the capacity-corruption mystery closed
+
+The run-107 mystery (160/192 corrupting even 2-task isolated boots)
+was the SAME death-path stack overflow fixed in run-364 — mass death
+cascades recurse deepest, so larger task counts amplified exactly the
+path that overflowed. Retested on the fixed kernel: credtest isolated
+3/3 exit 33 (was 3/3 broken), pgtest 5/5 clean at 160. The bump is
+committed. OPEN INVESTIGATION (next session): the full suite at 160
+now spawns all 137 test ELFs (netnstest queued — capacity ceiling
+lifted) and runs far past the old credtest wall, but wedges in
+dpkgtest: pid 529 (single dpkg-deb, no sibling threads) blocked in
+Futex(0x5555000b5fb4) dl=0 forever, kernel alive, watchdog firing —
+a lost futex wake or a glibc-internal lock wait. Suite log at
+/tmp/pcapsuite.log (grep stall-watch; the wedge starts ~41.89s).
+Attribution unknown — the suite never reached dpkgtest before the
+capacity fix, so this may be a long-standing bug in futex/ctid-wake
+or thread teardown exposed for the first time. Suspects: ctid
+futex_wake lost-wake in the exit path (arm race in sys_futex — the
+value-check-to-block window relies on single-CPU no-preemption, but
+a tick-context wake source could interleave), or a thread exiting
+while holding a glibc-internal lock. Isolated repro: needs a dpkgtest
+initrd (kernel/user/dpkgtest.elf + dpkg-deb payload).
