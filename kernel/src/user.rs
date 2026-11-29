@@ -2656,10 +2656,10 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     // No caller slot fails closed rather than handing out the
     // uid-0 identity to a default tuple.
-    let Some((my_pgid, my_uid, my_sid, my_tgid)) = tasks
+    let Some((my_pgid, my_uid, my_sid, my_tgid, my_pidni)) = tasks
         .get(cur)
         .and_then(|s| s.as_ref())
-        .map(|t| (t.pgid, t.uid as u64, t.sid, t.tgid))
+        .map(|t| (t.pgid, t.uid as u64, t.sid, t.tgid, t.pidni))
     else {
         return ESRCH;
     };
@@ -2690,6 +2690,13 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     for s in tasks.iter_mut() {
         let Some(t) = s else { continue };
         if !hits(t) {
+            continue;
+        }
+        // PID-ns slice-3: group/kill-all selectors only reach tasks
+        // visible to the caller — a container's inherited pgid must
+        // not leak signals across the namespace boundary. Positive
+        // pids were already translated+scoped at the entry points.
+        if my_pidni != 0 && t.pidni != my_pidni {
             continue;
         }
         found = true;
@@ -3725,6 +3732,17 @@ fn vpid_in(pid: i64) -> Option<i64> {
     tasks.iter().flatten()
         .find(|x| x.pidni == t.pidni && x.vpid == pid as u64)
         .map(|x| x.pid as i64)
+}
+
+/// Slice-3 resolution for the misc pid-taking syscalls: 0 stays 0
+/// (self), a visible positive pid becomes its global form with
+/// existence proven, an invisible or nonexistent one vanishes.
+fn vpid_resolve(pid: u64) -> Option<u64> {
+    if pid == 0 {
+        return Some(0);
+    }
+    let g = vpid_in(pid as i64).filter(|g| *g > 0)? as u64;
+    task_slot_by_pid(g).map(|_| g)
 }
 
 /// Translate a reported child pid back out to the waiting caller:
@@ -12097,7 +12115,7 @@ pub fn sys_sched_setaffinity(pid: u64, size: u64, mask: u64) -> u64 {
     if !range_ok(mask, 8) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     // SAFETY: mask validated readable above.
@@ -12325,7 +12343,7 @@ pub fn sys_get_robust_list(pid: u64, head: u64, len: u64) -> u64 {
     if !range_ok_w(head, 8) || !range_ok_w(len, 8) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     // SAFETY: both pointers validated writable above.
@@ -12934,7 +12952,7 @@ fn pri_check(which: u64, who: u64) -> Option<u64> {
     if which > 2 {
         return Some(EINVAL);
     }
-    if who != 0 && task_slot_by_pid(who).is_none() {
+    if who != 0 && vpid_resolve(who).is_none() {
         return Some(ESRCH_);
     }
     None
@@ -12963,7 +12981,7 @@ pub fn sys_sched_setparam(pid: u64, param: u64) -> u64 {
     if !range_ok(param, 4) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     // SAFETY: validated readable user range; sched_param is a
@@ -12981,7 +12999,7 @@ pub fn sys_sched_getparam(pid: u64, param: u64) -> u64 {
     if !range_ok_w(param, 4) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     // SAFETY: validated writable user range.
@@ -13001,7 +13019,7 @@ pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
     if !range_ok(param, 4) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     let pri = unsafe { (param as *const i32).read_unaligned() };
@@ -13015,7 +13033,7 @@ pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
 /// policy this kernel implements.
 pub fn sys_sched_getscheduler(pid: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     0
@@ -13047,7 +13065,7 @@ pub fn sys_sched_rr_get_interval(pid: u64, ts: u64) -> u64 {
     if !range_ok_w(ts, 16) {
         return EFAULT;
     }
-    if pid != 0 && task_slot_by_pid(pid).is_none() {
+    if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
     // SAFETY: validated writable user range.
@@ -13209,7 +13227,8 @@ pub fn sys_migrate_pages(pid: u64, maxnode: u64, old: u64, new: u64) -> u64 {
     };
     if pid != 0 {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-        let Some(i) = task_slot_by_pid(pid) else { return ESRCH_ };
+        let Some(g) = vpid_resolve(pid) else { return ESRCH_ };
+        let Some(i) = task_slot_by_pid(g) else { return ESRCH_ };
         let Some(r) = tasks[i].as_ref() else { return ESRCH_ };
         // Moving another task's pages is ptrace_may_access-gated in
         // Linux — uid==0 or uid-match here like kcmp.
@@ -13272,7 +13291,8 @@ pub fn sys_move_pages(
         t.pml4
     } else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-        let Some(i) = task_slot_by_pid(pid) else { return ESRCH_ };
+        let Some(g) = vpid_resolve(pid) else { return ESRCH_ };
+        let Some(i) = task_slot_by_pid(g) else { return ESRCH_ };
         let Some(r) = tasks[i].as_ref() else { return ESRCH_ };
         // Linux gates page queries AND moves on
         // ptrace_may_access(CAP_SYS_NICE) — the uid-model stand-in
@@ -16590,13 +16610,18 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64) -> u64 
 /// rt_sigqueueinfo(pid, sig, uinfo): glibc's sigqueue() — a queued
 /// signal carrying a siginfo_t whose si_value rides to the handler.
 pub fn rt_sigqueueinfo(pid: i64, sig: u64, uinfo: u64) -> u64 {
-    sigqueue_one(pid, 0, false, sig, uinfo)
+    const ESRCH_: u64 = (-3i64) as u64;
+    let Some(g) = vpid_in(pid) else { return ESRCH_ };
+    sigqueue_one(g, 0, false, sig, uinfo)
 }
 
 /// rt_tgsigqueueinfo(tgid, pid, sig, uinfo): the same but addressed
 /// to a thread inside a group — target must match both ids.
 pub fn rt_tgsigqueueinfo(tgid: u64, pid: i64, sig: u64, uinfo: u64) -> u64 {
-    sigqueue_one(pid, tgid, true, sig, uinfo)
+    const ESRCH_: u64 = (-3i64) as u64;
+    let Some(g) = vpid_in(pid) else { return ESRCH_ };
+    let Some(gtg) = vpid_in(tgid as i64) else { return ESRCH_ };
+    sigqueue_one(g, gtg as u64, true, sig, uinfo)
 }
 
 /// rt_sigprocmask(how, set, oldset, sigsetsize): the per-task signal
@@ -17186,10 +17211,16 @@ pub fn sys_kcmp(pid1: u64, pid2: u64, typ: u64, idx1: u64, idx2: u64) -> u64 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    let Some(s1) = task_slot_by_pid(pid1) else {
+    let Some(g1) = vpid_resolve(pid1) else {
         return ESRCH_;
     };
-    let Some(s2) = task_slot_by_pid(pid2) else {
+    let Some(g2) = vpid_resolve(pid2) else {
+        return ESRCH_;
+    };
+    let Some(s1) = task_slot_by_pid(g1) else {
+        return ESRCH_;
+    };
+    let Some(s2) = task_slot_by_pid(g2) else {
         return ESRCH_;
     };
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -20364,7 +20395,7 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
         write_task_u32(t.pml4, hdrp, 0x20080522);
         return EINVAL_;
     }
-    if pid < 0 || (pid != 0 && task_slot_by_pid(pid as u64).is_none()) {
+    if pid < 0 || (pid != 0 && vpid_resolve(pid as u64).is_none()) {
         return ESRCH_;
     }
     if datap != 0 {
@@ -26610,10 +26641,14 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                           0 0 %u \
                           0 0 0 0 0\n",
                         &[
-                            Arg::I(t.pid as i64),      // 1 pid
+                            // PID-ns: the visibility filter means a
+                            // namespaced reader only ever sees same-ns
+                            // tasks here — render their vpids; root
+                            // readers get the global form.
+                            Arg::I(if cur_mut().map(|c| c.pidni).unwrap_or(0) != 0 { t.vpid as i64 } else { t.pid as i64 }), // 1 pid
                             Arg::S(name),              // 2 comm
                             Arg::C(state as i64),      // 3 state
-                            Arg::I(t.ppid as i64),     // 4 ppid
+                            Arg::I(if cur_mut().map(|c| c.pidni).unwrap_or(0) != 0 { t.vppid as i64 } else { t.ppid as i64 }), // 4 ppid
                             Arg::I(t.pgid as i64),     // 5 pgrp
                             Arg::I(t.sid as i64),      // 6 session
                             Arg::I(tpgid as i64),      // 8 tty_pgrp
