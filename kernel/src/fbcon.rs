@@ -154,7 +154,18 @@ impl FbConsole {
         height: usize,
         bgr: bool,
     ) -> Option<Self> {
-        if base.is_null() || size < stride * 4 || width < FONT_8X16_W || height < FONT_8X16_H {
+        let Some(row_bytes) = stride.checked_mul(4) else {
+            return None;
+        };
+        let Some(min_bytes) = row_bytes.checked_mul(height) else {
+            return None;
+        };
+        if base.is_null()
+            || stride < width
+            || size < min_bytes
+            || width < FONT_8X16_W
+            || height < FONT_8X16_H
+        {
             return None;
         }
         // `base` arrives as a phys address and is stored raw — the
@@ -217,7 +228,10 @@ impl FbConsole {
     }
     /// Mapped framebuffer size in bytes — the /dev/fb0 capacity.
     pub fn fb_byte_len(&self) -> usize {
-        self.size.min(self.stride * 4 * self.height)
+        self.stride
+            .checked_mul(4)
+            .and_then(|rb| rb.checked_mul(self.height))
+            .map_or(0, |b| self.size.min(b))
     }
     /// /dev/fb0 write: copy into framebuffer memory at byte offset.
     pub fn fb_write_at(&mut self, off: usize, data: &[u8]) -> usize {
@@ -390,14 +404,15 @@ impl FbConsole {
             ((top + n) * gh, top * gh)
         };
         let move_bytes = rb * gh * (bot - top - n);
-        // SAFETY: both ends stay inside the region's scanlines, which are
-        // all below rows*gh <= height*stride*4 <= size. memmove semantics.
-        unsafe {
-            ptr::copy(
-                self.fb().add(src_px * rb),
-                self.fb().add(dst_px * rb),
-                move_bytes,
-            );
+        let src_off = src_px * rb;
+        let dst_off = dst_px * rb;
+        if src_off.saturating_add(move_bytes) <= self.size
+            && dst_off.saturating_add(move_bytes) <= self.size
+        {
+            // SAFETY: both ends stay inside `self.size` verified above.
+            unsafe {
+                ptr::copy(self.fb().add(src_off), self.fb().add(dst_off), move_bytes);
+            }
         }
         // Grid shift.
         unsafe {
@@ -585,11 +600,12 @@ impl FbConsole {
             b'T' => self.scroll_rows(self.scr_top, self.scr_bot + 1, p1(0, 1), false),
             b'P' => {
                 // DCH: shift the line left, blank the tail.
-                let n = p1(0, 1).min(self.cols - self.cx);
+                let cx = self.cx.min(self.cols - 1);
+                let n = p1(0, 1).min(self.cols - cx);
                 unsafe {
                     let g = &mut *core::ptr::addr_of_mut!(GRID);
                     let row = &mut g[self.cy * MAX_COLS..self.cy * MAX_COLS + self.cols];
-                    row.copy_within(self.cx + n.., self.cx);
+                    row.copy_within(cx + n.., cx);
                     for c in &mut row[self.cols - n..] {
                         *c = BLANK;
                     }
@@ -598,12 +614,13 @@ impl FbConsole {
             }
             b'@' => {
                 // ICH: shift right, blank the gap.
-                let n = p1(0, 1).min(self.cols - self.cx);
+                let cx = self.cx.min(self.cols - 1);
+                let n = p1(0, 1).min(self.cols - cx);
                 unsafe {
                     let g = &mut *core::ptr::addr_of_mut!(GRID);
                     let row = &mut g[self.cy * MAX_COLS..self.cy * MAX_COLS + self.cols];
-                    row.copy_within(self.cx..self.cols - n, self.cx + n);
-                    for c in &mut row[self.cx..self.cx + n] {
+                    row.copy_within(cx..self.cols - n, cx + n);
+                    for c in &mut row[cx..cx + n] {
                         *c = BLANK;
                     }
                 }
@@ -703,10 +720,8 @@ impl FbConsole {
         self.alt = on;
         if on {
             self.saved_alt = (self.cx, self.cy, self.attr);
-            for i in 0..self.rows * self.cols {
-                unsafe {
-                    (*core::ptr::addr_of_mut!(GRID))[i] = BLANK;
-                }
+            unsafe {
+                (*core::ptr::addr_of_mut!(GRID)).fill(BLANK);
             }
             self.cx = 0;
             self.cy = 0;
@@ -806,14 +821,16 @@ impl FbConsole {
             }
             EscState::Csi => match b {
                 b'0'..=b'9' => {
-                    // Digits accumulate into the CURRENT param; the
-                    // count only grows at the first digit and at ';'.
+                    // Digits accumulate into the CURRENT param; params past
+                    // slot 15 (`nparams > 16`) are discarded rather than
+                    // concatenating onto `params[15]`.
                     if self.nparams == 0 {
                         self.nparams = 1;
                     }
-                    let i = (self.nparams - 1).min(15);
-                    let v = &mut self.params[i];
-                    *v = (*v).saturating_mul(10).saturating_add((b - b'0') as u16);
+                    if self.nparams <= 16 {
+                        let v = &mut self.params[self.nparams - 1];
+                        *v = (*v).saturating_mul(10).saturating_add((b - b'0') as u16);
+                    }
                 }
                 b';' => {
                     // An empty leading param counts too: "\e[;5" is
@@ -821,7 +838,7 @@ impl FbConsole {
                     if self.nparams == 0 {
                         self.nparams = 1;
                     }
-                    if self.nparams < 16 {
+                    if self.nparams <= 16 {
                         self.nparams += 1;
                     }
                 }

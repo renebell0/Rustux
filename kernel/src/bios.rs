@@ -189,8 +189,12 @@ fn rd<T>(p: usize) -> T {
 /// EBDA (pointer at 0x40E) and in 0xE0000..0x100000.
 fn scan_rsdp() -> Option<u64> {
     let ebda = (rd::<u16>(0x40E) as usize) << 4;
-    for base in [ebda, 0xE0000] {
-        let limit = if base == ebda { base + 1024 } else { 0x100000 };
+    let ebda_range = if (0x80000..=0x9fc00).contains(&ebda) {
+        Some((ebda, (ebda + 1024).min(0xA0000)))
+    } else {
+        None
+    };
+    for (base, limit) in ebda_range.into_iter().chain(core::iter::once((0xE0000, 0x100000))) {
         let mut p = base;
         while p + 36 <= limit {
             if rd::<u64>(p) == u64::from_le_bytes(*b"RSD PTR ") {
@@ -238,7 +242,10 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
         let end = base + total;
         while p + 8 <= end {
             let (ty, sz) = (rd::<u32>(p), rd::<u32>(p + 4) as usize);
-            if ty == 0 || sz < 8 || p + sz > end + 8 {
+            let Some(tag_end) = p.checked_add(sz) else {
+                break;
+            };
+            if ty == 0 || sz < 8 || tag_end > end {
                 break;
             }
             match ty {
@@ -248,7 +255,7 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
                     let (esz, ev) = (rd::<u32>(p + 8) as usize, rd::<u32>(p + 12));
                     if esz >= 20 && ev == 0 {
                         let mut e = p + 16;
-                        while e + esz <= p + sz {
+                        while e.checked_add(esz).is_some_and(|ee| ee <= tag_end) {
                             let (b, l, t) =
                                 (rd::<u64>(e), rd::<u64>(e + 8), rd::<u32>(e + 16));
                             // Clamp the first MiB out of usable RAM: the
@@ -278,22 +285,28 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
                         rd::<u8>(p + 28),
                         rd::<u8>(p + 29),
                     );
-                    if bpp == 32 && fbt == 1 && pitch >= w * 4 {
-                        let red_pos = rd::<u8>(p + 33);
-                        let bgr = red_pos == 16;
-                        if red_pos == 16 || red_pos == 0 {
-                            fb_desc = Some((
-                                a as *mut u8,
-                                pitch * h,
-                                pitch / 4,
-                                w,
-                                h,
-                                bgr,
-                            ));
-                            kprintln!(con,
-                                "rustux: bios: VBE LFB {w}x{h} pitch {pitch} at {a:#x} ({})",
-                                if bgr { "bgr" } else { "rgb" }
-                            );
+                    if bpp == 32
+                        && fbt == 1
+                        && pitch % 4 == 0
+                        && w.checked_mul(4).is_some_and(|wb| pitch >= wb)
+                    {
+                        if let Some(fb_sz) = pitch.checked_mul(h) {
+                            let red_pos = rd::<u8>(p + 33);
+                            let bgr = red_pos == 16;
+                            if red_pos == 16 || red_pos == 0 {
+                                fb_desc = Some((
+                                    a as *mut u8,
+                                    fb_sz,
+                                    pitch / 4,
+                                    w,
+                                    h,
+                                    bgr,
+                                ));
+                                kprintln!(con,
+                                    "rustux: bios: VBE LFB {w}x{h} pitch {pitch} at {a:#x} ({})",
+                                    if bgr { "bgr" } else { "rgb" }
+                                );
+                            }
                         }
                     }
                 }
@@ -306,12 +319,15 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
                         initrd_span = (s, e);
                     }
                 }
-                // RSDP copies (v1 tag 14 / v2 tag 15) — prefer v2.
-                14 if rsdp.is_none() => rsdp = Some((p + 8) as u64),
-                15 => rsdp = Some((p + 8) as u64),
+                // RSDP copies (v1 tag 14 >= 28B / v2 tag 15 >= 44B) — prefer v2.
+                14 if sz >= 28 && rsdp.is_none() => rsdp = Some((p + 8) as u64),
+                15 if sz >= 44 => rsdp = Some((p + 8) as u64),
                 _ => {}
             }
-            p += (sz + 7) & !7;
+            let Some(next_p) = sz.checked_add(7).and_then(|al| p.checked_add(al & !7)) else {
+                break;
+            };
+            p = next_p;
         }
     }
 
