@@ -90,6 +90,29 @@ int main(void) {
     check(syscall(SYS_process_vm_readv, getpid(), &local, 1, &badr, 1, 0) == -1
               && errno == EFAULT,
           "bad remote window -> EFAULT");
+    {
+        struct iovec huge = { .iov_base = lbuf, .iov_len = (size_t)0x8000000000000000ULL };
+        errno = 0;
+        check(syscall(SYS_process_vm_readv, getpid(), &huge, 1, &remote, 1, 0) == -1
+                  && errno == EINVAL,
+              "iov_len > SSIZE_MAX -> EINVAL");
+        pid_t uc = fork();
+        if (uc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            errno = 0;
+            if (syscall(SYS_process_vm_readv, getppid(), &local, 1, &remote, 1, 0) != -1
+                || errno != EPERM) bad++;
+            errno = 0;
+            if (syscall(SYS_process_vm_writev, getppid(), &local, 1, &remote, 1, 0) != -1
+                || errno != EPERM) bad++;
+            _exit(bad);
+        }
+        int ust = 0;
+        waitpid(uc, &ust, 0);
+        check(WIFEXITED(ust) && WEXITSTATUS(ust) == 0,
+              "unpriv cross-uid process_vm_readv/writev -> EPERM");
+    }
 
     // --- copy_file_range: Ram src -> Ram dst through the kernel.
     int in = open("/tmp_cfr_in", O_CREAT | O_RDWR | O_TRUNC, 0644);

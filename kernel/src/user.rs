@@ -12411,24 +12411,52 @@ fn process_vm(
     {
         return EFAULT;
     }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let local = t.pml4;
-    // PID-ns: the pid is caller-ns — invisible targets don't exist.
-    let Some(gpid) = vpid_in(pid as i64) else { return ESRCH_ };
+    const EPERM_: u64 = (-1i64) as u64;
+    let pid_i = pid as u32 as i32 as i64;
+    if pid_i <= 0 {
+        return ESRCH_;
+    }
+    let Some((local, my_uid)) = cur_mut().map(|t| (t.pml4, t.uid)) else {
+        return EINVAL;
+    };
+    // PID-ns: caller-ns input, and `ptrace_may_access` (`my_uid == 0 || my_uid == target.uid`).
+    let Some(gpid) = vpid_in(pid_i) else { return ESRCH_ };
     let remote = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(i) = task_slot_by_pid(gpid as u64) else { return ESRCH_ };
-        tasks[i].as_ref().map(|r| r.pml4).unwrap_or(0)
+        let Some(rt) = tasks[i].as_ref().filter(|r| r.state != TaskState::Exited) else {
+            return ESRCH_;
+        };
+        if my_uid != 0 && my_uid != rt.uid {
+            return EPERM_;
+        }
+        rt.pml4
     };
     let iov = |base: u64, i: u64| -> (u64, u64) {
-        // SAFETY: array window validated above.
         unsafe {
             (
-                *((base + i * 16) as *const u64),
-                *((base + i * 16 + 8) as *const u64),
+                ((base + i * 16) as *const u64).read_unaligned(),
+                ((base + i * 16 + 8) as *const u64).read_unaligned(),
             )
         }
     };
+    // Linux `rw_copy_check_uvector`: individual and cumulative iov_len must fit in `ssize_t` (`<= i64::MAX`).
+    let mut lsum = 0u64;
+    for k in 0..lcnt {
+        let (_, l) = iov(liov, k);
+        let Some(ns) = lsum.checked_add(l).filter(|&v| v <= i64::MAX as u64) else {
+            return EINVAL;
+        };
+        lsum = ns;
+    }
+    let mut rsum = 0u64;
+    for k in 0..rcnt {
+        let (_, l) = iov(riov, k);
+        let Some(ns) = rsum.checked_add(l).filter(|&v| v <= i64::MAX as u64) else {
+            return EINVAL;
+        };
+        rsum = ns;
+    }
     let mut done = 0u64;
     let mut li = 0u64;
     let mut lva = 0u64;
@@ -14316,7 +14344,9 @@ pub fn fd_process_madvise(
     if !range_ok(iov, iovcnt.saturating_mul(16)) {
         return EFAULT_;
     }
+    const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
+    let my_uid = t.uid;
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else { return EBADF };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -14327,6 +14357,9 @@ pub fn fd_process_madvise(
     else {
         return ESRCH;
     };
+    if my_uid != 0 && my_uid != tgt.uid {
+        return EPERM_;
+    }
     let mut advised = 0u64;
     for i in 0..iovcnt {
         // SAFETY: the caller iov block validated readable above.
@@ -33887,7 +33920,7 @@ pub fn fd_pidfd_open(pid: i64, flags: u64) -> u64 {
     if !tasks.iter().flatten().any(|t| t.pid == gpid as u64) {
         return ESRCH;
     }
-    anon_fd(FdKind::Pidfd(gpid as u64), false)
+    anon_fd(FdKind::Pidfd(gpid as u64), true) // Linux kernel/pid.c: pidfd_open always sets O_CLOEXEC
 }
 
 /// The pidfd's target still counts as alive — present and not
@@ -33937,7 +33970,9 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     if targetfd as usize >= MAX_FDS {
         return EBADF;
     }
+    const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
+    let my_uid = t.uid;
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else { return EBADF };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -33949,6 +33984,9 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
+    if my_uid != 0 && my_uid != tgt.uid {
+        return EPERM_;
+    }
     let Some(oi) = fdt(tgt).fds[targetfd as usize] else {
         return EBADF;
     };
@@ -33967,7 +34005,7 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
         return EMFILE;
     };
     fdt(me).fds[fi] = Some(oi);
-    cloexec_set(me, fi, false); // a getfd'd fd is never CLOEXEC
+    cloexec_set(me, fi, true); // Linux kernel/pid.c: get_unused_fd_flags(O_CLOEXEC)
     fi as u64
 }
 
@@ -33989,7 +34027,9 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     if flags != 0 {
         return EINVAL;
     }
+    const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
+    let my_uid = t.uid;
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else { return EBADF };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -33997,11 +34037,16 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
+    if my_uid != 0 && my_uid != tt.uid {
+        return EPERM_;
+    }
     if tt.state != TaskState::Exited || mm_is_shared(tt.pml4) {
         return EINVAL;
     }
     tt.free_user_mappings();
-    for i in 128..256u64 {
+    // Zero the ENTIRE user half `PML4[0..256]` (previously `128..256` left
+    // freed compat/low-canonical `PML4[0..128]` entries live for double-free at reap!).
+    for i in 0..256u64 {
         wr64(tt.pml4 + 8 * i, 0);
     }
     0

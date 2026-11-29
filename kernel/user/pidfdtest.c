@@ -94,8 +94,10 @@ int main(void) {
     check(pfd_sig(self, 0, 0, 1) < 0 && errno == EINVAL,
           "signal flags EINVAL");
     int dupfd = pfd_getfd(self, 0, 0);
-    check(dupfd >= 0 && (fcntl(dupfd, F_GETFD) & FD_CLOEXEC) == 0,
-          "getfd clones fd");
+    check((fcntl(self, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC,
+          "pidfd_open sets FD_CLOEXEC");
+    check(dupfd >= 0 && (fcntl(dupfd, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC,
+          "getfd clones fd + sets FD_CLOEXEC");
     check(pfd_getfd(self, 15, 0) < 0 && errno == EBADF,
           "getfd empty slot EBADF");
     check(pfd_getfd(self, 0, 4) < 0 && errno == EINVAL,
@@ -207,6 +209,30 @@ int main(void) {
         check(got >= 0 && pfd_sig(got, 0, 0, 0) == 0,
               "passed pidfd probes self");
         if (got >= 0) close(got);
+    }
+    // Unprivileged cross-uid pidfd_getfd & process_madvise must fail EPERM!
+    {
+        pid_t uc = fork();
+        if (uc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int rfd = pfd_open(getppid(), 0);
+            if (rfd < 0) {
+                bad++;
+            } else {
+                errno = 0;
+                if (pfd_getfd(rfd, 0, 0) != -1 || errno != EPERM) bad++;
+                struct iovec iov0 = { (void *)0x400000000000ULL, 4096 };
+                errno = 0;
+                if (syscall(440, rfd, &iov0, 1, 20, 0) != -1 || errno != EPERM) bad++;
+                close(rfd);
+            }
+            _exit(bad);
+        }
+        int ust = 0;
+        waitpid(uc, &ust, 0);
+        check(WIFEXITED(ust) && WEXITSTATUS(ust) == 0,
+              "unpriv pidfd_getfd + process_madvise -> EPERM");
     }
     close(sp[0]); close(sp[1]); close(self);
 
