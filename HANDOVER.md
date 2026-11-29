@@ -11130,3 +11130,27 @@ so one wedged boot names the premature closer. Reproducer source at
   extract the SAME .deb twice in one run — if both failures hit sl
   at the same stream position, mechanism is data-position-correlated;
   if the second pass fails elsewhere or never, timing/load.
+
+## run-369f — pipe stress test written, suite-capacity blocker noted
+
+- pipetest3.c written (uncommitted in tree): 256KB pipe streams in 6
+  chunk shapes × 10 rounds with byte-exact verification. ISOLATED:
+  60/60 rounds clean — the pipe layer handles the dpkg transfer
+  shape correctly without concurrency. The decisive experiment —
+  pipetest3 INSIDE the full suite — is blocked: initrd.cpio is
+  112.1MB and the 128MB esp is full (mcopy "Disk full"); adding the
+  836KB static-pie binary overflows. NOTE for the project: the esp
+  is already marginal in the COMMITTED state — any new test binary
+  will hit this. Resolutions ranked: (1) write pipetest3 libc-free
+  (raw syscalls, ~10KB — fits trivially); (2) drop a windows test
+  binary from the hunt image only; (3) enlarge the esp image in the
+  Makefile (esp.img creation dd size).
+- Makefile edits adding pipetest3 were REVERTED (hunt setup parked)
+  — the tree is at the committed state except the mkdir-fail
+  instrumentation in kernel/src/user.rs (still uncommitted, still
+  baked in /tmp/fin-esp.img) and the parallel session's nettest.c.
+- open experiment order for next rung: (1) libc-free pipetest3 in
+  suite → pipe layer guilty-or-cleared under real concurrency;
+  (2) if cleared: xz/liblzma thread behavior (futex/clone edges)
+  or .deb read side; (3) the double-extract position-correlation
+  experiment from run-369e remains cheap and decisive.
