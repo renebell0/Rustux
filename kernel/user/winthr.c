@@ -157,6 +157,33 @@ int main(void)
     if (!CloseHandle(h0) || !CloseHandle(h1))
         bad |= 0x10000;
 
+    /* TerminateThread: invalid handle -> FALSE; suspended worker killed
+       with code 99 -> signals immediately, GetExitCodeThread == 99, and
+       a second TerminateThread(hT, 111) returns TRUE (NT spec) without
+       overwriting 99. */
+    if (TerminateThread((HANDLE)(uintptr_t)0xbad, 1))
+        bad |= 0x200000;
+    {
+        static Arg aT = {0, 5};
+        HANDLE hT = CreateThread(NULL, 0, worker, &aT, CREATE_SUSPENDED, NULL);
+        DWORD ct = 0;
+        if (!hT) {
+            bad |= 0x400000;
+        } else {
+            if (!TerminateThread(hT, 99))
+                bad |= 0x800000;
+            if (WaitForSingleObject(hT, 5000) != WAIT_OBJECT_0)
+                bad |= 0x1000000;
+            if (!GetExitCodeThread(hT, &ct) || ct != 99)
+                bad |= 0x2000000;
+            if (!TerminateThread(hT, 111))
+                bad |= 0x4000000;
+            if (!GetExitCodeThread(hT, &ct) || ct != 99)
+                bad |= 0x8000000;
+            CloseHandle(hT);
+        }
+    }
+
     if (bad) {
         printf("winthr: FAIL %x\n", bad);
         return bad; /* raw mask shows in the kernel exit log */

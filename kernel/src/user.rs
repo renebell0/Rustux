@@ -7395,6 +7395,20 @@ fn k32_emit(buf: &mut [u8], name: &[u8]) -> Option<usize> {
                 0xc3, //                         ret
             ]);
         }
+        // TerminateThread(hThread, dwExitCode) -> NT_TERMINATE_THREAD (0x53)
+        // returning BOOL (STATUS_SUCCESS -> TRUE, error -> FALSE).
+        b"TerminateThread" => {
+            e.raw(&[
+                0x4c, 0x8b, 0xd1, //             mov r10,rcx
+                0x89, 0xd2, //                   mov edx,edx (zero-ext dwExitCode)
+                0xb8, 0x53, 0, 0, 0, //         mov eax,0x53
+                0x0f, 0x05, //                   syscall
+                0x85, 0xc0, //                   test eax,eax
+                0x0f, 0x94, 0xc0, //             sete al
+                0x0f, 0xb6, 0xc0, //             movzx eax,al
+                0xc3, //                         ret
+            ]);
+        }
         // Time/system-info services — RUX_SYS_INFO 0xFF:
         // r10 = sub, rdx = out pointer (arg0).
         // GetSystemInfo/GetNativeSystemInfo(lpSI) -> sub 0, void.
@@ -22325,7 +22339,8 @@ fn nt_kill_group_members(target_tgid: u64, skip_pid: u64, code: u64) {
     }
 }
 
-/// NtTerminateProcess(ProcessHandle, ExitStatus) (`0x2C`):
+/// NtTerminateProcess(ProcessHandle, ExitStatus) (`0x2C`).
+///
 /// - `h == 0` (`NULL`): NT `PspTerminateProcess` sibling-thread drain —
 ///   terminates all other threads in the caller's group, records `code`,
 ///   and returns `STATUS_SUCCESS` without exiting the caller.
@@ -22335,6 +22350,71 @@ fn nt_kill_group_members(target_tgid: u64, skip_pid: u64, code: u64) {
 ///   if already dead, else terminates every thread of the target process,
 ///   signals its `NT_PROCS` object with `code`, wakes `NtWaitProc`
 ///   waiters, and returns `STATUS_SUCCESS`.
+/// NtTerminateThread(ThreadHandle, ExitStatus) (`0x53`).
+///
+/// - `h == 0` or `h == u64::MAX - 1` (`NtCurrentThread()`), or a handle
+///   naming caller's own `pid`: exits the calling thread via `task_exit`.
+/// - Valid `NTH_THREAD` handle on an already-dead thread: returns
+///   `STATUS_SUCCESS` without overwriting its recorded exit status.
+/// - Valid `NTH_THREAD` handle on a live sibling/child thread: tears down
+///   the target task, signals `NT_THREADS` (and `NT_PROCS` if last thread
+///   of its group), wakes `NtWait`/`NtWaitProc` sleepers, and returns
+///   `STATUS_SUCCESS`.
+pub fn nt_terminate_thread(h: u64, status: u64) -> u64 {
+    use crate::nt::*;
+    let code = status & 0xffff_ffff;
+    if h == 0 || h == u64::MAX - 1 {
+        task_exit(code);
+    }
+    let Some(my_pid) = cur_mut().map(|t| t.pid) else {
+        return STATUS_INVALID_HANDLE;
+    };
+    let Some(idx) = nt_handle_thr_idx(h) else {
+        return STATUS_INVALID_HANDLE;
+    };
+    let Some((thr_tgid, tid, _, _, alive)) = nt_thr_info(idx) else {
+        return STATUS_INVALID_HANDLE;
+    };
+    if !alive {
+        return STATUS_SUCCESS;
+    }
+    if tid == my_pid {
+        task_exit(code);
+    }
+    let slot = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        tasks.iter().enumerate().find_map(|(i, s)| {
+            s.as_ref()
+                .filter(|t| t.pid == tid && t.state != TaskState::Exited)
+                .map(|_| i)
+        })
+    };
+    nt_thread_dead(tid, code);
+    nt_proc_dead(thr_tgid, tid, code);
+    if let Some(vi) = slot {
+        let valid = {
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            if let Some(t) = tasks.get_mut(vi).and_then(|s| s.as_mut()) {
+                if t.pid == tid && t.state != TaskState::Exited {
+                    t.wait_on = WaitOn::None;
+                    t.exit_status = (code & 0xff) << 8;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if valid {
+            perf_task_died(tid);
+            exit_bookkeeping(vi);
+        }
+    }
+    nt_wait_expire();
+    STATUS_SUCCESS
+}
+
 pub fn nt_terminate_process(h: u64, status: u64) -> u64 {
     use crate::nt::*;
     let code = status & 0xffff_ffff;

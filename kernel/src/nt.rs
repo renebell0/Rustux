@@ -1233,12 +1233,7 @@ fn nt_resume_thread(ctx: &mut UCtx) -> u64 {
 /// sibling thread is honest NOT_IMPLEMENTED — remote teardown needs
 /// the victim's own bookkeeping, not a mark-and-reap shortcut.
 fn nt_terminate_thread(ctx: &mut UCtx) -> u64 {
-    let h = arg(ctx, 0);
-    let status = arg(ctx, 1);
-    if h == 0 || h == u64::MAX - 1 {
-        user::task_exit(status);
-    }
-    STATUS_NOT_IMPLEMENTED
+    user::nt_terminate_thread(arg(ctx, 0), arg(ctx, 1))
 }
 
 /// Import resolver: an export name from a PE's ILT to its service
