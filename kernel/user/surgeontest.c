@@ -38,22 +38,36 @@ static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n", what); fails++; }
 }
 
+static long inject_ta(long mode, long type, long arg) {
+    return syscall(445, 0x5075e0e0, 0xdeadbeef, mode | (type << 8), arg);
+}
 static long inject_t(long mode, long type) {
-    return syscall(445, 0x5075e0e0, 0xdeadbeef, mode | (type << 8));
+    return inject_ta(mode, type, 0);
 }
 static long inject(long mode) {
     return inject_t(mode, 0);
 }
-// sacrificial child runs inject_t; parent asserts the policy verdict.
-static int child_dies_sigkill(long mode, long type) {
+// sacrificial child runs inject_ta; parent asserts the policy verdict.
+static int child_dies_sigkill_a(long mode, long type, long arg) {
     pid_t c = fork();
     if (c == 0) {
-        inject_t(mode, type);
+        inject_ta(mode, type, arg);
         _exit(42); // survival past the fault — visible as wrong verdict
     }
     int st = 0;
     waitpid(c, &st, 0);
     return WIFSIGNALED(st) && WTERMSIG(st) == 9;
+}
+static int child_dies_sigkill(long mode, long type) {
+    return child_dies_sigkill_a(mode, type, 0);
+}
+static void cpuid7(uint32_t *ebx, uint32_t *ecx) {
+    uint32_t maxl = 0, b = 0, c = 0, d = 0;
+    __asm__ volatile("cpuid" : "=a"(maxl), "=b"(b), "=c"(c), "=d"(d) : "a"(0));
+    if (maxl < 7) { *ebx = 0; *ecx = 0; return; }
+    uint32_t a = 7;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0));
+    *ebx = b; *ecx = c;
 }
 
 int main(void) {
@@ -108,6 +122,49 @@ int main(void) {
     check(inject_t(1, 4) == 0x5396, "wx: skipped .text store leaves .text intact");
     check(child_dies_sigkill(1, 5), "wx: ring-0 call into .data NX faults -> SIGKILL (SKIP refused)");
     check(child_dies_sigkill(2, 5), "wx: ring-0 call into .data NX faults -> SIGKILL (PATCH refused)");
+
+    // Hardware SMEP (ret2usr) + UMIP (Ring-3 sgdt/sidt base-leak) proofs:
+    uint32_t cp7_ebx = 0, cp7_ecx = 0;
+    cpuid7(&cp7_ebx, &cp7_ecx);
+    if (cp7_ebx & (1u << 7)) {
+        void *upage = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(upage != MAP_FAILED, "smep: user RX page mapped");
+        if (upage != MAP_FAILED) {
+            *(uint8_t *)upage = 0xc3; // ret — valid in Ring 3, forbidden in Ring 0
+            ((void (*)(void))upage)();
+            check(child_dies_sigkill_a(0, 6, (long)upage),
+                  "smep: ring-0 ret2usr call faults -> SIGKILL");
+            check(child_dies_sigkill_a(1, 6, (long)upage),
+                  "smep: ring-0 ret2usr refuses SKIP -> SIGKILL");
+            check(child_dies_sigkill_a(2, 6, (long)upage),
+                  "smep: ring-0 ret2usr refuses PATCH -> SIGKILL");
+            munmap(upage, 4096);
+        }
+    }
+    if (cp7_ecx & (1u << 2)) {
+        pid_t ug = fork();
+        if (ug == 0) {
+            uint8_t dtr[10] = {0};
+            __asm__ volatile("sgdt %0" : "=m"(dtr));
+            _exit(42);
+        }
+        int ust = 0;
+        waitpid(ug, &ust, 0);
+        check(WIFSIGNALED(ust) && WTERMSIG(ust) == SIGSEGV,
+              "umip: ring-3 sgdt traps #GP -> SIGSEGV");
+
+        pid_t ui = fork();
+        if (ui == 0) {
+            uint8_t dtr[10] = {0};
+            __asm__ volatile("sidt %0" : "=m"(dtr));
+            _exit(42);
+        }
+        ust = 0;
+        waitpid(ui, &ust, 0);
+        check(WIFSIGNALED(ust) && WTERMSIG(ust) == SIGSEGV,
+              "umip: ring-3 sidt traps #GP -> SIGSEGV");
+    }
 
     // Phase C verdict channel: /dev/surgeon. A sacrificial child
     // dies in kill mode and publishes a CrashRecord; the parent

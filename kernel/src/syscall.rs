@@ -603,7 +603,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // number): uid-0 + double magic only. Deliberately faults the
         // kernel mid-syscall so the surgeon's KILL_TASK recovery can be
         // exercised end to end — the death is always self-directed.
-        445 => sys_surgeon_inject(a1, a2, a3),
+        445 => sys_surgeon_inject(a1, a2, a3, a4),
         NR_GETGID => user::sys_getgid(),
         NR_GETEUID => user::sys_geteuid(),
         NR_GETEGID => user::sys_getegid(),
@@ -2704,7 +2704,7 @@ fn wx_text_anchor() -> u64 {
 
 static mut WX_DATA_RET: [u8; 4] = [0xc3, 0x90, 0x90, 0x90];
 
-fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
+fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     if user::sys_getuid() != 0 {
@@ -2724,7 +2724,10 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
         2 => crate::surgeon::arm_mode(2),
         _ => return EINVAL,
     }
-    if ftype > 5 {
+    if ftype > 6 {
+        return EINVAL;
+    }
+    if ftype == 6 && !(crate::elf::USER_VA_LO..crate::elf::USER_VA_HI).contains(&arg) {
         return EINVAL;
     }
     log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
@@ -2783,11 +2786,20 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
         // type 5: W^X proof — Ring-0 instruction fetch from writable .data (`NX`).
         // Without NX on .data, the `0xc3` (`ret`) byte returns cleanly (0xbad0_0002);
         // with NX, calling into .data raises an ifetch #PF that refuses SKIP/PATCH.
-        _ => unsafe {
+        5 => unsafe {
             let p = core::ptr::addr_of!(WX_DATA_RET) as usize;
             let f: extern "C" fn() = core::mem::transmute(p);
             f();
             return 0xbad0_0002; // W^X broken: executed from .data!
+        },
+        // type 6: SMEP proof — Ring-0 instruction fetch from a mapped Ring-3
+        // `PROT_READ | PROT_EXEC` user page (`arg`, validated in `[USER_VA_LO, USER_VA_HI)`).
+        // Under CR4.SMEP, calling into `PTE.USER` memory from CPL0 raises an
+        // ifetch #PF (`err & 0x10 != 0`) that refuses SKIP/PATCH -> SIGKILL.
+        _ => unsafe {
+            let f: extern "C" fn() = core::mem::transmute(arg as usize);
+            f();
+            return 0xbad0_0003; // SMEP broken: ret2usr executed in Ring 0!
         },
     }
     // A correct surgeon never lets control reach here (except type 0

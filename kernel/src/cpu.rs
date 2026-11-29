@@ -12,8 +12,58 @@
 //! interrupt layer).
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::uart::{Uart16550, COM1};
+
+static SMEP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static UMIP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn smep_enabled() -> bool {
+    SMEP_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn umip_enabled() -> bool {
+    UMIP_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Probe CPUID leaf 7 subleaf 0 `(ebx, ecx)` after verifying `max_leaf >= 7`.
+fn cpuid7() -> (u32, u32) {
+    let max_leaf: u32;
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "xor eax, eax",
+            "cpuid",
+            "pop rbx",
+            out("eax") max_leaf,
+            out("ecx") _,
+            out("edx") _,
+            options(nomem),
+        );
+    }
+    if max_leaf < 7 {
+        return (0, 0);
+    }
+    let ebx_out: u32;
+    let ecx_out: u32;
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "mov eax, 7",
+            "xor ecx, ecx",
+            "cpuid",
+            "mov {b:e}, ebx",
+            "pop rbx",
+            b = out(reg) ebx_out,
+            out("eax") _,
+            out("ecx") ecx_out,
+            out("edx") _,
+            options(nomem),
+        );
+    }
+    (ebx_out, ecx_out)
+}
 
 const KCODE: u16 = 0x08;
 const KDATA: u16 = 0x10;
@@ -911,9 +961,19 @@ pub fn init() {
         core::arch::asm!("mov {}, cr0", out(reg) cr0);
         cr0 = (cr0 & !0xc) | 0x10002;
         core::arch::asm!("mov cr0, {}", in(reg) cr0);
+        let (b7, c7) = cpuid7();
+        let mut cr4_bits = 0x600u64; // OSFXSR | OSXMMEXCPT
+        if b7 & (1 << 7) != 0 {
+            cr4_bits |= 1 << 20; // CR4.SMEP — fault Ring-0 execution of USER pages
+            SMEP_ACTIVE.store(true, Ordering::Relaxed);
+        }
+        if c7 & (1 << 2) != 0 {
+            cr4_bits |= 1 << 11; // CR4.UMIP — fault Ring-3 sgdt/sidt/sldt/str/smsw
+            UMIP_ACTIVE.store(true, Ordering::Relaxed);
+        }
         let mut cr4: u64;
         core::arch::asm!("mov {}, cr4", out(reg) cr4);
-        cr4 |= 0x600;
+        cr4 |= cr4_bits;
         core::arch::asm!("mov cr4, {}", in(reg) cr4);
     }
 

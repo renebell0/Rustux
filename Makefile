@@ -164,7 +164,7 @@ run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-drive file=$(TEST_ISO),format=raw,media=cdrom,if=ide,index=2 \
@@ -207,7 +207,7 @@ run-gui: build
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-snapshot \
@@ -227,7 +227,7 @@ run-net: build
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-snapshot \
@@ -247,7 +247,7 @@ run-vnet: build
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-snapshot \
@@ -279,7 +279,7 @@ run-bash: $(ESP_BASH)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_BASH),format=raw,if=ide \
 		-snapshot \
@@ -309,7 +309,7 @@ run-ttout: $(ESP_TOUT)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_TOUT),format=raw,if=ide \
 		-snapshot \
@@ -341,7 +341,7 @@ run-demo: $(ESP_DEMO)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_DEMO),format=raw,if=ide \
 		-snapshot \
@@ -441,7 +441,7 @@ run-apt: $(ESP_APT)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_APT),format=raw,if=ide \
 		-snapshot \
@@ -732,7 +732,7 @@ run-iso: $(ISO) $(INSTALLDISK) tools/sendkey.py
 	$(QEMU) \
 		-machine pc \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(INSTALLDISK),format=raw,if=none,id=hd0 \
 		-device ide-hd,drive=hd0,bus=ide.0,unit=0,bootindex=1 \
@@ -829,7 +829,7 @@ run-doom: $(ESP_DOOM)
 	$(QEMU) \
 		-machine q35 \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-bios $(OVMF) \
 		-drive file=$(ESP_DOOM),format=raw,if=ide \
 		-snapshot \
@@ -892,7 +892,7 @@ run-bios-gui: $(ISO_BIOS)
 	$(QEMU) \
 		-machine pc \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-drive file=$(ISO_BIOS),format=raw,if=none,id=cd0,media=cdrom \
 		-device ide-cd,drive=cd0,bus=ide.1,unit=0 \
 		-netdev user,id=n0 -device e1000e,netdev=n0 \
@@ -908,7 +908,7 @@ run-bios: $(ISO_BIOS)
 	$(QEMU) \
 		-machine pc \
 		-m 1G \
-		-cpu qemu64,+rdrand \
+		-cpu qemu64,+rdrand,+smep,+umip \
 		-drive file=$(ISO_BIOS),format=raw,if=none,id=cd0,media=cdrom \
 		-device ide-cd,drive=cd0,bus=ide.1,unit=0 \
 		-netdev user,id=n0 -device e1000e,netdev=n0 \

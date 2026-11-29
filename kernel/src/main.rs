@@ -1073,7 +1073,12 @@ pub(crate) fn rustux_main(
     // stray IRQ vectoring through our IDT whose selector doesn't exist in
     // a firmware GDT would triple-fault the boot.
     cpu::init();
-    kprintln!(con, "rustux: cpu: own GDT+IDT active");
+    kprintln!(
+        con,
+        "rustux: cpu: own GDT+IDT active (SMEP={} UMIP={})",
+        cpu::smep_enabled(),
+        cpu::umip_enabled()
+    );
     let (mut n, mut conv, mut reserved_pages, mut largest) =
         (0usize, 0u64, 0u64, (0u64, 0u64));
     for d in mmap {
