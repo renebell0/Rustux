@@ -1194,6 +1194,12 @@ pub(crate) fn rustux_main(
         ok
     );
     assert!(ok);
+    let slab_hard = kalloc::hardened_selftest();
+    kprintln!(
+        con,
+        "rustux: klib::mm: SLAB_FREELIST_HARDENED + double-free/overflow selftest {slab_hard}"
+    );
+    assert!(slab_hard);
     let (wx_rx, wx_ro, wx_rw) = surgeon::enforce_wx(pml4);
     if wx_rx > 0 {
         kprintln!(

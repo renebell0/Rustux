@@ -10,7 +10,9 @@
 //! duration of every operation (irqsave/irqrestore) so an interrupt
 //! arriving mid-operation cannot corrupt the freelists.
 
-use crate::mm::{pmap, unpmap, Buddy, MapEnt, PAGE};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::mm::{pmap, unpmap, Buddy, MapEnt, MAX_ORDER, PAGE, PHYSMAP};
 
 const HDR: u64 = 16;
 /// Classes 2^5 .. 2^12; the smallest object stride (32) already covers
@@ -18,6 +20,38 @@ const HDR: u64 = 16;
 const N_CLASSES: usize = 8;
 /// Header kind value marking a direct buddy block (header meta = order).
 const KIND_DIRECT: u64 = u64::MAX;
+
+const TAG_LIVE_SLAB: u64 = 0x51ab_117e_5afe_0000;
+const TAG_LIVE_DIR: u64 = 0xd14c_117e_5afe_0000;
+const TAG_FREE: u64 = 0xf4ee_dead_c0de_0000;
+
+/// Per-boot ChaCha20 CSPRNG secret (`CONFIG_SLAB_FREELIST_HARDENED` `s->random`).
+static SLAB_SECRET: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+static KFREE_REJECTS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn secret() -> u64 {
+    SLAB_SECRET.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn enc_link(slot_addr: u64, next_slot: u64, sec: u64) -> u64 {
+    next_slot ^ sec ^ slot_addr.swap_bytes()
+}
+
+#[inline]
+fn dec_link(slot_addr: u64, encoded: u64, sec: u64) -> u64 {
+    encoded ^ sec ^ slot_addr.swap_bytes()
+}
+
+#[inline]
+fn valid_slot_addr(addr: u64) -> bool {
+    addr >= PHYSMAP && addr & 0x1f == 0
+}
+
+pub fn kfree_rejects() -> u64 {
+    KFREE_REJECTS.load(Ordering::Relaxed)
+}
 
 struct Kalloc {
     buddy: Buddy,
@@ -65,11 +99,15 @@ fn refill(alloc: &mut Kalloc, c: usize) {
     }
     let Some(b) = alloc.buddy.alloc(order) else { return };
     unsafe { *core::ptr::addr_of_mut!(SLAB_PAGES) += 1u64 << order };
+    let sec = secret();
     let n = (PAGE << order) / obj;
     for i in 0..n {
         let slot = pmap(b + i * obj);
         // SAFETY: slot is inside the owned block just allocated.
-        unsafe { (slot as *mut u64).write_volatile(alloc.cache[c]) };
+        unsafe {
+            (slot as *mut u64).write_volatile(enc_link(slot, alloc.cache[c], sec));
+            ((slot + 8) as *mut u64).write_volatile(TAG_FREE ^ sec ^ slot);
+        }
         alloc.cache[c] = slot;
     }
 }
@@ -77,6 +115,7 @@ fn refill(alloc: &mut Kalloc, c: usize) {
 /// Seed the heap's buddy with every conventional frame minus `reserved`
 /// spans (the page-table carve). Called once, post-EBS, from main.
 pub fn init(mmap: &[MapEnt], reserved: &[(u64, u64)]) {
+    SLAB_SECRET.store(crate::rand::next_u64() | 1, Ordering::Relaxed);
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let mut total = 0u64;
     for d in mmap {
@@ -100,17 +139,41 @@ pub fn kmalloc(size: usize) -> *mut u8 {
     }
     let f = irq_save();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    let sec = secret();
     let obj = if let Some(c) = class_of(size) {
         if alloc.cache[c] == 0 {
             refill(alloc, c);
         }
-        let slot = alloc.cache[c];
+        let mut slot = alloc.cache[c];
         if slot != 0 {
-            // SAFETY: slot is a free object linked by refill/kfree.
-            alloc.cache[c] = unsafe { (slot as *const u64).read_volatile() };
-            // SAFETY: same slot, now being handed out — write its header.
+            let ftag = unsafe { ((slot + 8) as *const u64).read_volatile() };
+            if !valid_slot_addr(slot) || ftag != (TAG_FREE ^ sec ^ slot) {
+                // Corrupted freelist head: quarantine and refill fresh page.
+                KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+                crate::log::printk(format_args!(
+                    "rustux: kmalloc: corrupted freelist head slot={slot:#x} class={c}"
+                ));
+                alloc.cache[c] = 0;
+                refill(alloc, c);
+                slot = alloc.cache[c];
+            }
+        }
+        if slot != 0 {
+            let enc = unsafe { (slot as *const u64).read_volatile() };
+            let nxt = dec_link(slot, enc, sec);
+            if nxt != 0 && !valid_slot_addr(nxt) {
+                KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+                crate::log::printk(format_args!(
+                    "rustux: kmalloc: corrupted freelist link nxt={nxt:#x} at {slot:#x}"
+                ));
+                alloc.cache[c] = 0;
+            } else {
+                alloc.cache[c] = nxt;
+            }
             unsafe {
                 (slot as *mut u64).write_volatile(c as u64);
+                ((slot + 8) as *mut u64)
+                    .write_volatile(TAG_LIVE_SLAB ^ sec ^ slot ^ (c as u64));
             }
             slot + HDR
         } else {
@@ -121,15 +184,19 @@ pub fn kmalloc(size: usize) -> *mut u8 {
             unsafe { irq_restore(f) };
             return core::ptr::null_mut();
         };
-        let order = (total.div_ceil(PAGE) as usize)
-            .next_power_of_two()
-            .trailing_zeros() as usize;
+        let pages = total.div_ceil(PAGE);
+        if pages > (1u64 << (MAX_ORDER - 1)) {
+            unsafe { irq_restore(f) };
+            return core::ptr::null_mut();
+        }
+        let order = (pages as usize).next_power_of_two().trailing_zeros() as usize;
         alloc.buddy.alloc(order).map_or(0, |b| {
             let lb = pmap(b);
             // SAFETY: lb is an owned block inside the physmap.
             unsafe {
                 (lb as *mut u64).write_volatile(KIND_DIRECT);
-                ((lb + 8) as *mut u64).write_volatile(order as u64);
+                ((lb + 8) as *mut u64)
+                    .write_volatile(((TAG_LIVE_DIR ^ sec ^ lb) & !0xff) | (order as u64));
             }
             lb + HDR
         })
@@ -173,7 +240,7 @@ pub fn alloc_frames(order: usize) -> Option<u64> {
 /// Free a frame previously returned by alloc_frame. Same contract as
 /// kfree: exactly once per allocation.
 pub fn free_frame(p: u64) {
-    if p == 0 {
+    if p == 0 || p & (PAGE - 1) != 0 {
         return;
     }
     let f = irq_save();
@@ -198,29 +265,136 @@ pub unsafe fn kfree(p: *mut u8) {
     if p.is_null() {
         return;
     }
+    let pa = p as u64;
+    if pa < PHYSMAP + HDR || (pa - HDR) & 0x1f != 0 {
+        KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+        crate::log::printk(format_args!(
+            "rustux: kfree: invalid/unaligned pointer p={pa:#x}"
+        ));
+        return;
+    }
     let f = irq_save();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
-    let hdr = (p as u64) - HDR;
-    // SAFETY: caller contract — p came from kmalloc, freed once.
+    let sec = secret();
+    let hdr = pa - HDR;
     let kind = unsafe { (hdr as *const u64).read_volatile() };
-    if kind == KIND_DIRECT {
-        let order = unsafe { ((hdr + 8) as *const u64).read_volatile() } as usize;
-        alloc.buddy.free_pages(unpmap(hdr), order);
-    } else if (kind as usize) < N_CLASSES {
-        // Reuse the header slot as the freelist link.
-        unsafe { (hdr as *mut u64).write_volatile(alloc.cache[kind as usize]) };
-        alloc.cache[kind as usize] = hdr;
-    }
-    // kind outside the valid range means a corrupt/foreign pointer —
-    // leak it rather than poison a freelist. Scream, though: the only
-    // way a kmalloc header reads as garbage is an overrun somewhere.
-    if kind != KIND_DIRECT && (kind as usize) >= N_CLASSES {
+    let tag = unsafe { ((hdr + 8) as *const u64).read_volatile() };
+    if tag == (TAG_FREE ^ sec ^ hdr) {
+        KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
         crate::log::printk(format_args!(
-            "rustux: kfree: corrupt header kind={kind:#x} p={:#x}",
-            p as u64
+            "rustux: kfree: double-free caught p={pa:#x}"
+        ));
+        unsafe { irq_restore(f) };
+        return;
+    }
+    if kind == KIND_DIRECT {
+        let order = (tag & 0xff) as usize;
+        let expect_hi = (TAG_LIVE_DIR ^ sec ^ hdr) & !0xff;
+        let phys = unpmap(hdr);
+        if (tag & !0xff) == expect_hi
+            && order < MAX_ORDER
+            && phys & ((PAGE << order) - 1) == 0
+        {
+            unsafe {
+                ((hdr + 8) as *mut u64).write_volatile(TAG_FREE ^ sec ^ hdr);
+            }
+            alloc.buddy.free_pages(phys, order);
+        } else {
+            KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+            crate::log::printk(format_args!(
+                "rustux: kfree: corrupt direct header tag={tag:#x} p={pa:#x}"
+            ));
+        }
+    } else if (kind as usize) < N_CLASSES {
+        let c = kind as usize;
+        if tag == (TAG_LIVE_SLAB ^ sec ^ hdr ^ kind) {
+            unsafe {
+                (hdr as *mut u64).write_volatile(enc_link(hdr, alloc.cache[c], sec));
+                ((hdr + 8) as *mut u64).write_volatile(TAG_FREE ^ sec ^ hdr);
+            }
+            alloc.cache[c] = hdr;
+        } else {
+            KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+            crate::log::printk(format_args!(
+                "rustux: kfree: corrupt slab canary kind={kind:#x} p={pa:#x}"
+            ));
+        }
+    } else {
+        KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
+        crate::log::printk(format_args!(
+            "rustux: kfree: corrupt header kind={kind:#x} p={pa:#x}"
         ));
     }
     unsafe { irq_restore(f) };
+}
+
+/// Boot-time adversarial heap-hardening self-test (`SLAB_FREELIST_HARDENED`
+/// + double-free + overflow/alignment bounds), restoring exact freelist and
+/// buddy state so zero frames or slab slots are leaked.
+pub fn hardened_selftest() -> bool {
+    let f0 = free_frames();
+    let r0 = kfree_rejects();
+    // 1. Extreme size requests must return null cleanly without wrapping/panicking.
+    if !kmalloc(usize::MAX).is_null() || !kmalloc(usize::MAX - 8).is_null() {
+        return false;
+    }
+    // 2. Slab double-free caught; subsequent allocations stay distinct (no self-loop).
+    let s1 = kmalloc(100);
+    if s1.is_null() {
+        return false;
+    }
+    unsafe {
+        kfree(s1);
+        kfree(s1);
+    }
+    if kfree_rejects() != r0 + 1 {
+        return false;
+    }
+    let a = kmalloc(100);
+    let b = kmalloc(100);
+    if a.is_null() || b.is_null() || a == b {
+        return false;
+    }
+    // 3. Simulated neighbor overrun corrupting a free slot's encoded next pointer
+    //    is caught and detached without handing out the forged pointer.
+    unsafe {
+        kfree(a);
+        let hdr_a = (a as u64) - HDR;
+        let sec = secret();
+        let saved_enc = (hdr_a as *const u64).read_volatile();
+        let saved_nxt = dec_link(hdr_a, saved_enc, sec);
+        (hdr_a as *mut u64).write_volatile(enc_link(hdr_a, 0xdead_beef_cafe_0000, sec));
+        let r_before = kfree_rejects();
+        let popped = kmalloc(100);
+        let detached = (*core::ptr::addr_of!(ALLOC)).cache[2] == 0;
+        // Restore clean tail before freeing popped + b so zero slab slots are lost.
+        (*core::ptr::addr_of_mut!(ALLOC)).cache[2] = saved_nxt;
+        if popped != a || !detached || kfree_rejects() != r_before + 1 {
+            return false;
+        }
+        kfree(popped);
+        kfree(b);
+    }
+    // 4. Direct multi-page buddy block double-free caught; frame count preserved.
+    let d = kmalloc(3 * 4096);
+    if d.is_null() {
+        return false;
+    }
+    let r_dir = kfree_rejects();
+    unsafe {
+        kfree(d);
+        kfree(d);
+    }
+    if kfree_rejects() != r_dir + 1 {
+        return false;
+    }
+    // 5. Unaligned / non-physmap pointer rejected cleanly.
+    let r_un = kfree_rejects();
+    unsafe {
+        kfree(0x1234usize as *mut u8);
+        kfree((PHYSMAP + 24) as *mut u8);
+    }
+    kfree_rejects() == r_un + 2 && free_frames() == f0
 }
 
 static mut SLAB_PAGES: u64 = 0;
