@@ -146,7 +146,7 @@ impl Vq {
     fn setup(io: u16, sel: u16) -> Option<Vq> {
         outw(io + R_QSEL, sel);
         let qsz = inw(io + R_QSIZE);
-        if !(8..=MAXQ).contains(&qsz) {
+        if !(8..=MAXQ).contains(&qsz) || !qsz.is_power_of_two() {
             return None;
         }
         let qs = qsz as usize;
@@ -156,6 +156,9 @@ impl Vq {
             order += 1;
         }
         let phys = kalloc::alloc_frames(order)?;
+        if (phys >> 12) > u32::MAX as u64 {
+            return None;
+        }
         outl(io + R_QPFN, (phys >> 12) as u32);
         Some(Vq {
             io,
@@ -181,7 +184,7 @@ impl Vq {
     ) -> Option<Vq> {
         cw16(common + C_QSEL, sel);
         let qsz = cr16(common + C_QSIZE);
-        if !(8..=MAXQ).contains(&qsz) {
+        if !(8..=MAXQ).contains(&qsz) || !qsz.is_power_of_two() {
             return None;
         }
         let qs = qsz as usize;
@@ -499,7 +502,9 @@ pub fn disk_capacity(i: usize) -> u64 {
 /// batched through the staging block. Same contract as ahci::read_range.
 pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
     let Some(d) = disk_for(i) else { return false };
-    if buf.len() < count * 512 || lba + count as u64 > d.sectors {
+    let Some(bytes) = count.checked_mul(512) else { return false };
+    let Some(end_lba) = lba.checked_add(count as u64) else { return false };
+    if buf.len() < bytes || end_lba > d.sectors {
         return false;
     }
     let mut done = 0usize;
@@ -525,7 +530,9 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
 /// ahci::write_range.
 pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
     let Some(d) = disk_for(i) else { return false };
-    if buf.len() < count * 512 || lba + count as u64 > d.sectors {
+    let Some(bytes) = count.checked_mul(512) else { return false };
+    let Some(end_lba) = lba.checked_add(count as u64) else { return false };
+    if buf.len() < bytes || end_lba > d.sectors {
         return false;
     }
     let mut done = 0usize;
@@ -560,7 +567,10 @@ pub fn blk_discard(i: usize, lba: u64, nsec: usize) -> Option<bool> {
     if !d.discard {
         return None; // unsupported — EOPNOTSUPP, not EIO
     }
-    if nsec == 0 || lba + nsec as u64 > d.sectors {
+    let Some(end_lba) = lba.checked_add(nsec as u64) else {
+        return Some(false);
+    };
+    if nsec == 0 || end_lba > d.sectors {
         return Some(false);
     }
     let data = mm::pmap(d.data);
@@ -832,6 +842,7 @@ fn net_init_modern() -> bool {
             tx_bufs,
             mac,
             rx_seen: 0,
+            rx_posted: u64::MAX,
             tx_slot: 0,
             hdr: 12, // virtio_net_hdr_v1 always carries num_buffers
             common: vc.common,
@@ -889,8 +900,6 @@ fn net_ctrl(class: u8, cmd: u8, data: &[u8]) -> bool {
     }
     q.put_desc(0, page, 2 + data.len() as u32, DESC_NEXT, 1);
     q.put_desc(1, page + 511, 1, DESC_WRITE, 0);
-    q.avail_push(0);
-    q.notify();
     if !q.poll_once(0) {
         return false;
     }
@@ -926,6 +935,9 @@ struct VNet {
     mac: [u8; 6],
     /// Next used-ring position the RX drain expects (absolute idx).
     rx_seen: u16,
+    /// Bitmask of RX descriptor slots `0..N_RX` currently posted to the
+    /// device — rejects duplicate/unposted `used.id` completions.
+    rx_posted: u64,
     tx_slot: u16,
     /// virtio_net_hdr bytes this transport prepends (10 legacy /
     /// 12 for the v1 header with num_buffers).
@@ -992,6 +1004,7 @@ pub fn net_init() -> bool {
             tx_bufs,
             mac,
             rx_seen: 0,
+            rx_posted: u64::MAX,
             tx_slot: 0,
             hdr: NET_HDR as u16,
             common: 0,
@@ -1053,9 +1066,10 @@ pub fn net_rx(buf: &mut [u8]) -> Option<usize> {
     let (id, len) = n.rx.used_entry(n.rx_seen as usize);
     n.rx_seen = n.rx_seen.wrapping_add(1);
     let id = id as usize;
-    if id >= N_RX {
-        return None; // consumed; the slot can't be re-posted
+    if id >= N_RX || n.rx_posted & (1u64 << id) == 0 {
+        return None; // bogus or duplicate completion — never double-post
     }
+    n.rx_posted &= !(1u64 << id);
     if len < n.hdr as u32 {
         // Malformed completion — re-post so the pool doesn't shrink.
         n.rx.put_desc(
@@ -1066,6 +1080,7 @@ pub fn net_rx(buf: &mut [u8]) -> Option<usize> {
             0,
         );
         n.rx.avail_push(id as u16);
+        n.rx_posted |= 1u64 << id;
         n.rx.notify();
         return None;
     }
@@ -1089,6 +1104,7 @@ pub fn net_rx(buf: &mut [u8]) -> Option<usize> {
         0,
     );
     n.rx.avail_push(id as u16);
+    n.rx_posted |= 1u64 << id;
     n.rx.notify();
     Some(take)
 }
@@ -1323,6 +1339,7 @@ const N_RNG: usize = 8;
 static mut RNGQ: Option<Vq> = None;
 static mut RNGPG: u64 = 0;
 static mut RNG_SEEN: u16 = 0;
+static mut RNG_POSTED: u8 = 0xff;
 
 /// Drain completed entropy buffers into `out`, re-posting each
 /// drained slot so the posted pool never shrinks. Returns bytes
@@ -1335,15 +1352,17 @@ fn rng_collect(out: &mut [u8]) -> usize {
     let pg = unsafe { *core::ptr::addr_of!(RNGPG) };
     let mut got = 0usize;
     let used = q.used_idx();
-    while unsafe { *core::ptr::addr_of!(RNG_SEEN) } != used && got < out.len() {
+    let mut guard = 0usize;
+    while unsafe { *core::ptr::addr_of!(RNG_SEEN) } != used && got < out.len() && guard < N_RNG {
+        guard += 1;
         let seen = unsafe { *core::ptr::addr_of!(RNG_SEEN) };
         let (id, len) = q.used_entry(seen as usize);
         unsafe {
             *core::ptr::addr_of_mut!(RNG_SEEN) = seen.wrapping_add(1)
         };
         let id = id as usize;
-        if id >= N_RNG {
-            break; // device wrote a bogus id — nothing to re-post
+        if id >= N_RNG || unsafe { *core::ptr::addr_of!(RNG_POSTED) } & (1u8 << id) == 0 {
+            break; // bogus or duplicate id — never double-post
         }
         let n = (len as usize).min(64).min(out.len() - got);
         // SAFETY: our fill page; the device wrote len<=64 bytes at
@@ -1457,7 +1476,9 @@ fn con_drain() -> usize {
     let mut got = 0usize;
     let seen_start = unsafe { *core::ptr::addr_of!(CON_SEEN) };
     let used = q.used_idx();
-    while unsafe { *core::ptr::addr_of!(CON_SEEN) } != used {
+    let mut guard = 0usize;
+    while unsafe { *core::ptr::addr_of!(CON_SEEN) } != used && guard < N_CON {
+        guard += 1;
         let seen = unsafe { *core::ptr::addr_of!(CON_SEEN) };
         let (id, len) = q.used_entry(seen as usize);
         unsafe {
@@ -1616,7 +1637,10 @@ pub fn console_init() -> bool {
         while seen != civq.used_idx() {
             let (id, _len) = civq.used_entry(seen as usize);
             seen = seen.wrapping_add(1);
-            let slot = (id as usize).min(3);
+            let slot = id as usize;
+            if slot >= 4 {
+                break; // out-of-range control descriptor id
+            }
             // SAFETY: our ctrl page; the event record is 8B at
             // slot*64.
             let (pid, ev, _val) = unsafe {
@@ -1733,7 +1757,9 @@ pub fn vinput_drain() -> usize {
     let mut got = 0usize;
     let seen_start = unsafe { *core::ptr::addr_of!(VIN_SEEN) };
     let used = q.used_idx();
-    while unsafe { *core::ptr::addr_of!(VIN_SEEN) } != used {
+    let mut guard = 0usize;
+    while unsafe { *core::ptr::addr_of!(VIN_SEEN) } != used && guard < N_VIN {
+        guard += 1;
         let seen = unsafe { *core::ptr::addr_of!(VIN_SEEN) };
         let (id, _len) = q.used_entry(seen as usize);
         unsafe {
@@ -2314,7 +2340,9 @@ fn probe_scsi_disk(d: &SDisk) -> Option<u64> {
 /// through the staging block. Same contract as read_range.
 pub fn scsi_read(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
     let Some(d) = sdisk_for(i) else { return false };
-    if buf.len() < count * 512 || lba + count as u64 > d.sectors {
+    let Some(bytes) = count.checked_mul(512) else { return false };
+    let Some(end_lba) = lba.checked_add(count as u64) else { return false };
+    if buf.len() < bytes || end_lba > d.sectors || end_lba > (u32::MAX as u64 + 1) {
         return false;
     }
     let mut done = 0usize;
@@ -2343,7 +2371,9 @@ pub fn scsi_read(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
 /// WRITE(10) — `count` 512B sectors at `lba` from `buf`.
 pub fn scsi_write(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
     let Some(d) = sdisk_for(i) else { return false };
-    if buf.len() < count * 512 || lba + count as u64 > d.sectors {
+    let Some(bytes) = count.checked_mul(512) else { return false };
+    let Some(end_lba) = lba.checked_add(count as u64) else { return false };
+    if buf.len() < bytes || end_lba > d.sectors || end_lba > (u32::MAX as u64 + 1) {
         return false;
     }
     let mut done = 0usize;
