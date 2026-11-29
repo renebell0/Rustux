@@ -16449,9 +16449,10 @@ fn sys_clone_g(
     if flags & !KNOWN != 0 {
         return ENOSYS_;
     }
-    // A new stack only means something for a shared-mm thread.
-    if stack != 0 && flags & CLONE_VM == 0 {
-        return ENOSYS_;
+    if stack != 0
+        && !stack.checked_sub(8).is_some_and(|sp| range_ok_w(sp, 8))
+    {
+        return EINVAL;
     }
     // CLONE_VM without a stack would run the child on its parent's
     // live user rsp — unbootable, so Linux callers always pass one.
@@ -16532,10 +16533,18 @@ fn sys_clone_g(
     // pidfd mint, ctid fixups) never see a namespace-local number.
     let needs_child_fix = (ctid != 0
         && flags & (CHILD_SETTID | CHILD_CLEARTID) != 0)
-        || (flags & CLONE_SETTLS != 0 && flags & CLONE_VM == 0);
+        || (flags & CLONE_SETTLS != 0 && flags & CLONE_VM == 0)
+        || (stack != 0 && flags & CLONE_VM == 0);
     if needs_child_fix {
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(c) = tasks.iter_mut().flatten().find(|t| t.pid == child) {
+            if stack != 0 && flags & CLONE_VM == 0 {
+                // Linux `copy_thread`: non-zero `usp` overrides the
+                // child's `rsp` even without `CLONE_VM` (glibc's
+                // `clone(fn, child_stack, flags, arg)` wrapper pushes
+                // `(fn, arg)` onto `child_stack` before the syscall).
+                c.ctx.rsp = stack;
+            }
             if ctid != 0 && flags & CHILD_SETTID != 0 {
                 // *ctid lives in the child's address space — write
                 // through its page tables (shared or copied).
@@ -43352,9 +43361,9 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
 /// allocator exhaustion — treated as fatal by the caller since the
 /// old program's code pages are already gone.
 pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
-    let Some(t) = cur_mut() else { return false };
-    // execve on a .exe swaps personalities mid-task — the image
-    // format check mirrors load(): MZ → PE32+/NT, else ELF.
+    // Validate the executable + dynamic interpreter BEFORE `de_thread()`
+    // so a malformed image or missing PT_INTERP returns `false` without
+    // killing sibling threads or mutating caller state.
     let pe_img = if img.starts_with(b"MZ") {
         crate::pe::parse(img)
     } else {
@@ -43364,16 +43373,177 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     if e.is_none() && pe_img.is_none() {
         return false;
     }
-    // O_CLOEXEC dies here: drop each marked fd before the image
-    // swap — Linux semantics, and a real leak otherwise (a pipe or
-    // socket would survive into a binary that never opened it).
+    if let Some(ref e) = e {
+        if e.is32 && e.interp(img).is_some() {
+            return false;
+        }
+        if let Some(ipath) = e.interp(img) {
+            let iname = ipath.strip_prefix(b"/").unwrap_or(ipath);
+            let ok = resolve_links(iname, true)
+                .ok()
+                .and_then(|(rb, rn, _)| fs_lookup(&rb[..rn]))
+                .is_some();
+            if !ok {
+                return false;
+            }
+        }
+    }
+
+    // Pre-allocate unshared `files_struct`, `sighand_struct`, and `pml4`
+    // before `de_thread()` so allocation failure unwinds cleanly.
+    let (nfdi, nsigh, shared, np) = {
+        let Some(t) = cur_mut() else { return false };
+        let nfdi = if fdt(t).users > 1 {
+            let Some(n) = fdtab_dup(t.fdi) else {
+                return false;
+            };
+            Some(n)
+        } else {
+            None
+        };
+        let nsigh = if sigt(t).users > 1 {
+            let Some(n) = sigtab_dup(t.sigh) else {
+                if let Some(f) = nfdi {
+                    fdtab_release(f);
+                }
+                return false;
+            };
+            Some(n)
+        } else {
+            None
+        };
+        let shared = mm_is_shared(t.pml4);
+        let np = if shared {
+            match kalloc::alloc_frame() {
+                Some(f) => f,
+                None => {
+                    if let Some(s) = nsigh {
+                        sigtab_release(s);
+                    }
+                    if let Some(f) = nfdi {
+                        fdtab_release(f);
+                    }
+                    return false;
+                }
+            }
+        } else {
+            0
+        };
+        (nfdi, nsigh, shared, np)
+    };
+
+    // Linux `de_thread()`:
+    // 1. If a non-leader thread called `execve`, exchange PIDs with the
+    //    thread-group leader and adopt its parent/group/session identity
+    //    so `getpid() == gettid()` holds post-exec and the parent's
+    //    `waitpid(leader_pid)` waits for the new image rather than the
+    //    zapped old leader.
+    // 2. Zap all remaining live sibling threads with `SIGKILL`.
+    // 3. Clean up group POSIX timers immediately (`CVE-2026-98260`).
+    {
+        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some((my_pid, my_vpid, my_tgid)) = tasks
+            .get(cur)
+            .and_then(|s| s.as_ref())
+            .map(|m| (m.pid, m.vpid, m.tgid))
+        {
+            if my_pid != my_tgid {
+                let li = tasks
+                    .iter()
+                    .position(|s| s.as_ref().is_some_and(|x| x.pid == my_tgid));
+                if let Some(li) = li {
+                    if li != cur {
+                        let (
+                            l_pid,
+                            l_vpid,
+                            l_ppid,
+                            l_vppid,
+                            l_rppid,
+                            l_pgid,
+                            l_sid,
+                            l_tracer,
+                            l_sub,
+                            l_exited,
+                        ) = {
+                            let l = tasks[li].as_mut().unwrap();
+                            let snap = (
+                                l.pid,
+                                l.vpid,
+                                l.ppid,
+                                l.vppid,
+                                l.rppid,
+                                l.pgid,
+                                l.sid,
+                                l.tracer,
+                                l.child_subreaper,
+                                l.state == TaskState::Exited,
+                            );
+                            l.pid = my_pid;
+                            l.vpid = my_vpid;
+                            l.ppid = 0;
+                            l.vppid = 0;
+                            l.rppid = 0;
+                            l.clear_ctid = 0;
+                            snap
+                        };
+                        if l_exited {
+                            unsafe { *core::ptr::addr_of_mut!(DEAD_THREADS) = true };
+                        }
+                        if let Some(me) = tasks[cur].as_mut() {
+                            me.pid = l_pid;
+                            me.vpid = l_vpid;
+                            me.ppid = l_ppid;
+                            me.vppid = l_vppid;
+                            me.rppid = l_rppid;
+                            me.pgid = l_pgid;
+                            me.sid = l_sid;
+                            if me.tracer == 0 {
+                                me.tracer = l_tracer;
+                            }
+                            me.child_subreaper |= l_sub;
+                        }
+                    }
+                } else if let Some(me) = tasks[cur].as_mut() {
+                    me.pid = my_tgid;
+                }
+                for s in tasks.iter_mut().flatten() {
+                    if s.ppid == my_pid {
+                        s.ppid = my_tgid;
+                    }
+                    if s.rppid == my_pid {
+                        s.rppid = my_tgid;
+                    }
+                }
+            }
+        }
+    }
+    zap_group_threads();
+
+    let Some(t) = cur_mut() else { return false };
+    ptimer_release_tgid(t.tgid);
+    if let Some(nf) = nfdi {
+        let old = t.fdi;
+        t.fdi = nf;
+        fdtab_release(old);
+    }
+    if let Some(ns) = nsigh {
+        let old = t.sigh;
+        t.sigh = ns;
+        sigtab_release(old);
+    }
+    // Disarm CLONE_CHILD_CLEARTID and sigaltstack — both VAs belonged to
+    // the old address space and must never fire or be zeroed post-exec.
+    t.clear_ctid = 0;
+    t.sig_sp = 0;
+    t.sig_size = 0;
+    t.sig_sflags = SS_DISABLE;
+
+    // O_CLOEXEC dies on our now-private fd table before the image swap.
     let mut ce = fdt(t).cloexec;
     while ce != 0 {
         let fi = ce.trailing_zeros() as usize;
         ce &= !(1 << fi);
-        // A cloexec close is still a close: POSIX locks on that file
-        // release like any other close(2) of it (tag first — the
-        // OFD's kind dies inside ofd_release).
         let tag = ofd(t, fi as u64).and_then(|o| ofd_lock_tag(o));
         if let Some(oi) = fdt(t).fds[fi].take() {
             ofd_release(oi as usize);
@@ -43383,21 +43553,6 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
         }
     }
     fdt(t).cloexec = 0;
-    // exec() must not destroy a shared mm: when siblings still run
-    // on this pml4 (CLONE_VM), the exec'ing thread detaches into a
-    // fresh pml4 — Linux's exec_mmap gives it a new mm and the old
-    // one dies only with its last user. The replacement frame is
-    // allocated BEFORE the refcount drops so an alloc failure can't
-    // corrupt it.
-    let shared = mm_is_shared(t.pml4);
-    let np = if shared {
-        match kalloc::alloc_frame() {
-            Some(f) => f,
-            None => return false,
-        }
-    } else {
-        0
-    };
     if mm_release(t.pml4) {
         if shared {
             kalloc::free_frame(np); // sole survivor — reuse old pml4
@@ -43438,9 +43593,6 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     // every shm VMA dies with it; dropping refs here also covers the
     // shared-mm detach where free_user_mappings never ran.
     shm_drop_all(t);
-    // exec replaces the signal struct — the group's POSIX timers
-    // die with it (Linux exit_itimers at begin_new_exec).
-    ptimer_release_tgid(t.tgid);
     t.nranges = 0;
     t.stack_top = 0;
     t.fs_base = 0; // TLS dies with the old image — new one SET_FSs
@@ -43492,9 +43644,14 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
             return false;
         }
         unsafe { core::arch::asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) };
-        for h in sigt(t).handlers.iter_mut() {
-            if *h != SIG_IGN {
-                *h = SIG_DFL;
+        {
+            let st = sigt(t);
+            for i in 0..31 {
+                if st.handlers[i] != SIG_IGN {
+                    st.handlers[i] = SIG_DFL;
+                }
+                st.flags[i] = 0;
+                st.masks[i] = 0;
             }
         }
         t.fx = unsafe { *core::ptr::addr_of!(INIT_FX) };
@@ -43552,11 +43709,16 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     // be flushed or user code could run on freed frames.
     // SAFETY: reloading the current cr3 only flushes the TLB.
     unsafe { core::arch::asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) };
-    // exec resets caught handlers to default (SIG_IGN survives) —
-    // a handler in the OLD image would be unmapped garbage here.
-    for h in sigt(t).handlers.iter_mut() {
-        if *h != SIG_IGN {
-            *h = SIG_DFL;
+    // exec resets caught handlers + sa_flags/sa_mask on our private
+    // sigtab (SIG_IGN survives) — handlers in the old image are gone.
+    {
+        let st = sigt(t);
+        for i in 0..31 {
+            if st.handlers[i] != SIG_IGN {
+                st.handlers[i] = SIG_DFL;
+            }
+            st.flags[i] = 0;
+            st.masks[i] = 0;
         }
     }
     // SAFETY: read of the init-time capture -- exec resets FPU too.
