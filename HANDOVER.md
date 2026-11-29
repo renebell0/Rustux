@@ -11240,3 +11240,41 @@ so one wedged boot names the premature closer. Reproducer source at
 - NOTE dpkg-deb xz decompression is likely SINGLE-threaded
   (lzma_stream_decoder not the mt variant) — the threads angle is
   weaker than initially ranked.
+
+## run-369j — pipetest5: shared-ofd-offset semantics CLEARED (fork-inherited fd probe)
+
+Suspect #1 (shared-ofd-offset trap in the decompressor input path)
+tested directly. pipetest5 (kernel/user/pipetest5.c) probes the exact
+Linux fork-inherited-fd semantics: forked child reading an inherited
+fd must share the parent's file offset (one cursor); pread must not
+move the shared cursor; a child's large read must advance the cursor
+for the parent's subsequent reads. All 5 checks PASS isolated
+(instrumented-free kernel): rustux implements Linux shared-offset
+semantics correctly for the basic fork/read/pread contract.
+
+Consequence: the prime input-path theory (compressed bytes skipped
+via mis-shared offsets) is structurally weakened — rustux's ofd pos
+sharing matches Linux. Remaining input-path risk: whether dpkg-deb's
+ACTUAL plumbing (ar-member extraction handoff) exercises a corner
+pipetest5 doesn't — concurrent pread/read mix, dup'd fd chains, or
+lseek interactions. Determining dpkg-deb's real plumbing (strace
+inside guest or source audit of dpkg-deb's fd_fd_copy /
+decompressor fork logic) remains the next step before fully clearing
+the input path.
+
+Registered: USER_ELFS + mkinitrd line. In-suite verification PASS:
+full-harness boot exit 33, frames 207180 -> 207180 zero leak, 141
+tasks, all 5 pipetest5 checks ok under full suite concurrency. lstest.S needs no bump (floor check, jae $102).
+
+CVE check: cve-now entities.search for "shared file offset fork fd
+linux kernel" — no applicable CVE class (ABI correctness, not a
+vulnerability class). Recorded for ledger completeness.
+
+Updated ranked suspects after this rung:
+1. xz/liblzma flush-boundary or block-handling loss inside the
+   decompressor itself (the only layer not yet directly probed)
+2. Signal spillover — structurally weakened (pgid scoping verified:
+   boot tasks are own group leaders) but non-fatal/handled signals
+   print nothing; needs delivery-side instrumentation to fully clear
+3. Input-path corners beyond pipetest5 coverage (needs dpkg-deb
+   plumbing fact-finding first)
