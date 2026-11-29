@@ -11074,3 +11074,39 @@ so one wedged boot names the premature closer. Reproducer source at
   The isolated install PASSED the one time it ran — unknown whether
   install flakes in isolation: if never, the bug requires suite
   concurrency (points to shared-table interference).
+
+## run-369e — discrimination result: mkdir does NOT fail — the dir entries never arrive
+
+- mkdir-failure instrumentation (non-EEXIST mkdir errors print
+  path+errno) in a REPRODUCING hunt boot: the ONLY mkdir-fail is a
+  test's intentional negative (`vtmp/nope/kid`). NO mkdir-fail for
+  any locale path, yet the create still hit ENOENT. Therefore the
+  parent dir problem is NOT mkdir returning an error.
+- Remaining candidates, re-ranked: (1) mkdir NEVER CALLED for the
+  locale dirs — dpkg creates extraction dirs from the tar stream's
+  directory entries; if the tar stream is TRUNCATED or members are
+  LOST (pipe handoff/splice data loss), the directory entries never
+  reach dpkg — the file members that DO arrive then can't be
+  created. This reconnects the investigation to the pipe layer but
+  as DATA LOSS/REORDERING, not EOF semantics. Verify: instrument
+  mkdir SUCCESS for paths containing locale (or count all mkdirs
+  per boot and compare pass-vs-flake); (2) vdir lookup inconsistency
+  — dir created but dir_exists misses it (shared-table race or a
+  canon/resolve mismatch between create-time and lookup-time).
+- NOTE the data flow: dpkg-deb reads the .deb, the decompressor
+  subprocess expands data.tar through a pipe, tar members stream
+  through. The .deb is only 56824 bytes — the full data.tar is
+  small. Loss of even a few hundred bytes mid-stream loses member
+  boundaries — everything downstream shifts — yet the observed
+  errors are always SPECIFICALLY about locale/sl — hmm — that
+  specificity argues against random corruption (random loss would
+  hit random members) — UNLESS sl/LC_MESSAGES is simply the FIRST
+  deep-nested member in tar order, so any truncation of the
+  directory-entry region shows up there first. CHECK THE TAR
+  MEMBER ORDER next rung: `tar tf` the data.tar inside the .deb —
+  if ./usr/share/locale/sl/ entries are early, truncation-first-
+  failure is consistent; the flake rate then measures how often the
+  handoff loses those specific bytes.
+- Instrumentation state: mkdir-fail print currently in the TREE
+  (uncommitted, kernel/src/user.rs) — revert before any commit, or
+  keep hunting; /tmp/fin-esp.img has it baked in.
