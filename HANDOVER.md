@@ -11630,3 +11630,48 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - Commit anomaly (again): the base impl + hunter folds rode
   inside foreign pid-ns/netns commits; only the verifier F1
   hunk + nettest cases + docs ride this rung's own commits.
+
+## run-372 — TCP wake broadcast parity: wake_accept/wake_tcp_recv multi-sleeper
+
+- Survey: exhaustive WaitOn census — pipes/AIO/UFFD/SysV/mq/eventfd/
+  inotify/fano/unix/msg/sem all broadcast already; datagram families
+  (udp/pkt/nl/tun/unix-dgram) correctly single-serve (consumed per
+  wake). The only persistent-resource single-wake stragglers were
+  wake_accept (backlog persists) and wake_tcp_recv (rxl persists) —
+  reachable via CLONE_FILES siblings parking on the same fd.
+- wake_accept now loops every Blocked TcpAccept(li,gen) acceptor,
+  popping one backlog conn each while blen>0 (unix_wake_accept
+  discipline; mint-Err push-back bounded by TCP_BACKLOG); added the
+  missing wait_deadline=0 the unix twin already had.
+- wake_tcp_recv now feeds every parked reader its share of rxl —
+  dead->ECONNRESET / fin_rx->0 resolve ALL waiters, rxl>0 drains
+  min(rxl,wait_len) per task in TASKS order (disjoint in-order
+  ranges); failed write_task_bytes continues (bytes unconsumed).
+- Critic F-1 MEDIUM folded: tcp_seg's loopback drain can re-enter
+  wake_tcp_recv — the window-update ACK is now deferred until AFTER
+  disarm (winup flag) in BOTH wake_tcp_recv and tcp_recv_or_block's
+  armed-recheck (same pre-existing armed-window there). unix_wake's
+  disarm-before-attach rule.
+- Critic F-3 folded: recv(…,0) early-returns 0 after the state
+  gates — previously armed a zero-len waiter that parked forever
+  and emitted a bogus window ACK (one per waiter under broadcast).
+- Logged not fixed: wake_accept mint-Err pushes conn to backlog
+  TAIL (Linux keeps head — same shape as unix_wake_accept);
+  wake_waiter_for_child OVER-wakes (every parent waiter consumes
+  the same zombie — opposite class, next-rung candidate);
+  fd_accept/fd_connect post-arm window still unreachable
+  (UP + IF masked on syscall entry).
+- Verified: worktree gate at 0bc454d + diff — make run exit 33,
+  145 tasks, frames 207173->207173 zero leak, nettest 0 failures
+  incl. bcast recv a/b (two CLONE_FILES recv parkers fed by ONE
+  8-byte segment — baseline FAILs bcast recv b) + recv zero len.
+- Commit anomaly (again): wake_accept broadcast + deadline fold
+  rode inside foreign run-371 commit 3cfcf54; remaining
+  wake_tcp_recv + tcp_recv_or_block folds + nettest ride this
+  rung's commits.
+- Audit (scoped quick, run-372): hunter PASS (2 LOW folds —
+  deadline clear + peer-field snapshot, both folded); critic PASS-
+  w/findings (F-1 MEDIUM armed-window folded x2, F-3 zero-len
+  folded, F-2/F-4 logged); verifier PASS; cve-now: broadcast-wake
+  class has no CVE carrier (correctness parity, not memory-safety)
+  — CVE-2026-99563 remains the accept-queue class record.
