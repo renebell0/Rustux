@@ -269,6 +269,11 @@ fn shm_pin_all(t: &Task) {
 /// 85+daemons (pidfdtest was the refused 86th spawn); 96 held
 /// until shmtest became the refused 97th, 126 until fanotest
 /// became the refused 127th.
+/// WARNING: the initrd now has 137 spawnable members — one over
+/// cap — but raising this constant is NOT a mechanical fix: both
+/// 160 and 192 reproduce execveat/capset breakage in a 2-task
+/// isolated credtest boot (mechanism unknown — see HANDOVER
+/// run-107). Any future bump must first solve that.
 const MAX_TASKS: usize = 136;
 
 /// A resumable user-mode context: the 15 GPRs in sched_dispatch's

@@ -10808,3 +10808,35 @@ NetTab identity table + netni task field following the established IpcTab discip
 ## run-106 — NET namespaces slice 2: per-namespace loopback (pending hash)
 
 Loopback frames are netns-tagged end-to-end: LO_Q entries carry the sender's ns slot; udp_tx gained a real loopback path (it previously wired 127/8 to the GATEWAY — udp loopback never worked at all); tcp_tx/udp_tx thread txns from the sending socket at every call site (tcp_seg funnel covers the mass); ip_demux/udp_rx/tcp_rx thread the ingress ns (wire+tun = 0) and demux matches k.ns == ins — wire traffic lands in root only, loopback in the sender's own ns. UDP demux now accepts 127/8 (was TCP-only). Egress gates relaxed: non-root sockets may reach 127/8 only — connect/send to anything else stays ENETUNREACH; tcp_send's defense-in-depth checks the canonicalized peer. netnstest 11 proofs green incl. in-ns udp+tcp loopback (connect/accept/data) — 0 failures, zero-leak, exit 33. Attribution catch: an apparent tcptest regression AND an apparent tcp-loopback accept bug were BOTH test artifacts (broken accept4 edit left a stale binary; slirp flakiness inverts init/tcptest exit codes identically on pristine). Networked-boot regression: tcptest same-as-pristine. Compressed audit: cve-now no loopback-ns class; self-review — tag can only be the sender's own ns so cross-ns loopback injection is impossible by construction; residual needs-validation: in-ns loopback frames are visible to root-ns packet-socket taps via pkt_tap in lo_drain (Linux isolates per-ns capture too — observer-only in the collapsed creds model).
+
+## run-107 — full-suite regression hunt: capacity ceiling found, bump-fix REFUTED
+- First full-suite attempt in many runs (parallel harness on alternate
+  sockets since the sister session holds the canonical ones): wedged —
+  no exit 33. Forensics: the ONLY live task at the wedge was credtest
+  parked in PipeRead (r=1 w=1 avail=0) — everything else had finished;
+  "fork failed: Cannot allocate memory" cascades mid-suite (dpkg/sh);
+  netnstest "spawn FAILED" at boot.
+- ROOT CAUSE (capacity): the initrd now carries 137 spawnable test
+  ELFs vs MAX_TASKS=136 — every binary spawns simultaneously at boot,
+  the last one in cpio order is refused, and slot exhaustion makes
+  later forks ENOMEM. credtest's wedge is downstream: a chain member
+  that never forked leaves the pipe reader parked forever.
+- Bisected the execveat/subreaper/ptrace breakage with isolated
+  credtest boots across the namespace era: pre-pid GREEN, slice-3
+  GREEN, slice-4 GREEN, net slice-1 GREEN, net slice-2 GREEN — the
+  namespace work is INNOCENT. pgtest 0/0 isolated (in-suite pgtest
+  failures were cascade artifacts too). NOTE: isolated credtest needs
+  the binary as BOTH init and credtest (it re-execs itself by name),
+  and even then the dual copies race — exactly 1 capset failure is
+  harness noise, not signal.
+- THE BUMP IS A TRAP: raising MAX_TASKS to 160 or 192 reproducibly
+  BREAKS the same 2-task boot (execveat relative/AT_EMPTY_PATH +
+  capset EPERM, 7-11 failures, 3/3 runs) where 136 is clean (4/4).
+  Mechanism unsolved — not stack (KSTACK 48K vs worst frame ~5K), not
+  static memory exhaustion (heap adapts: -113 frames). Suspects:
+  timing perturbation of inherently racy tests, or an undiscovered
+  task-indexed structure that doesn't scale. Any future bump MUST
+  crack this first. Reverted+verified green at 136.
+- Real fix still needed: either solve the scaling mystery and bump,
+  or make init spawn the suite in waves. Suite-wide green gate remains
+  OPEN. sister session's nettest.c delta still uncommitted, untouched.
