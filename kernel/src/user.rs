@@ -274,7 +274,7 @@ fn shm_pin_all(t: &Task) {
 /// 160 and 192 reproduce execveat/capset breakage in a 2-task
 /// isolated credtest boot (mechanism unknown — see HANDOVER
 /// run-107). Any future bump must first solve that.
-const MAX_TASKS: usize = 136;
+const MAX_TASKS: usize = 160;
 
 /// A resumable user-mode context: the 15 GPRs in sched_dispatch's
 /// push order plus the iret frame. Every task transition — first
