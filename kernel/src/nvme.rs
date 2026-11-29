@@ -250,8 +250,13 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         crate::log::printk(format_args!("rustux: nvme: bad bar {bar:#x}"));
         return 0;
     }
-    // 64-bit BAR: BAR1 carries the high dword.
-    let hi = pci::bar_raw(bus, dev, f, 1) as u64;
+    // 64-bit BAR (`bar & 6 == 4`): BAR1 carries the high dword; a
+    // 32-bit BAR leaves BAR1 to a distinct window and must not OR it in.
+    let hi = if bar & 6 == 4 {
+        pci::bar_raw(bus, dev, f, 1) as u64
+    } else {
+        0
+    };
     let base = ((bar & !0xf) as u64) | (hi << 32);
     if base == 0 || !is_mmio(base, 0x4000) {
         crate::log::printk(format_args!("rustux: nvme: bar {base:#x} not mmio"));
@@ -505,7 +510,14 @@ fn passthrough(q: Option<&'static mut NvmeQ>, qid: u16, stage: u64, ent: &mut [u
                 din.len(),
             );
         }
+        // Confine passthrough DMA strictly to the single 4KiB `stage`
+        // page: zero caller-supplied `MPTR` (16..24) and `PRP2` (32..40),
+        // and force `PSDT = 0` (PRP mode, bits 7:6 of flags byte 1) so SGL
+        // descriptors or second-page PRPs cannot reach arbitrary physical RAM.
+        ent[1] &= !0xc0;
+        ent[16..24].fill(0);
         ent[24..32].copy_from_slice(&stage.to_le_bytes());
+        ent[32..40].fill(0);
     }
     let dstrd = DSTRD.load(Ordering::Relaxed);
     if q.submit(qid, dstrd, ent) {
@@ -567,21 +579,27 @@ pub fn disk_capacity(i: usize) -> u64 {
     if i >= NDISKS.load(Ordering::Acquire) as usize {
         0
     } else {
-        NS_SECTORS[i].load(Ordering::Relaxed) * 512
+        NS_SECTORS[i].load(Ordering::Relaxed).saturating_mul(512)
     }
 }
 
 /// Read `count` 512B sectors at `lba` into `buf` through the I/O
 /// queue — chunked at BATCH so PRP1 alone covers the transfer.
 pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
+    let Some(bytes) = count.checked_mul(512) else {
+        return false;
+    };
+    let Some(end_lba) = lba.checked_add(count as u64) else {
+        return false;
+    };
     if i >= NDISKS.load(Ordering::Acquire) as usize
         || count == 0
-        || buf.len() < count * 512
+        || buf.len() < bytes
     {
         return false;
     }
     let sectors = NS_SECTORS[i].load(Ordering::Relaxed);
-    if lba + count as u64 > sectors {
+    if end_lba > sectors {
         return false;
     }
     let Some(q) = ioq() else { return false };
@@ -615,14 +633,20 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
 /// Write `count` 512B sectors at `lba` from `buf` — the read path's
 /// mirror: staging page fills from the caller, PRP1 carries it.
 pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
+    let Some(bytes) = count.checked_mul(512) else {
+        return false;
+    };
+    let Some(end_lba) = lba.checked_add(count as u64) else {
+        return false;
+    };
     if i >= NDISKS.load(Ordering::Acquire) as usize
         || count == 0
-        || buf.len() < count * 512
+        || buf.len() < bytes
     {
         return false;
     }
     let sectors = NS_SECTORS[i].load(Ordering::Relaxed);
-    if lba + count as u64 > sectors {
+    if end_lba > sectors {
         return false;
     }
     let Some(q) = ioq() else { return false };
@@ -662,11 +686,14 @@ const DSM_MAX: usize = 128;
 /// namespace `i` — the TRIM path: cdw10 carries nr-1, cdw11 sets
 /// attribute bit 2 (deallocate), PRP1 names the range table.
 pub fn discard(i: usize, lba: u64, nsec: usize) -> bool {
+    let Some(end_lba) = lba.checked_add(nsec as u64) else {
+        return false;
+    };
     if i >= NDISKS.load(Ordering::Acquire) as usize || nsec == 0 {
         return false;
     }
     let sectors = NS_SECTORS[i].load(Ordering::Relaxed);
-    if lba + nsec as u64 > sectors {
+    if end_lba > sectors {
         return false;
     }
     let Some(q) = ioq() else { return false };

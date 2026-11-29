@@ -150,7 +150,12 @@ pub fn probe(is_mmio: impl Fn(u64, u64) -> bool) -> Option<(usize, [u8; 6])> {
         printk(format_args!("rustux: e1000: BAR0 {bar:#x} not a usable MMIO BAR"));
         return None;
     }
-    let base = (bar & !0xf) as usize;
+    let hi = if bar & 6 == 4 {
+        pci::bar_raw(bus, dev, f, 1) as u64
+    } else {
+        0
+    };
+    let base = (((bar & !0xf) as u64) | (hi << 32)) as usize;
     if !is_mmio(base as u64, 0x2_0000) {
         // 82574 BAR0 is 128 KiB.
         printk(format_args!(
@@ -222,11 +227,14 @@ pub fn tx_once(base: usize, frame: &[u8]) -> bool {
     // Single-CPU: the load-then-store race can't run concurrently.
     let mut page = TX_PAGE.load(Ordering::Relaxed) as *mut u8;
     if page.is_null() {
-        page = kalloc::kmalloc(4096);
-        if page.is_null() {
+        // Allocate a raw 4KiB page (`alloc_frames(0)`) rather than `kmalloc(4096)`
+        // (which shifts by `HDR = 16` to `0x...010`, violating Intel 82574L's
+        // 128-byte `TDBAL` alignment and overrunning into a second page).
+        let Some(pa) = kalloc::alloc_frames(0) else {
             printk(format_args!("rustux: e1000: tx page alloc failed"));
             return false;
-        }
+        };
+        page = crate::mm::pmap(pa) as *mut u8;
         TX_PAGE.store(page as usize, Ordering::Relaxed);
     }
     let ring = page as *mut TxDesc;
@@ -458,11 +466,23 @@ pub fn irq_selftest(base: usize, mac: [u8; 6]) -> bool {
 /// consumed descriptor d writes RDT=d so the just-freed slot becomes
 /// past the last usable, the full/empty ambiguity keeps one free).
 fn rx_init(base: usize) -> Option<(*mut RxDesc, *mut u8)> {
-    let ring = kalloc::kmalloc(4096) as *mut RxDesc;
-    let bufs = kalloc::kmalloc(N_RX * RX_BUF);
+    static RX_RING_CACHE: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+    static RX_BUFS_CACHE: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+    let mut ring = RX_RING_CACHE.load(Ordering::Relaxed) as *mut RxDesc;
+    let mut bufs = RX_BUFS_CACHE.load(Ordering::Relaxed) as *mut u8;
     if ring.is_null() || bufs.is_null() {
-        printk(format_args!("rustux: e1000: rx ring/buf alloc failed"));
-        return None;
+        // Use 4KiB-aligned `alloc_frames` DMA blocks (satisfying Intel 82574L's
+        // 128-byte `RDBAL` hardware alignment) and reuse across boot selftests.
+        let (Some(rpa), Some(bpa)) = (kalloc::alloc_frames(0), kalloc::alloc_frames(5)) else {
+            printk(format_args!("rustux: e1000: rx ring/buf alloc failed"));
+            return None;
+        };
+        ring = crate::mm::pmap(rpa) as *mut RxDesc;
+        bufs = crate::mm::pmap(bpa) as *mut u8;
+        RX_RING_CACHE.store(ring as usize, Ordering::Relaxed);
+        RX_BUFS_CACHE.store(bufs as usize, Ordering::Relaxed);
     }
     // SAFETY: ring names a page (8*16 desc bytes fit); bufs names
     // N_RX*RX_BUF contiguous bytes — each descriptor gets its slice.
