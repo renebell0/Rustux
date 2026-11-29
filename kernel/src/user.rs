@@ -362,7 +362,7 @@ enum TaskState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WaitOn {
     None,
-    /// wait4(-1): any child of this task.
+    /// wait4(-1): any child of this task's thread group.
     Any,
     /// wait4 on a specific child pid.
     Child(u64),
@@ -483,7 +483,7 @@ enum WaitOn {
     /// exits — Linux's vfork_done completion. Uninterruptible by
     /// signals (kill() skips it; pending delivers after resume).
     Vfork(u64),
-    /// wait4(-pgid)/wait4(0): any child in this process group.
+    /// wait4(-pgid)/wait4(0): any thread-group child in this process group.
     Group(u64),
     /// waitid(P_ALL): like Any, but the waker writes a 128-byte
     /// siginfo record to wait_ptr and rax lands 0; wait_len carries
@@ -491,7 +491,7 @@ enum WaitOn {
     WaitIdAny,
     /// waitid(P_PID / P_PIDFD resolved): one child pid.
     WaitIdChild(u64),
-    /// waitid(P_PGID): any child in this process group.
+    /// waitid(P_PGID): any thread-group child in this process group.
     WaitIdGroup(u64),
     /// pselect6(): `wait_ptr/2/3` are the user read/write/except
     /// fd_set VAs, `wait_len` the nfds; wait_deadline bounds it like
@@ -2536,11 +2536,20 @@ fn child_change(cpid: u64, cpgid: u64, cppid: u64, status: u64, flag: u64) {
         .find(|t| t.pid == cpid)
         .map(|t| t.uid)
         .unwrap_or(0);
+    // Thread-group scoped parentage, same as wake_waiter_for_child:
+    // a stop/cont report is waitable by every member of the
+    // parent's group.
+    let ctgid = tasks
+        .iter()
+        .flatten()
+        .find(|t| t.pid == cppid)
+        .map(|t| t.tgid)
+        .unwrap_or(cppid);
     let mut delivered = false;
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
         if p.state == TaskState::Blocked
-            && p.pid == cppid
+            && p.tgid == ctgid
             && p.wait_len & flag != 0
             && (p.wait_on == WaitOn::Any
                 || p.wait_on == WaitOn::Child(cpid)
@@ -2549,10 +2558,19 @@ fn child_change(cpid: u64, cpgid: u64, cppid: u64, status: u64, flag: u64) {
                 || p.wait_on == WaitOn::WaitIdChild(cpid)
                 || p.wait_on == WaitOn::WaitIdGroup(cpgid))
         {
+            // Thread-group scoped: several members may wait, but a
+            // stop/cont report is single-consume like an exit — the
+            // first consuming waiter takes it, later ones keep
+            // waiting for the next event (WNOWAIT peeks never
+            // consume, so they always resolve).
             let is_wid = matches!(
                 p.wait_on,
                 WaitOn::WaitIdAny | WaitOn::WaitIdChild(_) | WaitOn::WaitIdGroup(_)
             );
+            let consuming = !(is_wid && p.wait_len & WNOWAIT != 0);
+            if consuming && delivered {
+                continue;
+            }
             if is_wid {
                 // waitid: the 128-byte siginfo and rax=0, like the
                 // exit path's WaitId arm.
@@ -2586,12 +2604,11 @@ fn child_change(cpid: u64, cpgid: u64, cppid: u64, status: u64, flag: u64) {
             }
             // A waitid-WNOWAIT peek leaves the event consumable —
             // it doesn't count as a delivered report.
-            let consumed = !(is_wid && p.wait_len & WNOWAIT != 0);
             p.state = TaskState::Runnable;
             p.wait_on = WaitOn::None;
             p.wait_ptr = 0;
             p.wait_len = 0;
-            delivered |= consumed;
+            delivered |= consuming;
         }
     }
     // A delivered report is consumed — without this, the child's
@@ -43913,11 +43930,18 @@ fn wake_waiter_for_child(
     cuid: u32,
 ) -> bool {
     // Pre-loop capture: the exiting child's vpid for namespaced
-    // parents (the mutable iteration below can't re-borrow).
+    // parents (the mutable iteration below can't re-borrow), and
+    // the recorded parent's TGID — wait parentage is thread-group
+    // scoped, so any member of the parent's group collects the
+    // status, not just the forking task itself.
     let cvpid = tasks.iter().flatten()
         .find(|x| x.pid == cpid)
         .map(|x| x.vpid)
         .unwrap_or(cpid);
+    let ptgid = tasks.iter().flatten()
+        .find(|x| x.pid == ppid)
+        .map(|x| x.tgid)
+        .unwrap_or(ppid);
     let mut collected = false;
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
@@ -43928,13 +43952,22 @@ fn wake_waiter_for_child(
                 || p.wait_on == WaitOn::WaitIdChild(cpid)
                 || p.wait_on == WaitOn::WaitIdGroup(cpgid));
         if p.state == TaskState::Blocked
-            && p.pid == ppid
+            && p.tgid == ptgid
             && (wid_hit
                 || p.wait_on == WaitOn::Any
                 || p.wait_on == WaitOn::Child(cpid)
                 || p.wait_on == WaitOn::Group(cpgid)
                 || p.wait_on == WaitOn::Vfork(cpid))
         {
+            // A zombie is single-consume: the first real waiter
+            // collects it, later group members keep waiting for the
+            // next child. Vfork resumes and waitid-WNOWAIT peeks
+            // never consume, so they always resolve.
+            let peek = p.wait_on == WaitOn::Vfork(cpid)
+                || (wid_hit && p.wait_len & WNOWAIT != 0);
+            if !peek && collected {
+                continue;
+            }
             if wid_hit {
                 // waitid reports the 128-byte siginfo (validated at
                 // arm) and returns 0 — WNOWAIT peeks: the zombie
@@ -43975,9 +44008,7 @@ fn wake_waiter_for_child(
             // the parent's own wait4. A waitid-WNOWAIT peek is the
             // same kind of non-consume. Real waits mark the zombie
             // collected so a second wait can't see it twice.
-            if !(p.wait_on == WaitOn::Vfork(cpid)
-                || (wid_hit && p.wait_len & WNOWAIT != 0))
-            {
+            if !peek {
                 collected = true;
             }
             p.state = TaskState::Runnable;
@@ -44030,6 +44061,26 @@ fn reparent_orphans(
     }
     // SAFETY: single CPU, death path non-reentrant (see above).
     let zom = unsafe { &mut *core::ptr::addr_of_mut!(ZOM) };
+    // Linux find_new_reaper tries a live member of the dying
+    // task's OWN thread group first — children stay waitable by
+    // the surviving siblings instead of leaping to ns-init or a
+    // subreaper while the group still lives.
+    let (dtgid, dpni) = tasks
+        .iter()
+        .flatten()
+        .find(|t| t.pid == cpid)
+        .map(|t| (t.tgid, t.pidni))
+        .unwrap_or((0, 0));
+    let group_reaper = if dtgid != 0 {
+        tasks.iter().flatten()
+            .find(|t| {
+                t.tgid == dtgid && t.pidni == dpni
+                    && t.pid != cpid && t.state != TaskState::Exited
+            })
+            .map(|t| (t.pid, t.vpid))
+    } else {
+        None
+    };
     let mut nz = 0usize;
     for s in tasks.iter_mut() {
         if let Some(t) = s.as_mut() {
@@ -44046,20 +44097,34 @@ fn reparent_orphans(
             } else {
                 0
             };
-            let target_reaper =
-                if nsr != 0 && nsr != cpid { nsr } else { reaper };
+            // (reaper pid, reaper's ns-local id for vppid/report):
+            // group member first (same ns by construction), then
+            // ns-init (vpid 1), then the subreaper/init chain.
+            let ns_take = nsr != 0 && nsr != cpid;
+            let grp_take = t.pidni == dpni && group_reaper.is_some();
+            let (target_reaper, reaper_vpid) = if grp_take {
+                group_reaper.unwrap()
+            } else if ns_take {
+                (nsr, 1)
+            } else {
+                (reaper, 0)
+            };
             if t.ppid == cpid && !attached {
                 if t.state == TaskState::Exited && target_reaper != 0 {
-                    let report_pid =
-                        if nsr != 0 && target_reaper == nsr { t.vpid } else { t.pid };
+                    let report_pid = if grp_take || ns_take {
+                        t.vpid
+                    } else {
+                        t.pid
+                    };
                     zom[nz] = (t.pid, t.pgid, t.exit_status, t.uid, (target_reaper << 32) | (report_pid & 0xffff_ffff));
                     nz += 1;
                 }
                 t.ppid = target_reaper;
                 if t.pidni != 0 {
-                    // ns-local parent pid: vpid 1 when adopted by the
-                    // namespace init; 0 when orphaned out of the ns.
-                    t.vppid = if target_reaper == nsr && nsr != 0 { 1 } else { 0 };
+                    // ns-local parent pid: the member's vpid for a
+                    // group adoption, vpid 1 for ns-init, 0 when
+                    // orphaned out of the ns.
+                    t.vppid = reaper_vpid;
                 }
             }
             if t.rppid == cpid {
@@ -45642,9 +45707,29 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
 /// (reap + status), then per flags an unreported stop or continue.
 /// Called on entry and again under the armed wait so a child that
 /// changed state in the arm window can't strand the parent.
+/// Wait parentage is thread-GROUP scoped (Linux wait(2)): a child
+/// forked by any member is waitable by every member of that
+/// member's group. ppid names the forking TASK; the visible parent
+/// set is every pid whose task shares the caller's tgid — the
+/// leader's pid (= tgid) plus each member's own pid.
+fn wait_group_set(
+    tasks: &[Option<Task>],
+    mytgid: u64,
+    out: &mut [u64; MAX_TASKS],
+) -> usize {
+    let mut n = 0usize;
+    for t in tasks.iter().flatten() {
+        if t.tgid == mytgid && n < MAX_TASKS {
+            out[n] = t.pid;
+            n += 1;
+        }
+    }
+    n
+}
+
 fn wait4_collect(
     tasks: &mut [Option<Task>],
-    cpid: u64,
+    mytgid: u64,
     mypgid: u64,
     pid: i64,
     status_va: u64,
@@ -45652,8 +45737,10 @@ fn wait4_collect(
     pidni: u8,
 ) -> Option<u64> {
     const EFAULT_: u64 = (-14i64) as u64;
+    let mut gset = [0u64; MAX_TASKS];
+    let ng = wait_group_set(tasks, mytgid, &mut gset);
     let relevant = |t: &Task| {
-        t.ppid == cpid
+        gset[..ng].contains(&t.ppid)
             && (pid == -1
                 || (pid > 0 && t.pid == pid as u64)
                 || (pid == 0 && t.pgid == mypgid)
@@ -45737,10 +45824,10 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
         return EINVAL;
     }
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
-    let (cpid, mypgid, pidni) = unsafe {
+    let (mytgid, mypgid, pidni) = unsafe {
         (*core::ptr::addr_of!(TASKS))[cur]
             .as_ref()
-            .map(|t| (t.pid, t.pgid, t.pidni))
+            .map(|t| (t.tgid, t.pgid, t.pidni))
             .unwrap_or((0, 0, 0))
     };
     // Namespace input translation: a positive pid is the caller-ns
@@ -45752,11 +45839,13 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
         pid
     };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if let Some(r) = wait4_collect(tasks, cpid, mypgid, pid, status_va, flags, pidni) {
+    if let Some(r) = wait4_collect(tasks, mytgid, mypgid, pid, status_va, flags, pidni) {
         return r;
     }
+    let mut gset = [0u64; MAX_TASKS];
+    let ng = wait_group_set(tasks, mytgid, &mut gset);
     let relevant = |t: &Task| {
-        t.ppid == cpid
+        gset[..ng].contains(&t.ppid)
             && (pid == -1
                 || (pid > 0 && t.pid == pid as u64)
                 || (pid == 0 && t.pgid == mypgid)
@@ -45796,7 +45885,7 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
     // With wait_on set the exit path now sees us; a race that
     // already ran shows Runnable with the pid in rax.
     if tasks[cur].as_ref().unwrap().state == TaskState::Blocked {
-        if let Some(r) = wait4_collect(tasks, cpid, mypgid, pid, status_va, flags, pidni)
+        if let Some(r) = wait4_collect(tasks, mytgid, mypgid, pid, status_va, flags, pidni)
         {
             let t = tasks[cur].as_mut().unwrap();
             t.wait_on = WaitOn::None;
@@ -45841,14 +45930,16 @@ fn waitid_report(t: &Task, code: i32, st: i32, infop: u64, pml4: u64) -> u64 {
 /// clear) so a later wait sees the same event.
 fn waitid_collect(
     tasks: &mut [Option<Task>],
-    cpid: u64,
+    mytgid: u64,
     sel: i64,
     infop: u64,
     pml4: u64,
     flags: u64,
 ) -> Option<u64> {
+    let mut gset = [0u64; MAX_TASKS];
+    let ng = wait_group_set(tasks, mytgid, &mut gset);
     let relevant = |t: &Task| {
-        t.ppid == cpid && (sel == -1 || (sel > 0 && t.pid == sel as u64) || (sel < -1 && t.pgid == (-sel) as u64))
+        gset[..ng].contains(&t.ppid) && (sel == -1 || (sel > 0 && t.pid == sel as u64) || (sel < -1 && t.pgid == (-sel) as u64))
     };
     let nowait = flags & WNOWAIT != 0;
     if flags & WEXITED != 0 {
@@ -45948,18 +46039,20 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64) -> u
         _ => return EINVAL,
     };
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
-    let (cpid, pml4) = unsafe {
+    let (mytgid, pml4) = unsafe {
         (*core::ptr::addr_of!(TASKS))[cur]
             .as_ref()
-            .map(|t| (t.pid, t.pml4))
+            .map(|t| (t.tgid, t.pml4))
             .unwrap_or((0, 0))
     };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if let Some(r) = waitid_collect(tasks, cpid, sel, infop, pml4, flags) {
+    if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags) {
         return r;
     }
+    let mut gset = [0u64; MAX_TASKS];
+    let ng = wait_group_set(tasks, mytgid, &mut gset);
     let relevant = |t: &Task| {
-        t.ppid == cpid && (sel == -1 || (sel > 0 && t.pid == sel as u64) || (sel < -1 && t.pgid == (-sel) as u64))
+        gset[..ng].contains(&t.ppid) && (sel == -1 || (sel > 0 && t.pid == sel as u64) || (sel < -1 && t.pgid == (-sel) as u64))
     };
     if !tasks.iter().flatten().any(relevant) {
         return ECHILD;
@@ -45999,7 +46092,7 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64) -> u
     // arming ran the wake loop with nobody home; with wait_on set
     // the exit path now sees us and leaves the pid in ctx.rax.
     if tasks[cur].as_ref().unwrap().state == TaskState::Blocked {
-        if let Some(r) = waitid_collect(tasks, cpid, sel, infop, pml4, flags) {
+        if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags) {
             let t = tasks[cur].as_mut().unwrap();
             t.wait_on = WaitOn::None;
             t.wait_ptr = 0;
@@ -46104,7 +46197,7 @@ pub fn sys_setpgid(pid: u64, pgid: u64) -> u64 {
     let Some(me) = cur_mut() else {
         return EINVAL;
     };
-    let (my_pid, my_sid) = (me.pid, me.sid);
+    let (my_pid, my_sid, my_tgid) = (me.pid, me.sid, me.tgid);
     let target_pid = if pid == 0 { my_pid } else { pid };
     let new_pgid = if pgid == 0 { target_pid } else { pgid };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -46118,8 +46211,12 @@ pub fn sys_setpgid(pid: u64, pgid: u64) -> u64 {
         let t = tasks[i].as_ref().unwrap();
         (t.ppid, t.sid, t.did_exec)
     };
-    if target_pid != my_pid && t_ppid != my_pid {
-        return ESRCH; // only self or an own child
+    // "Own child" is thread-GROUP scoped like wait(2): a member may
+    // move a child forked by any sibling in its group.
+    let mut cg = [0u64; MAX_TASKS];
+    let cng = wait_group_set(tasks, my_tgid, &mut cg);
+    if target_pid != my_pid && !cg[..cng].contains(&t_ppid) {
+        return ESRCH; // only self or a group child
     }
     if t_sid == target_pid {
         return EPERM_; // session leaders can't change groups
@@ -46158,10 +46255,20 @@ pub fn sys_setpgid(pid: u64, pgid: u64) -> u64 {
             }
         }
         for w in wakes[..nw].iter() {
-            let empty = !tasks
+            // The waiter sees its whole THREAD GROUP's children —
+            // the emptiness test must use the same parent set as
+            // wait4_collect or a sibling's child strands it.
+            let wtgid = tasks
                 .iter()
                 .flatten()
-                .any(|c| c.ppid == *w && c.pgid == old_pgid);
+                .find(|t| t.pid == *w)
+                .map(|t| t.tgid)
+                .unwrap_or(0);
+            let mut gset = [0u64; MAX_TASKS];
+            let ng = wait_group_set(tasks, wtgid, &mut gset);
+            let empty = !tasks.iter().flatten().any(|c| {
+                gset[..ng].contains(&c.ppid) && c.pgid == old_pgid
+            });
             if empty {
                 if let Some(p) = tasks.iter_mut().flatten().find(|t| t.pid == *w) {
                     if p.state == TaskState::Blocked
