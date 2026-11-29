@@ -431,8 +431,9 @@ pub(crate) fn rustux_main(
         (boot_rsp & !(2 * 1024 * 1024 - 1)) + 2 * 1024 * 1024,
     );
     let rng_hw = rand::init();
+    assert!(rand::selftest(), "rand ChaCha20 KAT / fast-key-erasure selftest failed");
     kprintln!(con,
-        "rustux: rand: CSPRNG seeded ({})",
+        "rustux: rand: CSPRNG seeded ({}, RFC7539 KAT + fast-key-erasure ok)",
         if rng_hw { "rdrand" } else { "rdtsc fallback, weak seed" }
     );
     kprintln!(con,
