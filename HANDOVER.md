@@ -11326,3 +11326,56 @@ Also established: data.tar.xz — payload IS xz-compressed, so liblzma
 stream decoder is in the path, but dpkg/liblzma extraction decoding
 is single-threaded (xz CLI multithreading is not used by liblzma
 stream_decoder) — the threads angle for DECODING is weak.
+
+## run-369l — instrumentation hole discovered + mkdtest userspace repro
+
+INSTRUMENTATION HOLE: the mkdir-fail printk only fires in the
+`!dir_exists(par)` branch of fs_mkdir. mkdir can ALSO fail ENOENT
+inside canon_path() or resolve_links() (intermediate component
+resolution) — those paths return early with NO logging. So "no
+mkdir-fail lines in failing boots" does NOT prove mkdir succeeded —
+dpkg's mkdirs may be failing silently in canon/resolve. The run-369k
+inference (mkdir succeeded because cleanup shows non-empty dirs) still
+holds independently, but the instrumentation absence proves nothing.
+
+mkdtest (kernel/user/mkdtest.c): userspace reproduction of the exact
+extraction sequence — mkdir /usr/share/locale/mkdtN +
+/LC_MESSAGES + open(O_CREAT) hello.mo.dpkg-new, 300 rounds, in
+vdir-copyup territory. Isolated: CLEAN (after fixing the test's own
+chain creation — minimal initrd lacks /usr). In-suite under load:
+decisive experiment — if create-enoent>0 reproduces in-suite while
+dpkgtest flakes, the filesystem-layer theory is confirmed with a
+2KB repro and zero dpkg/xz involvement. Registered in USER_ELFS +
+mkinitrd.
+
+## run-369m — mkdtest in-suite: filesystem sequence theory DEAD in simple form
+
+Decisive boot result: dpkgtest flaked (6 failures) in the SAME boot
+where mkdtest ran 300 rounds of mkdir+mkdir+create in
+/usr/share/locale — ZERO create-enoent, zero mkfail. The simple
+mkdir→create visibility-race theory is dead: the filesystem layer
+handles the exact extraction path sequence correctly under full
+suite concurrency in a single process.
+
+What still discriminates real dpkg from mkdtest (ranked):
+1. MULTI-PROCESS concurrent access to the same path tree — dpkg-deb
+   child + dpkg parent + cleanup processes walking/writing the same
+   dirs; mkdtest is single-process. Path-walk/copyup locking or
+   lookup races across processes is the live candidate.
+2. dpkg's actual syscall shape: openat with dirfd? O_TMPFILE?
+   .dpkg-new then RENAME to final — the rename half never tested.
+   Actual large data writes through the vfile copyup layer
+   (mkdtest wrote 1 byte).
+3. install/remove CYCLES — dpkgtest loops; later iterations operate
+   on trees dirtied by prior removals (rmdir/unlink residue, vdir
+   slot reuse) — mkdtest always uses fresh paths.
+4. canon_path/resolve_links ENOENT hole (run-369l) — dpkg's mkdirs
+   may fail silently there; if mkdir sl/ fails in resolve but the
+   tar dir member order still creates LC_MESSAGES later... note the
+   ENOTEMPTY cleanup only requires LC_MESSAGES to exist.
+
+NEXT CHEAP EXPERIMENT: mkdtest2 — same loop but (a) operating on the
+SAME paths repeatedly (install/remove cycle shape, not fresh paths),
+(b) rename .dpkg-new -> final after write, (c) fork a concurrent
+reader/writer pair on the same tree. Any ENOENT reproduction there
+cracks the bug open without further hunting.
