@@ -11047,3 +11047,30 @@ so one wedged boot names the premature closer. Reproducer source at
   to collect pipe-eof evidence), /tmp/bootfin.sh boots
   /tmp/fin-esp.img — REBUILD that image after any kernel change
   (`make esp.img && cp esp.img /tmp/fin-esp.img`).
+
+## run-369d — dpkg PRIMARY error captured: ENOENT creating .dpkg-new
+
+- Full error chain extracted from raw serial bytes in hunt-loop1:
+  `dpkg: error processing archive (--install): unable to create
+  '/usr/share/locale/sl/LC_MESSAGES/hello.mo.dpkg-new' (while
+  processing './usr/share/locale/sl/LC_MESSAGES/hello.mo'): No such
+  file or directory` — then the cleanup cascade (ENOTEMPTY removing
+  sl/) and the lzma EPIPE, both downstream noise.
+- THE BUG: extraction-time file creation intermittently finds the
+  parent directory missing. dpkg mkdirs the extraction dirs first;
+  ENOENT at create means the mkdir either failed silently (dpkg
+  treats mkdir errors as benign-maybe-existing) or the vdir lookup
+  doesn't see it. Intermittent + concurrency-correlated.
+- Prime suspect ranked: (1) mkdir failing under suite load — the
+  vdir ENOSPC printk NEVER appears in logs (MAX_VDIRS=2048) —
+  instrument mkdir failure returns with path+errno prints and hunt
+  again; (2) canon_path/resolve_links mishandling a path shape dpkg
+  emits — deterministic shapes wouldn't flake though; (3) vdir
+  creation succeeding but dir_exists missing it — lookup-consistency
+  bug in shared VDIRS under concurrent mutation.
+- Artifact caution: an isolated-dpkgtest initrd MUST include flat
+  `busybox` (the test execs /busybox for rm cleanup — missing it
+  yields exit-127 noise, not the bug). Recipe in /tmp/dpkgiso.sh.
+  The isolated install PASSED the one time it ran — unknown whether
+  install flakes in isolation: if never, the bug requires suite
+  concurrency (points to shared-table interference).
