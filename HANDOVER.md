@@ -10840,3 +10840,34 @@ Loopback frames are netns-tagged end-to-end: LO_Q entries carry the sender's ns 
 - Real fix still needed: either solve the scaling mystery and bump,
   or make init spawn the suite in waves. Suite-wide green gate remains
   OPEN. sister session's nettest.c delta still uncommitted, untouched.
+
+## run-108 — MAX_TASKS mystery CRACKED: races, not corruption (correction to run-107)
+- Single-instance harness (credtest only, no init alias — it re-execs
+  "credtest" by relative path): capset-pid-1 FAIL is pure harness noise
+  (hdr.pid=1 hardcoded as "another task" — but credtest IS pid 1
+  isolated). execveat failures in run-107 were dual-instance noise.
+- Threshold bisect: 137/148/154 clean, 157/160 broken — BUT the failure
+  count VARIES across identical boots (9/9/8/7/10). Memory corruption
+  is deterministic given identical layout; varying counts mean RACES.
+  QEMU boot timing is host-clock driven, so race outcomes shift.
+- Decoupling experiment: MAX_TASKS=160 with all 8 side tables pinned
+  at 136 → still broken, so the side tables are innocent. The scan
+  loops (scheduler/kill/wait iterate MAX_TASKS slots) run ~18% longer,
+  shifting syscall timing — the pipe-protocol chain tests (credtest/
+  pgtest subreaper+ptrace harnesses) have latent timing races that
+  flip losers. No evidence of any kernel memory bug at any cap.
+- Full suite at 160 (parallel harness): fork ENOMEM cascades GONE
+  (zero "Cannot allocate memory" vs 3 at 136), netnstest spawns+runs,
+  credtest exits instead of wedging — but the suite still wedges, now
+  with pgtest parked in PipeRead. THE WEDGE IS A VICTIM LOTTERY:
+  whichever pipe-chain test loses the timing race first. Wedge
+  signature: r=1 w=1 avail=0 — the protocol partner never writes and
+  the reader has NO TIMEOUT (test-design flaw amplified by timing).
+- CONCLUSION: the MAX_TASKS bump is probably safe kernel-wise, but
+  useless until the chain tests get timeouts or the underlying pipe
+  protocol race is found. Correct fix order: (1) find why a protocol
+  child never writes under load (genuine kernel race possibility:
+  write-end inheritance across fork keeping w=1 open in the reader
+  itself — inspect pgtest/credtest pipe close discipline first,
+  that's test code), (2) then reassess capacity. The 136 cap stands;
+  user.rs warning comment remains accurate.
