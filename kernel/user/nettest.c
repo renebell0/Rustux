@@ -1364,6 +1364,167 @@ int main(void) {
         v = 4096;
         check(setsockopt(s, SOL_SOCKET, SO_SNDBUFFORCE, &v, 2) == -1 &&
               errno == EINVAL, "sndbufforce optlen2 EINVAL");
+        /* SO_ERROR is a latched sk_err, consumed once: a refused
+         * connect latches ECONNREFUSED, an established conn's RST
+         * latches ECONNRESET. */
+        int rf = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in rp = la;
+        rp.sin_port = htons(1); /* closed loopback port */
+        check(rf >= 0 &&
+              connect(rf, (struct sockaddr *)&rp, sizeof(rp)) == -1 &&
+              errno == ECONNREFUSED, "soerr refused connect");
+        v = -1;
+        vl = 4;
+        check(getsockopt(rf, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == ECONNREFUSED, "soerr refused latch");
+        v = -1;
+        vl = 4;
+        check(getsockopt(rf, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == 0, "soerr refused consumed");
+        close(rf);
+        /* Established conn RST: the accepted side linger0-closes,
+         * the connector's SO_ERROR reports ECONNRESET once. */
+        int bl2 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4401);
+        check(bl2 >= 0 &&
+              bind(bl2, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl2, 1) == 0, "soerr listener");
+        int ck2 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4401);
+        check(ck2 >= 0 &&
+              connect(ck2, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "soerr connect");
+        int as3 = accept(bl2, NULL, NULL);
+        check(as3 >= 0, "soerr accept");
+        struct linger z2 = { .l_onoff = 1, .l_linger = 0 };
+        check(setsockopt(as3, SOL_SOCKET, SO_LINGER, &z2, 8) == 0,
+              "soerr linger0 set");
+        check(close(as3) == 0, "soerr linger0 close");
+        v = -1;
+        vl = 4;
+        check(getsockopt(ck2, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == ECONNRESET, "soerr rst latch");
+        v = -1;
+        vl = 4;
+        check(getsockopt(ck2, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == 0, "soerr rst consumed");
+        close(ck2);
+        close(bl2);
+        /* tcp_reset's three-way split: a conn in CloseWait (peer
+         * FIN received, ours still open) reports EPIPE, not
+         * ECONNRESET. as4 FINs first (ck3 -> CloseWait), then
+         * linger0-closes from FinWait — linger aborts any state —
+         * and ck3's was==CloseWait arm latches EPIPE. */
+        int bl3 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4402);
+        check(bl3 >= 0 &&
+              bind(bl3, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl3, 1) == 0, "cw listener");
+        int ck3 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4402);
+        check(ck3 >= 0 &&
+              connect(ck3, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "cw connect");
+        int as4 = accept(bl3, NULL, NULL);
+        check(as4 >= 0, "cw accept");
+        struct linger z3 = { .l_onoff = 1, .l_linger = 0 };
+        check(setsockopt(as4, SOL_SOCKET, SO_LINGER, &z3, 8) == 0,
+              "cw linger0 set");
+        check(shutdown(as4, SHUT_WR) == 0, "cw peer fin");
+        check(close(as4) == 0, "cw linger0 close");
+        v = -1;
+        vl = 4;
+        check(getsockopt(ck3, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == EPIPE, "cw rst latch EPIPE");
+        close(ck3);
+        close(bl3);
+        /* Consume-once across the data path too: send() wins the
+         * latched sk_err first (-ECONNRESET), then recv hits EOF
+         * and SO_ERROR reads 0. */
+        int bl4 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4403);
+        check(bl4 >= 0 &&
+              bind(bl4, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl4, 1) == 0, "sc listener");
+        int ck4 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4403);
+        check(ck4 >= 0 &&
+              connect(ck4, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "sc connect");
+        int as5 = accept(bl4, NULL, NULL);
+        check(as5 >= 0, "sc accept");
+        check(setsockopt(as5, SOL_SOCKET, SO_LINGER, &z3, 8) == 0,
+              "sc linger0 set");
+        check(close(as5) == 0, "sc linger0 close");
+        char srb[8];
+        check(send(ck4, srb, 1, 0) == -1 && errno == ECONNRESET,
+              "sc send consume");
+        check(send(ck4, srb, 1, 0) == -1 && errno == EPIPE,
+              "sc send epipe");
+        check(recv(ck4, srb, sizeof(srb), 0) == 0, "sc recv eof");
+        v = -1;
+        vl = 4;
+        check(getsockopt(ck4, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == 0, "sc all consumed");
+        close(ck4);
+        close(bl4);
+        /* Same latch, recv() first: -ECONNRESET once, then EOF;
+         * send afterwards answers EPIPE and SO_ERROR stays 0. */
+        int bl5 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4404);
+        check(bl5 >= 0 &&
+              bind(bl5, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl5, 1) == 0, "rc listener");
+        int ck5 = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4404);
+        check(ck5 >= 0 &&
+              connect(ck5, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "rc connect");
+        int as6 = accept(bl5, NULL, NULL);
+        check(as6 >= 0, "rc accept");
+        check(setsockopt(as6, SOL_SOCKET, SO_LINGER, &z3, 8) == 0,
+              "rc linger0 set");
+        check(close(as6) == 0, "rc linger0 close");
+        check(recv(ck5, srb, sizeof(srb), 0) == -1 &&
+              errno == ECONNRESET, "rc recv consume");
+        check(recv(ck5, srb, sizeof(srb), 0) == 0, "rc recv eof");
+        check(send(ck5, srb, 1, 0) == -1 && errno == EPIPE,
+              "rc send epipe");
+        v = -1;
+        vl = 4;
+        check(getsockopt(ck5, SOL_SOCKET, SO_ERROR, &v, &vl) == 0 &&
+              v == 0, "rc all consumed");
+        close(ck5);
+        close(bl5);
+        /* A RST'd child still in the accept backlog is destroyed
+         * (inet_csk_destroy_sock), never minted: ca and cb both
+         * complete into bl6's backlog, ca linger0-closes (RST),
+         * and accept must hand back cb's live conn — proven by
+         * cb's byte arriving on the accepted fd. */
+        int bl6 = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4405);
+        check(bl6 >= 0 &&
+              bind(bl6, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(bl6, 4) == 0, "bq listener");
+        int ca = socket(AF_INET, SOCK_STREAM, 0);
+        int cb = socket(AF_INET, SOCK_STREAM, 0);
+        d2.sin_port = htons(4405);
+        check(ca >= 0 && cb >= 0 &&
+              connect(ca, (struct sockaddr *)&d2, sizeof(d2)) == 0 &&
+              connect(cb, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "bq connects");
+        check(setsockopt(ca, SOL_SOCKET, SO_LINGER, &z3, 8) == 0,
+              "bq linger0 set");
+        check(close(ca) == 0, "bq rst close");
+        int as7 = accept(bl6, NULL, NULL);
+        check(as7 >= 0, "bq accept");
+        check(send(cb, "x", 1, 0) == 1, "bq send");
+        char xb = 0;
+        check(recv(as7, &xb, 1, 0) == 1 && xb == 'x',
+              "bq live child minted");
+        close(as7);
+        close(cb);
+        close(bl6);
         close(s);
         close(u);
     }

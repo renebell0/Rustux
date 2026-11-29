@@ -4221,12 +4221,13 @@ fn vfile_stamp(v: &mut VFile, mode: u64, umask: u16) {
 }
 
 /// getsockopt(fd, level, optname, optval, optlen): the read half of
-/// the socket-option surface — nonblocking connects poll SO_ERROR,
-/// callers sanity-check SO_TYPE. Honest values where the socket
-/// layer tracks them (type, dead state as SO_ERROR), benign zeroes
-/// elsewhere; ENOPROTOOPT is Linux's honest answer for options we
-/// never stored. *optlen round-trips like Linux (input cap, output
-/// actual size, min 4 for int options).
+/// the socket-option surface — nonblocking connects poll SO_ERROR
+/// (the latched sk_err, consumed once), callers sanity-check
+/// SO_TYPE. Honest values where the socket layer tracks them
+/// (type, err), benign zeroes elsewhere; ENOPROTOOPT is Linux's
+/// honest answer for options we never stored. *optlen round-trips
+/// like Linux (input cap, output actual size, min 4 for int
+/// options).
 /// Copy out the option blob for (tab, slot); None = stale slot.
 /// tab: 0 udp, 1 tcp, 2 pkt, 3 unix, 4 nl — the tags
 /// fd_socket/fd_getsockopt resolve FdKind to.
@@ -4474,19 +4475,14 @@ pub fn fd_getsockopt(
                 )
             }
             Some(FdKind::Tcp(i)) => {
-                let (dead, lis) = unsafe {
+                let (e, lis) = unsafe {
                     &*core::ptr::addr_of!(TCPSOCKS)
                 }
                 .get(*i)
                 .and_then(|k| k.as_ref())
-                .map(|k| {
-                    (
-                        k.dead || k.state == TcpState::Closed,
-                        k.state == TcpState::Listen,
-                    )
-                })
-                .unwrap_or((false, false));
-                (1, if dead { 111 } else { 0 }, 1u8, *i, lis, 6u32, 2u32)
+                .map(|k| (k.err as i64, k.state == TcpState::Listen))
+                .unwrap_or((0, false));
+                (1, e, 1u8, *i, lis, 6u32, 2u32)
             }
             Some(_) => return ENOTSOCK,
             None => return EBADF,
@@ -4501,10 +4497,21 @@ pub fn fd_getsockopt(
         }
         (1, 4) => {
             // SO_ERROR consumes the pending error once — Linux's
-            // xchg in sock_getsockopt.
+            // xchg in sock_getsockopt. TCP latches sk_err at RST/
+            // timeout; unix latches err at peer death.
             if errv != 0 && tab == 3 {
                 if let Some(k) = unsafe {
                     &mut *core::ptr::addr_of_mut!(UNIXSOCKS)
+                }
+                .get_mut(si)
+                .and_then(|s| s.as_mut())
+                {
+                    k.err = 0;
+                }
+            }
+            if errv != 0 && tab == 1 {
+                if let Some(k) = unsafe {
+                    &mut *core::ptr::addr_of_mut!(TCPSOCKS)
                 }
                 .get_mut(si)
                 .and_then(|s| s.as_mut())
@@ -31162,7 +31169,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 }
                 Some(k) => {
                     let mut r = 0;
-                    if k.dead {
+                    // tcp_poll's POLLERR tracks pending sk_err —
+                    // it clears once SO_ERROR/recv/send consume it.
+                    if k.err != 0 {
                         r |= POLLERR;
                     }
                     // tcp_poll's shutdown arms: RCV reads ready
@@ -31935,8 +31944,13 @@ fn poll_expire() {
                             tcp_socks()[si].as_mut().filter(|k| k.gen == g)
                         {
                             k.dead = true;
+                            k.err = 110; // ETIMEDOUT — sk_err
                             k.state = TcpState::Closed;
                         }
+                        // Other observers (poll/epoll siblings on
+                        // the same fd) must rescan for POLLERR.
+                        epoll_edge(&FdKind::Tcp(si));
+                        wake_pollers();
                     }
                 }
                 WaitOn::Timer => t.ctx.rax = 0, // nanosleep elapsed
@@ -36636,6 +36650,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             ctl_at: 0,
             ctl_tries: 0,
             dead: false,
+            err: 0,
             shut: 0,
             rxl: 0,
             rcvtimeo: 0,
@@ -42495,6 +42510,10 @@ struct TcpSock {
     ctl_tries: u8,
     /// RST seen — reads fail ECONNRESET, writes EPIPE.
     dead: bool,
+    /// sk_err — the pending soft error SO_ERROR xchg-consumes
+    /// once (ECONNRESET on RST, ECONNREFUSED on refused connect,
+    /// ETIMEDOUT on the SYN bound). Local closes never latch it.
+    err: i32,
     /// shutdown(2) mask — Linux's sk_shutdown: bit0 RCV_SHUTDOWN
     /// (SHUT_RD), bit1 SEND_SHUTDOWN (SHUT_WR). inet_shutdown
     /// latches it before tcp_shutdown runs; send() checks the
@@ -42824,7 +42843,6 @@ fn wake_accept(li: usize) {
 /// stream buffer through ITS page tables — or EOF/error without
 /// data, matching what a re-run recv() would return.
 fn wake_tcp_recv(ci: usize) {
-    const ECONNRESET: u64 = (-104i64) as u64;
     let cgen = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }[ci]
         .as_ref()
         .map(|k| k.gen)
@@ -42852,7 +42870,10 @@ fn wake_tcp_recv(ci: usize) {
         let (pport, pip) = (k.peer_port, k.peer_ip);
         let mut winup = false;
         if k.dead {
-            t.ctx.rax = ECONNRESET;
+            // sock_error() xchg: the first woken reader gets
+            // -sk_err, the rest see EOF like Linux's TCP_CLOSE.
+            let e = core::mem::take(&mut k.err);
+            t.ctx.rax = if e != 0 { (-(e as i64)) as u64 } else { 0 };
         } else if k.rxl > 0 {
             let n = core::cmp::min(k.rxl, t.wait_len as usize);
             if !write_task_bytes(t.pml4, t.wait_ptr, &tcp_rxb(ci)[..n]) {
@@ -42929,13 +42950,27 @@ fn tcp_rx_conn(
     k.peer_mac = src_mac;
     if flags & crate::net::TCP_RST != 0 {
         let was = k.state;
+        // tcp_reset(): SYN_SENT->ECONNREFUSED, CLOSE_WAIT->EPIPE,
+        // CLOSE->ignore entirely, else ECONNRESET — latched for
+        // SO_ERROR and the first data-path consumer.
+        if was == TcpState::Closed {
+            return;
+        }
         k.dead = true;
         k.state = TcpState::Closed;
-        if k.orphan || matches!(was, TcpState::SynRecv) {
+        k.err = match was {
+            TcpState::SynSent => 111,
+            TcpState::CloseWait => 32,
+            _ => 104,
+        };
+        // parent!=MAX is exactly the still-unaccepted queue (accept's
+        // mint clears it) — a RST'd backlog child is destroyed like
+        // Linux's inet_csk_destroy_sock, never minted by accept().
+        if k.orphan || k.parent != usize::MAX {
             tcp_free(ci); // nothing else references it
             return;
         }
-        wake_waiter(WaitOn::TcpConn(ci, k.gen), (-111i64) as u64); // ECONNREFUSED
+        wake_waiter(WaitOn::TcpConn(ci, k.gen), (-(k.err as i64)) as u64);
         wake_tcp_recv(ci);
         epoll_edge(&FdKind::Tcp(ci));
         wake_pollers();
@@ -43140,6 +43175,7 @@ pub fn tcp_rx(
             ctl_at: 0,
             ctl_tries: 0,
             dead: false,
+            err: 0,
             shut: 0,
             rxl: 0,
             rcvtimeo: lrcv,
@@ -43334,8 +43370,23 @@ fn tcp_retx() {
         }
         match k.state {
             TcpState::SynSent => {
-                if k.ctl_tries >= MAX_TRIES
-                    || now.wrapping_sub(k.ctl_at) < RTO0 << k.ctl_tries
+                if k.ctl_tries >= MAX_TRIES {
+                    // tcp_syn_retries bound: ETIMEDOUT latch + dead,
+                    // same answer as poll_expire's internal-bound
+                    // arm — covers the user-SO_SNDTIMEO-first case
+                    // where connect() already answered EAGAIN and
+                    // the handshake would otherwise stall forever.
+                    k.dead = true;
+                    k.err = 110; // ETIMEDOUT — sk_err
+                    k.state = TcpState::Closed;
+                    let gen = k.gen;
+                    wake_waiter(WaitOn::TcpConn(si, gen),
+                                (-110i64) as u64);
+                    epoll_edge(&FdKind::Tcp(si));
+                    wake_pollers();
+                    continue;
+                }
+                if now.wrapping_sub(k.ctl_at) < RTO0 << k.ctl_tries
                 {
                     continue;
                 }
@@ -43668,7 +43719,6 @@ fn tcp_recv_or_block(
     dw: bool,
 ) -> u64 {
     const ENOTCONN: u64 = (-107i64) as u64;
-    const ECONNRESET: u64 = (-104i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
     if cur_mut().is_none() {
         return EBADF;
@@ -43678,7 +43728,10 @@ fn tcp_recv_or_block(
         let socks = tcp_socks();
         let Some(k) = socks[si].as_mut() else { return EBADF };
         if k.dead {
-            return ECONNRESET;
+            // First consumer gets -sk_err once; later reads hit
+            // EOF (Linux's post-consume TCP_CLOSE answer).
+            let e = core::mem::take(&mut k.err);
+            return if e != 0 { (-(e as i64)) as u64 } else { 0 };
         }
         match k.state {
             TcpState::Estab
@@ -43751,7 +43804,10 @@ fn tcp_recv_or_block(
         let done = {
             let socks = tcp_socks();
             match socks[si].as_mut() {
-                Some(k) if k.dead => Some((-104i64) as u64),
+                Some(k) if k.dead => {
+                    let e = core::mem::take(&mut k.err);
+                    Some(if e != 0 { (-(e as i64)) as u64 } else { 0 })
+                }
                 Some(k) if k.rxl > 0 => {
                     let n = core::cmp::min(k.rxl, t.wait_len as usize);
                     // SAFETY: buf was validated writable above; the
@@ -43814,15 +43870,23 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     if !range_ok(buf, len) {
         return EFAULT;
     }
+    let mut taken = 0i32;
     let (state, dead, shut) = {
-        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        match socks[si].as_ref() {
-            Some(k) => (k.state, k.dead, k.shut),
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCKS) };
+        match socks[si].as_mut() {
+            Some(k) => {
+                if k.dead {
+                    taken = core::mem::take(&mut k.err);
+                }
+                (k.state, k.dead, k.shut)
+            }
             None => return EBADF,
         }
     };
     if dead {
-        return EPIPE_;
+        // sock_error() in tcp_sendmsg: the first send consumes
+        // sk_err (-ECONNRESET); later sends hit the EPIPE state arm.
+        return if taken != 0 { (-(taken as i64)) as u64 } else { EPIPE_ };
     }
     // SEND_SHUTDOWN latched by shutdown() — tcp_sendmsg answers
     // EPIPE even though the state already moved to FinWait.
@@ -44268,6 +44332,7 @@ fn tcp_abort_connect(si: usize) {
         return; // the RST's loopback drain already moved the slot
     }
     k.dead = true;
+    k.err = 104; // ECONNRESET — sk_err
     k.state = TcpState::Closed;
     wake_waiter(WaitOn::TcpConn(si, gen), (-104i64) as u64); // ECONNRESET
     wake_tcp_recv(si);
@@ -44318,6 +44383,24 @@ fn tcp_sock_close(si: usize) {
             // handshake can't pin the slot (see tcp_retx).
             let now = crate::apic::TICKS
                 .load(core::sync::atomic::Ordering::Relaxed);
+            if let A::Orphan = act {
+                // SO_LINGER{onoff,0} aborts even mid-handshake —
+                // Linux's linger2=0 path RSTs from any state, not
+                // just Estab/CloseWait.
+                let Some(k) = socks[si].as_mut() else { return };
+                if k.o.linger_on != 0 && k.o.linger_sec == 0 {
+                    let gen = k.gen;
+                    let _ = tcp_seg(k, crate::net::TCP_RST | crate::net::TCP_ACK, &[]);
+                    let Some(k) = socks[si].as_mut() else { return };
+                    if k.gen != gen {
+                        return; // slot recycled mid-drain — not ours
+                    }
+                    if !k.dead {
+                        k.dead = true;
+                        k.state = TcpState::Closed;
+                    }
+                }
+            }
             if let A::Fin(next) = act {
                 let Some(k) = socks[si].as_mut() else { return };
                 // SO_LINGER{onoff,0}: abortive close — RST instead
