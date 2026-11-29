@@ -15,12 +15,13 @@ const HDR_LEN: usize = 110;
 const MODE_OFF: usize = 14;
 const FILESIZE_OFF: usize = 54;
 const NAMESIZE_OFF: usize = 94;
-/// Saner-than-need bounds against malformed archives.
-const MAX_ENTRIES: usize = 256;
+/// Saner-than-need bounds against malformed archives (raised 256 -> 4096
+/// so growing multi-hundred-entry initrds never truncate silently).
+const MAX_ENTRIES: usize = 4096;
 const MAX_NAME: usize = 4096;
 
-fn align4(n: usize) -> usize {
-    (n + 3) & !3
+fn align4(n: usize) -> Option<usize> {
+    n.checked_add(3).map(|x| x & !3)
 }
 
 /// Parse an 8-digit ASCII-hex field. Any non-hex byte rejects the
@@ -67,21 +68,29 @@ fn entry_at<'a>(img: &'a [u8], off: usize) -> Option<Entry<'a>> {
     if namesize == 0 || namesize > MAX_NAME {
         return None;
     }
-    let name = img.get(off + HDR_LEN..off.checked_add(HDR_LEN + namesize)?)?;
+    let name_end = HDR_LEN.checked_add(namesize)?;
+    let name = img.get(off.checked_add(HDR_LEN)?..off.checked_add(name_end)?)?;
     // The terminator is part of namesize and must be present —
-    // the CVE-2024-53142 discipline, not a convention.
+    // the CVE-2024-53142 discipline, not a convention — and interior
+    // NULs or `..` traversal segments are rejected as malformed.
     if name[namesize - 1] != 0 {
         return None;
     }
     let name = &name[..namesize - 1];
-    let data_off = off.checked_add(align4(HDR_LEN + namesize))?;
+    let trailer = name == b"TRAILER!!!";
+    if name.contains(&0)
+        || (!trailer && name.split(|&c| c == b'/').any(|seg| seg == b".."))
+    {
+        return None;
+    }
+    let data_off = off.checked_add(align4(name_end)?)?;
     let data = img.get(data_off..data_off.checked_add(filesize)?)?;
     Some(Entry {
         name,
         data,
         mode,
-        next: data_off.checked_add(align4(filesize))?,
-        trailer: name == b"TRAILER!!!",
+        next: data_off.checked_add(align4(filesize)?)?,
+        trailer,
     })
 }
 
@@ -256,5 +265,13 @@ mod tests {
         let mut a = arc(&[(b"init", b"d")], true);
         a[56] = b'z'; // filesize digits
         assert_eq!(find(&a, b"init"), None);
+    }
+
+    #[test]
+    fn rejects_embedded_nul_and_dotdot() {
+        let a1 = arc(&[(b"init\0shadow", b"d")], true);
+        assert_eq!(find(&a1, b"init\0shadow"), None);
+        let a2 = arc(&[(b"usr/../etc/shadow", b"d")], true);
+        assert_eq!(find(&a2, b"usr/../etc/shadow"), None);
     }
 }

@@ -167,14 +167,64 @@ pub fn parse_at(b: &[u8], dyn_bias: u64) -> Option<Elf> {
     } else if !(USER_VA_LO..USER_VA_HI).contains(&entry) {
         return None;
     }
-    Some(Elf {
+    let elf = Elf {
         entry,
         bias,
         phoff,
         phentsize,
         phnum,
         is32,
-    })
+    };
+    // Validate every PT_LOAD and PT_INTERP upfront so a malformed
+    // PT_INTERP cannot fall through as `None` (static-exec confusion,
+    // CVE-2026-68186 / CVE-2026-68151 classes) and `filesz > memsz` or
+    // out-of-file segment extents fail cleanly at parse time.
+    let mut interp_count = 0usize;
+    for i in 0..phnum {
+        let off = phoff + i * phentsize;
+        let p = &b[off..off + phdr_min];
+        let (ty, poff, raw_va, filesz, memsz) = if is32 {
+            (
+                u32le(p, 0),
+                u32le(p, 4) as u64,
+                u32le(p, 8) as u64,
+                u32le(p, 16) as u64,
+                u32le(p, 20) as u64,
+            )
+        } else {
+            (
+                u32le(p, 0),
+                u64le(p, 8),
+                u64le(p, 16),
+                u64le(p, 32),
+                u64le(p, 40),
+            )
+        };
+        if ty == PT_LOAD {
+            if filesz > memsz {
+                return None;
+            }
+            if poff.checked_add(filesz).is_none_or(|e| e > b.len() as u64) {
+                return None;
+            }
+            let va = raw_va.checked_add(bias)?;
+            let _ = va.checked_add(memsz)?;
+        } else if ty == PT_INTERP {
+            interp_count += 1;
+            if interp_count > 1 || !(2..=4096).contains(&filesz) {
+                return None;
+            }
+            let end = poff.checked_add(filesz)?;
+            if end > b.len() as u64 {
+                return None;
+            }
+            let s = &b[poff as usize..end as usize];
+            if s[0] != b'/' || s[s.len() - 1] != 0 || s[..s.len() - 1].contains(&0) {
+                return None;
+            }
+        }
+    }
+    Some(elf)
 }
 
 impl Elf {
@@ -205,7 +255,11 @@ impl Elf {
             if *s.first()? != b'/' || *s.last()? != 0 {
                 return None;
             }
-            return Some(&s[..s.len() - 1]);
+            let body = &s[..s.len() - 1];
+            if body.contains(&0) {
+                return None;
+            }
+            return Some(body);
         }
         None
     }

@@ -106,20 +106,27 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
     if u32le(b, peoff)? != PE_MAGIC {
         return None;
     }
-    let coff = peoff + 4;
+    let coff = peoff.checked_add(4)?;
     if u16le(b, coff)? != MACHINE_AMD64 {
         return None;
     }
-    let nsec = u16le(b, coff + 2)? as usize;
+    let nsec = u16le(b, coff.checked_add(2)?)? as usize;
     if nsec == 0 || nsec > MAX_SECTIONS {
         return None;
     }
-    let opt_size = u16le(b, coff + 16)? as usize;
-    let chars = u16le(b, coff + 18)?;
+    let opt_size = u16le(b, coff.checked_add(16)?)? as usize;
+    if opt_size < 112 {
+        return None;
+    }
+    let chars = u16le(b, coff.checked_add(18)?)?;
     if chars & (CHAR_EXEC | CHAR_LARGE_ADDR) != (CHAR_EXEC | CHAR_LARGE_ADDR) {
         return None;
     }
-    let opt = coff + 20;
+    let opt = coff.checked_add(20)?;
+    let stab = opt.checked_add(opt_size)?;
+    if stab > b.len() {
+        return None;
+    }
     if u16le(b, opt)? != OPT_MAGIC {
         return None;
     }
@@ -127,22 +134,22 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
     let image_base = u64le(b, opt + 24)?;
     let size = u32le(b, opt + 56)? as u64;
     let subsystem = u16le(b, opt + 68)?;
-    let ndirs = u32le(b, opt + 108)? as usize;
+    let ndirs = (u32le(b, opt + 108)? as usize).min(16);
     let dir_base = opt + 112;
-    let dir = |i: usize| -> (u64, u64) {
-        if i < ndirs {
-            (
-                u32le(b, dir_base + i * 8).unwrap_or(0) as u64,
-                u32le(b, dir_base + i * 8 + 4).unwrap_or(0) as u64,
-            )
+    let dir = |i: usize| -> Option<(u64, u64)> {
+        if i < ndirs && 112 + (i + 1) * 8 <= opt_size {
+            Some((
+                u32le(b, dir_base + i * 8)? as u64,
+                u32le(b, dir_base + i * 8 + 4)? as u64,
+            ))
         } else {
-            (0, 0)
+            Some((0, 0))
         }
     };
-    let (export_rva, export_size) = dir(DIR_EXPORT);
-    let (import_rva, import_size) = dir(DIR_IMPORT);
-    let (reloc_rva, reloc_size) = dir(DIR_RELOC);
-    let (tls_rva, tls_size) = dir(DIR_TLS);
+    let (export_rva, export_size) = dir(DIR_EXPORT)?;
+    let (import_rva, import_size) = dir(DIR_IMPORT)?;
+    let (reloc_rva, reloc_size) = dir(DIR_RELOC)?;
+    let (tls_rva, tls_size) = dir(DIR_TLS)?;
     // Directory extents must lie inside the image span when present.
     for (r, sz) in [
         (export_rva, export_size),
@@ -155,25 +162,34 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
         }
     }
     let bias = PE_LOAD_BIAS;
-    if size == 0 || size > (PEB_VA - bias) {
+    if size == 0 || size > (PEB_VA - bias) || entry_rva >= size {
         return None;
     }
     let mut sections = [Section::default(); MAX_SECTIONS];
-    let stab = opt + opt_size;
     for (i, s) in sections.iter_mut().enumerate().take(nsec) {
-        let o = stab + i * 40;
-        *s = Section {
-            vsize: u32le(b, o + 8)? as u64,
-            va: u32le(b, o + 12)? as u64,
-            raw_len: u32le(b, o + 16)? as u64,
-            raw: u32le(b, o + 20)? as u64,
-            chars: u32le(b, o + 36)?,
-        };
-        if s.va.checked_add(s.vsize.max(1)).is_none_or(|e| e > size)
-            || s.raw.checked_add(s.raw_len).is_none_or(|e| e > b.len() as u64)
-        {
+        let o = stab.checked_add(i * 40)?;
+        let vsize = u32le(b, o.checked_add(8)?)? as u64;
+        let va = u32le(b, o.checked_add(12)?)? as u64;
+        let orig_raw_len = u32le(b, o.checked_add(16)?)? as u64;
+        let raw = u32le(b, o.checked_add(20)?)? as u64;
+        let schars = u32le(b, o.checked_add(36)?)?;
+        let vend = va.checked_add(vsize.max(1))?;
+        if vend > size || raw.checked_add(orig_raw_len).is_none_or(|e| e > b.len() as u64) {
             return None;
         }
+        // Clamp file-aligned padding (`SizeOfRawData`) to the section's
+        // mapped page span inside `SizeOfImage` so an inflated `raw_len`
+        // cannot overwrite adjacent read-only sections or PEB/TEB/STUB_VA.
+        let page_end = ((vend + 0xfff) & !0xfff).min((size + 0xfff) & !0xfff);
+        let max_copy = page_end.saturating_sub(va);
+        let raw_len = orig_raw_len.min(max_copy);
+        *s = Section {
+            vsize,
+            va,
+            raw_len,
+            raw,
+            chars: schars,
+        };
     }
     let entry = bias.checked_add(entry_rva)?;
     if !(super::elf::USER_VA_LO..super::elf::USER_VA_HI).contains(&entry) {
