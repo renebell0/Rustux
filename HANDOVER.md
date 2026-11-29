@@ -10979,3 +10979,20 @@ Reproduced in pcapsuite.log (pre-zap) and fin-serial.log — roughly
 feeders (tools/hvcfeed,kbdfeed,balloonfeed) die with each QEMU —
 /tmp/feederwatch.sh respawns them; vintest missing input is a
 documented pre-posted-buffers race, not a kernel bug.
+
+## run-369c — broken-pipe repro attempt: isolation result
+
+A pipeline reproducer replicating the dpkg-deb shape (fork+exec dd
+streaming the exact 56824-byte .deb through a pipe to a parent
+carrying 3 detached spinning threads, 200 rounds, byte+checksum
+verified) passes 200/200 isolated — pipe EOF/writers accounting and
+fork/close discipline are correct without suite load. The failure
+is therefore concurrency-dependent (needs the 137-test storm) or
+specific to the xz/liblzma subprocess pattern the reproducer doesn't
+capture. Next-rung suggestion: reproduce inside the suite context
+with the reproducer added as a suite task, or instrument the pipe
+close path (printk on the close that drops readers to 0 while
+writers still have data in flight, tagged with the closer's pid/exe)
+so one wedged boot names the premature closer. Reproducer source at
+/tmp/pipetest2.c, boot assets /tmp/pt2-*, harness boot script
+/tmp/bootpt2.sh.
