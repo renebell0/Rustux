@@ -42778,8 +42778,16 @@ fn tcp_sock_close(si: usize) {
                         if !c.dead && c.state != TcpState::Closed {
                             let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
                         }
+                        // The RST's loopback drain can free+realloc
+                        // this slot before we free it — re-check
+                        // identity (same guard tcp_retx uses).
+                        if socks[ci]
+                            .as_ref()
+                            .is_some_and(|c| c.parent == si)
+                        {
+                            tcp_free(ci);
+                        }
                     }
-                    tcp_free(ci);
                 }
             }
             A::Free

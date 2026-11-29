@@ -320,6 +320,68 @@ int main(void) {
     }
     close(ls2);
 
+    /* --- run-368: TCP lifecycle residuals.
+       shutdown(SHUT_RD) on a shared-table fd resolves a parked
+       recv EOF immediately — fin_rx alone used to leave the
+       sleeper parked until data or its deadline. */
+    int ls3 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4323);
+    check(ls3 >= 0 &&
+          bind(ls3, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls3, 4) == 0,
+          "shutrd listener");
+    int c3 = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in d3 = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4323),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    check(c3 >= 0 &&
+          connect(c3, (struct sockaddr *)&d3, sizeof(d3)) == 0,
+          "shutrd connect");
+    int a3 = accept(ls3, NULL, NULL);
+    check(a3 >= 0, "shutrd accept");
+    sfd = c3; sop = 1; sres = -7; sdone = 0; sarm = 0;
+    tc = clone(strand_thr, sstk[3] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+    check(tc > 0, "shutrd clone");
+    if (tc > 0) {
+        for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+        usleep(20000);
+        check(shutdown(c3, SHUT_RD) == 0, "shutrd shutdown");
+        for (int i = 0; i < 400 && !sdone; i++) usleep(5000);
+        check(sdone == 1 && sres == 0, "parked recv EOF on SHUT_RD");
+    }
+    close(c3); close(a3); close(ls3);
+
+    /* Closing a listener RSTs its established-but-unaccepted
+       backlog children (Linux inet_csk_listen_stop) — the client
+       sees ECONNRESET, not a silent orphaned conn pinning its
+       slot until the peer FINs or the 12s orphan deadline. */
+    int ls4 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4324);
+    check(ls4 >= 0 &&
+          bind(ls4, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls4, 4) == 0,
+          "lclose listener");
+    int c4 = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in d4 = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4324),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    check(c4 >= 0 &&
+          connect(c4, (struct sockaddr *)&d4, sizeof(d4)) == 0,
+          "lclose connect");
+    check(close(ls4) == 0, "lclose close"); /* never accepted */
+    {
+        char one;
+        check(recv(c4, &one, 1, MSG_DONTWAIT) < 0 &&
+              errno == ECONNRESET,
+              "lclose backlog RST");
+    }
+    close(c4);
+
     /* --- run-366: the same shared-close sweep for the
        datagram-family waiters — UdpRecv/PktRecv/NlRecv/NlRecvM
        keyed raw slot indices freed outright by ofd_release.
