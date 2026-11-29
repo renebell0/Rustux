@@ -10718,6 +10718,73 @@ scope.
 
 CLONE_NEWPID in unshare/clone/clone3; global pids stay internal keys, PidTab mints vpids; unshare arms next child as ns-init vpid 1 (caller never migrates — Linux semantics); translation at getpid/getppid/gettid, kill/tgkill scoping, wait4 input+output incl. the wake-path rax write (the one non-obvious site); flat-only, nesting EINVALs. pidnstest proofs: ns-init getpid 1/getppid 0, grandchild vpid 2 visible to init, wait4 vpid both paths, kill visibility ESRCH scoping, root reaps by global pid — 0 failures, frames zero-leak, QEMU exit 33. Slice-2 gaps documented in audit run-99: /proc visibility unscoped (info leak), reparent-to-ns-init, ns-init death semantics, group-signal selectors, sigqueue translation. NOTE: test binaries must link -static-pie not -static (spawn FAILED otherwise); QEMU needs -m 1G not 512M.
 
+## run-367 — non-socket fd waiter sweeps + flock dead-owner recheck
+- same V-5 class, the remaining index-keyed fd waiters: ofd_release
+  freed EVENTFDS/TIMERFDS/INOTIFY/FANOS outright and mq_release freed
+  dead queues under the same false "blocker's own fd pins it"
+  assumption — a CLONE_FILES sibling close strands the parked read/
+  write/send (or meets a reused slot's waker). Per-family sweeps
+  resolve EBADF before each free: evfd_sweep_waiters (R+W),
+  timerfd_sweep_waiters, ino_sweep_waiters, fano_sweep_waiters,
+  mq_sweep_waiters (MqRcv -> EBADF; MqSnd -> stage_free + EBADF like
+  poll_expire's arm). No gen tags needed — these tables free only in
+  ofd_release (syscall ctx), unlike TCP's IRQ frees.
+- flock_wake_all: a parked FLock req held no fd pin — a shared-table
+  close frees the owner OFD mid-wait and the close-side sweep already
+  ran, so a woken OFD-namespaced acquire on a dead owner now resolves
+  EBADF instead of planting a lock no close will ever reap. POSIX
+  (tgid-owner) reqs unaffected — the namespace survives close like
+  Linux's file* pin.
+- Aio already swept (io_destroy resolves WaitOn::Aio with the partial
+  drain count); WaitOn::Signalfd proved nonexistent (signalfd_read
+  parks on SigTimed — fd-independent); MsgRcv/MsgSnd/SemOp swept via
+  IPC_RMID EIDRM; TunRecv swept in the Tun arm; PipeRead/Write swept
+  in the Pipe arm. Evdev left parked until next event — matches
+  Linux's pinned-file* blocking-read semantics, not a defect.
+- nettest.c strand cases +8: parked eventfd read + overflow write,
+  timerfd read, inotify read, fanotify read (REPORT_FID, NOTIF class —
+  CONTENT is EOPNOTSUPP), mq_receive + full-queue mq_send on an
+  unlinked queue, and a parked flock whose owner OFD dies mid-wait —
+  all resolve EBADF. Baseline discrimination: pristine kernel fails
+  all 8 (nettest exit 8, children lingering Blocked Fano(0)/
+  Timerfd(0)); patched exits 0.
+- cve-now sweep: eventfd/timerfd/inotify/fanotify/mqueue/flock
+  close-vs-waiter class — no same-class kernel CVEs surfaced
+  (userspace GHSA-69HJ-F68J-2879 filelock advisory only; class
+  carrier remains CVE-2022-50405 from run-366).
+- Caveats: iotest "statx mode reg 0644" + "proc lists own pid" FAIL
+  at cfcc33a WITHOUT this diff (pristine baseline gate) — foreign
+  regression in the concurrent session's run-97/98 chain, logged for
+  them. Gate ran in a HEAD worktree (their uncommitted mnt-ns WIP
+  doesn't build in the shared tree) minus surgeontest — member-
+  identical initrd, 129 tasks, frames 207256->207256 zero leak.
+- Audit (scoped quick, run-367): hunter FIX — F-1 CRITICAL
+  sys_mq_unlink freed a queue at refs==0 without sweeping (second
+  MQUEUES free path; folded: same mq_sweep_waiters call) + F-2 LOW
+  flock owner check was liveness-only (OFD-slot recycle could
+  resurrect a false live owner; folded: ofd_lock_tag identity
+  compare) + INFO folds (sweeps zero wait_ptr/len/2; mqu close-
+  then-unlink case added covering F-1); critic FIX — F-NEW-1 MEDIUM
+  pipe_end_closed both-ends-zero free skipped the wake entirely
+  (folded: PipeRead(id)->0 EOF + PipeWrite(id)->-EPIPE resolve
+  before free_frame/pipes[id]=None) + F-NEW-2 LOW-MEDIUM
+  vfile_free_if_dead left FLOCKS records + parked WaitOn::FLock
+  on a LockTag::Ram(i) whose vfile died (folded: flock_purge_tag
+  drops records + resolves EBADF); verifier-2 PASS on final diff.
+  Residuals logged: eager-EBADF for FLock waiter still conflicted
+  after owner death (semantically a real deadlock anyway), older
+  sweeps' stale wait_ptr cosmetics, EBADF-on-dead-queue vs Linux
+  wait-forever recorded as accepted divergence.
+- Commit anomaly: the concurrent session's run-99/100 commits
+  (8c7afb1, 017572a, 72ba278) absorbed this rung's uncommitted
+  user.rs work wholesale — base impl AND audit/critic folds all
+  ride inside their pid-ns commits; only the nettest.c strand
+  cases + docs ride in this rung's own commits. History honest,
+  blame split.
+- Logged residual: none new in-class — the fd-keyed waiter sweep
+  family is complete; remaining theoretical residuals stay as logged
+  (fd_accept/fd_connect post-arm window, backlog Estab-orphan leak).
+
 ## run-101 — PID namespaces slice 2 + run-100 audit hardening (pending)
 
 Slice 2: /proc visibility scoping (namespaced callers see own-ns members only, by vpid — proc_pid_slot translates, enumeration filters+renders); orphan reparenting to the ns-init (per-child ns_reaper scan, vppid fixed to 1); ns-init death SIGKILLs all members (zap_pid_ns_processes analog in the exit path). pidns2test proofs: in-ns /proc shows only members by vpid; orphan grandchild getppid()==1; heartbeat pipe proves member death after init exit (3 pre-death beats, 0 post). Run-100 full quick-profile audit (independent hunter+verifier) on the slice-1 diff — found+fixed: CRITICAL cross-ns escape via untranslated ptrace/process_vm_readv/writev/pidfd_open (vpid_in at all entries; verifier CLOSED); HIGH clone3(CLONE_PIDFD) keyed pidfd on vpid (sys_clone split sys_clone_g+wrapper, pidfd keys global; verifier CLOSED after pidfd_send_signal double-translation residual fixed — kill_impl direct); HIGH ns-table refcount leaks in fork/NT-thread failure unwinds incl. pre-existing uts/ipc/mnt omissions from run-95/96/98 — repeated leaks could wrap users:u8 and recycle a live namespace slot (verifier CLOSED incl. clone_vm no-leak proof); LOW raw fork/vfork/CHILD_SETTID/set_tid_address translation (CLOSED). Adjacent fixed: waitid si_pid both paths. Regression: cl3test/pidfdtest/thrtest/forktest isolated boots green; pidnstest+pidns2test 0 failures zero-leak exit 33. Slice-3 remaining: ~13 lower-impact raw task_slot_by_pid interfaces (sched/priority/affinity/move_pages/kcmp/perf — move_pages is a cross-ns page-presence oracle, kcmp a resource-equality oracle); /proc stat-contents still render global pids for root viewers by design but same-ns viewers get vpid only in enumeration — stat-content translation incomplete; NT root-thread vpid invariant comment stale (dormant); sigqueue translation; group-selector scoping.
