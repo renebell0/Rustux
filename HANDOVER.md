@@ -11518,3 +11518,53 @@ on the vdir, or a later rename) that rewrites nlen? (c) does the
 swap run twice for entries caught by BOTH loops? (d) is the
 dpkg-rename actually renameat with dirfd canon producing different
 old length than the vdir entry's stored path length?
+
+## run-369r — THE PARADOX NARROWED: nout==nin inside the dir-itself swap
+
+rename-nlen-bug instrumentation (inside the dir-itself arm, reading
+d.nlen before/after swap) fires in every flaking boot:
+
+  rename-nlen-bug oldlen=41 newlen=32 nin=41 nout=41
+  rename-nlen-bug oldlen=28 newlen=19 nin=28 nout=28
+  rename-nlen-bug oldlen=29 newlen=20 nin=29 nout=29
+
+PARADOX: content write (*nm = t) visibly applies (correct renamed
+bytes + zeroed tail in the enoent-vdir hex dumps) yet the very next
+line *nlen = new.len() + tail does NOT take effect — nout always
+equals nin. tail = nin - oldlen = 0 in every sample, so nout should
+be 32/19/20. Both writes are in the same closure, same thread,
+single CPU, sequential — one cannot apply without the other.
+
+RESOLUTION CANDIDATES for fresh eyes, ordered:
+1. THE SUBTREE LOOP ALREADY SWAPPED THE ENTRY before the dir-itself
+   arm runs. The dir-itself position() scan matches `== old` — but
+   if the subtree loop already rewrote the entry, position() could
+   still match only if... no — then content would differ. INSTEAD:
+   consider that the position() scan finds a DIFFERENT stale entry
+   (a duplicate of old left behind), swaps it correctly, while the
+   REAL entry was already corrupted/rewritten. Nin=41 in-dir-arm
+   contradicts: the scanned entry had correct old content+nlen.
+2. The closure reads `*nlen` for tail AND writes — compile-check
+   whether swap is invoked through a monomorphized copy where the
+   two writes order incorrectly (impossible in correct codegen).
+3. `swap` is called TWICE on the same entry — first correctly
+   (nlen 41->32, content correct), then the position() scan for
+   `old` STILL MATCHES because the scan compares d.path[..d.nlen]
+   == old — after the first swap nlen=32, path=32 bytes — does NOT
+   match old (41) — so no. UNLESS the first swap is by the subtree
+   loop with a DIFFERENT (longer) old.
+4. KEY UNEXAMINED CASE: the dpkg-new path ITSELF is a prefix
+   collision — old = "...LC_MESSAGES.dpkg-new" — opre = old + '/' —
+   no. BUT the PARENT rename mk3.dpkg-new -> mk3 rewrites the
+   subtree UNDER mk3.dpkg-new/ — if at that instant child vdirs
+   exist beneath (interleaving with ANOTHER process's mkdir or a
+   leftover), tail arithmetic applies nonzero tails. nin==oldlen
+   exactly in all samples though.
+5. THE PRINT ITSELF: verify nin is read before the swap (it is —
+   sequential in the same block).
+
+NEXT MECHANICAL STEP: extend instrumentation — print a per-rename
+marker at vdir_rename entry (old/new hex + a generation counter per
+VDIRS slot) AND print inside the subtree loop when it swaps a vdir
+(path + old/new lens). One hunt boot will show whether the dir
+itself gets subtree-swapped (candidate 1/4) or double-swapped.
