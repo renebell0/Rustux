@@ -95,6 +95,20 @@ static int strand_thr(void *p) {
     return 0;
 }
 
+/* run-369 broadcast probe: two CLONE_FILES siblings parked in
+   recv on the SAME conn fd — one segment must feed both while
+   rxl lasts (single-wake strands the second). */
+struct r2 { int fd; volatile int armed, done; volatile long res; };
+static int recv2_thr(void *p) {
+    struct r2 *r = p;
+    char buf[8];
+    r->armed = 1;
+    long v = recv(r->fd, buf, 4, 0);
+    r->res = v < 0 ? -errno : v;
+    r->done = 1;
+    return 0;
+}
+
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
 }
@@ -238,7 +252,7 @@ int main(void) {
     /* --- TCP wait-key sweep (run-365): a parked waiter whose
        sock dies under a shared CLONE_FILES table resolves
        EBADF instead of stranding or meeting a reused slot. */
-    static char sstk[7][8192] __attribute__((aligned(16)));
+    static char sstk[9][8192] __attribute__((aligned(16)));
     /* parked connect on a blackholed SYN: the close sweeps
        the TcpConn waiter with EBADF (ECONNREFUSED accepted —
        slirp may RST the SYN before the close lands). */
@@ -381,6 +395,52 @@ int main(void) {
               "lclose backlog RST");
     }
     close(c4);
+
+    /* --- run-369: TCP wake broadcast. Two CLONE_FILES siblings
+       parked in recv on one conn fd — a single 8-byte segment
+       must resolve BOTH (4 bytes each out of rxl). Single-wake
+       strands the second reader until the next segment or a
+       close sweep. */
+    int ls5 = socket(AF_INET, SOCK_STREAM, 0);
+    la.sin_port = htons(4325);
+    check(ls5 >= 0 &&
+          bind(ls5, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+          listen(ls5, 4) == 0,
+          "bcast listener");
+    int c5 = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in d5 = {
+        .sin_family = AF_INET,
+        .sin_port = htons(4325),
+        .sin_addr.s_addr = htonl(0x7f000001),
+    };
+    check(c5 >= 0 &&
+          connect(c5, (struct sockaddr *)&d5, sizeof(d5)) == 0,
+          "bcast connect");
+    int a5 = accept(ls5, NULL, NULL);
+    check(a5 >= 0, "bcast accept");
+    static struct r2 r2a, r2b;
+    r2a.fd = a5; r2a.armed = 0; r2a.done = 0; r2a.res = -7;
+    r2b.fd = a5; r2b.armed = 0; r2b.done = 0; r2b.res = -7;
+    tc = clone(recv2_thr, sstk[7] + 8192,
+               CLONE_FILES | CLONE_VM | SIGCHLD, &r2a);
+    check(tc > 0, "bcast clone a");
+    int tc2 = clone(recv2_thr, sstk[8] + 8192,
+                    CLONE_FILES | CLONE_VM | SIGCHLD, &r2b);
+    check(tc2 > 0, "bcast clone b");
+    if (tc > 0 && tc2 > 0) {
+        for (int i = 0; i < 400 && !(r2a.armed && r2b.armed); i++)
+            usleep(5000);
+        usleep(50000); /* both inside the parked recv */
+        check(send(c5, "abcdefgh", 8, 0) == 8, "bcast send");
+        for (int i = 0; i < 400 && !(r2a.done && r2b.done); i++)
+            usleep(5000);
+        check(r2a.done == 1 && r2a.res == 4, "bcast recv a");
+        check(r2b.done == 1 && r2b.res == 4, "bcast recv b");
+        /* recv(…, 0) answers 0 at once — never parks, never ACKs. */
+        char z;
+        check(recv(a5, &z, 0, 0) == 0, "recv zero len");
+    }
+    close(a5); close(c5); close(ls5);
 
     /* --- run-366: the same shared-close sweep for the
        datagram-family waiters — UdpRecv/PktRecv/NlRecv/NlRecvM

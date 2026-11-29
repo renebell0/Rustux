@@ -41802,8 +41802,12 @@ fn wake_tcp_recv(ci: usize) {
         let Some(k) = socks[ci].as_mut() else { return };
         // tcp_seg's tx path can re-enter the table via loopback
         // drain — snapshot the peer fields before it, like
-        // tcp_send does, so nothing reads k afterwards.
+        // tcp_send does, and emit the window-update ACK only
+        // AFTER the task is disarmed: a still-armed sleeper would
+        // be served a second time by the nested wake (unix_wake
+        // documents the same disarm-before-attach rule).
         let (pport, pip) = (k.peer_port, k.peer_ip);
+        let mut winup = false;
         if k.dead {
             t.ctx.rax = ECONNRESET;
         } else if k.rxl > 0 {
@@ -41813,10 +41817,7 @@ fn wake_tcp_recv(ci: usize) {
             }
             tcp_rxb(ci).copy_within(n..k.rxl, 0);
             k.rxl -= n;
-            // Consumed bytes reopen the receive window — the
-            // peer may be holding on a persist probe waiting to
-            // learn it, like Linux's window-update ACK.
-            let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+            winup = true;
             t.ctx.rax = n as u64;
         } else if k.fin_rx {
             t.ctx.rax = 0;
@@ -41835,6 +41836,12 @@ fn wake_tcp_recv(ci: usize) {
         t.wait_on = WaitOn::None;
         t.wait_deadline = 0;
         t.state = TaskState::Runnable;
+        if winup {
+            // Consumed bytes reopen the receive window — the
+            // peer may be holding on a persist probe waiting to
+            // learn it, like Linux's window-update ACK.
+            let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+        }
     }
 }
 
@@ -42636,6 +42643,9 @@ fn tcp_recv_or_block(
             | TcpState::Closed => {}
             _ => return ENOTCONN, // no data stream yet
         }
+        if len == 0 {
+            return 0; // recv(…, 0) never parks nor ACKs
+        }
         if k.rxl > 0 {
             let n = core::cmp::min(k.rxl, len as usize);
             if n > 0 && !range_ok_w(buf, n as u64) {
@@ -42685,6 +42695,10 @@ fn tcp_recv_or_block(
     // nobody to wake — with wait_on already set the waker now finds
     // this task, and a race that already ran just shows Runnable.
     if t.state == TaskState::Blocked {
+        // The window-update ACK waits for the disarm below —
+        // tcp_seg's loopback drain can re-enter wake_tcp_recv,
+        // which would serve this still-armed task a second time.
+        let mut winup = false;
         let done = {
             let socks = tcp_socks();
             match socks[si].as_mut() {
@@ -42702,8 +42716,7 @@ fn tcp_recv_or_block(
                     }
                     tcp_rxb(si).copy_within(n..k.rxl, 0);
                     k.rxl -= n;
-                    // Window update for the armed-recheck copy-out.
-                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                    winup = true;
                     Some(n as u64)
                 }
                 Some(k) if k.fin_rx || k.state == TcpState::Closed => Some(0),
@@ -42714,6 +42727,12 @@ fn tcp_recv_or_block(
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
+            if winup {
+                let socks = tcp_socks();
+                if let Some(k) = socks[si].as_mut() {
+                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                }
+            }
             return v;
         }
     } else {
