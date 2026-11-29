@@ -18,6 +18,8 @@
 #include <string.h>
 #include <sys/sendfile.h>
 #include <fcntl.h>
+#include <stdint.h>
+#include <time.h>
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -140,6 +142,34 @@ int main(void) {
     check(sendfile(sfd, sfd, NULL, 8) == -1 && errno == EINVAL,
           "sendfile non-pipe out -> EINVAL");
     close(sp[0]); close(sp[1]); close(sfd);
+
+    /* arch_prctl ARCH_SET_GS (0x1001) / ARCH_GET_GS (0x1004): must
+       reject kernel/non-canonical VAs with EPERM, read back via
+       ARCH_GET_GS, and survive context switches (`load_data_sels`'s
+       `mov gs, 0` must not wipe IA32_GS_BASE!). */
+    {
+        uint64_t gs_slot[2] = { 0x1122334455667788ULL, 0xdeadbeefcafebabeULL };
+        uint64_t got_gs = 0;
+        errno = 0;
+        check(syscall(SYS_arch_prctl, 0x1001, 0xffff800000000000ULL) == -1 &&
+              errno == EPERM, "ARCH_SET_GS kernel VA -> EPERM");
+        errno = 0;
+        check(syscall(SYS_arch_prctl, 0x1004, 1ULL) == -1 &&
+              errno == EFAULT, "ARCH_GET_GS bad ptr -> EFAULT");
+        check(syscall(SYS_arch_prctl, 0x1001, (unsigned long)gs_slot) == 0,
+              "ARCH_SET_GS user ptr -> 0");
+        struct timespec ts = { 0, 30000000L }; /* force context switches */
+        nanosleep(&ts, NULL);
+        check(syscall(SYS_arch_prctl, 0x1004, (unsigned long)&got_gs) == 0 &&
+              got_gs == (uint64_t)(uintptr_t)gs_slot,
+              "ARCH_GET_GS roundtrip after switch");
+        uint64_t rd0 = 0, rd8 = 0;
+        __asm__ volatile("movq %%gs:0, %0\n\tmovq %%gs:8, %1"
+                         : "=r"(rd0), "=r"(rd8));
+        check(rd0 == 0x1122334455667788ULL && rd8 == 0xdeadbeefcafebabeULL,
+              "%gs:[0..16] dereference survives context switch");
+        syscall(SYS_arch_prctl, 0x1001, 0UL);
+    }
 
     printf("aptest: %d failure%s, done\n", fails, fails == 1 ? "" : "s");
     return fails;

@@ -14415,6 +14415,21 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EPERM };
     match code {
+        0x1001 => {
+            // ARCH_SET_GS — non-canonical or outside the user window
+            // must fail EPERM (never reach CPL0 wrmsr -> #GP). Load the
+            // null selector first like Linux `load_gs_index(0)` so a
+            // prior selector can't clobber IA32_GS_BASE on switch.
+            if addr != 0 && !(elf::USER_VA_LO..elf::USER_VA_HI).contains(&addr) {
+                return EPERM;
+            }
+            t.gs_sel = 0;
+            cpu::load_gs(0);
+            t.gs_base = addr;
+            // SAFETY: MSR write of the running task's validated user GS base.
+            unsafe { cpu::wrmsr(cpu::MSR_GS_BASE, addr) };
+            0
+        }
         0x1002 => {
             // ARCH_SET_FS — non-canonical or outside the user window
             // can't be a TLS block.
@@ -14433,6 +14448,15 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> u64 {
             }
             // SAFETY: validated writable user range, current task.
             unsafe { (addr as *mut u64).write_unaligned(t.fs_base) };
+            0
+        }
+        0x1004 => {
+            // ARCH_GET_GS
+            if !range_ok_w(addr, 8) {
+                return EFAULT;
+            }
+            // SAFETY: validated writable user range, current task.
+            unsafe { (addr as *mut u64).write_unaligned(t.gs_base) };
             0
         }
         _ => EINVAL,
@@ -43596,6 +43620,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.nranges = 0;
     t.stack_top = 0;
     t.fs_base = 0; // TLS dies with the old image — new one SET_FSs
+    t.gs_base = 0; // 64-bit GS base dies with the old image too
     // Segment state dies with the old image too: a compat task that
     // exec'd still holds its ds/es/gs selectors and LDT in the live
     // registers — reset both the tracked fields and the hardware so
@@ -43643,6 +43668,8 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
         if !pe_late_init(t) {
             return false;
         }
+        // SAFETY: reload MSR_GS_BASE with TEB_VA after `load_gs(0)` cleared it.
+        unsafe { cpu::wrmsr(cpu::MSR_GS_BASE, t.gs_base) };
         unsafe { core::arch::asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) };
         {
             let st = sigt(t);
@@ -48482,6 +48509,11 @@ fn load_data_sels(t: &Task) {
     // gs_sel, and a bare `mov gs` here would #NP at CPL0 (kernel
     // halt) instead of faulting in the task's ring.
     cpu::load_gs(pick(t.gs_sel));
+    // `mov gs, 0` clears `IA32_GS_BASE` in 64-bit mode; restore the
+    // 64-bit GS base (NT `TEB_VA` / `ARCH_SET_GS`) whenever `gs_sel == 0`.
+    if t.gs_sel == 0 {
+        unsafe { cpu::wrmsr(cpu::MSR_GS_BASE, t.gs_base) };
+    }
 }
 
 /// modify_ldt(func, ptr, bytecount): real per-task LDT — func 0 reads
