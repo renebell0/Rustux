@@ -1492,6 +1492,15 @@ const PEND_FORCE: u32 = (1 << (SIGKILL - 1)) | (1 << (SIGSTOP - 1));
 #[inline]
 fn unmasked_pending(t: &Task) -> Option<usize> {
     let unmasked = t.pending & (!t.sigmask | PEND_FORCE);
+    // SIGKILL jumps the queue: a pending kill must reach the fatal
+    // path before any lower-numbered signal can re-enter a ptrace
+    // delivery-stop or push a user handler frame — otherwise the
+    // exit_group zap guarantee (death before any further user
+    // execution, and no suppressible interception) is void, matching
+    // Linux where SIGKILL "has its usual effect" even on tracees.
+    if unmasked & (1u32 << (SIGKILL - 1)) != 0 {
+        return Some(SIGKILL);
+    }
     (unmasked != 0).then(|| unmasked.trailing_zeros() as usize + 1)
 }
 
@@ -1826,11 +1835,15 @@ fn maybe_deliver(t: &mut Task, ctx: &mut UCtx) {
             // bypass here — without it resume-delivery would re-stop
             // on the very signal the tracer injected.
             t.inject = 0;
-        } else if t.tracer != 0 {
+        } else if t.tracer != 0 && sig != SIGKILL {
             // ptrace signal-delivery-stop: the pending signal is
             // dequeued into `inject` — CONT(0) suppresses it, CONT(x)
             // replaces it. Covers faults too (fault_signal pends the
-            // fault sig through this same loop).
+            // fault sig through this same loop). SIGKILL is exempt:
+            // Linux kills a traced task outright — a suppressible
+            // delivery-stop would let DETACH/tracer-death drop the
+            // inject and the thread permanently survive, breaking
+            // the exit_group zap guarantee.
             let src = core::mem::replace(&mut t.pend_src[sig - 1], SIGSRC_NONE);
             t.pending &= !(1u32 << (sig - 1));
             t.inject = sig as u8;
@@ -2323,8 +2336,13 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
     if t.state == TaskState::Blocked
         && !ignored
         && deliverable_now
-        && !matches!(t.wait_on, WaitOn::Vfork(_))
+        && !(matches!(t.wait_on, WaitOn::Vfork(_)) && sig as usize != SIGKILL)
     {
+        // Vfork waits exclude every signal but SIGKILL: a fatal wake
+        // dies at the delivery point before touching userspace, so
+        // the shared-mm integrity the exclusion protects is never
+        // at risk — and an unwoken zapped vfork parent would
+        // otherwise outlive its thread group.
         // A nanosleep interrupted by this signal reports the unslept
         // remainder in rem (stored in wait_ptr) — Linux semantics.
         let rax: u64 = (-4i64) as u64; // -EINTR
@@ -43613,6 +43631,48 @@ pub fn task_exit(code: u64) -> ! {
         perf_task_died(t.pid);
     }
     task_exit_inner()
+}
+
+/// exit_group semantics: every other live thread in the caller's
+/// thread group must die. Linux zaps them with an in-group fatal;
+/// here a pended SIGKILL apiece — the pend wakes blocked threads
+/// with -EINTR and running ones die at their next delivery point.
+/// Without this a detached worker parked in a futex outlives the
+/// group forever (the dpkg-deb/liblzma wedge): exit_group was
+/// aliased to plain exit from the pre-threading era.
+pub fn zap_group_threads() {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(me) = tasks.get(cur).and_then(|s| s.as_ref()) else {
+        return;
+    };
+    let tgid = me.tgid;
+    // Two-phase: collect the victim slots first, drop the array-wide
+    // borrow, then pend with a fresh per-step borrow. pend_one can
+    // synchronously reach exit bookkeeping (sigwait fatal wakes),
+    // which re-walks TASKS — holding the iterator borrow across the
+    // call would stack overlapping &mut aliases of the static array.
+    let mut victims = [usize::MAX; MAX_TASKS];
+    let mut nv = 0usize;
+    for (i, s) in tasks.iter().enumerate() {
+        if i == cur || nv == MAX_TASKS {
+            continue;
+        }
+        let Some(t) = s.as_ref() else { continue };
+        if t.tgid != tgid || t.state == TaskState::Exited {
+            continue;
+        }
+        victims[nv] = i;
+        nv += 1;
+    }
+    for &vi in victims.iter().take(nv) {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(t) = tasks.get_mut(vi).and_then(|s| s.as_mut()) {
+            if t.state != TaskState::Exited {
+                pend_one(t, SIGKILL as u64, SIGSRC_NONE);
+            }
+        }
+    }
 }
 
 /// The running task died to a signal: same teardown as exit, but the

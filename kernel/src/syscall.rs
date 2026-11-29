@@ -613,8 +613,10 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_SET_TID_ADDRESS => user::sys_set_tid_address(),
         NR_CLOCK_GETTIME => user::sys_clock_gettime(a1, a2),
         NR_CLOCK_NANOSLEEP => user::sys_clock_nanosleep(ctx, a1, a2, a3, a4),
-        // No threads — the group is the task.
-        NR_EXIT_GROUP => sys_exit(a1),
+        NR_EXIT_GROUP => {
+            user::zap_group_threads();
+            sys_exit(a1)
+        }
         NR_SET_ROBUST_LIST => user::sys_set_robust_list(a1, a2),
         NR_PRLIMIT64 => user::sys_prlimit64(a1, a2, a3, a4),
         NR_GETRANDOM => user::sys_getrandom(a1, a2, a3),
@@ -934,7 +936,11 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
     }
     user::ptrace_gate_entry(ctx);
     ctx.rax = match nr {
-        1 | 252 => sys_exit(a1),                 // exit / exit_group
+        1 => sys_exit(a1),                      // exit
+        252 => {
+            user::zap_group_threads();
+            sys_exit(a1)
+        }
         3 => user::fd_read(ctx, a1, a2, a3.min(MAX_READ)),
         4 => sys_write(ctx, a1, a2, a3),
         5 => sys_open(a1, a2, a3),
