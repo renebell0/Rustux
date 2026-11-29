@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**587 unique CVEs recorded.**
+**588 unique CVEs recorded.**
 
 ## klib ports
 
@@ -111,8 +111,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2011-1479 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… | 1479 n/a (Rust, single commit point); 46040 defensive pattern followed (slot rollback on anon_fd failure, single-assignment watch commit); 54119/89595 n/a by construction (single-… |
 | CVE-2011-1577 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… | audit run-34 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2011-1577, CVE-2011-1776, CVE-2026-64318 — handled by design. Verified: make run exit 33, 76 ta… |
 | CVE-2011-1577 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… | audit run-34 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2011-1577, CVE-2011-1776, CVE-2026-64318 — handled by design. Verified: make run exit 33, 76 ta… |
+| CVE-2011-1577 | run-400 | fixed in-tree — enforced `MyLBA == 1`, power-of-2 `esz` `128..=1024` over a 1024B buffer, `first_usable >= 2`, `elba` disjoint from usable LBAs, MBR `start >= 1` + checked math, p… |
 | CVE-2011-1776 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… | audit run-34 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2011-1577, CVE-2011-1776, CVE-2026-64318 — handled by design. Verified: make run exit 33, 76 ta… |
 | CVE-2011-1776 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… | audit run-34 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2011-1577, CVE-2011-1776, CVE-2026-64318 — handled by design. Verified: make run exit 33, 76 ta… |
+| CVE-2011-1776 | run-400 | fixed in-tree — enforced `MyLBA == 1`, power-of-2 `esz` `128..=1024` over a 1024B buffer, `first_usable >= 2`, `elba` disjoint from usable LBAs, MBR `start >= 1` + checked math, p… |
 | CVE-2011-2184 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2011-2184 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2011-2689 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
@@ -452,6 +454,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-26676 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-26732 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
 | CVE-2024-26764 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
+| CVE-2024-26899 | run-400 | fixed in-tree — enforced `MyLBA == 1`, power-of-2 `esz` `128..=1024` over a 1024B buffer, `first_usable >= 2`, `elba` disjoint from usable LBAs, MBR `start >= 1` + checked math, p… |
 | CVE-2024-26923 | SCM_RIGHTS through a parked stream sendmsg — unix_send_stream_slice took the pre-parsed U… | audit run-118 scoped quick (security-audit skill): hunter PASS — verified layout/ref-floor/borrows (n-clamp folded in, info nits only); critic FIX — C-1 MED release-while-armed re… |
 | CVE-2024-26923 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
 | CVE-2024-26923 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
