@@ -11379,3 +11379,41 @@ SAME paths repeatedly (install/remove cycle shape, not fresh paths),
 (b) rename .dpkg-new -> final after write, (c) fork a concurrent
 reader/writer pair on the same tree. Any ENOENT reproduction there
 cracks the bug open without further hunting.
+
+## run-369n — mkdtest2 reproduction ANALYZED: likely test artifact, but instructive
+
+In-suite boot result: `mkdtest2: parent-enoent=0 other=0 child-enoent=1`
+with dpkgtest PASSING (0 failures) in the same boot. Analysis of the
+child-enoent=1: almost certainly a TEST ARTIFACT — the child process
+mkdirs only base+sub but NOT the /usr/share/locale chain, which does
+not exist at boot until the parent's install_cycle creates it. The
+child's round-1 mkdir(base) fails ENOENT (missing parent), open fails
+ENOENT — exactly one hit before the parent establishes the chain.
+VDIR ENOSPC theory checked and dead: MAX_VDIRS=2048, no vdir-ENOSPC
+printks in any failing boot log.
+
+CRITICAL INVERSION — the artifact IS the mechanism shape: an ENOENT
+create happens when a parent in the chain was never successfully
+created, and the failure is SILENT because the test (like dpkg!)
+ignores mkdir errors. For real dpkg the open question remains: why
+would mkdir of the locale dir fail silently in failing boots given
+(a) the tar stream provably contains the dir members, (b) mkdir-fail
+instrumentation never fired in the !dir_exists branch — BUT the
+canon_path/resolve_links early-return hole (run-369l) means
+resolution-failure mkdirs print nothing.
+
+NEXT SESSION — concrete steps in order:
+1. Fix mkdtest2's child to create the full chain (one-line) and
+   re-run in-suite: child-enoent should drop to 0 — if NOT, a real
+   race is reproduced and the hunt is over.
+2. Close the instrumentation hole: add printks to canon_path and
+   resolve_links ENOENT returns in the mkdir path (locale-filtered),
+   rebuild /tmp/fin-esp.img, hunt-boot until flake: distinguishes
+   silent-mkdir-failure vs open-walk failure definitively.
+3. If both dead: capture dpkg's exact syscall sequence — the
+   cheapest path is a strace-equivalent printk at the syscall entry
+   for open/mkdir/rename filtered to dpkg pids during one boot.
+
+State: mkdtest+mkdtest2 registered in-suite and committed; hunt
+harness intact; tree pushed through run-369n docs. All prior
+evidence chains in run-369c..m.
