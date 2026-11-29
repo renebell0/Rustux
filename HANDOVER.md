@@ -11278,3 +11278,51 @@ Updated ranked suspects after this rung:
    print nothing; needs delivery-side instrumentation to fully clear
 3. Input-path corners beyond pipetest5 coverage (needs dpkg-deb
    plumbing fact-finding first)
+
+## run-369k — TRANSPORT THEORY WEAKENED: the cleanup evidence inverts the localization
+
+Key fact assembled this rung: hello-traditional ships exactly ONE file
+per locale dir (LC_MESSAGES/hello.mo — verified via tar listing, 42
+locales). Chain of inference:
+
+1. In failing boots the cleanup error is ENOTEMPTY on the locale dir
+   (e.g. /usr/share/locale/sl) — the directory EXISTS and is NON-EMPTY
+   at cleanup time.
+2. The only file that could populate it is hello.mo(.dpkg-new) — but
+   its creation is the very operation that FAILED with ENOENT.
+3. Therefore what makes sl/ non-empty is the sl/LC_MESSAGES/
+   SUBDIRECTORY — meaning mkdir sl/ AND mkdir sl/LC_MESSAGES/ both
+   SUCCEEDED (consistent with mkdir-fail instrumentation never firing).
+4. CONCLUSION: the tar stream likely arrives INTACT — dir members are
+   not lost at all. The failure is open(O_CREAT) intermittently
+   returning ENOENT for a path whose parent was provably just created.
+5. This re-localizes the bug to the FILESYSTEM layer, not transport:
+   candidates: (a) mkdir success but entry not fully published in the
+   vdir/ext2 copyup layer (visibility race); (b) negative-lookup or
+   stale-cache effect in path walking; (c) open() walk taking a
+   different copyup route than mkdir's; (d) ./-prefixed tar member
+   path normalization differences between mkdir and open paths.
+
+NOTE the earlier "selective member loss" theory demanded the dir
+member be LOST — but then sl/LC_MESSAGES could never exist at
+cleanup. The non-empty evidence contradicts it. The byte-shifted
+tar-stream theory is thereby weakened (not eliminated — a lost FILE
+member plus intact dirs would also produce ENOENT-free mkdirs...
+but the observed error is on the FILE creation with ENOENT which
+requires the parent MISSING at open time — yet present later at
+cleanup — i.e. a TIME-VARYING visibility, pointing even more
+strongly at a publish/visibility race in mkdir vs open ordering).
+
+DECISIVE NEXT EXPERIMENT (instrumentation, cheap): log mkdir SUCCESS
+for locale paths (not just failure) + log every ENOENT from the
+file-create path walk with the exact failing component depth. In a
+failing boot: mkdir sl/ + mkdir sl/LC_MESSAGES/ logged-success
+followed by open ENOENT = filesystem-layer bug CONFIRMED and
+transport fully exonerated. Implement as printk in fs_mkdir success
+path (locale-filtered) and in the open/create walk where ENOENT
+returns. Reuse the /tmp/pipehunt.sh loop harness.
+
+Also established: data.tar.xz — payload IS xz-compressed, so liblzma
+stream decoder is in the path, but dpkg/liblzma extraction decoding
+is single-threaded (xz CLI multithreading is not used by liblzma
+stream_decoder) — the threads angle for DECODING is weak.
