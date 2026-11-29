@@ -126,9 +126,29 @@ pub(crate) fn boot_map() -> &'static [mm::MapEnt] {
 /// 1..=15 fit the /dev minor nibble; later entries are skipped.
 /// Nothing registers on a bad header or CRC — a malformed table
 /// yields no nodes rather than wrong ones.
-fn gpt_scan(io: &ext2::DiskIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
+/// True iff `[first, first + count)` (`count > 0`) overlaps any live
+/// `(s, c, _)` slot already recorded in `parts`.
+fn part_overlaps(parts: &[(u64, u64, u64)], first: u64, count: u64) -> bool {
+    let Some(end) = first.checked_add(count) else {
+        return true;
+    };
+    for &(s, c, _) in parts {
+        if c == 0 {
+            continue;
+        }
+        let Some(se) = s.checked_add(c) else {
+            return true;
+        };
+        if first < se && s < end {
+            return true;
+        }
+    }
+    false
+}
+
+fn gpt_scan(io: &dyn ext2::BlockIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
     let mut hdr = [0u8; 512];
-    if !ext2::BlockIo::read(io, 512, &mut hdr) {
+    if !io.read(512, &mut hdr) {
         crate::log::printk(format_args!("rustux: gpt: lba1 read failed"));
         return;
     }
@@ -154,66 +174,65 @@ fn gpt_scan(io: &ext2::DiskIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
             !klib::crc::crc32_le(!0, &h[..hsz]), want_crc));
         return;
     }
+    let my_lba = rd64(24);
     let elba = rd64(72);
     let nent = rd32(80) as u64;
     let esz = rd32(84) as u64;
     let first_usable = rd64(40);
     let last_usable = rd64(48);
-    // Entry size is an architected multiple of 8 >= 128; the array
-    // must fit the disk and stay under a chunk-sane region size.
-    if !(128..=1024).contains(&esz)
-        || !esz.is_multiple_of(8)
-        || nent == 0 || nent > 4096
-        || elba.checked_mul(512).is_none_or(|b| b >= total)
-        || nent.checked_mul(esz).is_none_or(|b| {
-            b > (1 << 19)
-                || elba
-                    .checked_mul(512)
-                    .and_then(|e| e.checked_add(b))
-                    .is_none_or(|t| t > total)
-        })
-        // The usable range itself must be sane: entries claiming
-        // first==0 (the MBR) or past the disk get rejected below,
-        // but only if these fields mean anything.
-        || first_usable == 0
+    // UEFI 2.10 §5.3.2 / Linux `is_gpt_valid`: `MyLBA` at LBA 1 must be 1,
+    // `SizeOfPartitionEntry` must be `128 * 2^n` (`128..=1024`), `first_usable`
+    // and `elba` must stay clear of LBA 0..1 (protective MBR + primary GPT
+    // header), and the entry array `[elba, elba_end_lba)` must not overlap
+    // `[first_usable, last_usable]`.
+    let Some(ebytes) = nent.checked_mul(esz) else {
+        return;
+    };
+    let elba_sectors = ebytes.div_ceil(512);
+    let Some(elba_end) = elba.checked_add(elba_sectors) else {
+        return;
+    };
+    if my_lba != 1
+        || !(128..=1024).contains(&esz)
+        || !esz.is_power_of_two()
+        || nent == 0
+        || nent > 4096
+        || ebytes > (1 << 19)
+        || elba < 2
+        || elba.checked_mul(512).and_then(|o| o.checked_add(ebytes)).is_none_or(|t| t > total)
+        || first_usable < 2
         || last_usable < first_usable
-        || last_usable
-            .checked_add(1)
-            .is_none_or(|l| l > total / 512)
+        || last_usable.checked_add(1).is_none_or(|l| l > total / 512)
+        || (elba <= last_usable && first_usable < elba_end)
     {
         return;
     }
-    // Stream the array sector-at-a-time: accumulate the CRC and
-    // parse each fully-contained entry in the same pass. A bad CRC
-    // clears everything — parts are only committed on a verified
-    // table.
-    let ebytes = nent * esz;
+    // Stream the array in 1024B (2-sector) chunks: because `esz` is a
+    // power of two in `128..=1024`, every entry sits wholly inside one
+    // 1024B chunk without straddling a boundary.
     let escrc = rd32(88);
     let mut crc = !0u32;
     let mut off = 0u64;
-    let mut sec = [0u8; 512];
+    let mut chunk = [0u8; 1024];
     let mut registered = 0u32;
     let mut io_ok = true;
     while off < ebytes {
-        if !ext2::BlockIo::read(io, elba * 512 + off, &mut sec) {
+        let take = (ebytes - off).min(1024) as usize;
+        let read_len = take.div_ceil(512) * 512;
+        if !io.read(elba * 512 + off, &mut chunk[..read_len]) {
             io_ok = false;
             break;
         }
-        let take = (ebytes - off).min(512) as usize;
-        crc = klib::crc::crc32_le(crc, &sec[..take]);
-        // Entries fully inside this chunk: entry i sits at i*esz
-        // from the array start.
-        let mut i = off.div_ceil(esz);
+        crc = klib::crc::crc32_le(crc, &chunk[..take]);
+        let mut i = off / esz;
         while i < nent && i * esz + esz <= off + take as u64 {
             let ein = (i * esz - off) as usize;
-            let e = &sec[ein..ein + esz as usize];
+            let e = &chunk[ein..ein + esz as usize];
             if !e[..16].iter().all(|b| *b == 0) {
                 let first =
                     u64::from_le_bytes(e[32..40].try_into().unwrap());
                 let last =
                     u64::from_le_bytes(e[40..48].try_into().unwrap());
-                // Within the usable range AND the disk — a lying
-                // entry can't reach past either bound.
                 if last >= first
                     && first >= first_usable
                     && last <= last_usable
@@ -221,11 +240,20 @@ fn gpt_scan(io: &ext2::DiskIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
                         .checked_add(1)
                         .is_none_or(|l| l > total / 512)
                 {
+                    let count = last - first + 1;
+                    if part_overlaps(parts, first, count) {
+                        parts.fill((0, 0, 0));
+                        crate::log::printk(format_args!(
+                            "rustux: gpt: overlapping partition entry {} — table rejected",
+                            i + 1
+                        ));
+                        return;
+                    }
                     let pidx = i + 1;
                     if pidx <= 15 {
                         parts[(pidx - 1) as usize] = (
                             first,
-                            last - first + 1,
+                            count,
                             u32::from_le_bytes(e[0..4].try_into().unwrap())
                                 as u64,
                         );
@@ -249,6 +277,67 @@ fn gpt_scan(io: &ext2::DiskIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
             "rustux: gpt: {registered} partition(s) registered ({nent} entries)"
         ));
     }
+}
+
+/// Hostile GPT parser self-test over an in-memory 16 KiB disk image:
+/// proves valid `esz = 1024` 2-sector entry parsing succeeds while
+/// `MyLBA != 1`, `first_usable < 2`, entry-array/usable overlap,
+/// non-power-of-2 `esz = 136`, and overlapping `p1`/`p2` extents all
+/// fail closed with zero registered partitions.
+fn gpt_hostile_selftest() -> bool {
+    let mut disk = [0u8; 16384]; // 32 sectors
+    let stamp = |img: &mut [u8; 16384], my_lba: u64, fu: u64, lu: u64, elba: u64, nent: u32, esz: u32| {
+        let ecrc = !klib::crc::crc32_le(
+            !0,
+            &img[(elba as usize) * 512..(elba as usize) * 512 + (nent * esz) as usize],
+        );
+        let h = &mut img[512..1024];
+        h.fill(0);
+        h[..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        h[24..32].copy_from_slice(&my_lba.to_le_bytes());
+        h[40..48].copy_from_slice(&fu.to_le_bytes());
+        h[48..56].copy_from_slice(&lu.to_le_bytes());
+        h[72..80].copy_from_slice(&elba.to_le_bytes());
+        h[80..84].copy_from_slice(&nent.to_le_bytes());
+        h[84..88].copy_from_slice(&esz.to_le_bytes());
+        h[88..92].copy_from_slice(&ecrc.to_le_bytes());
+        let hcrc = !klib::crc::crc32_le(!0, &h[..92]);
+        h[16..20].copy_from_slice(&hcrc.to_le_bytes());
+    };
+    // 1. Valid `esz = 1024` (2-sector entry!) at LBA 2..6 (`2` entries), usable `10..30`, p1=`12..20`.
+    disk[1024] = 0xaf;
+    disk[1024 + 32..1024 + 40].copy_from_slice(&12u64.to_le_bytes());
+    disk[1024 + 40..1024 + 48].copy_from_slice(&20u64.to_le_bytes());
+    stamp(&mut disk, 1, 10, 30, 2, 2, 1024);
+    let mut parts = [(0u64, 0u64, 0u64); 15];
+    gpt_scan(&ext2::MemIo { data: &disk }, disk.len() as u64, &mut parts);
+    if parts[0].0 != 12 || parts[0].1 != 9 {
+        return false;
+    }
+    // 2. Hostile `MyLBA = 2`, `first_usable = 1`, `elba` inside usable `10..30`, and `esz = 136`.
+    for &(ml, fu, lu, el, es) in &[
+        (2u64, 10u64, 30u64, 2u64, 1024u32),
+        (1, 1, 30, 2, 1024),
+        (1, 4, 30, 2, 1024), // elba 2..6 overlaps fu=4..30!
+        (1, 10, 30, 2, 136), // non-power-of-2 esz!
+    ] {
+        stamp(&mut disk, ml, fu, lu, el, 2, es);
+        parts = [(0, 0, 0); 15];
+        gpt_scan(&ext2::MemIo { data: &disk }, disk.len() as u64, &mut parts);
+        if parts.iter().any(|p| p.1 != 0) {
+            return false;
+        }
+    }
+    // 3. Overlapping `p1 = [12..20]` and `p2 = [18..25]` -> whole table rejected!
+    disk[2048] = 0xaf;
+    disk[2048 + 32..2048 + 40].copy_from_slice(&18u64.to_le_bytes());
+    disk[2048 + 40..2048 + 48].copy_from_slice(&25u64.to_le_bytes());
+    stamp(&mut disk, 1, 10, 30, 2, 2, 1024);
+    parts = [(0, 0, 0); 15];
+    gpt_scan(&ext2::MemIo { data: &disk }, disk.len() as u64, &mut parts);
+    !parts.iter().any(|p| p.1 != 0)
 }
 
 fn copy_root_dir(
@@ -1214,6 +1303,9 @@ pub(crate) fn rustux_main(
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);
+    let gpt_ok = gpt_hostile_selftest();
+    kprintln!(con, "rustux: gpt: UEFI 2.10 / overlap / 1KiB-entry hostile selftest {gpt_ok}");
+    assert!(gpt_ok);
     let (wx_rx, wx_ro, wx_rw) = surgeon::enforce_wx(pml4);
     if wx_rx > 0 {
         kprintln!(
@@ -1560,8 +1652,15 @@ pub(crate) fn rustux_main(
                         u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as u64;
                     let count =
                         u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as u64;
-                    let size = count * 512;
-                    if ptype != 0 && count != 0 && start * 512 + size <= total {
+                    let end_bytes = start
+                        .checked_add(count)
+                        .and_then(|s| s.checked_mul(512));
+                    if ptype != 0
+                        && start >= 1
+                        && count != 0
+                        && end_bytes.is_some_and(|eb| eb <= total)
+                        && !part_overlaps(&parts, start, count)
+                    {
                         parts[slot] = (start, count, ptype as u64);
                     }
                 }

@@ -65,10 +65,18 @@ pub fn irq_save() -> u64 {
     f
 }
 
-/// Restore flags saved by irq_save — re-enables IRQs only if they were on.
+/// Restore the interrupt flag saved by `irq_save` — Linux
+/// `arch_local_irq_restore`: touches ONLY `RFLAGS.IF` (`sti` when bit 9
+/// was set, `cli` otherwise) and never executes `popfq`, so stale or
+/// altered `DF`/`AC`/`TF`/`NT`/`IOPL` bits can never be loaded onto
+/// Ring-0 `RFLAGS`.
 #[inline]
 pub unsafe fn irq_restore(f: u64) {
     unsafe {
-        core::arch::asm!("push {}; popfq", in(reg) f, options(nomem));
+        if f & 0x200 != 0 {
+            core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+        } else {
+            core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+        }
     }
 }

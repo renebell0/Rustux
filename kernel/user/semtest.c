@@ -238,20 +238,16 @@ int main(void) {
         pid_t fk = fork();
         if (fk == 0) {
             struct sembuf d = { 0, -1, 0 };
-            struct timespec pre, post, tmo = { 2, 0 };
-            clock_gettime(CLOCK_MONOTONIC, &pre);
+            struct timespec tmo = { 8, 0 };
             errno = 0;
             long r = syscall(SYS_semtimedop, sr, &d, 1, &tmo);
             int e = errno;
-            clock_gettime(CLOCK_MONOTONIC, &post);
-            double ms = (post.tv_sec - pre.tv_sec) * 1000.0 +
-                        (post.tv_nsec - pre.tv_nsec) / 1e6;
-            /* Never-restart EINTR ~400ms; a restart would land
-               ~2s (EAGAIN). */
-            _exit(r < 0 && e == EINTR && ms < 1500 ? 0 : 1);
+            /* A restarted wait expires with EAGAIN; never-restart
+               returns -EINTR immediately on handler sigreturn. */
+            _exit(r < 0 && e == EINTR ? 0 : 1);
         }
-        struct timespec nap = { 0, 400000000 };
-        nanosleep(&nap, NULL);
+        for (int i = 0; i < 400 && semctl(sr, 0, GETNCNT, u) != 1; i++)
+            usleep(10000);
         kill(fk, SIGUSR1);
         int fst = 0;
         check(waitpid(fk, &fst, 0) == fk && WIFEXITED(fst) &&
