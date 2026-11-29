@@ -27,6 +27,8 @@ const GIB: u64 = 1 << 30;
 const PRESENT: u64 = 1;
 const RW: u64 = 1 << 1;
 const PS: u64 = 1 << 7; // large page at this level
+const NX: u64 = 1 << 63;
+const PTE_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 /// Physmap: all of phys `0..map_gib` GiB mirrored at `PHYSMAP + phys`
 /// in PML4 slot 256 — the first kernel-shared slot, so every task
@@ -163,11 +165,85 @@ pub fn build_identity_map(mmap: &[MapEnt], table_base: u64) -> u64 {
         unsafe { write64(pm_pdpt + (g % 512) * 8, pd | PRESENT | RW) };
         for i in 0..512u64 {
             let phys = g * GIB + i * PAGE_2M;
-            unsafe { write64(pd + i * 8, phys | PRESENT | RW | PS) };
+            unsafe { write64(pd + i * 8, phys | PRESENT | RW | PS | NX) };
         }
     }
     unsafe { *core::ptr::addr_of_mut!(KPML4) = pml4 };
     pml4
+}
+
+/// Update identity-map permissions for `[start, end)` (page-aligned, `< 512 GiB`),
+/// splitting any 2 MiB `PD` leaf into 512 x 4 KiB PTEs on demand via
+/// `kalloc::alloc_frame()` while preserving sibling pages' existing flags.
+/// Caller reloads `CR3` once after applying all section ranges.
+pub fn set_kernel_range_prot(
+    pml4: u64,
+    start: u64,
+    end: u64,
+    writable: bool,
+    executable: bool,
+) -> usize {
+    let lo = start & !(PAGE - 1);
+    let hi = end & !(PAGE - 1);
+    if lo >= hi {
+        return 0;
+    }
+    let mut updated = 0usize;
+    let mut va = lo;
+    while va < hi {
+        let i4 = (va >> 39) & 0x1ff;
+        if i4 >= 128 {
+            break;
+        }
+        let e4 = unsafe { read64(pml4 + i4 * 8) };
+        if e4 & PRESENT == 0 {
+            va += PAGE;
+            continue;
+        }
+        let pdpt = e4 & PTE_ADDR_MASK;
+        let i3 = (va >> 30) & 0x1ff;
+        let e3 = unsafe { read64(pdpt + i3 * 8) };
+        if e3 & PRESENT == 0 || e3 & PS != 0 {
+            va += PAGE;
+            continue;
+        }
+        let pd = e3 & PTE_ADDR_MASK;
+        let i2 = (va >> 21) & 0x1ff;
+        let pde_addr = pd + i2 * 8;
+        let mut e2 = unsafe { read64(pde_addr) };
+        if e2 & PRESENT == 0 {
+            va += PAGE;
+            continue;
+        }
+        if e2 & PS != 0 {
+            let Some(pt_frame) = crate::kalloc::alloc_frame() else {
+                return updated;
+            };
+            let base_2m = e2 & 0x000f_ffff_ffe0_0000;
+            let inh = e2 & (PRESENT | RW | NX);
+            for j in 0..512u64 {
+                unsafe { write64(pt_frame + j * 8, (base_2m + j * PAGE) | inh) };
+            }
+            e2 = pt_frame | PRESENT | RW;
+            unsafe { write64(pde_addr, e2) };
+        }
+        let pt = e2 & PTE_ADDR_MASK;
+        let i1 = (va >> 12) & 0x1ff;
+        let pte_addr = pt + i1 * 8;
+        let old = unsafe { read64(pte_addr) };
+        let pa = old & PTE_ADDR_MASK;
+        let mut nfl = PRESENT;
+        if writable {
+            nfl |= RW;
+        }
+        if !executable {
+            nfl |= NX;
+        }
+        unsafe { write64(pte_addr, pa | nfl) };
+        updated += 1;
+        va += PAGE;
+    }
+    updated
 }
 
 /// Switch CR3 to a freshly built PML4.

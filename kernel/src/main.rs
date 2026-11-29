@@ -1189,6 +1189,16 @@ pub(crate) fn rustux_main(
         ok
     );
     assert!(ok);
+    let (wx_rx, wx_ro, wx_rw) = surgeon::enforce_wx(pml4);
+    if wx_rx > 0 {
+        kprintln!(
+            con,
+            "rustux: wx: CR0.WP + W^X active (.text R-X {}p, .rdata R-- {}p, .data RW- {}p, physmap NX)",
+            wx_rx,
+            wx_ro,
+            wx_rw
+        );
+    }
 
     // Interrupt layer step 1: mask the legacy PIC, arm the LAPIC periodic
     // timer (calibrated against the PIT), then take real IRQs through our

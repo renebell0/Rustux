@@ -215,6 +215,37 @@ fn serialize_icache() {
     }
 }
 
+/// Write `len` instruction bytes to kernel `.text` at `rip` through the
+/// supervisor-only `RW | NX` physmap alias (`mm::pmap`), bypassing the
+/// read-only `.text` identity PTE without ever clearing `CR0.WP`.
+/// Refuses writes outside `[TEXT_LO, TEXT_HI)` once `enforce_wx` has
+/// locked the `.text` bounds.
+fn poke_text(rip: u64, src: *const u8, len: usize) -> bool {
+    if len == 0 || len > 15 {
+        return false;
+    }
+    let tlo = TEXT_LO.load(Ordering::Acquire);
+    let thi = TEXT_HI.load(Ordering::Acquire);
+    if tlo != 0 {
+        let Some(end) = rip.checked_add(len as u64) else {
+            return false;
+        };
+        if rip < tlo || end > thi {
+            return false;
+        }
+    }
+    let dst = crate::mm::pmap(rip) as *mut u8;
+    // SAFETY: [rip, rip+len) is verified inside loaded kernel .text;
+    // `mm::pmap(rip)` maps the same physical bytes RW|NX in supervisor
+    // physmap space. Single-CPU cooperative: no concurrent thread executes
+    // mid-instruction during the copy.
+    unsafe {
+        core::ptr::copy_nonoverlapping(src, dst, len);
+    }
+    serialize_icache();
+    true
+}
+
 /// PATCH: overwrite `len` bytes at `rip` with canonical NOPs. Returns
 /// false without writing if the length is implausible — the caller
 /// falls back to KILL_TASK.
@@ -224,17 +255,7 @@ pub fn patch_nops(rip: u64, len: usize) -> bool {
     }
     let mut sled = [0x90u8; 15];
     klib::x86dec::fill_nops(&mut sled[..len]);
-    // SAFETY: rip is the faulting instruction in kernel .text, which
-    // the boot map carries P|RW (no W^X split yet). len == the decoded
-    // instruction length verified by x86dec, so the sled covers exactly
-    // the faulting instruction and nothing beyond it. Single-CPU
-    // cooperative: no concurrent thread can be mid-execution inside
-    // these bytes.
-    unsafe {
-        core::ptr::copy_nonoverlapping(sled.as_ptr(), rip as *mut u8, len);
-    }
-    serialize_icache();
-    true
+    poke_text(rip, sled.as_ptr(), len)
 }
 
 /// Why a kernel fault cannot be survived.
@@ -641,11 +662,126 @@ pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
 /// UEFI LoadedImage protocol (same source as reserve_kernel_span).
 static mut IMAGE_BASE: u64 = 0;
 static mut IMAGE_SIZE: u64 = 0;
+static TEXT_LO: AtomicU64 = AtomicU64::new(0);
+static TEXT_HI: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_image_span(base: u64, size: u64) {
     unsafe {
         *core::ptr::addr_of_mut!(IMAGE_BASE) = base;
         *core::ptr::addr_of_mut!(IMAGE_SIZE) = size;
+    }
+}
+
+/// Enforce strict W^X across the loaded UEFI kernel PE image:
+/// - PE headers + read-only sections (`.rdata`, `.eh_fram`, `.reloc`): `R--` (`NX`)
+/// - Code sections (`IMAGE_SCN_MEM_EXECUTE`): `R-X` (read-only, executable)
+/// - Writable data sections (`IMAGE_SCN_MEM_WRITE` without execute): `RW-` (`NX`)
+///
+/// Writable sections are applied last so any shared boundary page stays
+/// writable while strictly non-executable (`!(W && X)`). Returns
+/// `(rx_pages, ro_pages, rw_nx_pages)`.
+pub fn enforce_wx(pml4: u64) -> (usize, usize, usize) {
+    unsafe {
+        let base = *core::ptr::addr_of!(IMAGE_BASE);
+        let size = *core::ptr::addr_of!(IMAGE_SIZE);
+        if base == 0 || !(4096..=(64 << 20)).contains(&size) || base & 0xfff != 0 {
+            return (0, 0, 0);
+        }
+        let img_end = (base + size + 0xfff) & !0xfff;
+        let hdr = core::slice::from_raw_parts(base as *const u8, 4096);
+        let rd16 = |off: usize| -> u64 {
+            u16::from_le_bytes([hdr[off], hdr[off + 1]]) as u64
+        };
+        let rd32 = |off: usize| -> u64 {
+            u32::from_le_bytes([hdr[off], hdr[off + 1], hdr[off + 2], hdr[off + 3]]) as u64
+        };
+        if rd16(0) != 0x5a4d {
+            return (0, 0, 0);
+        }
+        let peoff = rd32(0x3c) as usize;
+        let Some(coff) = peoff.checked_add(4) else {
+            return (0, 0, 0);
+        };
+        if coff + 20 > 4096 {
+            return (0, 0, 0);
+        }
+        let nsec = rd16(coff + 2) as usize;
+        let opt_size = rd16(coff + 16) as usize;
+        let Some(stab) = coff.checked_add(20).and_then(|x| x.checked_add(opt_size)) else {
+            return (0, 0, 0);
+        };
+        let Some(stab_end) = nsec.checked_mul(40).and_then(|n| stab.checked_add(n)) else {
+            return (0, 0, 0);
+        };
+        if nsec == 0 || stab_end > 4096 {
+            return (0, 0, 0);
+        }
+
+        let mut first_va = size;
+        let mut rx_pages = 0usize;
+        let mut ro_pages = 0usize;
+        let mut rw_pages = 0usize;
+
+        // Pass 1: R-X (.text) and R-- (.rdata/.eh_fram/.reloc).
+        for i in 0..nsec {
+            let o = stab + i * 40;
+            let vsize = rd32(o + 8);
+            let va = rd32(o + 12);
+            let raw_len = rd32(o + 16);
+            let chars = rd32(o + 36);
+            if va < first_va {
+                first_va = va;
+            }
+            let span = raw_len.max(vsize);
+            if span == 0 {
+                continue;
+            }
+            let lo = (base.saturating_add(va)) & !0xfff;
+            let hi = (base.saturating_add(va).saturating_add(span).saturating_add(0xfff) & !0xfff)
+                .min(img_end);
+            if lo >= hi {
+                continue;
+            }
+            let exec = chars & 0x2000_0000 != 0;
+            let writ = chars & 0x8000_0000 != 0;
+            if exec {
+                let _ = TEXT_LO.swap(base + va, Ordering::SeqCst);
+                let _ = TEXT_HI.swap((base + va + span).min(img_end), Ordering::SeqCst);
+                rx_pages += crate::mm::set_kernel_range_prot(pml4, lo, hi, false, true);
+            } else if !writ {
+                ro_pages += crate::mm::set_kernel_range_prot(pml4, lo, hi, false, false);
+            }
+        }
+
+        // PE headers before the first section: R-- (NX).
+        let hdr_hi = (base.saturating_add(first_va) & !0xfff).min(img_end);
+        if hdr_hi > base {
+            ro_pages += crate::mm::set_kernel_range_prot(pml4, base, hdr_hi, false, false);
+        }
+
+        // Pass 2: RW- (.data/.bss) — never executable; wins any shared boundary page.
+        for i in 0..nsec {
+            let o = stab + i * 40;
+            let vsize = rd32(o + 8);
+            let va = rd32(o + 12);
+            let raw_len = rd32(o + 16);
+            let chars = rd32(o + 36);
+            let span = raw_len.max(vsize);
+            let exec = chars & 0x2000_0000 != 0;
+            let writ = chars & 0x8000_0000 != 0;
+            if writ && !exec && span > 0 {
+                let lo = (base.saturating_add(va)) & !0xfff;
+                let hi =
+                    (base.saturating_add(va).saturating_add(span).saturating_add(0xfff) & !0xfff)
+                        .min(img_end);
+                if hi > lo {
+                    rw_pages += crate::mm::set_kernel_range_prot(pml4, lo, hi, true, false);
+                }
+            }
+        }
+
+        crate::mm::load_cr3(pml4);
+        (rx_pages, ro_pages, rw_pages)
     }
 }
 
@@ -814,14 +950,9 @@ pub fn fuzz_restore(idx: usize) -> i64 {
         if active != idx {
             return -22; // EINVAL — different site currently active
         }
-        // SAFETY: s.rip is a scanned .text store site; the write is
-        // exactly the bytes the scan read there, exact-length.
-        core::ptr::copy_nonoverlapping(
-            s.orig.as_ptr(),
-            s.rip as *mut u8,
-            s.len as usize,
-        );
-        serialize_icache();
+        if !poke_text(s.rip, s.orig.as_ptr(), s.len as usize) {
+            return -22;
+        }
         let _ = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
         let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
         0
@@ -842,12 +973,7 @@ pub fn fuzz_cleanup_tgid(tgid: u64) {
     unsafe {
         let ss = &*core::ptr::addr_of!(SITES);
         if let Some(Some(s)) = ss.get(active) {
-            core::ptr::copy_nonoverlapping(
-                s.orig.as_ptr(),
-                s.rip as *mut u8,
-                s.len as usize,
-            );
-            serialize_icache();
+            let _ = poke_text(s.rip, s.orig.as_ptr(), s.len as usize);
         }
     }
 }

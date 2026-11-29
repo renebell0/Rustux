@@ -902,9 +902,14 @@ pub fn init() {
         // traps), set MP; CR4.OSFXSR|OSXMMEXCPT so fxsave/SSE insn
         // work at CPL3. The UEFI firmware usually has these set —
         // set them explicitly instead of trusting that.
+        // Enable EFER.NXE before the kernel page tables load NX leaves,
+        // and arm CR0.WP (bit 16) alongside FPU/SSE so Ring-0 writes
+        // honor read-only PTEs (kernel .text/.rdata W^X + user RO pages).
+        let efer = rdmsr(MSR_EFER);
+        wrmsr(MSR_EFER, efer | 0x800);
         let mut cr0: u64;
         core::arch::asm!("mov {}, cr0", out(reg) cr0);
-        cr0 = (cr0 & !0xc) | 0x2;
+        cr0 = (cr0 & !0xc) | 0x10002;
         core::arch::asm!("mov cr0, {}", in(reg) cr0);
         let mut cr4: u64;
         core::arch::asm!("mov {}, cr4", out(reg) cr4);

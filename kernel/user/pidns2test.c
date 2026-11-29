@@ -22,6 +22,16 @@ static int fails = 0;
 #define CLONE_NEWPID 0x20000000
 static int xunshare(int f) { return syscall(272, f); }
 
+static pid_t xfork(void) {
+    for (int t = 0; t < 100; t++) {
+        errno = 0;
+        pid_t p = fork();
+        if (p >= 0 || errno != EAGAIN) return p;
+        usleep(20000);
+    }
+    return -1;
+}
+
 // Count numeric entries in /proc and record whether `want` appears.
 static int proc_scan(long want, int *found) {
     DIR *d = opendir("/proc");
@@ -44,7 +54,7 @@ static int proc_scan(long want, int *found) {
 int main(void) {
     // ---- proof 2+3: reparenting and init-death ----
     check(xunshare(CLONE_NEWPID) == 0);
-    pid_t c = fork();
+    pid_t c = xfork();
     if (c != 0) check(c > 1);
     if (c == 0) {
         // ns-init (vpid 1)
@@ -62,11 +72,11 @@ int main(void) {
         // proof 2: orphan adoption. child -> grandchild; child exits.
         int orph[2];
         check(pipe(orph) == 0);
-        pid_t ch = fork();
+        pid_t ch = xfork();
         if (ch != 0) check(ch == 2);
         if (ch == 0) {
             close(orph[0]);
-            pid_t g = fork();
+            pid_t g = xfork();
             if (g == 0) {
                 close(orph[1]);
                 // Wait for middle child's fd close at exit, plus reaping
@@ -112,13 +122,13 @@ int main(void) {
     check(pipe(pipefd) == 0);
     check(pipe(gate) == 0);
     check(xunshare(CLONE_NEWPID) == 0);
-    pid_t c2 = fork();
+    pid_t c2 = xfork();
     if (c2 != 0) check(c2 > 1);
     if (c2 == 0) {
         close(pipefd[0]);
         close(gate[1]);
         // ns-init of the second namespace
-        pid_t member = fork();
+        pid_t member = xfork();
         if (member == 0) {
             close(gate[0]);
             for (;;) {

@@ -2697,6 +2697,13 @@ fn sys_writev(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
 /// ever maps, so this is a guaranteed not-present #PF in kernel mode
 /// (CPL0) — exactly the surgeon's Phase A input. Never returns on a
 /// correct kernel: the surgeon kills the task mid-fault.
+#[inline(never)]
+fn wx_text_anchor() -> u64 {
+    0x5396
+}
+
+static mut WX_DATA_RET: [u8; 4] = [0xc3, 0x90, 0x90, 0x90];
+
 fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
@@ -2717,7 +2724,7 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
         2 => crate::surgeon::arm_mode(2),
         _ => return EINVAL,
     }
-    if ftype > 3 {
+    if ftype > 5 {
         return EINVAL;
     }
     log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
@@ -2750,10 +2757,37 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64) -> u64 {
         // type 3: instruction-fetch fault — call into unmapped memory.
         // decode_at refuses ifetch faults (the rip page may not exist),
         // so even an armed mode must fall back to KILL_TASK.
-        _ => unsafe {
+        3 => unsafe {
             // SAFETY: deliberately calling unmapped memory IS the test.
             let f: extern "C" fn() = core::mem::transmute(0x0000_dead_beef_0000usize);
             f();
+        },
+        // type 4: W^X proof — Ring-0 store directly to read-only kernel .text.
+        // Under CR0.WP + R-X .text, `mov byte ptr [rax], 0x90` raises #PF(P|W);
+        // mode 0 kills the task, mode 1 skips the store leaving .text intact.
+        4 => unsafe {
+            let p = wx_text_anchor as *const () as usize;
+            let before = core::ptr::read_volatile(p as *const u8);
+            core::arch::asm!(
+                "mov byte ptr [{a}], {v}",
+                a = in(reg) p,
+                v = const 0x90u8,
+                options(nostack)
+            );
+            let after = core::ptr::read_volatile(p as *const u8);
+            if after != before {
+                return 0xbad0_0001; // W^X broken: .text write succeeded!
+            }
+            return wx_text_anchor();
+        },
+        // type 5: W^X proof — Ring-0 instruction fetch from writable .data (`NX`).
+        // Without NX on .data, the `0xc3` (`ret`) byte returns cleanly (0xbad0_0002);
+        // with NX, calling into .data raises an ifetch #PF that refuses SKIP/PATCH.
+        _ => unsafe {
+            let p = core::ptr::addr_of!(WX_DATA_RET) as usize;
+            let f: extern "C" fn() = core::mem::transmute(p);
+            f();
+            return 0xbad0_0002; // W^X broken: executed from .data!
         },
     }
     // A correct surgeon never lets control reach here (except type 0

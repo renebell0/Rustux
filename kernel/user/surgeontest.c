@@ -99,6 +99,16 @@ int main(void) {
     check(child_dies_sigkill(1, 3), "policy: ifetch fault refuses SKIP");
     check(child_dies_sigkill(2, 3), "policy: ifetch fault refuses PATCH");
 
+    // Kernel W^X + CR0.WP proofs:
+    // - type 4: Ring-0 direct store to read-only kernel .text faults #PF(P|W)
+    //           (kills in mode 0; skips in mode 1 with .text byte untouched).
+    // - type 5: Ring-0 call into writable .data (`0xc3` ret gadget) faults
+    //           ifetch #PF(NX) and refuses both SKIP and PATCH.
+    check(child_dies_sigkill(0, 4), "wx: ring-0 write to .text faults -> SIGKILL");
+    check(inject_t(1, 4) == 0x5396, "wx: skipped .text store leaves .text intact");
+    check(child_dies_sigkill(1, 5), "wx: ring-0 call into .data NX faults -> SIGKILL (SKIP refused)");
+    check(child_dies_sigkill(2, 5), "wx: ring-0 call into .data NX faults -> SIGKILL (PATCH refused)");
+
     // Phase C verdict channel: /dev/surgeon. A sacrificial child
     // dies in kill mode and publishes a CrashRecord; the parent
     // reads it, extracts the faulting rip (the type-0 store site,

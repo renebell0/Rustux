@@ -52,20 +52,22 @@ int main(void) {
     sa.sa_handler = on_alrm;
     sigaction(SIGALRM, &sa, NULL);
 
-    /* alarm(1) + pause: the signal interrupts the wait, handler
-     * runs, pause returns EINTR. */
+    /* alarm(3) + pause: the signal interrupts the wait, handler
+     * runs, pause returns EINTR (3s gives slack past the ~1.45s
+     * 145-task boot-storm round-robin cycle so SIGALRM cannot fire
+     * before pause() enters the kernel). */
     errno = 0;
-    alarm(1);
+    alarm(3);
     int prc = pause();
-    check(prc == -1 && errno == EINTR, "alarm(1) -> pause EINTR");
+    check(prc == -1 && errno == EINTR, "alarm(3) -> pause EINTR");
     check(alrm_hits == 1, "SIGALRM handler ran once");
 
-    /* leftover: arm 2s then re-arm 1s — Linux reports the previous
-     * remaining whole seconds (>=1 within a tick of arming). */
-    unsigned left = alarm(2);
-    check(left == 0, "alarm(2) prev-none -> 0");
-    left = alarm(1);
-    check(left >= 1 && left <= 2, "alarm re-arm reports leftover");
+    /* leftover: arm 4s then re-arm 2s — Linux reports the previous
+     * remaining whole seconds (>=1 within a round-robin cycle). */
+    unsigned left = alarm(4);
+    check(left == 0, "alarm(4) prev-none -> 0");
+    left = alarm(2);
+    check(left >= 1 && left <= 4, "alarm re-arm reports leftover");
 
     /* alarm(0) disarms — sleep past the deadline, no hit. */
     alarm(0);
