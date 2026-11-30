@@ -1555,6 +1555,73 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* setgid-dir inheritance: objects created inside a setgid dir
+       take the DIR's gid (not the creator's egid), and subdirs
+       propagate the bit itself */
+    {
+        mkdir("sgdir", 0775);
+        chown("sgdir", 0, 300);
+        chmod("sgdir", 02775);
+        int f1 = open("sgdir/obj", O_CREAT | O_WRONLY, 0664);
+        if (f1 >= 0) close(f1);
+        struct stat s1;
+        check(stat("sgdir/obj", &s1) == 0 && s1.st_gid == 300,
+              "setgid inheritance");
+        /* control: non-setgid dir with same gid — creator egid wins */
+        mkdir("nosg", 0775);
+        chown("nosg", 0, 300);
+        int f2 = open("nosg/obj", O_CREAT | O_WRONLY, 0664);
+        if (f2 >= 0) close(f2);
+        struct stat s2;
+        check(stat("nosg/obj", &s2) == 0 && s2.st_gid == 0,
+              "setgid inheritance control");
+        /* subdir propagates the bit; grandchildren inherit through it */
+        mkdir("sgdir/sub", 0775);
+        struct stat s3;
+        check(stat("sgdir/sub", &s3) == 0 && s3.st_gid == 300 &&
+                  (s3.st_mode & 02000) != 0,
+              "setgid propagation");
+        int f3 = open("sgdir/sub/gc", O_CREAT | O_WRONLY, 0664);
+        if (f3 >= 0) close(f3);
+        struct stat s4;
+        check(stat("sgdir/sub/gc", &s4) == 0 && s4.st_gid == 300,
+              "grandchild inheritance");
+        /* CVE-2018-13405 gate: a NON-MEMBER of the dir's group must
+           not inherit it on a plain file even in a world-writable
+           setgid dir — the file carries the creator's egid instead */
+        mkdir("sgopen", 0777);
+        chown("sgopen", 0, 300);
+        chmod("sgopen", 02777);
+        pid_t nm = fork();
+        if (nm == 0) {
+            if (setgid(1000) != 0 || setuid(1000) != 0) _exit(9);
+            int nf = open("sgopen/nmobj", O_CREAT | O_WRONLY, 0664);
+            if (nf < 0) _exit(8);
+            close(nf);
+            _exit(0);
+        }
+        int nst = 0;
+        waitpid(nm, &nst, 0);
+        check(WIFEXITED(nst) && WEXITSTATUS(nst) == 0,
+              "nonmember create");
+        struct stat s5;
+        check(stat("sgopen/nmobj", &s5) == 0 && s5.st_gid == 1000,
+              "CVE-2018-13405 gate");
+        /* but the same non-member making a DIRECTORY inherits (the
+           upstream-intended behavior) */
+        pid_t nd = fork();
+        if (nd == 0) {
+            if (setgid(1000) != 0 || setuid(1000) != 0) _exit(9);
+            _exit(mkdir("sgopen/nmdir", 0775) == 0 ? 0 : 8);
+        }
+        int dst3 = 0;
+        waitpid(nd, &dst3, 0);
+        struct stat s6;
+        check(WIFEXITED(dst3) && WEXITSTATUS(dst3) == 0 &&
+                  stat("sgopen/nmdir", &s6) == 0 && s6.st_gid == 300,
+              "nonmember dir inherits");
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

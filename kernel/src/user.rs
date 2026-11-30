@@ -4423,11 +4423,49 @@ fn now() -> (u64, u32) {
 /// Fresh-object metadata: creation mode with the caller's umask
 /// applied (umask only ever masks 0o777, setuid bits pass like
 /// Linux), owner 0:0, all three timestamps "now".
+/// The setgid-directory inheritance rule (Linux's dir-i_mode S_ISGID
+/// in inode_init_owner): a new object's group is the PARENT dir's gid
+/// — not the creator's egid — whenever the parent carries the setgid
+/// bit. Returns that gid, or None for the egid default. Applies to
+/// files, links and dirs alike; subdirectories additionally propagate
+/// the bit itself (the mkdir caller reads this too).
+fn parent_setgid(path: &[u8]) -> Option<u32> {
+    let pi = path.iter().rposition(|&c| c == b'/')?;
+    if pi == 0 {
+        return None; // the implicit root carries no metadata
+    }
+    let par = vdir_find(&path[..pi])?;
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let d = ds[par].as_ref()?;
+    if d.mode & 0o2000 != 0 {
+        Some(d.gid)
+    } else {
+        None
+    }
+}
+
 fn vfile_stamp(v: &mut VFile, mode: u64, umask: u16) {
     let (s, ns) = now();
     v.mode = (mode & 0o7777 & !(umask as u64)) as u16;
     v.uid = cur_mut().map_or(0, |t| t.uid);
-    v.gid = cur_mut().map_or(0, |t| t.egid);
+    // CVE-2018-13405 (upstream fix 0fa3ecd87848): the group inheritance
+    // on PLAIN files applies only when the creator is root or already a
+    // member of that group — otherwise a non-member of a group-writable
+    // setgid dir could mint files in the victim group (and upstream, ride
+    // them to sgid-exec escalation). Directories inherit unconditionally
+    // (mkdir's own path); files/links fall back to the egid here.
+    let psgid = parent_setgid(&v.name[..v.nlen]);
+    let inherit_ok = match psgid {
+        Some(g) => {
+            cur_mut().is_some_and(|t| t.uid == 0) || cur_in_group(g)
+        }
+        None => false,
+    };
+    v.gid = if inherit_ok {
+        psgid.unwrap()
+    } else {
+        cur_mut().map_or(0, |t| t.egid)
+    };
     v.atime = s;
     v.atime_ns = ns;
     v.mtime = s;
@@ -21300,12 +21338,16 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
     };
     let umask = cur_mut().map_or(0, |t| fst(t).umask);
     let (s, ns) = now();
+    let psgid = parent_setgid(p);
     let mut d = VDir {
         path: [0; 128],
         nlen: p.len(),
-        mode: (mode & 0o7777 & !(umask as u64)) as u16,
+        // subdirectories of a setgid dir inherit the bit itself —
+        // Linux's S_ISGID propagation in inode_init_owner.
+        mode: ((mode & 0o7777 & !(umask as u64))
+            | if psgid.is_some() { 0o2000 } else { 0 }) as u16,
         uid: cur_mut().map_or(0, |t| t.uid),
-        gid: 0,
+        gid: psgid.unwrap_or_else(|| cur_mut().map_or(0, |t| t.egid)),
         atime: s,
         atime_ns: ns,
         mtime: s,
