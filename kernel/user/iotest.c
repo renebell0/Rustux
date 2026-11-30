@@ -29,7 +29,17 @@
 #include <time.h>
 #include <utime.h>
 
+#ifndef TIOCSTI
+#define TIOCSTI 0x5412
+#endif
+
 static int fails;
+static volatile sig_atomic_t ttyio_hits, ttyio2_hits;
+
+static void ttyio_onio(int sig) {
+    if (sig == SIGUSR1) ttyio_hits++;
+    else ttyio2_hits++;
+}
 
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
@@ -107,6 +117,153 @@ int main(void) {
         struct termios tio;
         check(ioctl(tfd, TCGETS, &tio) == 0, "tcgets on /dev/tty");
         close(tfd);
+    }
+
+    /* tty SIGIO + TIOCSTI — fd 0 (Stdin), the Console OFD, and
+       major-5 Dev nodes (/dev/tty, /dev/console) are all bound to
+       the shared ldisc input queue; Linux fasync's them and signals
+       on input arrival. TIOCSTI injects a byte through the real
+       line discipline, so arming O_ASYNC on fd 0 and injecting on a
+       /dev/console fd proves end-to-end: SIGIO fires and the byte
+       reads back cooked. */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = ttyio_onio;
+        sigaction(SIGUSR1, &sa, NULL);
+        sigaction(SIGUSR2, &sa, NULL);
+        int fl0 = fcntl(0, F_GETFL);
+        check(fl0 >= 0 && fcntl(0, F_SETOWN, getpid()) == 0 &&
+              fcntl(0, F_SETSIG, SIGUSR1) == 0 &&
+              fcntl(0, F_SETFL, (fl0 | O_NONBLOCK) & ~O_ASYNC) == 0,
+              "tty sigio fd0 setup");
+        /* drain any stale input so the injected line is alone */
+        while (read(0, buf, sizeof(buf)) > 0) {}
+        /* O_NONBLOCK is already set on fd 0 — an empty ldisc queue
+           must answer EAGAIN, never park (the nb arm of
+           tty_input_read) */
+        errno = 0;
+        check(read(0, buf, 1) < 0 && errno == EAGAIN,
+              "tty nonblock read EAGAIN");
+        check(fcntl(0, F_SETFL, (fl0 | O_NONBLOCK) | O_ASYNC) == 0 &&
+              (fcntl(0, F_GETFL) & O_ASYNC) != 0,
+              "tty sigio fd0 O_ASYNC sticks");
+        int cfd = open("/dev/console", O_RDWR | O_NONBLOCK);
+        check(cfd >= 0, "tty sigio open /dev/console");
+        if (cfd >= 0) {
+            check(fcntl(cfd, F_SETOWN, getpid()) == 0 &&
+                  fcntl(cfd, F_SETSIG, SIGUSR2) == 0 &&
+                  fcntl(cfd, F_SETFL,
+                        fcntl(cfd, F_GETFL) | O_ASYNC) == 0 &&
+                  (fcntl(cfd, F_GETFL) & O_ASYNC) != 0,
+                  "tty sigio console O_ASYNC sticks");
+        }
+        /* /dev/null stays non-fasync — the Dev arm must not overreach */
+        int nfd = open("/dev/null", O_RDWR);
+        if (nfd >= 0) {
+            check(fcntl(nfd, F_SETFL,
+                        fcntl(nfd, F_GETFL) | O_ASYNC) == 0 &&
+                  (fcntl(nfd, F_GETFL) & O_ASYNC) == 0,
+                  "tty sigio /dev/null drops O_ASYNC");
+            close(nfd);
+        }
+        ttyio_hits = 0;
+        /* The queue is shared with every blocked stdin reader in
+           the suite — a thief can eat a whole line, so retry the
+           exchange a few times like termtest's DSR loop; a
+           one-shot thief exits after its bite and later attempts
+           land clean. */
+        int line_ok = 0;
+        for (int attempt = 0; attempt < 6 && !line_ok; attempt++) {
+            char inj;
+            for (int i = 0; i < 120; i++) {
+                inj = 'x';
+                if (ioctl(cfd, TIOCSTI, &inj) != 0) break;
+            }
+            inj = '\n';
+            if (ioctl(cfd, TIOCSTI, &inj) != 0) continue;
+            usleep(50000);
+            int rn = -1;
+            for (int tr = 0; tr < 5; tr++) {
+                rn = read(0, buf, sizeof(buf) - 1);
+                if (rn >= 0 || (errno != EINTR && errno != EAGAIN)) break;
+                usleep(20000);
+            }
+            /* head bytes may have been eaten by a concurrent
+               blocked reader — accept any x-suffix ending '\n' */
+            line_ok = rn >= 2 && buf[rn - 1] == '\n';
+            for (int i = 0; line_ok && i < rn - 1; i++) {
+                if (buf[i] != 'x') line_ok = 0;
+            }
+        }
+        check(ttyio_hits >= 1, "tty sigio fd0 on input");
+        if (cfd >= 0)
+            check(ttyio2_hits >= 1, "tty sigio console on input");
+        check(line_ok, "tty tiocsti line readable");
+        /* TIOCSTI must also wake poll/select/epoll waiters — the
+           inject path bypasses stdin_pump, so it owes its own
+           wake_pollers rescan. A child injects a long line while
+           the parent sits in poll(2) on fd 0. */
+        {
+            /* Block the SIGIO signals so a delivered SIGUSR1/2 can't
+               -EINTR the poll — this check isolates the
+               wake_pollers path, not signal interruption. */
+            sigset_t b, om;
+            sigemptyset(&b);
+            sigaddset(&b, SIGUSR1);
+            sigaddset(&b, SIGUSR2);
+            sigprocmask(SIG_BLOCK, &b, &om);
+            pid_t kp = fork();
+            if (kp == 0) {
+                usleep(200000);
+                char zj = 'z';
+                for (int i = 0; i < 100; i++)
+                    ioctl(0, TIOCSTI, &zj);
+                zj = '\n';
+                ioctl(0, TIOCSTI, &zj);
+                _exit(0);
+            }
+            if (kp > 0) {
+                struct pollfd pfd;
+                memset(&pfd, 0, sizeof(pfd));
+                pfd.fd = 0;
+                pfd.events = POLLIN;
+                errno = 0;
+                int pr = -1;
+                for (int tr = 0; tr < 4; tr++) {
+                    pr = poll(&pfd, 1, 5000);
+                    if (pr >= 0 || errno != EINTR) break;
+                }
+                check(pr > 0 && (pfd.revents & POLLIN) != 0,
+                      "tty tiocsti wakes poll");
+                int st;
+                waitpid(kp, &st, 0);
+                /* swallow the whole injected line only after the
+                   child is done — leftover z's would feed later
+                   suite stdin readers (a thief may have eaten the
+                   head already) */
+                while (read(0, buf, sizeof(buf)) > 0) {}
+            }
+            sigprocmask(SIG_SETMASK, &om, NULL);
+        }
+        /* TIOCSTI on a non-tty refuses ENOTIOCTL-class: a pipe is
+           ENOTTY like any mistyped ioctl */
+        int pp[2];
+        if (pipe(pp) == 0) {
+            errno = 0;
+            char pj = 'x';
+            check(ioctl(pp[0], TIOCSTI, &pj) < 0 &&
+                  errno == ENOTTY, "tty tiocsti pipe -> ENOTTY");
+            close(pp[0]); close(pp[1]);
+        }
+        /* disarm before later sections can see stray SIGIOs */
+        fcntl(0, F_SETFL, fl0);
+        fcntl(0, F_SETOWN, 0);
+        if (cfd >= 0) {
+            fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL) & ~O_ASYNC);
+            fcntl(cfd, F_SETOWN, 0);
+            close(cfd);
+        }
     }
 
     /* openat relative through a real Dir dirfd (".") */

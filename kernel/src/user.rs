@@ -15809,6 +15809,11 @@ fn stdin_flush_line() {
 /// pushes straight to the ready queue. ISIG turns VINTR/VQUIT into
 /// signals for the blocked reader — echo honors ECHO/ECHOE.
 fn stdin_key(c: u8) {
+    // kill_fasync analogue — every byte the ldisc receives signals
+    // armed owners, canonical mid-line bytes included (Linux's
+    // flip-buffer commit fires per receive batch, not per readable
+    // line). First, so even ISIG-swallowed chars count as received.
+    sigio_tty_input();
     let lf = t_lflag();
     let (isig, icanon, echo, echoe) =
         (lf & 1 != 0, lf & 2 != 0, lf & 8 != 0, lf & 0x10 != 0);
@@ -16085,6 +16090,9 @@ pub fn stdin_inject(s: &[u8]) {
             RD_LEN = cap + k;
         }
         stdin_wake();
+        // Kernel-authored bytes bypass stdin_key — fire the tty-input
+        // SIGIO here or injected replies never signal armed owners.
+        sigio_tty_input();
         // Apps blocked in poll/select/epoll on stdin must also see the
         // reply — stdin_wake only services WaitOn::Stdin readers.
         wake_pollers();
@@ -16148,11 +16156,18 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
     const TIOCSPGRP: u64 = 0x5410;
     const FIONREAD: u64 = 0x541b;
     const FIONBIO: u64 = 0x5421;
+    const TIOCSTI: u64 = 0x5412;
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     let tty = matches!(o.kind, FdKind::Stdin | FdKind::Console)
         || matches!(&o.kind, FdKind::Dev(i)
             if vfile(*i).is_some_and(|v| matches!(v.rdev >> 8, 5 | 128 | 136)));
+    // TIOCSTI injects into the shared console ldisc queue — only the
+    // major-5/Console/Stdin kinds read it; pty Dev ends have their
+    // own rings and per-pty injection is a separate feature.
+    let con_tty = matches!(o.kind, FdKind::Stdin | FdKind::Console)
+        || matches!(&o.kind, FdKind::Dev(i)
+            if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5));
     match req {
         TCGETS => {
             if !tty {
@@ -16189,6 +16204,34 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                     36,
                 )
             };
+            0
+        }
+        TIOCSTI => {
+            // tiocsti(): push one user byte through the line
+            // discipline like a real keystroke — canonical editing,
+            // echo, ISIG, and the SIGIO/wake path all apply. Since
+            // the 6.2 lockdown upstream gates this on CAP_SYS_ADMIN
+            // or the tty being the caller's controlling terminal;
+            // uid 0 stands in for the capability here (no cap
+            // model). EPERM answers a foreign tty (upstream's
+            // ctty-mismatch errno), ENOTTY a non-tty.
+            if !con_tty {
+                return ENOTTY_;
+            }
+            if t.uid != 0
+                && t.sid != unsafe { *core::ptr::addr_of!(CONSOLE_SID) }
+            {
+                return (-1i64) as u64; // EPERM — not your ctty
+            }
+            if !range_ok(arg, 1) {
+                return EFAULT;
+            }
+            // SAFETY: range_ok proved the byte mapped under cur cr3.
+            let c = unsafe { (arg as *const u8).read() };
+            stdin_key(c);
+            // TIOCSTI bypasses stdin_pump — poll/select/epoll waiters
+            // on the tty need their own rescan like the pump's.
+            wake_pollers();
             0
         }
         0x540e => {
@@ -22554,6 +22597,7 @@ fn tty_input_read(
     ctx: &mut UCtx,
     buf: u64,
     len: u64,
+    nb: bool,
 ) -> u64 {
     // Job control: a background pgrp of the console's own
     // session gets SIGTTIN'd on a tty read — the signal
@@ -22595,6 +22639,11 @@ fn tty_input_read(
             }
             if !range_ok_w(buf, 1) {
                 return EFAULT;
+            }
+            // O_NONBLOCK on a tty: empty queue answers EAGAIN like
+            // Linux's -EAGAIN from n_tty_read, never parks.
+            if nb {
+                return (-11i64) as u64;
             }
             if deliverable(t) {
                 return (-4i64) as u64; // -EINTR before sleep
@@ -24674,7 +24723,7 @@ pub fn nt_stdin_read(ctx: &mut UCtx, buf: u64, len: u64) -> (u64, u64) {
     // ctx and switches away on an empty queue. NT reads have no
     // POSIX signal layer to interrupt them, so the only non-count
     // outcome that can surface is a fault pre-check — already done.
-    let n = tty_input_read(t, ctx, buf, len);
+    let n = tty_input_read(t, ctx, buf, len, false);
     if n == 0 {
         return (crate::nt::STATUS_END_OF_FILE, 0);
     }
@@ -25838,7 +25887,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         return r;
     }
     match &o.kind {
-        FdKind::Stdin => tty_input_read(t, ctx, buf, len),
+        FdKind::Stdin => tty_input_read(t, ctx, buf, len, o.nonblock),
         FdKind::Console => EBADF,
         // Unreachable — ProcMem early-dispatches above the match.
         FdKind::ProcMem(_) => EBADF,
@@ -25920,7 +25969,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 }
                 // /dev/tty and /dev/console read the ldisc queue —
                 // the same path fd 0 takes, job-control gate and all.
-                0x500 | 0x501 => tty_input_read(t, ctx, buf, len),
+                0x500 | 0x501 => tty_input_read(t, ctx, buf, len, o.nonblock),
                 // /dev/hvc0 — drained virtio-console bytes; a stream,
                 // so the OFD position is meaningless and untouched.
                 0xe500 => {
@@ -33799,6 +33848,20 @@ fn sigio_scan(f: impl Fn(&FdKind) -> bool) {
     }
 }
 
+/// SIGIO for tty-input arrival — Linux's kill_fasync on every ldisc
+/// receive: every OFD bound to the shared input queue (fd 0's
+/// Stdin, the Console OFD, /dev/tty + /dev/console Dev nodes) gets
+/// its armed owner's signal. NOT the pty Dev ends — those ride the
+/// ring path's sigio_pty_ring.
+fn sigio_tty_input() {
+    sigio_scan(|k| match k {
+        FdKind::Stdin | FdKind::Console => true,
+        FdKind::Dev(j) => vfile(*j)
+            .is_some_and(|v| matches!(v.rdev >> 8, 5)),
+        _ => false,
+    });
+}
+
 /// F_SETOWN/O_ASYNC SIGIO delivery — the kill_fasync analogue.
 /// `rd` means pipe `id`'s read end may have gained readability
 /// (new data), `wr` its write end writability (freed space); every
@@ -33868,8 +33931,7 @@ fn sigio_pty_hup(n: usize, slave: bool) {
 /// epoll all refuse the flag while F_SETOWN still stores).
 /// `async_` therefore arms only on kinds this kernel actually
 /// delivers SIGIO on — a stuck-but-never-fired flag would lie to
-/// F_GETFL. tty-class dev nodes (major 5) stay false: Linux
-/// fasync's them but this kernel has no delivery sites.
+/// F_GETFL.
 fn fasync_capable(k: &FdKind) -> bool {
     match k {
         FdKind::Pipe { .. }
@@ -33880,11 +33942,18 @@ fn fasync_capable(k: &FdKind) -> bool {
         | FdKind::Fano(_)
         | FdKind::Packet(_)
         | FdKind::Nl(_)
-        | FdKind::Tun(_) => true,
-        // pty master/slave Dev ends only — /dev/null-class nodes
-        // and every other major refuse fasync like Linux.
+        | FdKind::Tun(_)
+        // tty-class fds: fd 0's Stdin, the write-only Console OFD,
+        // and /dev/tty + /dev/console Dev nodes (major 5) all read
+        // or own the shared ldisc queue — Linux fasync's them.
+        | FdKind::Stdin
+        | FdKind::Console => true,
+        // pty master/slave Dev ends (128|136) plus major-5 tty
+        // nodes — /dev/ptmx(5,2) redirects to a major-128 node at
+        // open so it never appears here; other majors refuse like
+        // Linux.
         FdKind::Dev(i) => vfile(*i).is_some_and(|v| {
-            matches!(v.rdev >> 8, 128 | 136)
+            matches!(v.rdev >> 8, 5 | 128 | 136)
         }),
         _ => false,
     }
