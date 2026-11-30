@@ -32635,13 +32635,15 @@ fn pipe_set_size(t: &mut Task, fd: u64, size: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const EBUSY_: u64 = (-16i64) as u64;
     const ENOMEM_: u64 = (-12i64) as u64;
+    // fdget first like Linux — a bad/non-pipe fd EBADFs before the
+    // size ceiling EPERMs (run-447 audit fold).
+    let Some(o) = ofd(t, fd) else { return EBADF_ };
+    let FdKind::Pipe { id, .. } = o.kind else { return EBADF_ };
     if size > PIPE_MAX as u64 {
         return EPERM_;
     }
     let pages = size.div_ceil(4096).max(1) as usize;
     let cap = pages.next_power_of_two() * 4096;
-    let Some(o) = ofd(t, fd) else { return EBADF_ };
-    let FdKind::Pipe { id, .. } = o.kind else { return EBADF_ };
     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
     let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
         return EBADF_;
@@ -32852,6 +32854,12 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             if fd as usize >= MAX_FDS || fdt(t).fds[fd as usize].is_none() {
                 return EBADF;
             }
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            // O_PATH fds reject every file-state command with EBADF
+            // — host-verified it beats even a garbage arg mask.
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             // Linux ignores the access-mode bits on F_SETFL; the
             // status flags we honor are O_APPEND + O_NONBLOCK +
             // O_ASYNC — anything else (O_DIRECT, O_DSYNC...) stays
@@ -32859,7 +32867,6 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             if arg & !(0o3 | O_APPEND | O_NONBLOCK | O_ASYNC_) != 0 {
                 return EINVAL;
             }
-            let Some(o) = ofd(t, fd) else { return EBADF };
             o.append = arg & O_APPEND != 0;
             o.nonblock = arg & O_NONBLOCK != 0;
             // O_ASYNC drops silently on non-fasync fds — Linux
@@ -32895,6 +32902,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
         F_ADD_SEALS => {
             const EPERM_: u64 = (-1i64) as u64;
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF; // O_PATH blanket gate covers seals too
+            }
             let FdKind::Ram(i) = o.kind else { return EINVAL };
             let Some(v) = vfile(vfile_real(i)) else { return EBADF };
             // Seals are a memfd-only API — every other fd EINVALs.
@@ -32911,6 +32921,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
         }
         F_GET_SEALS => {
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             let FdKind::Ram(i) = o.kind else { return EINVAL };
             let Some(v) = vfile(vfile_real(i)) else { return EBADF };
             if !v.memfd {
@@ -32927,6 +32940,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             // caller's pid namespace to the stored global pid.
             const ESRCH_: u64 = (-3i64) as u64;
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF; // O_PATH: whole fown family is EBADF
+            }
             let a = arg as i32 as i64;
             if a > 0 {
                 let Some(g) = vpid_in(a) else { return ESRCH_ };
@@ -32969,6 +32985,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
         }
         F_GETOWN => {
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             if o.own_pid > 0 {
                 // Stored global pid — report the caller-namespace
                 // vpid like pid_vnr; a gone owner echoes global.
@@ -32987,25 +33006,34 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             // Kernel delivers signals 1..=31 only (pending bitmask +
             // pend_src table) — host's 0..=64 RT range can't pend
             // here, so >31 is an honest EINVAL like kill(2).
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             let s = arg as i32;
             if !(0..=31).contains(&s) {
                 return EINVAL;
             }
-            let Some(o) = ofd(t, fd) else { return EBADF };
             o.own_sig = s as u32;
             0
         }
         F_GETSIG => {
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             o.own_sig as u64
         }
         F_NOTIFY => {
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             // Host: arg==0 disarm no-op; any nonzero signum
             // EINVALs on pipe/socket/file alike.
             if arg != 0 {
                 return EINVAL;
             }
-            let Some(_o) = ofd(t, fd) else { return EBADF };
             0
         }
         F_SETOWN_EX | F_GETOWN_EX => {
@@ -33016,6 +33044,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             // internally — they aren't in the UAPI struct.
             const ESRCH_: u64 = (-3i64) as u64;
             let Some(o) = ofd(t, fd) else { return EBADF };
+            if matches!(o.kind, FdKind::Path { .. }) {
+                return EBADF;
+            }
             if cmd == F_GETOWN_EX {
                 if !range_ok_w(arg, 8) {
                     return EFAULT;

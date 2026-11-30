@@ -237,6 +237,44 @@ int main(void) {
                   "O_PATH file fstat: reg");
             check(fchdir(fp) == -1 && errno == ENOTDIR,
                   "fchdir O_PATH file -> ENOTDIR");
+            /* run-447: file-state fcntls all EBADF — host-verified
+               EBADF beats even a garbage arg mask / bad signum. */
+            errno = 0;
+            check(fcntl(fp, F_SETFL, O_NONBLOCK) == -1 &&
+                  errno == EBADF, "O_PATH F_SETFL -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_SETFL, 0x7fffffff) == -1 &&
+                  errno == EBADF, "O_PATH F_SETFL garbage -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_SETOWN, getpid()) == -1 &&
+                  errno == EBADF, "O_PATH F_SETOWN -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_GETOWN) == -1 && errno == EBADF,
+                  "O_PATH F_GETOWN -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_SETSIG, 10) == -1 && errno == EBADF,
+                  "O_PATH F_SETSIG -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_SETSIG, 99) == -1 && errno == EBADF,
+                  "O_PATH F_SETSIG bad -> EBADF beats EINVAL");
+            errno = 0;
+            check(fcntl(fp, F_GETSIG) == -1 && errno == EBADF,
+                  "O_PATH F_GETSIG -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_NOTIFY, 0) == -1 && errno == EBADF,
+                  "O_PATH F_NOTIFY -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_GET_SEALS) == -1 && errno == EBADF,
+                  "O_PATH F_GET_SEALS -> EBADF");
+            errno = 0;
+            check(fcntl(fp, F_ADD_SEALS, F_SEAL_WRITE) == -1 &&
+                  errno == EBADF, "O_PATH F_ADD_SEALS -> EBADF");
+            /* fd-level commands still work; F_DUPFD keeps O_PATH. */
+            int dp = fcntl(fp, F_DUPFD, 0);
+            check(dp >= 0 && (fcntl(dp, F_GETFL) & O_PATH) != 0,
+                  "O_PATH F_DUPFD keeps O_PATH");
+            if (dp >= 0) close(dp);
+            check(fcntl(fp, F_GETFD) == 0, "O_PATH F_GETFD");
             close(fp);
         }
         unlink("/vtmp/opath_tgt");
