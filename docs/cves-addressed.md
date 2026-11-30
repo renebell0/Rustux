@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**619 unique CVEs recorded.**
+**620 unique CVEs recorded.**
 
 ## klib ports
 
@@ -269,6 +269,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-3665 | FPU resume fix: resume_ctx lacked fxrstor | the tick/IRQ resume path set CUR_I/cr3/ctx but never restored the incoming task's fx image -- a timer switch left the PREVIOUS task's live xmm registers in the FPU, so a resuming… |
 | CVE-2018-3665 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2018-3665 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
+| CVE-2018-7169 | run-431 |  |
+| CVE-2018-7169 | run-431 |  |
 | CVE-2018-8897 | per-task fault isolation (user exceptions kill the task) | a CPL3 exception on the task's own kstack (interrupt gate -> IF clear, no nested timer) kills the task with the bare-signo wstatus instead of halting the kernel — maps #BP/#DB->TR… |
 | CVE-2018-8897 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
