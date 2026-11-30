@@ -237,6 +237,17 @@ pub fn alloc_frames(order: usize) -> Option<u64> {
 }
 
 
+/// Free a multi-page block from alloc_frames(order).
+pub fn free_frames_order(p: u64, order: usize) {
+    if p == 0 || p & (PAGE - 1) != 0 {
+        return;
+    }
+    let f = irq_save();
+    let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    alloc.buddy.free_pages(p, order);
+    unsafe { irq_restore(f) };
+}
+
 /// Free a frame previously returned by alloc_frame. Same contract as
 /// kfree: exactly once per allocation.
 pub fn free_frame(p: u64) {

@@ -687,19 +687,43 @@ enum FdKind {
 /// concurrent test load (multiple pipelining tasks + dash's own
 /// substitution pipes) — ENFILE is honest but the bound was low.
 const MAX_PIPES: usize = 64;
-/// Ring capacity: one frame per pipe, exactly PIPE_BUF — writes of
-/// up to this size are atomic (the Linux promise).
-const PIPE_SIZE: usize = 4096;
+/// Default ring capacity: 16 pages, the Linux pipe-size default —
+/// F_GETPIPE_SZ reports it and F_SETPIPE_SZ resizes within
+/// [PIPE_BUF, PIPE_MAX].
+const PIPE_SIZE: usize = 65536;
+/// Linux PIPE_BUF: writes of up to this size are atomic (the
+/// promise fcntl/poll honor); larger writes may return short.
+const PIPE_BUF: usize = 4096;
+/// /proc/sys/fs/pipe-max-size default: F_SETPIPE_SZ refuses above.
+const PIPE_MAX: usize = 1024 * 1024;
 
-/// A pipe's shared state: a kernel-owned frame used as a ring with
-/// monotonic head/tail (data = tail-head, offset = pos % PIPE_SIZE).
+/// Buddy order backing a pipe ring of `cap` bytes — cap is always a
+/// power-of-two page count, so the block is exactly that order.
+fn pipe_order(cap: usize) -> usize {
+    (cap / 4096).trailing_zeros() as usize
+}
+
+/// Allocate a zeroed contiguous ring for `cap` usable bytes.
+/// Returns (phys, order); order feeds free_frames_order.
+fn pipe_alloc(cap: usize) -> Option<(u64, usize)> {
+    let order = pipe_order(cap);
+    kalloc::alloc_frames(order).map(|b| (b, order))
+}
+
+/// A pipe's shared state: a kernel-owned contiguous block used as a
+/// ring with monotonic head/tail (data = tail-head, offset =
+/// pos % cap). `cap` is the usable capacity — a power-of-two page
+/// count in [PIPE_BUF, PIPE_MAX]; the backing block may be larger
+/// only when the pow2 rounding lands above it (never: cap IS the
+/// pow2 page count).
 /// Endpoint counts are tracked here, NOT in OFD refs — dup'd fds
 /// share one endpoint, so only the LAST close of an end decrements.
 struct Pipe {
-    /// phys frame, identity-mapped kernel side. Zeroed at alloc and
+    /// phys block, identity-mapped kernel side. Zeroed at alloc and
     /// never aliases file/page-cache memory — the Dirty Pipe
     /// (CVE-2022-0847) uninitialized-flags class doesn't exist here.
     buf: u64,
+    cap: usize,
     head: usize,
     tail: usize,
     readers: usize,
@@ -781,8 +805,11 @@ fn ptmx_open() -> Result<usize, u64> {
     else {
         return Err(ENFILE_);
     };
-    let (Some(b1), Some(b2)) = (kalloc::alloc_frame(), kalloc::alloc_frame())
-    else {
+    let Some((b1, _)) = pipe_alloc(PIPE_SIZE) else {
+        return Err(ENOMEM_);
+    };
+    let Some((b2, _)) = pipe_alloc(PIPE_SIZE) else {
+        kalloc::free_frames_order(b1, pipe_order(PIPE_SIZE));
         return Err(ENOMEM_);
     };
     let mv = {
@@ -802,12 +829,12 @@ fn ptmx_open() -> Result<usize, u64> {
         if (sv as i64) >= 0 {
             vfile_remove(sv as usize);
         }
-        kalloc::free_frame(b1);
-        kalloc::free_frame(b2);
+        kalloc::free_frames_order(b1, pipe_order(PIPE_SIZE));
+        kalloc::free_frames_order(b2, pipe_order(PIPE_SIZE));
         return Err(ENFILE_);
     }
-    pipes[m2s] = Some(Pipe { buf: b1, head: 0, tail: 0, readers: 1, writers: 1 });
-    pipes[s2m] = Some(Pipe { buf: b2, head: 0, tail: 0, readers: 1, writers: 1 });
+    pipes[m2s] = Some(Pipe { buf: b1, cap: PIPE_SIZE, head: 0, tail: 0, readers: 1, writers: 1 });
+    pipes[s2m] = Some(Pipe { buf: b2, cap: PIPE_SIZE, head: 0, tail: 0, readers: 1, writers: 1 });
     if let Some(v) = vfile(mv as usize) {
         vfile_stamp(v, 0o600, 0);
         v.fmt = 0o20000;
@@ -845,7 +872,7 @@ fn pty_abort_master(i: usize) {
     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
     for r in [a, b] {
         if let Some(pi) = pipes.get_mut(r).and_then(|s| s.take()) {
-            kalloc::free_frame(pi.buf);
+            kalloc::free_frames_order(pi.buf, pipe_order(pi.cap));
         }
     }
     ptys[n] = None;
@@ -933,7 +960,7 @@ fn pty_read(
         // SAFETY: ring frame is pipe-owned, index wraps in bounds;
         // buf is a validated user window under the current cr3.
         unsafe {
-            let b = ((crate::mm::pmap(p.buf) + ((p.head + i) % PIPE_SIZE) as u64) as *const u8).read();
+            let b = ((crate::mm::pmap(p.buf) + ((p.head + i) % p.cap) as u64) as *const u8).read();
             ((buf + i as u64) as *mut u8).write(b);
         }
     }
@@ -960,9 +987,9 @@ fn pty_write(
     if !peer_open {
         return EIO_;
     }
-    let mut free = PIPE_SIZE - (p.tail - p.head);
+    let mut free = p.cap - (p.tail - p.head);
     let want = len as usize;
-    if want > free && (want <= PIPE_SIZE || free == 0) {
+    if want > free && (want <= PIPE_BUF || free == 0) {
         if nonblock {
             return EAGAIN;
         }
@@ -980,8 +1007,8 @@ fn pty_write(
         if t.state == TaskState::Runnable {
             return t.ctx.rax;
         }
-        free = PIPE_SIZE - (p.tail - p.head);
-        if want > free && (want <= PIPE_SIZE || free == 0) {
+        free = p.cap - (p.tail - p.head);
+        if want > free && (want <= PIPE_BUF || free == 0) {
             block_switch();
         }
         t.wait_on = WaitOn::None;
@@ -999,7 +1026,7 @@ fn pty_write(
         // the ring index wraps inside the pipe-owned frame.
         unsafe {
             let b = ((buf + i as u64) as *const u8).read();
-            ((crate::mm::pmap(p.buf) + ((p.tail + i) % PIPE_SIZE) as u64) as *mut u8).write(b);
+            ((crate::mm::pmap(p.buf) + ((p.tail + i) % p.cap) as u64) as *mut u8).write(b);
         }
     }
     p.tail += wlen;
@@ -13421,7 +13448,7 @@ pub fn sys_splice(
             if want == 0 {
                 return 0; // EOF
             }
-            let room = PIPE_SIZE - (p.tail - p.head);
+            let room = p.cap - (p.tail - p.head);
             let n = core::cmp::min(want, room);
             if n == 0 {
                 return if eagain { EAGAIN_ } else { 0 };
@@ -13431,7 +13458,7 @@ pub fn sys_splice(
                 // storage; ring index wraps inside the pipe frame.
                 unsafe {
                     let b = f.ptr.add(f.pos + i).read();
-                    ((crate::mm::pmap(p.buf) + ((p.tail + i) % PIPE_SIZE) as u64)
+                    ((crate::mm::pmap(p.buf) + ((p.tail + i) % p.cap) as u64)
                         as *mut u8)
                         .write(b);
                 }
@@ -13493,7 +13520,7 @@ pub fn sys_splice(
                 // v.data owns `need` bytes post-grow.
                 unsafe {
                     let b = ((crate::mm::pmap(p.buf)
-                        + ((p.head + i) % PIPE_SIZE) as u64)
+                        + ((p.head + i) % p.cap) as u64)
                         as *const u8)
                         .read();
                     v.data.add(f.pos + i).write(b);
@@ -13536,7 +13563,7 @@ pub fn sys_splice(
             if pw.readers == 0 {
                 return sigpipe_ret(false);
             }
-            let room = PIPE_SIZE - (pw.tail - pw.head);
+            let room = pw.cap - (pw.tail - pw.head);
             let n = core::cmp::min(len as usize, core::cmp::min(avail, room));
             if n == 0 {
                 return if eagain {
@@ -13549,10 +13576,10 @@ pub fn sys_splice(
                 // SAFETY: distinct pipe frames, both bounded.
                 unsafe {
                     let b = ((crate::mm::pmap(pr.buf)
-                        + ((pr.head + i) % PIPE_SIZE) as u64)
+                        + ((pr.head + i) % pr.cap) as u64)
                         as *const u8)
                         .read();
-                    ((crate::mm::pmap(pw.buf) + ((pw.tail + i) % PIPE_SIZE) as u64)
+                    ((crate::mm::pmap(pw.buf) + ((pw.tail + i) % pw.cap) as u64)
                         as *mut u8)
                         .write(b);
                 }
@@ -13609,7 +13636,7 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
     if pw.readers == 0 {
         return sigpipe_ret(false);
     }
-    let room = PIPE_SIZE - (pw.tail - pw.head);
+    let room = pw.cap - (pw.tail - pw.head);
     let n = core::cmp::min(len as usize, core::cmp::min(avail, room));
     if n == 0 {
         return if eagain { EAGAIN_ } else { 0 };
@@ -13618,9 +13645,9 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
         // SAFETY: peek — pr.head untouched; distinct pipe frames.
         unsafe {
             let b = ((crate::mm::pmap(pr.buf)
-                + ((pr.head + i) % PIPE_SIZE) as u64) as *const u8)
+                + ((pr.head + i) % pr.cap) as u64) as *const u8)
                 .read();
-            ((crate::mm::pmap(pw.buf) + ((pw.tail + i) % PIPE_SIZE) as u64)
+            ((crate::mm::pmap(pw.buf) + ((pw.tail + i) % pw.cap) as u64)
                 as *mut u8)
                 .write(b);
         }
@@ -13691,7 +13718,7 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
         if !range_ok(base, l) {
             return if done > 0 { done } else { EFAULT_ };
         }
-        let room = PIPE_SIZE - (p.tail - p.head);
+        let room = p.cap - (p.tail - p.head);
         let n = core::cmp::min(l as usize, room);
         if n == 0 {
             return if done > 0 {
@@ -13706,7 +13733,7 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
             // SAFETY: base is validated user memory; ring wraps.
             unsafe {
                 let b = ((base + j as u64) as *const u8).read();
-                ((crate::mm::pmap(p.buf) + ((p.tail + j) % PIPE_SIZE) as u64)
+                ((crate::mm::pmap(p.buf) + ((p.tail + j) % p.cap) as u64)
                     as *mut u8)
                     .write(b);
             }
@@ -25695,7 +25722,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 // SAFETY: ring index wraps inside the pipe-owned frame;
                 // buf is validated user memory under the current cr3.
                 unsafe {
-                    let b = ((crate::mm::pmap(p.buf) + ((p.head + i) % PIPE_SIZE) as u64) as *const u8).read();
+                    let b = ((crate::mm::pmap(p.buf) + ((p.head + i) % p.cap) as u64) as *const u8).read();
                     ((buf + i as u64) as *mut u8).write(b);
                 }
             }
@@ -25959,9 +25986,9 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     if p.readers == 0 {
         return sigpipe_ret(false); // write() carries no MSG_NOSIGNAL
     }
-    let mut free = PIPE_SIZE - (p.tail - p.head);
+    let mut free = p.cap - (p.tail - p.head);
     let want = len as usize;
-    if want > free && (want <= PIPE_SIZE || free == 0) {
+    if want > free && (want <= PIPE_BUF || free == 0) {
         // No progress possible this call: <=PIPE_BUF writes stay
         // atomic (they need the whole request to fit), and a larger
         // write can only start when the ring has SOME room.
@@ -25987,13 +26014,13 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // Armed recheck — a reader draining between the free test
         // and the arming ran pipe_wake with nobody home. Last
         // reader gone meanwhile is EPIPE like the first test.
-        free = PIPE_SIZE - (p.tail - p.head);
+        free = p.cap - (p.tail - p.head);
         if p.readers == 0 {
             t.wait_on = WaitOn::None;
             t.state = TaskState::Runnable;
             return sigpipe_ret(false); // write() carries no MSG_NOSIGNAL
         }
-        if want > free && (want <= PIPE_SIZE || free == 0) {
+        if want > free && (want <= PIPE_BUF || free == 0) {
             block_switch();
         }
         t.wait_on = WaitOn::None;
@@ -26011,7 +26038,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // the ring index wraps inside the pipe-owned frame.
         unsafe {
             let b = ((buf + i as u64) as *const u8).read();
-            ((crate::mm::pmap(p.buf) + ((p.tail + i) % PIPE_SIZE) as u64) as *mut u8).write(b);
+            ((crate::mm::pmap(p.buf) + ((p.tail + i) % p.cap) as u64) as *mut u8).write(b);
         }
     }
     p.tail += wlen;
@@ -26089,7 +26116,7 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
     if want == 0 {
         return 0; // input at EOF — nothing to move
     }
-    let room = PIPE_SIZE - (p.tail - p.head);
+    let room = p.cap - (p.tail - p.head);
     let n = core::cmp::min(want, room);
     if n == 0 {
         return EAGAIN_; // full ring, input remains — Linux blocks
@@ -26100,7 +26127,7 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
         // inside the pipe-owned frame.
         unsafe {
             let b = src.add(spos + i).read();
-            ((crate::mm::pmap(p.buf) + ((p.tail + i) % PIPE_SIZE) as u64) as *mut u8).write(b);
+            ((crate::mm::pmap(p.buf) + ((p.tail + i) % p.cap) as u64) as *mut u8).write(b);
         }
     }
     p.tail += n;
@@ -26138,7 +26165,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
     else {
         return ENFILE_;
     };
-    let Some(buf) = kalloc::alloc_frame() else {
+    let Some((buf, _)) = pipe_alloc(PIPE_SIZE) else {
         return (-12i64) as u64;
     };
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
@@ -26149,7 +26176,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         .filter(|(_, s)| s.is_none())
         .map(|(i, _)| i);
     let (Some(ro), Some(wo)) = (ois.next(), ois.next()) else {
-        kalloc::free_frame(buf);
+        kalloc::free_frames_order(buf, pipe_order(PIPE_SIZE));
         return EMFILE;
     };
     let mut fis = fdt(t)
@@ -26159,13 +26186,14 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         .filter(|(_, s)| s.is_none())
         .map(|(i, _)| i);
     let (Some(rf), Some(wf)) = (fis.next(), fis.next()) else {
-        kalloc::free_frame(buf);
+        kalloc::free_frames_order(buf, pipe_order(PIPE_SIZE));
         return EMFILE;
     };
     {
         let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
         pipes[pi] = Some(Pipe {
             buf,
+            cap: PIPE_SIZE,
             head: 0,
             tail: 0,
             readers: 1,
@@ -31248,6 +31276,61 @@ fn fcntl_lock(
 /// fcntl F_GETLK/F_OFD_GETLK: report the first conflicting lock
 /// through the user struct (l_pid = owner for POSIX, -1 for OFD
 /// like Linux), or l_type = F_UNLCK when nothing blocks it.
+/// F_SETPIPE_SZ: resize a pipe's ring. Linux rounds the request up
+/// to a power-of-two page count, refuses EPERM above pipe-max-size,
+/// EBUSY when live data wouldn't fit the new ring, and answers the
+/// resulting capacity. Non-pipe fds get EBADF like GETPIPE_SZ.
+fn pipe_set_size(t: &mut Task, fd: u64, size: u64) -> u64 {
+    const EBADF_: u64 = (-9i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const EBUSY_: u64 = (-16i64) as u64;
+    const ENOMEM_: u64 = (-12i64) as u64;
+    if size > PIPE_MAX as u64 {
+        return EPERM_;
+    }
+    let pages = size.div_ceil(4096).max(1) as usize;
+    let cap = pages.next_power_of_two() * 4096;
+    let Some(o) = ofd(t, fd) else { return EBADF_ };
+    let FdKind::Pipe { id, .. } = o.kind else { return EBADF_ };
+    let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
+    let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
+        return EBADF_;
+    };
+    let occ = p.tail - p.head;
+    if occ > cap {
+        return EBUSY_;
+    }
+    if cap == p.cap {
+        return p.cap as u64;
+    }
+    let Some((nb, _)) = pipe_alloc(cap) else {
+        return ENOMEM_;
+    };
+    // Relocate live bytes and reset head to 0 so the monotonic
+    // head/tail pair stays consistent under the new modulus.
+    for i in 0..occ {
+        // SAFETY: both blocks are pipe-owned; indices wrap in bounds.
+        unsafe {
+            let b = ((crate::mm::pmap(p.buf) + ((p.head + i) % p.cap) as u64)
+                as *const u8)
+                .read();
+            ((crate::mm::pmap(nb) + (i % cap) as u64) as *mut u8).write(b);
+        }
+    }
+    let (ob, oc) = (p.buf, p.cap);
+    p.buf = nb;
+    p.cap = cap;
+    p.head = 0;
+    p.tail = occ;
+    kalloc::free_frames_order(ob, pipe_order(oc));
+    // Capacity is live now — parked writers may fit and POLLOUT
+    // interests must re-evaluate (Linux wakes wr_wait here;
+    // CVE-2023-52672 class: publish-then-wake).
+    epoll_edge(&FdKind::Pipe { id, write: true });
+    pipe_wake(id);
+    cap as u64
+}
+
 fn fcntl_getlk(t: &mut Task, fd: u64, arg: u64, posix: bool) -> u64 {
     let Some(o) = ofd(t, fd) else { return EBADF };
     let Some(tag) = ofd_lock_tag(o) else { return EBADF };
@@ -31373,6 +31456,8 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_OFD_SETLK: u64 = 37;
     const F_OFD_SETLKW: u64 = 38;
     const F_DUPFD_CLOEXEC: u64 = 1030;
+    const F_SETPIPE_SZ: u64 = 1031;
+    const F_GETPIPE_SZ: u64 = 1032;
     const F_ADD_SEALS: u64 = 1033;
     const F_GET_SEALS: u64 = 1034;
     let Some(t) = cur_mut() else { return EBADF };
@@ -31428,6 +31513,17 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             }
             r
         }
+        F_GETPIPE_SZ => {
+            const EBADF_: u64 = (-9i64) as u64;
+            let Some(o) = ofd(t, fd) else { return EBADF_ };
+            let FdKind::Pipe { id, .. } = o.kind else { return EBADF_ };
+            let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+            match pipes.get(id).and_then(|s| s.as_ref()) {
+                Some(p) => p.cap as u64,
+                None => EBADF_,
+            }
+        }
+        F_SETPIPE_SZ => pipe_set_size(t, fd, arg),
         F_GETLK => fcntl_getlk(t, fd, arg, true),
         F_SETLK => fcntl_lock(ctx, t, fd, arg, true, false),
         F_SETLKW => fcntl_lock(ctx, t, fd, arg, true, true),
@@ -31775,7 +31871,7 @@ fn ofd_release(oi: usize) {
                     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
                     for r in [a, b] {
                         if let Some(pi) = pipes.get_mut(r).and_then(|s| s.as_mut()) {
-                            kalloc::free_frame(pi.buf);
+                            kalloc::free_frames_order(pi.buf, pipe_order(pi.cap));
                             pipes[r] = None;
                         }
                     }
@@ -31929,7 +32025,7 @@ fn pipe_end_closed(id: usize, write: bool) {
         // strands it on the dead slot (critic F-NEW-1).
         wake_pipe_waiters(WaitOn::PipeRead(id), 0);
         wake_pipe_waiters(WaitOn::PipeWrite(id), (-32i64) as u64);
-        kalloc::free_frame(p.buf);
+        kalloc::free_frames_order(p.buf, pipe_order(p.cap));
         pipes[id] = None;
         return;
     }
@@ -31994,7 +32090,7 @@ fn wake_pipe_readers(id: usize) -> usize {
         while done < n {
             // SAFETY: ring frame is pipe-owned, index wraps in bounds.
             let b = unsafe {
-                ((crate::mm::pmap(p.buf) + ((p.head + done) % PIPE_SIZE) as u64) as *const u8).read()
+                ((crate::mm::pmap(p.buf) + ((p.head + done) % p.cap) as u64) as *const u8).read()
             };
             match translate(t.pml4, t.wait_ptr + done as u64) {
                 // SAFETY: pa is a present user frame in t's tables.
@@ -32028,12 +32124,14 @@ fn wake_pipe_writers(id: usize) -> usize {
         let Some(p) = pipes.get_mut(id).and_then(|x| x.as_mut()) else {
             break;
         };
-        let avail = PIPE_SIZE - (p.tail - p.head);
+        let avail = p.cap - (p.tail - p.head);
         let want = t.wait_len as usize;
         // <=PIPE_BUF waits stay atomic (whole len or nothing); a
-        // bigger write settles for the room that exists — avail is
-        // always < want there, so len is the chunk it gets now.
-        let len = if want <= PIPE_SIZE {
+        // bigger write settles for the room that exists — capped at
+        // want: with cap > PIPE_BUF the free space can exceed the
+        // request, and serving avail outright would over-read the
+        // user's buffer into the ring (run-423 tar-corruption bug).
+        let len = if want <= PIPE_BUF {
             if avail < want {
                 continue; // still doesn't fit — stays blocked
             }
@@ -32042,7 +32140,7 @@ fn wake_pipe_writers(id: usize) -> usize {
             if avail == 0 {
                 continue;
             }
-            avail
+            avail.min(want)
         };
         let mut done = 0usize;
         while done < len {
@@ -32051,7 +32149,7 @@ fn wake_pipe_writers(id: usize) -> usize {
                 // the ring index wraps inside our frame.
                 Some(pa) => unsafe {
                     let b = (crate::mm::pmap(pa) as *const u8).read();
-                    ((crate::mm::pmap(p.buf) + ((p.tail + done) % PIPE_SIZE) as u64) as *mut u8)
+                    ((crate::mm::pmap(p.buf) + ((p.tail + done) % p.cap) as u64) as *mut u8)
                         .write(b)
                 },
                 None => break,
@@ -32211,7 +32309,7 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 let Some(po) = pipes.get(out_r).and_then(|x| x.as_ref()) else {
                     return POLLERR;
                 };
-                if po.tail - po.head < PIPE_SIZE {
+                if po.tail - po.head < po.cap {
                     r |= POLLOUT;
                 }
                 if peer == 0 {
@@ -32430,7 +32528,7 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                     if p.readers == 0 {
                         r |= POLLERR; // write would EPIPE
                     }
-                    if PIPE_SIZE - (p.tail - p.head) > 0 {
+                    if p.cap - (p.tail - p.head) > 0 {
                         r |= POLLOUT;
                     }
                     r

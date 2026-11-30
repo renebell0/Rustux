@@ -1193,8 +1193,13 @@ int main(void) {
     check(pipe(pw) == 0, "strand pipew");
     if (pw[0] >= 0) {
         static char fill[4096];
-        check(write(pw[1], fill, sizeof fill) == 4096,
-              "strand pipew fill");
+        /* ring is 64KiB now — fill it completely or the parked
+           1-byte write never blocks (run-423 capacity bump). */
+        int filled = 0;
+        while (filled < 65536 &&
+               write(pw[1], fill, sizeof fill) == (ssize_t)sizeof fill)
+            filled += sizeof fill;
+        check(filled == 65536, "strand pipew fill");
         sfd = pw[1]; sop = 18; sres = -7; sdone = 0; sarm = 0;
         tc = clone(strand_thr, sstk[4] + 8192,
                    CLONE_FILES | CLONE_VM | SIGCHLD, 0);

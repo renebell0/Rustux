@@ -128,6 +128,94 @@ int main(void) {
     close(fd);
     unlink("/pt5.bin");
 
+    /* F_GETPIPE_SZ/F_SETPIPE_SZ — Linux pipe capacity ABI:
+       default 64KiB, page-rounded pow2 sizes, EPERM above 1MiB,
+       EBUSY shrinking under live data, EBADF on non-pipe fds. */
+#ifndef F_GETPIPE_SZ
+#define F_GETPIPE_SZ 1032
+#define F_SETPIPE_SZ 1031
+#endif
+    {
+        int pp[2];
+        check(pipe(pp) == 0, "psz pipe");
+        check(fcntl(pp[0], F_GETPIPE_SZ) == 65536, "psz default 64k rd");
+        check(fcntl(pp[1], F_GETPIPE_SZ) == 65536, "psz default 64k wr");
+        errno = 0;
+        check(fcntl(pp[1], F_SETPIPE_SZ, 8192) == 8192, "psz set 8192");
+        check(fcntl(pp[0], F_GETPIPE_SZ) == 8192, "psz get 8192");
+        check(fcntl(pp[1], F_SETPIPE_SZ, 12288) == 16384,
+              "psz pow2 round 12288->16384");
+        check(fcntl(pp[1], F_SETPIPE_SZ, 0) == 4096, "psz min 4096");
+        check(fcntl(pp[1], F_SETPIPE_SZ, 1048576) == 1048576,
+              "psz max 1M");
+        errno = 0;
+        check(fcntl(pp[1], F_SETPIPE_SZ, 1048577) == -1 && errno == EPERM,
+              "psz over-max EPERM");
+        /* data survives a grow+shrink; shrink under occupancy EBUSYs */
+        check(fcntl(pp[1], F_SETPIPE_SZ, 65536) == 65536, "psz back to 64k");
+        char pat[5000];
+        memset(pat, 0x5a, sizeof pat);
+        ssize_t wn = write(pp[1], pat, sizeof pat);
+        check(wn == 5000, "psz fill 5000");
+        errno = 0;
+        check(fcntl(pp[1], F_SETPIPE_SZ, 4096) == -1 && errno == EBUSY,
+              "psz shrink-under-data EBUSY");
+        check(fcntl(pp[1], F_SETPIPE_SZ, 32768) == 32768, "psz grow 32k");
+        char back[5000];
+        ssize_t rn = read(pp[0], back, sizeof back);
+        check(rn == 5000 && memcmp(back, pat, 5000) == 0,
+              "psz data preserved across resize");
+        close(pp[0]);
+        close(pp[1]);
+        /* non-pipe fds: EBADF on both commands */
+        fd = open("/pt5.bin", O_CREAT | O_RDWR, 0644);
+        if (fd >= 0) {
+            errno = 0;
+            check(fcntl(fd, F_GETPIPE_SZ) == -1 && errno == EBADF,
+                  "psz getpipe regfile EBADF");
+            errno = 0;
+            check(fcntl(fd, F_SETPIPE_SZ, 8192) == -1 && errno == EBADF,
+                  "psz setpipe regfile EBADF");
+            close(fd);
+            unlink("/pt5.bin");
+        }
+    }
+
+    /* grow must wake a parked writer — Linux wr_wait rule
+       (CVE-2023-52672 class): fill the ring, fork a child whose
+       8KiB blocking write parks, resize up, child must complete. */
+    {
+        int wp[2];
+        check(pipe(wp) == 0, "psz wake pipe");
+        if (wp[0] >= 0) {
+            static char chunk[8192];
+            memset(chunk, 0x33, sizeof chunk);
+            size_t fl = 0;
+            while (fl < 65536) {
+                ssize_t w = write(wp[1], chunk, sizeof chunk);
+                if (w <= 0) break;
+                fl += (size_t)w;
+            }
+            check(fl == 65536, "psz wake fill");
+            pid_t k = fork();
+            if (k == 0) {
+                char big[8192];
+                memset(big, 0x44, sizeof big);
+                ssize_t r = write(wp[1], big, sizeof big);
+                _exit(r == (ssize_t)sizeof big ? 0 : 1);
+            }
+            usleep(100000);
+            check(fcntl(wp[1], F_SETPIPE_SZ, 131072) == 131072,
+                  "psz wake grow");
+            int st;
+            waitpid(k, &st, 0);
+            check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+                  "psz parked writer woke on grow");
+            close(wp[0]);
+            close(wp[1]);
+        }
+    }
+
     char buf2[64];
     snprintf(buf2, sizeof buf2, "pipetest5: %d failures, done\n", fails);
     say(buf2);

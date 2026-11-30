@@ -61,12 +61,17 @@ int main(void) {
     check(write(wfd, "x", 1) == 1, "write 1 byte");
     check(read(rfd, &c, 1) == 1 && c == 'x', "read it back");
 
-    /* Fill the ring (4096): the next <=PIPE_BUF write must fail
-     * atomically with EAGAIN. */
+    /* Fill the ring (64KiB default since run-423): the next
+     * <=PIPE_BUF write must fail atomically with EAGAIN. Chunked
+     * writes absorb the >PIPE_BUF short-write behavior mid-fill. */
     static char big[8192];
     memset(big, 'A', sizeof(big));
-    ssize_t n = write(wfd, big, 4096);
-    check(n == 4096, "write fills ring");
+    ssize_t n = 0;
+    size_t filled = 0;
+    while (filled < 65536 &&
+           (n = write(wfd, big, sizeof(big))) > 0)
+        filled += (size_t)n;
+    check(filled == 65536, "write fills ring");
     errno = 0;
     check(write(wfd, big, 1) == -1 && errno == EAGAIN,
           "full nonblock write -> EAGAIN");
