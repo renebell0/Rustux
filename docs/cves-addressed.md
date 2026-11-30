@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**608 unique CVEs recorded.**
+**609 unique CVEs recorded.**
 
 ## klib ports
 
@@ -634,6 +634,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40292 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… | audit run-25 scoped quick (security-audit skill): 0 confirmed; clamp hardening applied in-run; cve-now checked: CVE-2025-40292, CVE-2025-38551, CVE-2010-0741, CVE-2025-38314 class… |
 | CVE-2025-40292 | virtio-net socket wiring rung (NIC abstraction): e1000.rs becomes the NIC-agnostic IP sta… | audit run-26 scoped quick (security-audit skill): 0 confirmed; in-run fixes (malformed-entry repost, arrival-NIC ARP answers, gw ARP fallback); cve-now checked: CVE-2025-40292 re-… |
 | CVE-2025-40295 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… | audit run-30 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-64318 (handled by design), CVE-2025-40295 (fscrypt i_blkbits — n/a, fixed 512B sectors). V… |
+| CVE-2025-68146 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
 | CVE-2025-68219 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-68247 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2025-68263 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
@@ -792,6 +793,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64394 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-64398 | run-411 | fixed in-tree — `dac_check` owner/group/other class selection (collapsed-gid group class; uid 0 bypasses r/w but still requires an x bit for exec) wired into `fd_open`/`exec`/`chm… |
 | CVE-2026-64398 | run-412 | fixed in-tree — `path_x_allow` enforces the x class bit on every tracked intermediate VDir prefix inside `canon_path`/`canon_beneath` (EACCES outranks downstream ENOENT exactly li… |
+| CVE-2026-64398 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
