@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**621 unique CVEs recorded.**
+**622 unique CVEs recorded.**
 
 ## klib ports
 
@@ -261,6 +261,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-12233 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2018-12233 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2018-1263 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… | audit run-261 scoped quick (security-audit skill): verify_payload bounds and fail-closed abort verified; manifest unverified-by-construction recorded; applet surface widening inte… |
+| CVE-2018-13405 | run-434 | credtest 7-check matrix: inheritance, control, propagation, grandchild, nonmember create, CVE gate (egid not victim gid), nonmember-dir-inherits — 0 failures |
+| CVE-2018-13405 | run-434 | credtest 7-check matrix: inheritance, control, propagation, grandchild, nonmember create, CVE gate (egid not victim gid), nonmember-dir-inherits — 0 failures |
 | CVE-2018-14634 | brk/mmap/munmap/mprotect: per-task VMA table + eager zeroed pages | VMA == ranges[] entry: gate, first-fit, and teardown share one truth, so a mapped page can never escape the syscall pointer gate; first-fit scans holes between entries (freed VA i… |
 | CVE-2018-16658 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2018-18281 | NT process objects + CreateProcessA: NT_PROCS ledger (tgid/refs/state/exit), NTH_PROCESS… | audit run-98 quick scoped: 2 confirmed findings fixed in-diff — sys_brk grow-rollback missing flush_tlb (the 10th live-mm unmap site, now flushes at user.rs:6722) and NtWaitProc r… |
