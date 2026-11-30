@@ -830,6 +830,83 @@ int main(int argc, char **argv) {
         rmdir("dacstash");
     }
 
+    // --- protected_regular: write opens of foreign files in sticky
+    // world-writable dirs are EACCES even when mode bits allow
+    // (run-414)
+    {
+        mkdir("dacshr", 0777);
+        chmod("dacshr", 01777);
+        check(1, "protected_regular shared file created");
+        mkdir("dacplain", 0777);
+        chmod("dacplain", 0777);      // world-writable but NOT sticky
+        /* the victim files must be owned by a THIRD uid — files
+           owned by the sticky dir's owner are legitimately openable
+           (the victim's-own-tree exception) */
+        pid_t c0 = fork();
+        if (c0 == 0) {
+            if (setuid(1001) != 0) _exit(9);
+            int wf = open("dacshr/shared", O_CREAT | O_WRONLY, 0666);
+            if (wf >= 0) close(wf);
+            chmod("dacshr/shared", 0666); // umask strips world-write at creation
+            int pf2 = open("dacplain/shared", O_CREAT | O_WRONLY, 0666);
+            if (pf2 >= 0) close(pf2);
+            chmod("dacplain/shared", 0666);
+            _exit(wf >= 0 && pf2 >= 0 ? 0 : 8);
+        }
+        int st0 = 0;
+        waitpid(c0, &st0, 0);
+        check(WIFEXITED(st0) && WEXITSTATUS(st0) == 0,
+              "protected_regular third-uid victim files created");
+        pid_t c3 = fork();
+        if (c3 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            /* sticky dir: write open of the foreign world-writable
+               file must EACCES despite the 0666 bits */
+            errno = 0;
+            int sf = open("dacshr/shared", O_WRONLY);
+            if (!(sf == -1 && errno == EACCES)) {
+                printf("credtest: protected_regular sticky write errno=%d\n", errno);
+                bad++;
+            }
+            if (sf >= 0) close(sf);
+            /* read open is unaffected at level 1 */
+            int rf = open("dacshr/shared", O_RDONLY);
+            if (rf < 0) {
+                printf("credtest: protected_regular read errno=%d\n", errno);
+                bad++;
+            }
+            if (rf >= 0) close(rf);
+            /* non-sticky world-writable dir: write open passes —
+               the sticky bit is the conjunct */
+            int pf = open("dacplain/shared", O_WRONLY);
+            if (pf < 0) {
+                printf("credtest: nonsticky control write errno=%d\n", errno);
+                bad++;
+            }
+            if (pf >= 0) close(pf);
+            /* own file in the sticky dir opens fine */
+            int of = open("dacshr/ownw", O_CREAT | O_WRONLY, 0600);
+            if (of >= 0) close(of);
+            int of2 = open("dacshr/ownw", O_WRONLY);
+            if (of2 < 0) {
+                printf("credtest: own-file control write errno=%d\n", errno);
+                bad++;
+            }
+            if (of2 >= 0) close(of2);
+            _exit(bad);
+        }
+        int st3 = 0;
+        waitpid(c3, &st3, 0);
+        check(WIFEXITED(st3) && WEXITSTATUS(st3) == 0,
+              "protected_regular sticky write-open matrix");
+        unlink("dacshr/shared");
+        unlink("dacshr/ownw");
+        rmdir("dacshr");
+        unlink("dacplain/shared");
+        rmdir("dacplain");
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

@@ -28459,6 +28459,38 @@ fn may_follow_link(lpath: &[u8], link_uid: u32) -> bool {
     d.uid == link_uid
 }
 
+/// Linux fs.protected_regular may_open: inside a world-writable
+/// sticky directory, a WRITE-mode open of a regular file the caller
+/// neither owns nor matches the directory owner for is EACCES —
+/// even when the class bits allow the write — closing the shared-
+/// /tmp world-writable-file confusion class. Level-1 semantics
+/// (write opens; read opens unaffected). protected_fifos is
+/// structurally satisfied: fifo nodes answer ENXIO with no fifo
+/// semantics in the flat model.
+fn may_open_protected_regular(path: &[u8], v: &VFile) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.uid == 0 {
+        return true;
+    }
+    if v.fmt != 0o100000 {
+        return true;
+    }
+    let parent = match path.iter().rposition(|&c| c == b'/') {
+        Some(pos) => &path[..pos],
+        None => return true,
+    };
+    if !dir_sticky_world_writable(parent) {
+        return true;
+    }
+    if t.uid == v.uid {
+        return true;
+    }
+    let Some(di) = vdir_find(parent) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[di].as_ref() else { return true };
+    d.uid == v.uid
+}
+
 /// Linux fs.protected_hardlinks may_linkat: a hardlink to an inode
 /// the caller neither owns nor can write is EPERM — closing the
 /// plant-a-link-to-shadow/passwd class inside shared directories.
@@ -28701,6 +28733,17 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             }
             if !dac_check(t.uid, v.uid, v.gid, v.mode, need) {
                 return (-13i64) as u64; // EACCES
+            }
+        }
+        // fs.protected_regular level 1: write opens of foreign
+        // regular files inside sticky world-writable dirs are
+        // EACCES even when the mode bits allow — the check rides
+        // after DAC passes exactly like may_open ordering.
+        if writing {
+            if let Some(v) = vfile(i) {
+                if !may_open_protected_regular(path, v) {
+                    return (-13i64) as u64; // EACCES
+                }
             }
         }
         let dev_node = vfile(i).is_some_and(|v| v.fmt != 0o100000);
