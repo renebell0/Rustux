@@ -1057,28 +1057,53 @@ int main(void) {
         check(wd >= 1, "dir watch on /");
         f = open("inochild.tmp", O_CREAT | O_WRONLY, 0644);
         close(f);
-        n1 = read(ifd, evbuf, sizeof(evbuf));
-        ev = (struct inotify_event *)evbuf;
-        check(n1 > 16 && (ev->mask & IN_CREATE) &&
-              ev->len > 0 && strcmp(ev->name, "inochild.tmp") == 0,
-              "dir watch: IN_CREATE named inochild.tmp");
+        /* scan past foreign events — the watched cwd is shared with
+           ~146 concurrently-booting test tasks whose own file work
+           interleaves legitimately (the intermittent-FLAKe root
+           cause); the IN_DELETE check below already used this shape */
+        int seen_cre = 0;
+        for (int i = 0; i < 8; i++) {
+            n1 = read(ifd, evbuf, sizeof(evbuf));
+            if (n1 <= 0) break;
+            ev = (struct inotify_event *)evbuf;
+            if ((ev->mask & IN_CREATE) && ev->len > 0 &&
+                strcmp(ev->name, "inochild.tmp") == 0) {
+                seen_cre = 1;
+                break;
+            }
+        }
+        check(seen_cre, "dir watch: IN_CREATE named inochild.tmp");
         /* drain any extra events from the open+close (OPEN,
            CLOSE_NOWRITE) before the delete check. */
         while (read(ifd, evbuf, sizeof(evbuf)) > 0) {}
         check(rename("inochild.tmp", "inochild2.tmp") == 0,
               "rename for cookie pair");
-        n1 = read(ifd, evbuf, sizeof(evbuf));
-        ev = (struct inotify_event *)evbuf;
-        unsigned ck = ev->cookie;
-        check(n1 > 16 && (ev->mask & IN_MOVED_FROM) &&
-              strcmp(ev->name, "inochild.tmp") == 0,
-              "rename: IN_MOVED_FROM named old");
-        n1 = read(ifd, evbuf, sizeof(evbuf));
-        ev = (struct inotify_event *)evbuf;
-        check(n1 > 16 && (ev->mask & IN_MOVED_TO) &&
-              strcmp(ev->name, "inochild2.tmp") == 0 &&
-              ev->cookie == ck && ck != 0,
-              "rename: IN_MOVED_TO same cookie");
+        unsigned ck = 0;
+        int seen_from = 0;
+        for (int i = 0; i < 8; i++) {
+            n1 = read(ifd, evbuf, sizeof(evbuf));
+            if (n1 <= 0) break;
+            ev = (struct inotify_event *)evbuf;
+            if ((ev->mask & IN_MOVED_FROM) &&
+                strcmp(ev->name, "inochild.tmp") == 0) {
+                ck = ev->cookie;
+                seen_from = 1;
+                break;
+            }
+        }
+        check(seen_from, "rename: IN_MOVED_FROM named old");
+        int seen_to = 0;
+        for (int i = 0; i < 8; i++) {
+            n1 = read(ifd, evbuf, sizeof(evbuf));
+            if (n1 <= 0) break;
+            ev = (struct inotify_event *)evbuf;
+            if ((ev->mask & IN_MOVED_TO) &&
+                strcmp(ev->name, "inochild2.tmp") == 0) {
+                seen_to = (ev->cookie == ck && ck != 0);
+                break;
+            }
+        }
+        check(seen_to, "rename: IN_MOVED_TO same cookie");
         unlink("inochild2.tmp");
         /* drain to the DELETE record */
         int seen_del = 0;

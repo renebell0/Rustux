@@ -970,18 +970,40 @@ int main(void) {
         rs3.sa_flags = SA_RESTART;
         check(sigaction(SIGUSR1, &rs3, NULL) == 0,
               "poll never-restart arms");
+        /* race-free sequencing: the child blocks USR1, signals
+           readiness, then ppoll's atomic unblocking guarantee means
+           the post can never land in the gap before the wait — the
+           classic ppoll use-case. Without it a slow-starting child
+           ate the signal before poll() and timed out at 2s instead
+           of EINTRing (the intermittent FAIL). */
+        int rp[2] = {-1, -1};
+        if (pipe(rp) != 0) { check(0, "poll-race pipe"); }
         pid_t pk = fork();
         if (pk == 0) {
+            close(rp[0]);
+            sigset_t blk, empty;
+            sigemptyset(&blk);
+            sigaddset(&blk, SIGUSR1);
+            sigprocmask(SIG_BLOCK, &blk, NULL);
+            sigemptyset(&empty);
+            char rdy = 1;
+            write(rp[1], &rdy, 1);
+            close(rp[1]);
             struct timespec a, b;
+            struct timespec ts2s = {2, 0};
             clock_gettime(CLOCK_MONOTONIC, &a);
             errno = 0;
-            long r = poll(NULL, 0, 2000);
+            long r = ppoll(NULL, 0, &ts2s, &empty);
             int e = errno;
             clock_gettime(CLOCK_MONOTONIC, &b);
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
             _exit(r == -1 && e == EINTR && ms < 1500 ? 0 : 1);
         }
+        close(rp[1]);
+        char rb2 = 0;
+        read(rp[0], &rb2, 1);
+        close(rp[0]);
         {
             struct timespec ts = {0, 400000000};
             nanosleep(&ts, NULL);
