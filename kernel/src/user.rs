@@ -2265,6 +2265,13 @@ pub fn cond_resched() {
     if !PREEMPT_WINDOWS {
         return;
     }
+    // Never inside IRQ processing: the tick frame is not a task
+    // frame — suspending mid-IRQ strands the interrupt context
+    // itself. fbcon's scroll window is reachable through drain_task
+    // in tick(), which is exactly how this was learned.
+    if crate::surgeon::in_irq() {
+        return;
+    }
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     if cur == usize::MAX {
         return;
