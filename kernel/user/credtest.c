@@ -24,6 +24,12 @@
 #ifndef SYS_getxattr
 #define SYS_getxattr 191
 #endif
+#ifndef SYS_fsetxattr
+#define SYS_fsetxattr 190
+#endif
+#ifndef SYS_fgetxattr
+#define SYS_fgetxattr 193
+#endif
 
 /* no sys/capability.h in this toolchain — raw ABI values */
 #define CAP_V1 0x19980330u
@@ -1748,6 +1754,75 @@ int main(int argc, char **argv) {
             if (g4 >= 0) bad++; /* no ACL on umask-path files */
         }
         check(bad == 0, "default ACL inheritance matrix");
+    }
+
+    /* ---- ACL completeness (run-438): access(2) honors ACLs with
+       real creds; fsetxattr/fgetxattr work on dir fds ---- */
+    {
+        int bad = 0;
+        /* access(2) ACL matrix: file 0640 root:200 + ACL USER 1000 r--
+           — the child's REAL uid reads the grant, write still denied */
+        int af = open("accsacl.txt", O_CREAT | O_WRONLY, 0640);
+        if (af >= 0) { write(af, "a", 1); close(af); } else bad++;
+        chown("accsacl.txt", 0, 200);
+        chmod("accsacl.txt", 0640);
+        unsigned char xa[4 + 8 * 5];
+        memset(xa, 0, sizeof xa);
+        xa[0] = 2;
+        #define XENT(k, tg, pm, id) do {             unsigned char *e = xa + 4 + (k) * 8;             e[0] = (tg) & 0xff; e[1] = (tg) >> 8;             e[2] = (pm); e[3] = 0;             e[4] = (unsigned char)((id) & 0xff);             e[5] = (unsigned char)(((id) >> 8) & 0xff);             e[6] = (unsigned char)(((id) >> 16) & 0xff);             e[7] = (unsigned char)(((id) >> 24) & 0xff);         } while (0)
+        XENT(0, 1, 7, 0); XENT(1, 2, 4, 1000); XENT(2, 4, 0, 0);
+        XENT(3, 0x10, 4, 0); XENT(4, 0x20, 0, 0);
+        if (syscall(SYS_setxattr, "accsacl.txt", "system.posix_acl_access",
+                    xa, 4 + 8 * 5, 0L) != 0) bad++;
+        pid_t ac = fork();
+        if (ac == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            /* granted read through the ACL named-user entry */
+            if (access("accsacl.txt", R_OK) != 0) _exit(7);
+            /* write still denied — the grant is r-- only */
+            errno = 0;
+            if (access("accsacl.txt", W_OK) == 0 || errno != EACCES) _exit(8);
+            _exit(0);
+        }
+        int ast2 = 0;
+        waitpid(ac, &ast2, 0);
+        if (!(WIFEXITED(ast2) && WEXITSTATUS(ast2) == 0)) bad++;
+        /* control: same file WITHOUT the ACL — read denies too */
+        if (syscall(SYS_removexattr, "accsacl.txt", "system.posix_acl_access") != 0) bad++;
+        pid_t ac2 = fork();
+        if (ac2 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int denied = (access("accsacl.txt", R_OK) == -1 && errno == EACCES);
+            _exit(denied ? 0 : 8);
+        }
+        int ast3 = 0;
+        waitpid(ac2, &ast3, 0);
+        if (!(WIFEXITED(ast3) && WEXITSTATUS(ast3) == 0)) bad++;
+        /* fsetxattr/fgetxattr on a DIR fd — the vdir key space through
+           the fd route */
+        mkdir("fxdir", 0775);
+        int dfd = open("fxdir", O_RDONLY | O_DIRECTORY);
+        if (dfd < 0) {
+            bad++;
+        } else {
+            if (syscall(SYS_fsetxattr, dfd, "user.fxtest", "v1", 2, 0L) != 0) {
+                printf("credtest: fsetxattr dir errno=%d\n", errno);
+                bad++;
+            }
+            char gb[8];
+            memset(gb, 0, sizeof gb);
+            long gn = syscall(SYS_fgetxattr, dfd, "user.fxtest", gb, sizeof gb);
+            if (gn != 2 || gb[0] != 'v' || gb[1] != '1') bad++;
+            /* and the SAME attr is visible through the path route —
+               one object, one key */
+            char gb2[8];
+            memset(gb2, 0, sizeof gb2);
+            long gn2 = syscall(SYS_getxattr, "fxdir", "user.fxtest", gb2, sizeof gb2);
+            if (gn2 != 2 || gb2[0] != 'v') bad++;
+            close(dfd);
+        }
+        check(bad == 0, "ACL completeness matrix");
     }
 
     printf("credtest: %d failures\n", fails);

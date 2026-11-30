@@ -1615,7 +1615,9 @@ fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
     }
     // R_OK=4, W_OK=2, X_OK=1 — already rwx-positioned for dac_check.
     let is_dir = m & 0o170000 == 0o040000;
-    if !user::dac_access(ruid, ouid, ogid, fmode, mode as u16, is_dir) {
+    if !user::dac_access_path(
+        &rb[..rn], ruid, ouid, ogid, fmode, mode as u16, is_dir,
+    ) {
         return EACCES_;
     }
     0

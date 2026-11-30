@@ -29152,6 +29152,39 @@ pub fn cur_ruid() -> u32 {
     cur_mut().map(|t| t.ruid).unwrap_or(0)
 }
 
+/// access(2)'s full object evaluation — Linux's inode_permission
+/// shape: the ACL decides when one is present, mode bits otherwise,
+/// with the REAL uid. Root keeps the dac_access CAP_DAC_OVERRIDE
+/// shape (directories pass outright, regular-file x still needs a
+/// bit). Archive/implicit objects fall back to the mode bits — they
+/// carry no ACLs.
+pub fn dac_access_path(
+    path: &[u8],
+    uid: u32,
+    ouid: u32,
+    ogid: u32,
+    mode: u16,
+    need: u16,
+    is_dir: bool,
+) -> bool {
+    if uid != 0 {
+        if is_dir {
+            if let Some(di) = vdir_find(path) {
+                let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+                if let Some(d) = ds[di].as_ref() {
+                    return dac_vdir(di, uid, d.uid, d.gid, d.mode, need);
+                }
+            }
+        } else if let Some(i) = vfile_find(path) {
+            let ri = vfile_real(i);
+            if let Some(v) = vfile(ri) {
+                return dac_vfile(ri, uid, v, need);
+            }
+        }
+    }
+    dac_access(uid, ouid, ogid, mode, need, is_dir)
+}
+
 /// access(2)'s class evaluation — dac_check with directory-aware
 /// root semantics: CAP_DAC_OVERRIDE passes directory search/read/
 /// write outright, while regular-file exec still needs an x bit
@@ -30561,6 +30594,15 @@ pub fn fd_xattr_vfi(fd: u64) -> Result<usize, u64> {
     let Some(o) = ofd(t, fd) else { return Err(EBADF) };
     match &o.kind {
         FdKind::Ram(i) => Ok(vfile_real(*i)),
+        // dir fds carry xattrs too since the vdir key space exists —
+        // fsetxattr/fgetxattr on an O_DIRECTORY fd like Linux.
+        FdKind::Dir(dp) => {
+            if let Some(di) = vdir_find(dp.bytes()) {
+                Ok(vdir_xkey(di))
+            } else {
+                Err(EOPNOTSUPP_) // implicit/archive dirs — no metadata
+            }
+        }
         _ => Err(EOPNOTSUPP_),
     }
 }
