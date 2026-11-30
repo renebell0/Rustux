@@ -907,6 +907,78 @@ int main(int argc, char **argv) {
         rmdir("dacplain");
     }
 
+    // --- /proc/<pid> cross-uid DAC: sensitive leaves, magic links,
+    // and the fd cross-dup arm (run-416)
+    {
+        pid_t c4 = fork();
+        if (c4 == 0) {
+            pid_t pp = getppid(); // still uid 0 — the victim
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            char pb[96];
+            /* environ of a root-owned task: EACCES cross-uid */
+            snprintf(pb, sizeof pb, "/proc/%d/environ", pp);
+            errno = 0;
+            int ef = open(pb, O_RDONLY);
+            if (!(ef == -1 && errno == EACCES)) {
+                printf("credtest: proc environ cross-uid errno=%d\n", errno);
+                bad++;
+            }
+            if (ef >= 0) close(ef);
+            /* io accounting is owner-only too */
+            snprintf(pb, sizeof pb, "/proc/%d/io", pp);
+            errno = 0;
+            int iof = open(pb, O_RDONLY);
+            if (!(iof == -1 && errno == EACCES)) {
+                printf("credtest: proc io cross-uid errno=%d\n", errno);
+                bad++;
+            }
+            if (iof >= 0) close(iof);
+            /* the fd cross-dup arm must refuse foreign tasks */
+            snprintf(pb, sizeof pb, "/proc/%d/fd/0", pp);
+            errno = 0;
+            int ff = open(pb, O_RDONLY);
+            if (!(ff == -1 && errno == EACCES)) {
+                printf("credtest: proc fd cross-dup errno=%d\n", errno);
+                bad++;
+            }
+            if (ff >= 0) close(ff);
+            /* exe readlink of a foreign task: EACCES */
+            snprintf(pb, sizeof pb, "/proc/%d/exe", pp);
+            char lb[128];
+            errno = 0;
+            ssize_t rl = readlink(pb, lb, sizeof lb);
+            if (!(rl == -1 && errno == EACCES)) {
+                printf("credtest: proc exe readlink errno=%d rl=%zd\n", errno, rl);
+                bad++;
+            }
+            /* stat stays world-readable like hidepid=off Linux */
+            snprintf(pb, sizeof pb, "/proc/%d/stat", pp);
+            int sf2 = open(pb, O_RDONLY);
+            if (sf2 < 0) {
+                printf("credtest: proc stat world-read errno=%d\n", errno);
+                bad++;
+            }
+            if (sf2 >= 0) close(sf2);
+            /* own entries stay open after the drop — self is owned */
+            int se = open("/proc/self/environ", O_RDONLY);
+            if (se < 0) {
+                printf("credtest: proc self environ errno=%d\n", errno);
+                bad++;
+            }
+            if (se >= 0) close(se);
+            _exit(bad);
+        }
+        int st4 = 0;
+        waitpid(c4, &st4, 0);
+        check(WIFEXITED(st4) && WEXITSTATUS(st4) == 0,
+              "proc cross-uid DAC matrix");
+        /* root positive control: everything opens */
+        int rf = open("/proc/self/environ", O_RDONLY);
+        check(rf >= 0, "proc self environ root");
+        if (rf >= 0) close(rf);
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

@@ -27346,6 +27346,21 @@ pub fn fs_readlink(cpath: &[u8], buf: u64, len: u64) -> u64 {
         return n as u64;
     }
     if p.starts_with(b"proc/") {
+        // Cross-uid /proc DAC on the magic links — exe/cwd/root and
+        // every fd/<n> target leak the owner's filesystem footprint.
+        match proc_parse(p) {
+            Some(ProcEnt::Task(slot, leaf)) if proc_leaf_sensitive(leaf) => {
+                if !proc_task_access(slot) {
+                    return (-13i64) as u64; // EACCES
+                }
+            }
+            Some(ProcEnt::TaskFd(slot, _)) => {
+                if !proc_task_access(slot) {
+                    return (-13i64) as u64; // EACCES
+                }
+            }
+            _ => {}
+        }
         let mut out = [0u8; 160];
         return match proc_link_target(p, &mut out) {
             Some(tn) => {
@@ -28047,6 +28062,37 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
 
 /// open() of a proc file: render the snapshot or resolve the exe
 /// link to its image. None when `path` isn't a proc file.
+/// /proc/<pid> sensitive-entry access — Linux's ptrace_may_access
+/// simplification (the same rule as run-408's cross-task gates):
+/// uid 0 or same effective uid as the target task. A dead/vanished
+/// slot allows — there is nothing left to protect.
+fn proc_task_access(slot: usize) -> bool {
+    let Some(me) = cur_mut() else { return false };
+    if me.uid == 0 {
+        return true;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) else {
+        return true;
+    };
+    me.uid == t.uid
+}
+
+/// The sensitive /proc/<pid> leaf classes — Linux carries these at
+/// 0400/0500 owner-only or behind ptrace_may_access: environ leaks
+/// the target's environment (the classic secret-disclosure vector),
+/// io leaks r/w accounting, wchan/syscall leak kernel internals, and
+/// the exe/cwd/root magic links plus fd/fdinfo enumeration leak the
+/// target's filesystem footprint. stat/status/cmdline/statm/comm
+/// stay world-readable like a default hidepid=off Linux.
+fn proc_leaf_sensitive(leaf: &[u8]) -> bool {
+    matches!(
+        leaf,
+        b"environ" | b"io" | b"wchan" | b"exe" | b"cwd" | b"root"
+            | b"fd" | b"fdinfo"
+    )
+}
+
 fn proc_open(path: &[u8]) -> Option<FdKind> {
     let ent = proc_parse(path)?;
     if let ProcEnt::Task(slot, b"exe") = ent {
@@ -28672,6 +28718,11 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         let Some(tgt) = tasks.get(slot).and_then(|s| s.as_ref()) else {
             return ENOENT;
         };
+        // Cross-uid /proc DAC: fd/* is the owner-only class — a
+        // foreign cross-dup would clone root's open descriptions.
+        if !proc_task_access(slot) {
+            return (-13i64) as u64; // EACCES
+        }
         let tab =
             unsafe { &(*core::ptr::addr_of!(FDTABS))[tgt.fdi as usize] };
         let Some(oi) = tab.fds.get(n).copied().flatten() else {
@@ -28929,6 +28980,14 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
             return EEXIST;
+        }
+        // Cross-uid /proc DAC: the sensitive leaf classes answer
+        // EACCES at open like Linux's proc inode_permission —
+        // before any rendering leaks a byte.
+        if let Some(ProcEnt::Task(slot, leaf)) = proc_parse(path) {
+            if proc_leaf_sensitive(leaf) && !proc_task_access(slot) {
+                return (-13i64) as u64; // EACCES
+            }
         }
         let Some(kind) = proc_open(path) else {
             return (-12i64) as u64; // ENOMEM — the frame alloc failed
