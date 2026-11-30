@@ -163,11 +163,25 @@ int main(void) {
     int sent = 0;
     while (msgsnd(q4, &m, 512, IPC_NOWAIT) == 0) { sent++; }
     check(sent == 32, "queue fills at 16KiB");
+    /* sync pipe — the drain/RMID must land after the child actually
+       enters its blocking call; a bare usleep after fork races the
+       child's startup latency under boot contention (intermittent
+       EIDRM/EINVAL-instead FAILs) */
+    int sp[2] = {-1, -1};
+    if (pipe(sp) != 0) _exit(3);
     p = fork();
     if (p == 0) {
+        close(sp[0]);
+        char rdy = 1;
+        write(sp[1], &rdy, 1);
+        close(sp[1]);
         long r = msgsnd(q4, &m, 512, 0); /* blocks */
         _exit(r == 0 ? 9 : 8);
     }
+    close(sp[1]);
+    char rb = 0;
+    read(sp[0], &rb, 1);
+    close(sp[0]);
     usleep(40000);
     struct { long t; char x[512]; } big = {0};
     check(msgrcv(q4, &big, sizeof(big.x), 0, IPC_NOWAIT) == 512,
@@ -178,13 +192,23 @@ int main(void) {
 
     // --- RMID wakes a blocked receiver with EIDRM
     int q5 = msgget(IPC_PRIVATE, 0600);
+    int sp2[2] = {-1, -1};
+    if (pipe(sp2) != 0) _exit(3);
     p = fork();
     if (p == 0) {
+        close(sp2[0]);
+        char rdy = 1;
+        write(sp2[1], &rdy, 1);
+        close(sp2[1]);
         struct mbuf r3 = {0};
         errno = 0;
         long n = msgrcv(q5, &r3, sizeof(r3.text), 0, 0); /* blocks */
         _exit(n == -1 && errno == EIDRM ? 9 : 8);
     }
+    close(sp2[1]);
+    char rb2 = 0;
+    read(sp2[0], &rb2, 1);
+    close(sp2[0]);
     usleep(40000);
     check(msgctl(q5, IPC_RMID, 0) == 0, "RMID with blocked rcv");
     st = 0;
