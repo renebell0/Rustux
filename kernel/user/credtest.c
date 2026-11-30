@@ -15,6 +15,12 @@
 #include <signal.h>
 #include <time.h>
 #include <sys/stat.h>
+#ifndef SYS_setxattr
+#define SYS_setxattr 188
+#endif
+#ifndef SYS_removexattr
+#define SYS_removexattr 197
+#endif
 
 /* no sys/capability.h in this toolchain — raw ABI values */
 #define CAP_V1 0x19980330u
@@ -1294,6 +1300,134 @@ int main(int argc, char **argv) {
         check(bad == 0, "supplementary groups + gid matrix");
         syscall(SYS_setgroups, 0L, 0); /* restore the empty list */
         unlink("grpcanary.txt");
+    }
+
+
+    /* ---- POSIX ACLs: system.posix_acl_access evaluation (run-433) ---- */
+    {
+        /* the binary posix_acl xattr: u32 version(2) then entries
+           {u16 tag, u16 perm, u32 id} — packed manually */
+        unsigned char acl[4 + 8 * 6];
+        int bad = 0;
+        memset(acl, 0, sizeof acl);
+        acl[0] = 2; /* version LE */
+        #define ACLENT(k, tg, pm, id) do { \
+            unsigned char *e = acl + 4 + (k) * 8; \
+            e[0] = (tg) & 0xff; e[1] = (tg) >> 8; \
+            e[2] = (pm); e[3] = 0; \
+            e[4] = (unsigned char)((id) & 0xff); \
+            e[5] = (unsigned char)(((id) >> 8) & 0xff); \
+            e[6] = (unsigned char)(((id) >> 16) & 0xff); \
+            e[7] = (unsigned char)(((id) >> 24) & 0xff); \
+        } while (0)
+        /* USER_OBJ rwx, USER 1000 r--, GROUP_OBJ ---, MASK r--, OTHER --- */
+        ACLENT(0, 1, 7, 0);
+        ACLENT(1, 2, 4, 1000);
+        ACLENT(2, 4, 0, 0);
+        ACLENT(3, 0x10, 4, 0);
+        ACLENT(4, 0x20, 0, 0);
+        int af = open("aclcanary.txt", O_CREAT | O_WRONLY, 0640);
+        if (af >= 0) { write(af, "a", 1); close(af); } else bad++;
+        chown("aclcanary.txt", 0, 200);
+        chmod("aclcanary.txt", 0640);
+        /* baseline: uid 1000 other-class has nothing (0640, and the
+           file's gid 200 matches neither egid 0 nor any supplementary) */
+        pid_t a0 = fork();
+        if (a0 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("aclcanary.txt", O_RDONLY);
+            int denied = (f == -1 && errno == EACCES);
+            if (f >= 0) close(f);
+            _exit(denied ? 0 : 8);
+        }
+        int ast = 0;
+        waitpid(a0, &ast, 0);
+        if (!(WIFEXITED(ast) && WEXITSTATUS(ast) == 0)) bad++;
+        /* install the ACL — root owner may; a malformed blob EINVALs */
+        errno = 0;
+        if (syscall(SYS_setxattr, "aclcanary.txt", "system.posix_acl_access",
+                    acl, 4 + 8 * 5, 0L) != 0) {
+            printf("credtest: setxattr acl errno=%d\n", errno);
+            bad++;
+        }
+        {
+            unsigned char bogus[4 + 8 * 3];
+            memset(bogus, 0, sizeof bogus);
+            bogus[0] = 2;
+            /* OTHER first — invalid ordering */
+            unsigned char *e = bogus + 4;
+            e[0] = 0x20; e[2] = 7;
+            errno = 0;
+            if (!(syscall(SYS_setxattr, "aclcanary.txt", "system.posix_acl_access",
+                          bogus, sizeof bogus, 0L) == -1 && errno == EINVAL)) bad++;
+        }
+        /* named-user grant: uid 1000 now reads through ACL_USER r&mask */
+        pid_t a1 = fork();
+        if (a1 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("aclcanary.txt", O_RDONLY);
+            if (f < 0) {
+                printf("credtest: acl named-user read errno=%d\n", errno);
+                _exit(8);
+            }
+            close(f);
+            /* but write is not granted — entry carries r only */
+            errno = 0;
+            int wf = open("aclcanary.txt", O_WRONLY);
+            int denied = (wf == -1 && errno == EACCES);
+            if (wf >= 0) close(wf);
+            _exit(denied ? 0 : 7);
+        }
+        int ast1 = 0;
+        waitpid(a1, &ast1, 0);
+        if (!(WIFEXITED(ast1) && WEXITSTATUS(ast1) == 0)) bad++;
+        /* the mask bounds: chmod group bits to 0 syncs MASK to 0 —
+           the named-user grant vanishes even though the entry says r */
+        chmod("aclcanary.txt", 0600);
+        pid_t a2 = fork();
+        if (a2 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("aclcanary.txt", O_RDONLY);
+            int denied = (f == -1 && errno == EACCES);
+            if (f >= 0) close(f);
+            _exit(denied ? 0 : 8);
+        }
+        int ast2 = 0;
+        waitpid(a2, &ast2, 0);
+        if (!(WIFEXITED(ast2) && WEXITSTATUS(ast2) == 0)) bad++;
+        chmod("aclcanary.txt", 0640);
+        /* non-owner cannot write the ACL */
+        pid_t a3 = fork();
+        if (a3 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            long rr = syscall(SYS_setxattr, "aclcanary.txt", "system.posix_acl_access",
+                              acl, 4 + 8 * 5, 0L);
+            _exit(rr == -1 && errno == EPERM ? 0 : 8);
+        }
+        int ast3 = 0;
+        waitpid(a3, &ast3, 0);
+        if (!(WIFEXITED(ast3) && WEXITSTATUS(ast3) == 0)) bad++;
+        /* removing the ACL reverts to pure mode bits: 0640 other-0 deny */
+        if (syscall(SYS_removexattr, "aclcanary.txt", "system.posix_acl_access") != 0) bad++;
+        pid_t a4 = fork();
+        if (a4 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("aclcanary.txt", O_RDONLY);
+            int denied = (f == -1 && errno == EACCES);
+            if (f >= 0) close(f);
+            _exit(denied ? 0 : 8);
+        }
+        int ast4 = 0;
+        waitpid(a4, &ast4, 0);
+        if (!(WIFEXITED(ast4) && WEXITSTATUS(ast4) == 0)) bad++;
+        check(bad == 0, "POSIX ACL matrix");
+        unlink("aclcanary.txt");
+        #undef ACLENT
     }
 
     

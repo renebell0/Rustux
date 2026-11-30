@@ -28996,6 +28996,28 @@ fn cur_in_group(gid: u32) -> bool {
     t.groups[..t.ngroups as usize].contains(&gid)
 }
 
+/// ACL-aware DAC for a vfile: when the file carries a valid
+/// system.posix_acl_access, the posix_acl_permission algorithm
+/// decides (the mode bits' base entries are mirrored inside the ACL
+/// itself, so the ACL is the complete answer); otherwise the classic
+/// owner/group/other mode check. Root bypasses exactly as dac_check.
+fn dac_vfile(vfi: usize, uid: u32, v: &VFile, need: u16) -> bool {
+    if uid == 0 {
+        return dac_check(0, v.uid, v.gid, v.mode, need);
+    }
+    let Some(xi) = xattr_acl(vfi) else {
+        return dac_check(uid, v.uid, v.gid, v.mode, need);
+    };
+    let xs = unsafe { &*core::ptr::addr_of!(XATTRS) };
+    let Some(x) = xs[xi].as_ref() else {
+        return dac_check(uid, v.uid, v.gid, v.mode, need);
+    };
+    let Some(t) = cur_mut() else { return false };
+    posix_acl_perm(x, uid, v.uid, v.gid, need, |gid| {
+        t.egid == gid || t.groups[..t.ngroups as usize].contains(&gid)
+    })
+}
+
 /// write+exec DAC on one directory path — the object itself, not
 /// its parent. Untracked prefixes (the flat model's implicit root
 /// and archive-only dirs) carry no metadata to enforce -> allow.
@@ -29221,7 +29243,7 @@ fn may_open_protected_fifo(path: &[u8], v: &VFile) -> bool {
 /// the caller neither owns nor can write is EPERM — closing the
 /// plant-a-link-to-shadow/passwd class inside shared directories.
 /// CAP_FOWNER (uid 0) bypasses outright.
-fn may_hardlink(v: &VFile) -> bool {
+fn may_hardlink(vfi: usize, v: &VFile) -> bool {
     let Some(t) = cur_mut() else { return false };
     if t.uid == 0 {
         return true;
@@ -29229,7 +29251,7 @@ fn may_hardlink(v: &VFile) -> bool {
     if t.uid == v.uid {
         return true;
     }
-    dac_check(t.uid, v.uid, v.gid, v.mode, 2)
+    dac_vfile(vfi, t.uid, v, 2)
 }
 
 /// exec-bit DAC on a resolved regular file — vfiles evaluate the
@@ -29243,7 +29265,7 @@ pub fn exec_x_allow(name: &[u8]) -> bool {
         let i = vfile_real(i);
         if let Some(v) = vfile(i) {
             if v.fmt == 0o100000 {
-                return dac_check(t.uid, v.uid, v.gid, v.mode, 1);
+                return dac_vfile(i, t.uid, v, 1);
             }
         }
         return true;
@@ -29478,7 +29500,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             if acc != 0 {
                 need |= 2;
             }
-            if !dac_check(t.uid, v.uid, v.gid, v.mode, need) {
+            if !dac_vfile(i, t.uid, v, need) {
                 return (-13i64) as u64; // EACCES
             }
         }
@@ -30024,6 +30046,168 @@ pub fn fs_exists(path: &[u8]) -> bool {
     dir_exists(path) || is_file(path)
 }
 
+/// --- POSIX ACLs (system.posix_acl_access) ------------------------------
+/// Linux posix_acl xattr format: a u32 LE version (2) header, then
+/// entries of 8 bytes {u16 tag, u16 perm, u32 id}. Tag classes:
+/// USER_OBJ 1 / USER 2 / GROUP_OBJ 4 / GROUP 8 / MASK 0x10 / OTHER 0x20.
+const ACL_USER_OBJ: u16 = 1;
+const ACL_USER: u16 = 2;
+const ACL_GROUP_OBJ: u16 = 4;
+const ACL_GROUP: u16 = 8;
+const ACL_MASK: u16 = 0x10;
+const ACL_OTHER: u16 = 0x20;
+
+/// Linux posix_acl_valid ordering: USER_OBJ once first, then USER
+/// entries strictly ascending by id, GROUP_OBJ once, GROUP entries
+/// ascending, an optional single MASK, OTHER once at the end.
+/// Perm bits ≤ 7.
+fn posix_acl_valid(x: &XAttr) -> bool {
+    let d = &x.value[..x.vlen];
+    if d.len() < 4 + 3 * 8 || (d.len() - 4) % 8 != 0 {
+        return false;
+    }
+    if u32::from_le_bytes([d[0], d[1], d[2], d[3]]) != 2 {
+        return false;
+    }
+    let n = (d.len() - 4) / 8;
+    let tag = |i: usize| u16::from_le_bytes([d[4 + i * 8], d[4 + i * 8 + 1]]);
+    let perm = |i: usize| u16::from_le_bytes([d[4 + i * 8 + 2], d[4 + i * 8 + 3]]);
+    let id = |i: usize| {
+        u32::from_le_bytes([d[4 + i * 8 + 4], d[4 + i * 8 + 5], d[4 + i * 8 + 6], d[4 + i * 8 + 7]])
+    };
+    for i in 0..n {
+        if perm(i) > 7 {
+            return false;
+        }
+    }
+    // USER_OBJ exactly once, first.
+    if tag(0) != ACL_USER_OBJ {
+        return false;
+    }
+    let mut i = 1usize;
+    // USER entries strictly ascending by id.
+    let mut last = 0u32;
+    let mut seen = false;
+    while i < n && tag(i) == ACL_USER {
+        if seen && id(i) <= last {
+            return false;
+        }
+        last = id(i);
+        seen = true;
+        i += 1;
+    }
+    // GROUP_OBJ exactly once.
+    if i >= n || tag(i) != ACL_GROUP_OBJ {
+        return false;
+    }
+    i += 1;
+    // GROUP entries strictly ascending.
+    last = 0;
+    seen = false;
+    while i < n && tag(i) == ACL_GROUP {
+        if seen && id(i) <= last {
+            return false;
+        }
+        last = id(i);
+        seen = true;
+        i += 1;
+    }
+    // optional single MASK.
+    if i < n && tag(i) == ACL_MASK {
+        i += 1;
+    }
+    // OTHER exactly once, last.
+    i == n - 1 && tag(i) == ACL_OTHER
+}
+
+/// The ACL evaluation — Linux posix_acl_permission: the first
+/// matching class decides finally. The mask (or the group_obj perm
+/// when no MASK entry exists) bounds every non-owner/non-other
+/// grant. Group entries are tried in order: the first that both
+/// matches and grants wins; a match without grant is remembered and
+/// falls through to denial. `ingroup` reports membership for the
+/// accessor — egid plus supplementary groups.
+fn posix_acl_perm(
+    x: &XAttr,
+    uid: u32,
+    ouid: u32,
+    ogid: u32,
+    need: u16,
+    ingroup: impl Fn(u32) -> bool,
+) -> bool {
+    let d = &x.value[..x.vlen];
+    let n = (d.len() - 4) / 8;
+    // the mask: the MASK entry's perm, or group_obj's when absent.
+    let mut mask = 0u16;
+    let mut grp_obj = 0u16;
+    let mut has_mask = false;
+    for i in 0..n {
+        let e = &d[4 + i * 8..4 + i * 8 + 8];
+        let tag = u16::from_le_bytes([e[0], e[1]]);
+        let perm = u16::from_le_bytes([e[2], e[3]]);
+        if tag == ACL_MASK {
+            mask = perm;
+            has_mask = true;
+        }
+        if tag == ACL_GROUP_OBJ {
+            grp_obj = perm;
+        }
+    }
+    if !has_mask {
+        // maskless ACLs bound the group classes by the group_obj
+        // perm itself — an explicit MASK of zero must NOT fall back.
+        mask = grp_obj;
+    }
+    let mut matched_group = false;
+    for i in 0..n {
+        let e = &d[4 + i * 8..4 + i * 8 + 8];
+        let tag = u16::from_le_bytes([e[0], e[1]]);
+        let perm = u16::from_le_bytes([e[2], e[3]]);
+        let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+        match tag {
+            ACL_USER_OBJ => {
+                if uid == ouid {
+                    return (perm & need) == need;
+                }
+            }
+            ACL_USER => {
+                if uid == id {
+                    return ((perm & mask) & need) == need;
+                }
+            }
+            ACL_GROUP_OBJ => {
+                if ingroup(ogid) {
+                    if ((perm & mask) & need) == need {
+                        return true;
+                    }
+                    matched_group = true;
+                }
+            }
+            ACL_GROUP => {
+                if ingroup(id) {
+                    if ((perm & mask) & need) == need {
+                        return true;
+                    }
+                    matched_group = true;
+                }
+            }
+            ACL_OTHER => {
+                if !matched_group {
+                    return (perm & need) == need;
+                }
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Fetch a vfile's access ACL, if it carries a valid one.
+fn xattr_acl(vfi: usize) -> Option<usize> {
+    xattr_slot(vfi, b"system.posix_acl_access")
+}
+
 /// --- user.* xattrs ---------------------------------------------------
 /// A small global name->value table keyed by VFile slot. Linux
 /// namespaces a name by prefix (user./trusted./security./system.);
@@ -30116,7 +30300,8 @@ pub fn fs_setxattr(vfi: usize, name: &[u8], value: u64, size: u64, flags: u64) -
     if name.is_empty() || name.len() > XATTR_NAME_MAX {
         return ERANGE_;
     }
-    if !name.starts_with(b"user.") {
+    let is_acl = name == b"system.posix_acl_access";
+    if !name.starts_with(b"user.") && !is_acl {
         return EOPNOTSUPP_;
     }
     if size > XATTR_VALUE_MAX as u64 {
@@ -30125,6 +30310,35 @@ pub fn fs_setxattr(vfi: usize, name: &[u8], value: u64, size: u64, flags: u64) -
     let Some(v) = vfile(vfi) else { return ENOENT };
     if !xattr_settable(v) {
         return (-1i64) as u64; // EPERM
+    }
+    if is_acl {
+        // Linux: only the owner or CAP_FOWNER writes the ACL, and the
+        // payload must be a valid posix_acl xattr — the kernel is the
+        // enforcement consumer, so a malformed ACL can never mint.
+        let Some(t) = cur_mut() else { return EINVAL };
+        if t.uid != 0 && t.uid != v.uid {
+            return (-1i64) as u64; // EPERM
+        }
+        if size > 0 && range_ok(value, size) {
+            let mut probe = XAttr {
+                vfi,
+                name: [0; XATTR_NAME_MAX],
+                nlen: 0,
+                vlen: size as usize,
+                value: [0; XATTR_VALUE_MAX],
+            };
+            // SAFETY: range_ok proved the window under the caller's cr3.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    value as *const u8,
+                    probe.value.as_mut_ptr(),
+                    size as usize,
+                )
+            };
+            if !posix_acl_valid(&probe) {
+                return EINVAL;
+            }
+        }
     }
     if size > 0 && !range_ok(value, size) {
         return EFAULT_;
@@ -30172,7 +30386,7 @@ pub fn fs_getxattr(vfi: usize, name: &[u8], buf: u64, size: u64) -> u64 {
     if name.is_empty() || name.len() > XATTR_NAME_MAX {
         return ERANGE_;
     }
-    if !name.starts_with(b"user.") {
+    if !name.starts_with(b"user.") && name != b"system.posix_acl_access" {
         return ENODATA_;
     }
     let Some(i) = xattr_slot(vfi, name) else { return ENODATA_ };
@@ -30251,10 +30465,19 @@ pub fn fs_removexattr(vfi: usize, name: &[u8]) -> u64 {
     if name.is_empty() || name.len() > XATTR_NAME_MAX {
         return ERANGE_;
     }
-    if !name.starts_with(b"user.") {
+    if !name.starts_with(b"user.") && name != b"system.posix_acl_access" {
         return ENODATA_;
     }
     let Some(i) = xattr_slot(vfi, name) else { return ENODATA_ };
+    // removing the ACL is owner-or-root like setting it — Linux
+    // posix_acl squash control of the namespace.
+    if name == b"system.posix_acl_access" {
+        if let (Some(t), Some(v)) = (cur_mut(), vfile(vfi)) {
+            if t.uid != 0 && t.uid != v.uid {
+                return (-1i64) as u64; // EPERM
+            }
+        }
+    }
     let xs = unsafe { &mut *core::ptr::addr_of_mut!(XATTRS) };
     xs[i] = None;
     0
@@ -30385,7 +30608,7 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         if v.is_link {
             return EPERM_;
         }
-        if !may_hardlink(v) {
+        if !may_hardlink(i, v) {
             return EPERM_; // fs.protected_hardlinks — foreign, unwritable inode
         }
     }
@@ -30746,7 +30969,7 @@ pub fn fs_truncate(path: &[u8], len: u64) -> u64 {
     // class write bit (inode_permission inside do_sys_truncate).
     {
         let cuid = cur_mut().map_or(0, |t| t.uid);
-        if !dac_check(cuid, v.uid, v.gid, v.mode, 2) {
+        if !dac_vfile(vfile_real(i), cuid, v, 2) {
             return (-13i64) as u64; // EACCES
         }
     }
@@ -30809,6 +31032,44 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
         v.mode = (mode & 0o7777) as u16;
         v.ctime = s;
         v.ctime_ns = ns;
+        // POSIX ACL mask sync (Linux posix_acl_update_mode): chmod on
+        // an ACL-bearing file rewrites the base entries to the mode's
+        // class bits — user_obj/other directly, the MASK (or group_obj
+        // when maskless) for the group class.
+        if let Some(xi) = xattr_acl(vfile_real(i)) {
+            let xs = unsafe { &mut *core::ptr::addr_of_mut!(XATTRS) };
+            if let Some(x) = xs[xi].as_mut() {
+                let n = (x.vlen - 4) / 8;
+                let uperm = ((mode >> 6) & 7) as u16;
+                let gperm = ((mode >> 3) & 7) as u16;
+                let operm = (mode & 7) as u16;
+                let mut has_mask = false;
+                for k in 0..n {
+                    let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
+                    let newp = match tag {
+                        ACL_USER_OBJ => Some(uperm),
+                        ACL_OTHER => Some(operm),
+                        ACL_MASK => {
+                            has_mask = true;
+                            Some(gperm)
+                        }
+                        _ => None,
+                    };
+                    if let Some(p) = newp {
+                        x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&p.to_le_bytes());
+                    }
+                }
+                if !has_mask {
+                    for k in 0..n {
+                        let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
+                        if tag == ACL_GROUP_OBJ {
+                            x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&gperm.to_le_bytes());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         ino_report(p, IN_ATTRIB, 0);
         return 0;
     }
@@ -31084,7 +31345,7 @@ pub fn fs_utimens(
             if cuid != 0 {
                 let ok = if now_class {
                     cuid == v.uid
-                        || dac_check(cuid, v.uid, v.gid, v.mode, 2)
+                        || dac_vfile(vfile_real(i), cuid, v, 2)
                 } else {
                     cuid == v.uid
                 };
@@ -31173,7 +31434,7 @@ pub fn fd_utimens(fd: u64, ts: Option<[[u64; 2]; 2]>) -> u64 {
             if t.uid != 0 {
                 let ok = if now_class {
                     t.uid == v.uid
-                        || dac_check(t.uid, v.uid, v.gid, v.mode, 2)
+                        || dac_vfile(vfile_real(*i), t.uid, v, 2)
                 } else {
                     t.uid == v.uid
                 };
