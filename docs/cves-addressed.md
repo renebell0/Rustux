@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**618 unique CVEs recorded.**
+**619 unique CVEs recorded.**
 
 ## klib ports
 
@@ -933,6 +933,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-93241 | signal-restart semantics CORRECTION — runs 350/351's remainder-resume premise was wrong:… | audit run-110 scoped quick (security-audit skill): two hunter waves + coverage-critic + fresh verifier: wave-1 F1/F2 exposed the premise error; wave-2 found a HIGH (restart_apply… |
 | CVE-2026-93243 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… | audit run-79 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-74359, CVE-2025-38051, CVE-2017-1000365, CVE-2008-1294, CVE-2026-98127, CVE-2026-93243 — c… |
 | CVE-2026-93243 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… | audit run-79 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-74359, CVE-2025-38051, CVE-2017-1000365, CVE-2008-1294, CVE-2026-98127, CVE-2026-93243 — c… |
+| CVE-2026-9494 | run-430 |  |
+| CVE-2026-9494 | run-430 |  |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… | audit run-38 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-97986, CVE-2026-97987, CVE-2026-13216 — handled or n/a. Verified: make run exit 33, 78 tas… |
