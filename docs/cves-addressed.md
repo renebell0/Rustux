@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**615 unique CVEs recorded.**
+**616 unique CVEs recorded.**
 
 ## klib ports
 
@@ -30,6 +30,7 @@ by hand; append to the matrix and regenerate.
 |---|---|---|
 | CVE-2001-0317 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2001-0328 | demo gating + tcp isn | demos stripped from non-demo builds (verified via binary string scan) — closes NV-40-1/41-1/43-2; ISN now siphash(4-tuple,time,boot-key) per secure_tcp_seq — closes NV-43-1; resid… |
+| CVE-2001-1384 | run-418 | fixed in-tree — every ptrace request re-validates the uid pair after the tracer-ownership check and before INTERRUPT/KILL/peek/poke/resume (`me.uid != 0 && me.uid != target.uid` E… |
 | CVE-2004-0001 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2004-0997 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2004-1070 | PT_INTERP dynamic ELF: Elf::interp() (first-PT_INTERP-only, absolute NUL path bounded 4Ki… | RUN-TIME BUG CAUGHT BY REAL ld.so: glibc ld.so dedupes shared objects by (st_dev,st_ino) — sys_fstat reported ino=0 for every cpio member, so libc.so.6 aliased ld.so's own object,… |
