@@ -127,7 +127,10 @@ int main(void) {
     check(open("motd.txt", O_WRONLY) < 0 && errno == EROFS,
           "write open -> EROFS");
     errno = 0;
-    check(openat(AT_FDCWD, "motd.txt", O_RDONLY | 0x2000) < 0 &&
+    /* 1<<30 is not a valid open flag even on Linux — a durable
+       unknown-bit probe (0x2000 was retired when run-429 made it
+       legitimately mean O_ASYNC) */
+    check(openat(AT_FDCWD, "motd.txt", O_RDONLY | 0x40000000) < 0 &&
           errno == EINVAL, "unknown flag -> EINVAL");
     check(pread(9999, buf, 1, 0) < 0, "pread bad fd");
 

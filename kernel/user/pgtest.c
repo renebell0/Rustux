@@ -583,16 +583,32 @@ int main(void) {
         /* masked USR1 posted to a blocked nanosleep: the sleep must
            NOT EINTR — under the old masked-wake quirk the post broke
            it and the child is long gone by the ~900ms probe. */
+        /* sync pipe: the post must land AFTER the child installs the
+           mask — a slow-starting child otherwise eats a default-TERM
+           USR1 before sigprocmask even runs. And the sleep is 3s so
+           the ~900ms probe margin survives tick-resolution wake
+           latency in the parent's own sleeps (the intermittent-fail
+           root cause: 300ms margin, 1.2s sleep) */
+        int mp[2] = {-1, -1};
+        if (pipe(mp) != 0) { check(0, "masked post pipe"); }
         pid_t mw = fork();
         if (mw == 0) {
+            close(mp[0]);
             sigset_t m;
             sigemptyset(&m);
             sigaddset(&m, SIGUSR1);
             sigprocmask(SIG_BLOCK, &m, NULL);
-            struct timespec ts = {1, 200000000}; /* 1.2s */
+            char rdy = 1;
+            write(mp[1], &rdy, 1);   /* mask installed — parent may post */
+            close(mp[1]);
+            struct timespec ts = {3, 0}; /* 3s — probe margin is huge */
             nanosleep(&ts, NULL);
             _exit(0);
         }
+        close(mp[1]);
+        char rb = 0;
+        read(mp[0], &rb, 1);         /* blocks until the mask is on */
+        close(mp[0]);
         nanosleep(&t3, NULL);
         kill(mw, SIGUSR1); /* masked in the child -> pends silently */
         nanosleep(&t3, NULL);
