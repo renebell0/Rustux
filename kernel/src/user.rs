@@ -2284,7 +2284,7 @@ pub fn cond_resched() {
 /// voluntary preemption. Diverges into the pre-picked task: kernel
 /// frame if IT is also suspended, user/syscall ctx otherwise.
 #[no_mangle]
-pub extern "C" fn kf_post_yield(n: usize) -> ! {
+pub extern "win64" fn kf_post_yield(n: usize) -> ! {
     let kf = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
         t.kf_sp
