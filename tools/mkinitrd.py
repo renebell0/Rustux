@@ -34,11 +34,20 @@ for path, arc in zip(sys.argv[1::2], sys.argv[2::2]):
         out += entry(arc, path[5:].encode(), ino, 0o120777)
         ino += 1
         continue
+    # A "mode:NNNN:path" source overrides the recorded perm bits —
+    # checked-out trees only carry the exec bit, so restrictive-mode
+    # fixtures (0600 private-key class) need the forcing form.
+    force_mode = None
+    if path.startswith("mode:"):
+        _, bits, path = path.split(":", 2)
+        force_mode = int(bits, 8)
     data = load(path)
     # Record the source's real perm bits — stat/access/exec on the
     # archive member honor them. ELF payloads get the exec bit
     # regardless (a quarantined .gz source may carry 0644).
     mode = (os.stat(path).st_mode & 0o7777) & ~0o022
+    if force_mode is not None:
+        mode = force_mode
     if data[:4] == b"\x7fELF":
         mode |= 0o111
     out += entry(arc, data, ino, 0o100000 | mode)

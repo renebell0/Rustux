@@ -1,0 +1,1 @@
+archive DAC fixture - restrictive mode test data

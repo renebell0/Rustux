@@ -13,6 +13,8 @@
 const HDR_LEN: usize = 110;
 /// Field offsets inside the 110-byte header.
 const MODE_OFF: usize = 14;
+const UID_OFF: usize = 22;
+const GID_OFF: usize = 30;
 const FILESIZE_OFF: usize = 54;
 const NAMESIZE_OFF: usize = 94;
 /// Saner-than-need bounds against malformed archives (raised 256 -> 4096
@@ -49,6 +51,11 @@ struct Entry<'a> {
     data: &'a [u8],
     /// c_mode from the header — the recorded file type+perm bits.
     mode: u32,
+    /// c_uid / c_gid — the recorded owner. mkinitrd writes 0/0
+    /// (everything is root-owned), but the DAC layer honors whatever
+    /// the archive says.
+    uid: u32,
+    gid: u32,
     /// Archive offset of the next header.
     next: usize,
     /// True for the TRAILER!!! record — ends the archive.
@@ -63,6 +70,8 @@ fn entry_at<'a>(img: &'a [u8], off: usize) -> Option<Entry<'a>> {
         return None;
     }
     let mode = hex8(&hdr[MODE_OFF..MODE_OFF + 8])? as u32;
+    let uid = hex8(&hdr[UID_OFF..UID_OFF + 8])? as u32;
+    let gid = hex8(&hdr[GID_OFF..GID_OFF + 8])? as u32;
     let filesize = hex8(&hdr[FILESIZE_OFF..FILESIZE_OFF + 8])? as usize;
     let namesize = hex8(&hdr[NAMESIZE_OFF..NAMESIZE_OFF + 8])? as usize;
     if namesize == 0 || namesize > MAX_NAME {
@@ -89,6 +98,8 @@ fn entry_at<'a>(img: &'a [u8], off: usize) -> Option<Entry<'a>> {
         name,
         data,
         mode,
+        uid,
+        gid,
         next: data_off.checked_add(align4(filesize)?)?,
         trailer,
     })
@@ -132,6 +143,29 @@ pub fn entries_m(
         }
         Some((e.name, e.data, e.mode))
     })
+}
+
+/// Single-name owner/mode resolution for the DAC layer — one walk
+/// of the archive, (mode, uid, gid) of the exact member or None.
+/// Cheaper than entries_m().find() only in clarity; the archive is
+/// small and open already walks it twice.
+pub fn meta(img: &[u8], want: &[u8]) -> Option<(u32, u32, u32)> {
+    let mut off = 0usize;
+    let mut steps = 0usize;
+    loop {
+        if steps == MAX_ENTRIES {
+            return None;
+        }
+        steps += 1;
+        let e = entry_at(img, off)?;
+        if e.trailer {
+            return None;
+        }
+        if e.name == want {
+            return Some((e.mode, e.uid, e.gid));
+        }
+        off = e.next;
+    }
 }
 
 /// Look up `want` (exact filename, no leading /) and return its data

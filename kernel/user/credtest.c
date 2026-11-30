@@ -1106,6 +1106,52 @@ int main(int argc, char **argv) {
               "ptrace re-validates uid per operation");
     }
 
+    // --- archive DAC: initrd cpio members enforce recorded
+    // c_uid/c_gid/c_mode on read opens, access(2), and exec — the
+    // 0600 fixture answers EACCES to non-root despite living in the
+    // flat archive namespace (run-425)
+    {
+        /* root positive controls: the fixture is root-readable and
+           stats back its recorded owner+mode */
+        struct stat ast;
+        check(stat("accdac.txt", &ast) == 0
+              && (ast.st_mode & 07777) == 0600 && ast.st_uid == 0,
+              "archive fixture stats recorded 0600 root ownership");
+        int rf = open("accdac.txt", O_RDONLY);
+        if (rf >= 0) close(rf);
+        check(rf >= 0, "archive fixture root read allowed");
+        pid_t dc = fork();
+        if (dc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int n = 0;
+#undef DACCK
+#define DACCK(cond) do { n++; errno = 0; long _r = (long)(cond); \
+            if (!_r) { printf("credtest: archcheck %d failed errno=%d\n", n, errno); \
+            bad++; } } while (0)
+            /* the restrictive-mode member denies non-root reads */
+            errno = 0;
+            DACCK(open("accdac.txt", O_RDONLY) == -1 && errno == EACCES);
+            errno = 0;
+            DACCK(access("accdac.txt", R_OK) == -1 && errno == EACCES);
+            /* existence itself is not hidden — F_OK still passes
+               like Linux (no x missing on any path component) */
+            DACCK(access("accdac.txt", F_OK) == 0);
+            /* world-readable archive members stay readable */
+            { int fd = open("motd.txt", O_RDONLY); if (fd >= 0) close(fd); DACCK(fd >= 0); }
+            DACCK(access("motd.txt", R_OK) == 0);
+            /* writes are EROFS before mode bits even for the owner
+               class — and stay EROFS for non-root too */
+            errno = 0;
+            DACCK(open("accdac.txt", O_WRONLY) == -1 && errno == EROFS);
+            _exit(bad);
+        }
+        int dst = 0;
+        waitpid(dc, &dst, 0);
+        check(WIFEXITED(dst) && WEXITSTATUS(dst) == 0,
+              "archive cpio member DAC matrix");
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

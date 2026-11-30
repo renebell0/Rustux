@@ -26451,6 +26451,12 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
         } else {
             cmode as u64
         };
+        // The archive's recorded c_uid/c_gid ride the stat — access(2)
+        // and statx consumers evaluate the real owner class.
+        if let Some((_, cuid, cgid)) = crate::cpio::meta(arc, path) {
+            st[3] |= (cuid as u64) << 32;
+            st[4] = cgid as u64;
+        }
         st[6] = data.len() as u64; // st_size
         st[8] = (data.len() as u64).div_ceil(512); // st_blocks
     }
@@ -28736,9 +28742,11 @@ fn may_hardlink(v: &VFile) -> bool {
     dac_check(t.uid, v.uid, v.gid, v.mode, 2)
 }
 
-/// exec-bit DAC on a resolved regular vfile — archive/proc images
-/// carry no owner metadata and keep the mode-only test in
-/// sys_execveat. Anything but a regular file passes through.
+/// exec-bit DAC on a resolved regular file — vfiles evaluate the
+/// inode's owner metadata; archive members evaluate the recorded
+/// c_uid/c_gid/c_mode (root-owned in practice, but the class picks
+/// owner/other correctly either way). Anything else — proc images,
+/// non-regular inodes — passes through.
 pub fn exec_x_allow(name: &[u8]) -> bool {
     let Some(t) = cur_mut() else { return false };
     if let Some(i) = vfile_find(name) {
@@ -28746,6 +28754,14 @@ pub fn exec_x_allow(name: &[u8]) -> bool {
         if let Some(v) = vfile(i) {
             if v.fmt == 0o100000 {
                 return dac_check(t.uid, v.uid, v.gid, v.mode, 1);
+            }
+        }
+        return true;
+    }
+    if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
+        if let Some((cmode, cuid, cgid)) = crate::cpio::meta(arc, name) {
+            if cmode & 0o170000 == 0o100000 {
+                return dac_check(t.uid, cuid, cgid, (cmode & 0o7777) as u16, 1);
             }
         }
     }
@@ -29152,6 +29168,17 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             return EEXIST;
         }
         let arc = unsafe { *core::ptr::addr_of!(INITRD) }.unwrap();
+        // DAC: archive members carry recorded c_uid/c_gid/c_mode —
+        // a restrictive-mode member (0600 private key material in
+        // the initrd class) is not world-readable just because the
+        // namespace is flat. Writes never reach here (EROFS above),
+        // so the need is always the class read bit, exactly like
+        // inode_permission inside may_open for the vfile arm.
+        if let Some((cmode, cuid, cgid)) = crate::cpio::meta(arc, path) {
+            if !dac_check(t.uid, cuid, cgid, (cmode & 0o7777) as u16, 4) {
+                return (-13i64) as u64; // EACCES
+            }
+        }
         FdKind::File(crate::cpio::find(arc, path).unwrap())
     } else if !matches!(proc_parse(path), None | Some(ProcEnt::TaskDir))
     {
