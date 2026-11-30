@@ -47,6 +47,8 @@ static int fails;
 static volatile int sfd, sop, sdone, sarm, srevents;
 static volatile int sp_hits;
 static void onpipe(int s) { (void)s; sp_hits++; }
+static volatile int io_hits;
+static void onio(int s) { (void)s; io_hits++; }
 static volatile long sres;
 static struct sockaddr_in saddr;
 static char sdata[16];
@@ -2369,6 +2371,137 @@ int main(void) {
         waitpid(fp, &fst, 0);
         check(WIFSIGNALED(fst) && WTERMSIG(fst) == SIGPIPE,
               "sigp default fatal");
+    }
+
+    /* SIGIO — F_SETOWN/F_GETOWN/F_SETSIG/F_NOTIFY/F_SETOWN_EX +
+       O_ASYNC fasync delivery on pipe and TCP-loopback readiness. */
+    {
+        int sp2[2];
+        check(pipe(sp2) == 0, "sigio pipe");
+        if (sp2[0] >= 0) {
+            signal(SIGUSR1, onio);
+            io_hits = 0;
+            check(fcntl(sp2[0], F_SETOWN, 999999) == -1 &&
+                  errno == ESRCH, "sigio setown badpid");
+            check(fcntl(sp2[0], F_SETOWN, -999999) == -1 &&
+                  errno == ESRCH, "sigio setown badpgrp");
+            check(fcntl(sp2[0], F_NOTIFY, 1) == -1 &&
+                  errno == EINVAL, "sigio notify arg");
+            check(fcntl(sp2[0], F_NOTIFY, 0) == 0, "sigio notify 0");
+            check(fcntl(sp2[0], F_SETSIG, 65) == -1 &&
+                  errno == EINVAL, "sigio setsig 65");
+            /* Signals 32+ can't pend (31-bit table) — honest
+               EINVAL where Linux's RT range would accept. */
+            check(fcntl(sp2[0], F_SETSIG, 40) == -1 &&
+                  errno == EINVAL, "sigio setsig rt");
+            check(fcntl(sp2[0], F_SETSIG, SIGUSR1) == 0 &&
+                  fcntl(sp2[0], F_GETSIG) == SIGUSR1,
+                  "sigio setsig/getsig");
+            int r2 = fcntl(sp2[0], F_GETOWN);
+            int r1 = fcntl(sp2[0], F_SETOWN, getpid());
+            int r3 = fcntl(sp2[0], F_GETOWN);
+            check(r1 == 0 && r2 == 0 && r3 == (int)getpid(),
+                  "sigio setown/getown");
+            /* Owner+sig but no O_ASYNC: writes stay silent. */
+            check(write(sp2[1], "a", 1) == 1, "sigio write1");
+            usleep(20000);
+            check(io_hits == 0, "sigio noasync quiet");
+            int fl = fcntl(sp2[0], F_GETFL);
+            check(fcntl(sp2[0], F_SETFL, fl | O_ASYNC) == 0 &&
+                  (fcntl(sp2[0], F_GETFL) & O_ASYNC) != 0,
+                  "sigio setfl/getfl async");
+            check(write(sp2[1], "b", 1) == 1, "sigio write2");
+            usleep(20000);
+            check(io_hits == 1, "sigio pipe delivered");
+            /* Drain then re-arm proof: next fill signals again. */
+            char dr[2];
+            check(read(sp2[0], dr, 2) == 2, "sigio drain");
+            io_hits = 0;
+            check(write(sp2[1], "c", 1) == 1, "sigio write3");
+            usleep(20000);
+            check(io_hits == 1, "sigio pipe redelivered");
+            /* F_SETOWN_EX: 8-byte {type,pid} UAPI — echo + validation. */
+            struct fown_ex { int type, pid; } fx;
+            memset(&fx, 0, sizeof fx);
+            fx.type = 3; fx.pid = (int)getpid();
+            check(fcntl(sp2[0], F_SETOWN_EX, &fx) == -1 &&
+                  errno == EINVAL, "sigio ex badtype");
+            memset(&fx, 0, sizeof fx);
+            fx.type = 1; fx.pid = -5;
+            check(fcntl(sp2[0], F_SETOWN_EX, &fx) == -1 &&
+                  errno == ESRCH, "sigio ex negpid");
+            memset(&fx, 0, sizeof fx);
+            fx.type = 0; fx.pid = (int)getpid();
+            check(fcntl(sp2[0], F_SETOWN_EX, &fx) == 0,
+                  "sigio ex set ty0");
+            memset(&fx, 0xa5, sizeof fx);
+            check(fcntl(sp2[0], F_GETOWN_EX, &fx) == 0 &&
+                  fx.type == 0 && fx.pid == (int)getpid(),
+                  "sigio ex get ty0");
+            /* pid 0 clears the owner, type persists. */
+            memset(&fx, 0, sizeof fx);
+            fx.type = 1; fx.pid = 0;
+            check(fcntl(sp2[0], F_SETOWN_EX, &fx) == 0,
+                  "sigio ex clear");
+            memset(&fx, 0xa5, sizeof fx);
+            check(fcntl(sp2[0], F_GETOWN_EX, &fx) == 0 &&
+                  fx.type == 1 && fx.pid == 0,
+                  "sigio ex cleared echo");
+            memset(&fx, 0, sizeof fx);
+            fx.type = 2; fx.pid = (int)getpgrp();
+            check(fcntl(sp2[0], F_SETOWN_EX, &fx) == 0,
+                  "sigio ex set ty2");
+            memset(&fx, 0xa5, sizeof fx);
+            check(fcntl(sp2[0], F_GETOWN_EX, &fx) == 0 &&
+                  fx.type == 2 && fx.pid == (int)getpgrp(),
+                  "sigio ex get ty2");
+            /* pgrp owner still delivers: write signals the group. */
+            io_hits = 0;
+            check(write(sp2[1], "d", 1) == 1, "sigio write4");
+            usleep(20000);
+            check(io_hits == 1, "sigio pgrp delivered");
+            close(sp2[0]);
+            close(sp2[1]);
+        }
+        /* TCP loopback: arm the accepted (receiving) end. */
+        int sl = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sa.sin_port = htons(4455);
+        char ib[16];
+        if (sl >= 0 && bind(sl, (struct sockaddr *)&sa,
+                            sizeof(sa)) == 0 &&
+            listen(sl, 1) == 0) {
+            int c = socket(AF_INET, SOCK_STREAM, 0);
+            check(c >= 0 &&
+                  connect(c, (struct sockaddr *)&sa,
+                          sizeof(sa)) == 0, "sigio tcp connect");
+            int a = accept(sl, NULL, NULL);
+            check(a >= 0, "sigio tcp accept");
+            if (a >= 0) {
+                io_hits = 0;
+                fcntl(a, F_SETOWN, getpid());
+                fcntl(a, F_SETSIG, SIGUSR1);
+                fcntl(a, F_SETFL,
+                      fcntl(a, F_GETFL) | O_ASYNC);
+                check(send(c, "z", 1, 0) == 1, "sigio tcp send");
+                usleep(50000);
+                check(io_hits == 1, "sigio tcp delivered");
+                /* Peer close → EOF readability also signals. */
+                io_hits = 0;
+                shutdown(c, SHUT_WR);
+                usleep(50000);
+                char rb[4];
+                (void)recv(a, rb, sizeof rb, MSG_DONTWAIT);
+                check(io_hits >= 1, "sigio tcp eof");
+                close(a);
+            }
+            close(c);
+            close(sl);
+        }
+        (void)ib;
     }
 
     /* TCP_INFO getsockopt — 280-byte struct tcp_info; honest

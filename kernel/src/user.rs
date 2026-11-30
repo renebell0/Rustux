@@ -988,7 +988,7 @@ fn pty_read(
         }
     }
     p.head += n;
-    pipe_wake(ring);
+    pipe_wake_dir(ring, false, true);
     n as u64
 }
 
@@ -1053,7 +1053,7 @@ fn pty_write(
         }
     }
     p.tail += wlen;
-    pipe_wake(ring);
+    pipe_wake_dir(ring, true, false);
     wlen as u64
 }
 
@@ -3015,6 +3015,30 @@ struct OpenFile {
     nonblock: bool,
     /// O_ACCMODE at open (0 rdonly/1 wronly/2 rdwr) — f_mode analogue.
     accmode: u8,
+    /// F_SETOWN owner — the raw fcntl arg: positive pid, negative
+    /// process-group marker (kill_pgrp on own_pgid), 0 unset.
+    /// Linux ESRCH-validates the target at set time.
+    own_pid: i64,
+    /// pgid captured for every pgrp owner (arg<-1, -1 caller-group,
+    /// F_SETOWN_EX type 2) — the delivery target; survives the -1
+    /// echo collision where own_pid can't carry the pgid.
+    own_pgid: u64,
+    /// fown pid_type echo for F_GETOWN_EX: 0 fresh, 1 pid owner,
+    /// 2 pgrp owner — persists through F_SETOWN 0 like Linux.
+    own_type: u8,
+    /// Setter credential snapshot — Linux's fown uid/euid: the task
+    /// whose I/O caused the transition is NOT the signal sender;
+    /// delivery permission runs against these at fire time.
+    own_uid: u32,
+    own_tgid: u64,
+    own_sid: u64,
+    own_pidni: u8,
+    /// F_SETSIG signum override; 0 delivers SIGIO(29) like Linux's
+    /// fown.signo ?: SIGIO fallback.
+    own_sig: u32,
+    /// O_ASYNC/FASYNC — readiness transitions raise own_sig to the
+    /// owner (kill_fasync analogue).
+    async_: bool,
 }
 
 /// A resident task: every resource it owns, in one owned bundle.
@@ -10428,6 +10452,7 @@ fn load(img: &[u8]) -> Option<Task> {
                 return None;
             };
             ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
                 kind: if i == 0 { FdKind::Stdin } else { FdKind::Console },
                 pos: 0,
                 refs: 1,
@@ -13689,7 +13714,7 @@ pub fn sys_splice(
                 }
             }
             p.tail += n;
-            pipe_wake(id);
+            pipe_wake_dir(id, true, false);
             if off_in != 0 {
                 if !range_ok_w(off_in, 8) {
                     return EFAULT_;
@@ -13753,7 +13778,7 @@ pub fn sys_splice(
             }
             p.head += want;
             v.len = v.len.max(need);
-            pipe_wake(id);
+            pipe_wake_dir(id, false, true);
             if off_out != 0 {
                 if !range_ok_w(off_out, 8) {
                     return EFAULT_;
@@ -13811,8 +13836,8 @@ pub fn sys_splice(
             }
             pr.head += n;
             pw.tail += n;
-            pipe_wake(i1);
-            pipe_wake(i2);
+            pipe_wake_dir(i1, false, true);
+            pipe_wake_dir(i2, true, false);
             n as u64
         }
         _ => EINVAL,
@@ -13878,7 +13903,7 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
         }
     }
     pw.tail += n;
-    pipe_wake(i2);
+    pipe_wake_dir(i2, true, false);
     n as u64
 }
 
@@ -13969,7 +13994,7 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
             break; // ring full mid-iovec — short answer
         }
     }
-    pipe_wake(id);
+    pipe_wake_dir(id, true, false);
     done
 }
 
@@ -16999,6 +17024,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             };
             p.sopen += 1;
             ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
                 kind: FdKind::Dev(svi),
                 pos: 0,
                 refs: 1,
@@ -18785,6 +18811,8 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         return EMFILE;
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
+        async_: flags & O_ASYNC != 0,
         kind,
         pos: 0,
         refs: 1,
@@ -19297,6 +19325,7 @@ fn mount_fd(t: &mut Task, slot: usize, cloexec: bool) -> u64 {
     };
     let mid = mounts()[slot].as_ref().unwrap().id as usize;
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Mount(mid),
         pos: 0,
         refs: 1,
@@ -19877,6 +19906,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     c.fstype[..name.len()].copy_from_slice(name);
     fscs[si] = Some(c);
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::FsCtx(si),
         pos: 0,
         refs: 1,
@@ -26017,7 +26047,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 }
             }
             p.head += n;
-            pipe_wake(id); // freed space may unblock writers
+            pipe_wake_dir(id, false, true); // freed space may unblock writers
             n as u64
         }
     }
@@ -26342,7 +26372,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     }
     p.tail += wlen;
     epoll_edge(&FdKind::Pipe { id, write: false });
-    pipe_wake(id); // new data may unblock readers
+    pipe_wake_dir(id, true, false); // new data may unblock readers
     wlen as u64
 }
 
@@ -26430,7 +26460,7 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
         }
     }
     p.tail += n;
-    pipe_wake(pi); // new data may unblock readers
+    pipe_wake_dir(pi, true, false); // new data may unblock readers
     if off_va != 0 {
         if !range_ok_w(off_va, 8) {
             return EFAULT_;
@@ -26501,6 +26531,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
     }
     let nb = flags & O_NONBLOCK != 0;
     ofds[ro] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Pipe { id: pi, write: false },
         pos: 0,
         refs: 1,
@@ -26509,6 +26540,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         accmode: 0,
     });
     ofds[wo] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Pipe { id: pi, write: true },
         pos: 0,
         refs: 1,
@@ -28808,6 +28840,7 @@ const O_TMPFILE_BIT: u64 = 0o20000000;
 const O_LARGEFILE: u64 = 0o100000;
 const O_NOCTTY: u64 = 0o400;
 const O_NONBLOCK: u64 = 0o4000;
+const O_ASYNC: u64 = 0o20000;
 const O_ACCMODE: u64 = 3;
 
 #[inline]
@@ -29116,7 +29149,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     const EEXIST: u64 = (-17i64) as u64;
     const KNOWN: u64 = O_ACCMODE | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW
         | O_PATH | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_LARGEFILE
-        | O_NONBLOCK | O_NOCTTY | O_TMPFILE_BIT;
+        | O_NONBLOCK | O_NOCTTY | O_TMPFILE_BIT | O_ASYNC;
     if flags & !KNOWN != 0 {
         return EINVAL;
     }
@@ -29672,6 +29705,8 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         _ => None,
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
+        async_: flags & O_ASYNC != 0,
         kind,
         pos: 0,
         refs: 1,
@@ -29728,6 +29763,7 @@ fn opath_mint(t: &mut Task, path: &[u8], link: bool, cloexec: bool) -> u64 {
         return EMFILE;
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Path { p: DirPath::of(path), link },
         pos: 0,
         refs: 1,
@@ -29826,6 +29862,7 @@ fn memfd_mint_ofd(
         return EMFILE;
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Ram(i),
         pos: 0,
         refs: 1,
@@ -31873,6 +31910,14 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
     const F_GETPIPE_SZ: u64 = 1032;
     const F_ADD_SEALS: u64 = 1033;
     const F_GET_SEALS: u64 = 1034;
+    const F_SETOWN: u64 = 8;
+    const F_GETOWN: u64 = 9;
+    const F_SETSIG: u64 = 10;
+    const F_GETSIG: u64 = 11;
+    const F_NOTIFY: u64 = 1026;
+    const F_SETOWN_EX: u64 = 15;
+    const F_GETOWN_EX: u64 = 16;
+    const O_ASYNC_: u64 = 0o20000;
     let Some(t) = cur_mut() else { return EBADF };
     match cmd {
         F_GETFD => {
@@ -31901,21 +31946,23 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
                 } else {
                     0
                 }
+                | if o.async_ { O_ASYNC_ } else { 0 }
         }
         F_SETFL => {
             if fd as usize >= MAX_FDS || fdt(t).fds[fd as usize].is_none() {
                 return EBADF;
             }
             // Linux ignores the access-mode bits on F_SETFL; the
-            // status flags we honor are O_APPEND + O_NONBLOCK —
-            // anything else (O_ASYNC, O_DIRECT, O_DSYNC...) stays
+            // status flags we honor are O_APPEND + O_NONBLOCK +
+            // O_ASYNC — anything else (O_DIRECT, O_DSYNC...) stays
             // an honest EINVAL rather than a silent drop.
-            if arg & !(0o3 | O_APPEND | O_NONBLOCK) != 0 {
+            if arg & !(0o3 | O_APPEND | O_NONBLOCK | O_ASYNC_) != 0 {
                 return EINVAL;
             }
             let Some(o) = ofd(t, fd) else { return EBADF };
             o.append = arg & O_APPEND != 0;
             o.nonblock = arg & O_NONBLOCK != 0;
+            o.async_ = arg & O_ASYNC_ != 0;
             0
         }
         F_DUPFD => fd_dup_at(fd, arg),
@@ -31968,6 +32015,207 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
                 return EINVAL;
             }
             v.seals as u64
+        }
+        F_SETOWN => {
+            // Host-verified: arg>0 owner pid (ESRCH when absent),
+            // arg<-1 owner process group (-arg, ESRCH likewise),
+            // arg==-1 the caller's group (getown echoes -1),
+            // arg==0 clears. arg truncates to int like Linux's
+            // pid_t parameter; positive pids translate through the
+            // caller's pid namespace to the stored global pid.
+            const ESRCH_: u64 = (-3i64) as u64;
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            let a = arg as i32 as i64;
+            if a > 0 {
+                let Some(g) = vpid_in(a) else { return ESRCH_ };
+                if g <= 0 || task_slot_by_pid(g as u64).is_none() {
+                    return ESRCH_;
+                }
+                o.own_pid = g;
+                o.own_pgid = 0;
+                o.own_type = 1;
+            } else if a == -1 {
+                o.own_pid = -1;
+                o.own_pgid = t.pgid;
+                o.own_type = 2;
+            } else if a < -1 {
+                let g = (-a) as u64;
+                let myni = t.pidni;
+                let alive = unsafe {
+                    &*core::ptr::addr_of!(TASKS)
+                }
+                .iter()
+                .flatten()
+                .any(|x| {
+                    x.pgid == g && (myni == 0 || x.pidni == myni)
+                });
+                if !alive {
+                    return ESRCH_;
+                }
+                o.own_pid = a;
+                o.own_pgid = g;
+                o.own_type = 2;
+            } else {
+                o.own_pid = 0;
+                o.own_pgid = 0;
+            }
+            o.own_uid = t.uid;
+            o.own_tgid = t.tgid;
+            o.own_sid = t.sid;
+            o.own_pidni = t.pidni;
+            0
+        }
+        F_GETOWN => {
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            if o.own_pid > 0 {
+                // Stored global pid — report the caller-namespace
+                // vpid like pid_vnr; a gone owner echoes global.
+                let myni = t.pidni;
+                if let Some(ti) = task_slot_by_pid(o.own_pid as u64) {
+                    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                    if let Some(tk) = tasks.get(ti).and_then(|s| s.as_ref()) {
+                        return vpid_out(tk, myni);
+                    }
+                }
+                return o.own_pid as u64;
+            }
+            o.own_pid as u64
+        }
+        F_SETSIG => {
+            // Kernel delivers signals 1..=31 only (pending bitmask +
+            // pend_src table) — host's 0..=64 RT range can't pend
+            // here, so >31 is an honest EINVAL like kill(2).
+            let s = arg as i32;
+            if !(0..=31).contains(&s) {
+                return EINVAL;
+            }
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            o.own_sig = s as u32;
+            0
+        }
+        F_GETSIG => {
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            o.own_sig as u64
+        }
+        F_NOTIFY => {
+            // Host: arg==0 disarm no-op; any nonzero signum
+            // EINVALs on pipe/socket/file alike.
+            if arg != 0 {
+                return EINVAL;
+            }
+            let Some(_o) = ofd(t, fd) else { return EBADF };
+            0
+        }
+        F_SETOWN_EX | F_GETOWN_EX => {
+            // struct fown_struct_ex {i32 type; i32 pid} — 8 bytes
+            // (asm-generic/fcntl.h). type 0/1 take a pid, type 2 a
+            // process group; existence ESRCHs; pid 0 clears like
+            // F_SETOWN 0. The kernel keeps the fown uid/euid creds
+            // internally — they aren't in the UAPI struct.
+            const ESRCH_: u64 = (-3i64) as u64;
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            if cmd == F_GETOWN_EX {
+                if !range_ok_w(arg, 8) {
+                    return EFAULT;
+                }
+                let (ty, pid) = if o.own_pid == 0 {
+                    // Cleared owner keeps its type, zeroes pid —
+                    // host: F_SETOWN 0 leaves type=1 pid=0.
+                    (o.own_type as i32, 0i32)
+                } else if o.own_type == 2 {
+                    (2i32, o.own_pgid as i32)
+                } else {
+                    let myni = t.pidni;
+                    let mut vp = o.own_pid as i32;
+                    if let Some(ti) =
+                        task_slot_by_pid(o.own_pid as u64)
+                    {
+                        let tasks = unsafe {
+                            &*core::ptr::addr_of!(TASKS)
+                        };
+                        if let Some(tk) =
+                            tasks.get(ti).and_then(|s| s.as_ref())
+                        {
+                            vp = vpid_out(tk, myni) as i32;
+                        }
+                    }
+                    (o.own_type as i32, vp)
+                };
+                let mut ex = [0u8; 8];
+                ex[0..4].copy_from_slice(&ty.to_le_bytes());
+                ex[4..8].copy_from_slice(&pid.to_le_bytes());
+                // SAFETY: arg range-checked writable above.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        ex.as_ptr(),
+                        arg as *mut u8,
+                        8,
+                    );
+                }
+                return 0;
+            }
+            if !range_ok(arg, 8) {
+                return EFAULT;
+            }
+            // SAFETY: range_ok validated 8 readable bytes.
+            let (ty, pid) = unsafe {
+                (
+                    ((arg) as *const i32).read_unaligned(),
+                    ((arg + 4) as *const i32).read_unaligned(),
+                )
+            };
+            if !(0..=2).contains(&ty) {
+                return EINVAL;
+            }
+            if pid == 0 {
+                // pid 0 clears the owner like F_SETOWN 0; the type
+                // still records for the next GETOWN_EX echo.
+                o.own_pid = 0;
+                o.own_pgid = 0;
+                o.own_type = ty as u8;
+                o.own_uid = t.uid;
+                o.own_tgid = t.tgid;
+                o.own_sid = t.sid;
+                o.own_pidni = t.pidni;
+                return 0;
+            }
+            // ty==2's pid is a process group; ty 0/1 take a task
+            // pid — host ESRCHs on pid<=0 either way. The owner
+            // record keeps own_pid as the F_GETOWN echo (negative
+            // for pgrps) and own_pgid as the delivery target so a
+            // pgid of 1 can't collide with the caller-group -1.
+            if ty == 2 {
+                let g = pid as u64;
+                let myni = t.pidni;
+                let alive = unsafe {
+                    &*core::ptr::addr_of!(TASKS)
+                }
+                .iter()
+                .flatten()
+                .any(|x| {
+                    x.pgid == g && (myni == 0 || x.pidni == myni)
+                });
+                if !alive {
+                    return ESRCH_;
+                }
+                o.own_pid = -(pid as i64);
+                o.own_pgid = g;
+            } else {
+                let Some(g) = vpid_in(pid as i64) else {
+                    return ESRCH_;
+                };
+                if g <= 0 || task_slot_by_pid(g as u64).is_none() {
+                    return ESRCH_;
+                }
+                o.own_pid = g;
+                o.own_pgid = 0;
+            }
+            o.own_type = ty as u8;
+            o.own_uid = t.uid;
+            o.own_tgid = t.tgid;
+            o.own_sid = t.sid;
+            o.own_pidni = t.pidni;
+            0
         }
         _ => EINVAL,
     }
@@ -32735,18 +32983,155 @@ fn wake_pipe_writers(id: usize) -> usize {
     woke
 }
 
+/// Raise the owner's signal on one armed OFD — Linux's
+/// kill_fasync send half. signo falls back to SIGIO(29) like
+/// fown.signo's default.
+fn sigio_fire(o: &OpenFile) {
+    if !o.async_ || o.own_pid == 0 {
+        return;
+    }
+    let sig = if o.own_sig != 0 { o.own_sig } else { 29 };
+    if sig > 31 {
+        return; // pend_src/pending cover signals 1..=31 only
+    }
+    // Permission runs against the F_SETOWN-time credential
+    // snapshot (Linux's fown uid/euid), never the task whose I/O
+    // happened to cause the transition.
+    let me = (o.own_uid as u64, o.own_sid, o.own_tgid);
+    let src = SigSrc {
+        code: SI_USER,
+        pid: o.own_tgid as u32,
+        uid: o.own_uid,
+        aux: 0,
+    };
+    if o.own_pid > 0 {
+        sigio_kill_pid(o.own_pid, sig as u64, me, src, o.own_pidni);
+    } else if o.own_pgid != 0 {
+        sigio_pgrp(o.own_pgid, sig as u64, me, src, o.own_pidni);
+    }
+}
+
+/// SIGIO to a single pid owner — kill_impl's positive-pid arm with
+/// the setter's creds/pidns instead of CUR_I's. own_pid is stored
+/// global, so no vpid_in re-translation at delivery.
+fn sigio_kill_pid(
+    pid: i64,
+    sig: u64,
+    me: (u64, u64, u64),
+    src: SigSrc,
+    pidni: u8,
+) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut cont: Option<(u64, u64, u64)> = None;
+    for s in tasks.iter_mut() {
+        let Some(t) = s else { continue };
+        if t.pid != pid as u64 {
+            continue;
+        }
+        if pidni != 0 && t.pidni != pidni {
+            continue;
+        }
+        if kill_permitted(me, t, sig) {
+            cont = pend_one(t, sig, src);
+        }
+        break; // pids are unique — first slot is the only match
+    }
+    if let Some(c) = cont {
+        child_change(c.0, c.1, c.2, 0xffff, WCONTINUED);
+    }
+}
+
+/// SIGIO to a process-group owner — kill_impl's pid<-1 arm without
+/// the -1 broadcast collision (pgid 1 is a real group) and with the
+/// same kill_permitted + pidns gates; kill_pgrp itself is the
+/// internal no-check bypass reserved for kernel posts.
+fn sigio_pgrp(
+    pgid: u64,
+    sig: u64,
+    me: (u64, u64, u64),
+    src: SigSrc,
+    pidni: u8,
+) {
+    static mut SIGIO_CONTS: [(u64, u64, u64); MAX_TASKS] =
+        [(0, 0, 0); MAX_TASKS];
+    let irq = crate::pio::irq_save();
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let conts = unsafe { &mut *core::ptr::addr_of_mut!(SIGIO_CONTS) };
+    let mut ncont = 0usize;
+    for s in tasks.iter_mut() {
+        let Some(t) = s else { continue };
+        if t.pgid != pgid {
+            continue;
+        }
+        if pidni != 0 && t.pidni != pidni {
+            continue;
+        }
+        if !kill_permitted(me, t, sig) {
+            continue;
+        }
+        if let Some(c) = pend_one(t, sig, src) {
+            conts[ncont] = c;
+            ncont += 1;
+        }
+    }
+    for c in conts.iter().take(ncont) {
+        child_change(c.0, c.1, c.2, 0xffff, WCONTINUED);
+    }
+    unsafe { crate::pio::irq_restore(irq) };
+}
+
+/// Scan live OFDs for kind matches and fire each armed owner —
+/// the readiness-transition hook socket families share.
+fn sigio_scan(f: impl Fn(&FdKind) -> bool) {
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    for o in ofds.iter().flatten() {
+        if f(&o.kind) {
+            sigio_fire(o);
+        }
+    }
+}
+
+/// F_SETOWN/O_ASYNC SIGIO delivery — the kill_fasync analogue.
+/// `rd` means pipe `id`'s read end may have gained readability
+/// (new data), `wr` its write end writability (freed space); every
+/// armed owner OFD on the matching end gets its signal.
+fn sigio_pipe(id: usize, rd: bool, wr: bool) {
+    sigio_scan(|k| match k {
+        FdKind::Pipe { id: i, write: w } => {
+            *i == id && ((*w && wr) || (!*w && rd))
+        }
+        _ => false,
+    });
+}
+
 /// After a pipe's fill level changes, settle both wait directions.
 /// A woken reader frees space (writers may fit); a woken writer adds
 /// data (more readers may be fed). Every wake clears wait_on, so
 /// this loop is monotonically terminating within MAX_TASKS. Poll
 /// waiters re-scan on any pipe change (their fd set may name it).
-fn pipe_wake(id: usize) {
+fn pipe_wake_dir(id: usize, mut rd: bool, mut wr: bool) {
     loop {
-        if wake_pipe_readers(id) + wake_pipe_writers(id) == 0 {
+        let nr = wake_pipe_readers(id);
+        let nw = wake_pipe_writers(id);
+        if nr + nw == 0 {
             break;
         }
+        // A served reader consumed bytes → write end gained room;
+        // a served writer's bytes landed → read end gained data.
+        // SIGIO must see both transitions, not just the caller's.
+        if nr > 0 {
+            wr = true;
+        }
+        if nw > 0 {
+            rd = true;
+        }
     }
+    sigio_pipe(id, rd, wr);
     wake_pollers();
+}
+
+fn pipe_wake(id: usize) {
+    pipe_wake_dir(id, true, true);
 }
 
 /// poll() event bits — the standard Linux POLL* values.
@@ -35229,6 +35614,7 @@ pub fn fd_epoll_create(flags: u64, legacy_size: bool) -> u64 {
         ents: [None; MAX_EPOLL_FDS],
     });
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Epoll(ei),
         pos: 0,
         refs: 1,
@@ -35488,6 +35874,7 @@ fn anon_fd(kind: FdKind, cloexec: bool) -> u64 {
         return EMFILE;
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind,
         pos: 0,
         refs: 1,
@@ -38314,6 +38701,9 @@ pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8], ins: u8) {
         return;
     }
     UDP_RX_HIT.fetch_add(1, Relaxed);
+    // Datagram accepted — armed F_SETOWN/O_ASYNC owners get SIGIO
+    // on arrival whether a parked receiver or the queue takes it.
+    sigio_scan(|k| matches!(k, FdKind::Udp(i) if *i == si));
     // A blocked receiver first: payload + sockaddr straight through
     // the sleeper's tables, count into its rax — same wake shape as
     // the pipe paths. The gen tag keeps a stale waiter parked on a
@@ -38637,6 +39027,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         FdKind::Tcp(si)
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind,
         pos: 0,
         refs: 1,
@@ -42419,6 +42810,7 @@ fn unix_mint_fd(
         }
     }
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Unix(si),
         pos: 0,
         refs: 1,
@@ -45151,6 +45543,7 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
         return Err(EMFILE);
     };
     ofds[oi] = Some(OpenFile {
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
         kind: FdKind::Tcp(ci),
         pos: 0,
         refs: 1,
@@ -45457,6 +45850,7 @@ fn tcp_rx_conn(
         wake_tcp_recv(ci);
         epoll_edge(&FdKind::Tcp(ci));
         wake_pollers();
+        sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
         return;
     }
     match k.state {
@@ -45562,6 +45956,9 @@ fn tcp_rx_conn(
                 wake_tcp_recv(ci);
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
+                if adv > 0 {
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
+                }
             }
             if close_me {
                 tcp_free(ci);
