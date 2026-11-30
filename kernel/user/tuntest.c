@@ -227,7 +227,10 @@ int main(void) {
         check(pr3 == 1 && (pfd.revents & POLLIN),
               "tun poll wakes on async arrival");
         usleep(50000);
-        check(io_hits == 1, "tun SIGIO delivered");
+        /* >= 1 not == 1: the wake proof injects x3 so one frame's
+           honest loss can't sink it — each arrival fires its own
+           SIGIO legitimately */
+        check(io_hits >= 1, "tun SIGIO delivered");
         n = read(t0, buf, sizeof(buf));
         check(n >= 29 && memcmp(buf + 28, "async-tun", 9) == 0,
               "tun async packet read");

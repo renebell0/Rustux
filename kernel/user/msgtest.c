@@ -209,7 +209,11 @@ int main(void) {
     char rb2 = 0;
     read(sp2[0], &rb2, 1);
     close(sp2[0]);
-    usleep(40000);
+    /* the readiness pipe proves the child is ABOUT to enter msgrcv,
+       not that it is IN the wait — RMID landing before entry answers
+       EINVAL (id already gone) instead of the blocked-waiter's EIDRM.
+       200ms of margin covers preemption-era wake+entry latency. */
+    usleep(200000);
     check(msgctl(q5, IPC_RMID, 0) == 0, "RMID with blocked rcv");
     st = 0;
     waitpid(p, &st, 0);
