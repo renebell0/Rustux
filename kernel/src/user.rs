@@ -28042,18 +28042,31 @@ fn proc_pid_slot(comp: &[u8]) -> Option<usize> {
         pid = pid * 10 + (c - b'0') as u64;
     }
     let viewer = cur_mut().map(|t| t.pidni).unwrap_or(0);
-    if viewer == 0 {
-        return task_slot_by_pid(pid);
+    let slot = if viewer == 0 {
+        task_slot_by_pid(pid)?
+    } else {
+        // Namespaced view: the number is a vpid in the caller's own
+        // namespace — anything else is invisible, including global
+        // pids of outside tasks (existence is hidden, Linux-style).
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        (0..tasks.len()).find(|&i| {
+            tasks[i].as_ref().is_some_and(|t| {
+                t.pidni == viewer && t.vpid == pid && !proc_dead(t, tasks)
+            })
+        })?
+    };
+    // hidepid=invisible-class visibility, hardened-always-on like the
+    // protected_* family (Linux models it as the procfs hidepid=2
+    // mount option): a foreign-euid pid entry is invisible to a
+    // non-root viewer — unresolvable by exact path (ENOENT, exactly
+    // Linux proc_pid_permission's HIDEPID_INVISIBLE semantics: "if a
+    // process may not stat() a file, it shouldn't be seen in procfs
+    // at all") and absent from the /proc enumeration. uid 0 bypasses;
+    // same-euid tasks remain mutually visible.
+    if !proc_task_access(slot) {
+        return None;
     }
-    // Namespaced view: the number is a vpid in the caller's own
-    // namespace — anything else is invisible, including global pids
-    // of outside tasks (existence is hidden, Linux-style).
-    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-    (0..tasks.len()).find(|&i| {
-        tasks[i].as_ref().is_some_and(|t| {
-            t.pidni == viewer && t.vpid == pid && !proc_dead(t, tasks)
-        })
-    })
+    Some(slot)
 }
 
 /// /proc visibility: a root viewer sees every task; a namespaced
@@ -47819,6 +47832,11 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
             // PID-ns slice-2: /proc hides tasks outside the caller's
             // namespace entirely, and members render by their vpid.
             if !proc_visible(t, viewer) {
+                continue;
+            }
+            // hidepid: foreign-euid tasks are absent from the
+            // enumeration too, not just unresolvable by exact path.
+            if !proc_task_access(i) {
                 continue;
             }
             // Render "proc/<pid>" into pidbuf and feed it through

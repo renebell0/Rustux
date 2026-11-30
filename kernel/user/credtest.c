@@ -924,7 +924,7 @@ int main(int argc, char **argv) {
             snprintf(pb, sizeof pb, "/proc/%d/environ", pp);
             errno = 0;
             int ef = open(pb, O_RDONLY);
-            if (!(ef == -1 && errno == EACCES)) {
+            if (!(ef == -1 && errno == ENOENT)) {
                 printf("credtest: proc environ cross-uid errno=%d\n", errno);
                 bad++;
             }
@@ -933,7 +933,7 @@ int main(int argc, char **argv) {
             snprintf(pb, sizeof pb, "/proc/%d/io", pp);
             errno = 0;
             int iof = open(pb, O_RDONLY);
-            if (!(iof == -1 && errno == EACCES)) {
+            if (!(iof == -1 && errno == ENOENT)) {
                 printf("credtest: proc io cross-uid errno=%d\n", errno);
                 bad++;
             }
@@ -942,7 +942,7 @@ int main(int argc, char **argv) {
             snprintf(pb, sizeof pb, "/proc/%d/fd/0", pp);
             errno = 0;
             int ff = open(pb, O_RDONLY);
-            if (!(ff == -1 && errno == EACCES)) {
+            if (!(ff == -1 && errno == ENOENT)) {
                 printf("credtest: proc fd cross-dup errno=%d\n", errno);
                 bad++;
             }
@@ -952,18 +952,62 @@ int main(int argc, char **argv) {
             char lb[128];
             errno = 0;
             ssize_t rl = readlink(pb, lb, sizeof lb);
-            if (!(rl == -1 && errno == EACCES)) {
+            if (!(rl == -1 && errno == ENOENT)) {
                 printf("credtest: proc exe readlink errno=%d rl=%zd\n", errno, rl);
                 bad++;
             }
-            /* stat stays world-readable like hidepid=off Linux */
+            /* hidepid=invisible-class hardening (run-430): even the
+               formerly world-readable stat is now invisible cross-uid —
+               ENOENT exactly like Linux hidepid=2/invisible */
             snprintf(pb, sizeof pb, "/proc/%d/stat", pp);
+            errno = 0;
             int sf2 = open(pb, O_RDONLY);
-            if (sf2 < 0) {
-                printf("credtest: proc stat world-read errno=%d\n", errno);
+            if (!(sf2 == -1 && errno == ENOENT)) {
+                printf("credtest: proc stat invisible errno=%d\n", errno);
                 bad++;
             }
             if (sf2 >= 0) close(sf2);
+            /* and the victim pid is absent from the /proc enumeration */
+            {
+                int dd2 = open("/proc", O_RDONLY | O_DIRECTORY);
+                char db[2048], victim[24];
+                long got; int seen = 0;
+                snprintf(victim, sizeof victim, "%d", pp);
+                if (dd2 >= 0) {
+                    while ((got = syscall(SYS_getdents64, dd2, db, sizeof db)) > 0) {
+                        for (long off = 0; off + 19 <= got; ) {
+                            struct { unsigned long ino, off2; unsigned short len;
+                                     unsigned char type; char name[]; } *e = (void *)(db + off);
+                            if (strcmp(e->name, victim) == 0) seen = 1;
+                            off += e->len;
+                        }
+                    }
+                    close(dd2);
+                }
+                if (dd2 < 0 || seen) {
+                    printf("credtest: proc enum hidepid dd=%d seen=%d\n", dd2, seen);
+                    bad++;
+                }
+            }
+            /* same-uid tasks stay mutually visible: a same-uid
+               grandchild's stat reads fine */
+            {
+                pid_t gc = fork();
+                if (gc == 0) {
+                    struct timespec z = {0, 300000000};
+                    nanosleep(&z, 0); nanosleep(&z, 0);
+                    _exit(0);
+                }
+                snprintf(pb, sizeof pb, "/proc/%d/stat", gc);
+                int gf = open(pb, O_RDONLY);
+                if (gf < 0) {
+                    printf("credtest: proc same-uid stat errno=%d\n", errno);
+                    bad++;
+                }
+                if (gf >= 0) close(gf);
+                kill(gc, 9);
+                waitpid(gc, 0, 0);
+            }
             /* own entries stay open after the drop — self is owned */
             int se = open("/proc/self/environ", O_RDONLY);
             if (se < 0) {
@@ -991,7 +1035,7 @@ int main(int argc, char **argv) {
             snprintf(pb, sizeof pb, "/proc/%d/fd", pp);
             errno = 0;
             int dd = open(pb, O_RDONLY | O_DIRECTORY);
-            if (!(dd == -1 && errno == EACCES)) {
+            if (!(dd == -1 && errno == ENOENT)) {
                 printf("credtest: proc fd-dir enum errno=%d\n", errno);
                 bad++;
             }
@@ -999,7 +1043,7 @@ int main(int argc, char **argv) {
             snprintf(pb, sizeof pb, "/proc/%d/fdinfo", pp);
             errno = 0;
             int di2 = open(pb, O_RDONLY | O_DIRECTORY);
-            if (!(di2 == -1 && errno == EACCES)) {
+            if (!(di2 == -1 && errno == ENOENT)) {
                 printf("credtest: proc fdinfo-dir enum errno=%d\n", errno);
                 bad++;
             }
@@ -1194,11 +1238,13 @@ int main(int argc, char **argv) {
            the same VA in both; the write must land in the CHILD's
            tables, proving the cross-space translate */
         {
-            int syncp[2];
+            int syncp[2], relp[2];
             pipe(syncp);
+            pipe(relp);
             pid_t mc = fork();
             if (mc == 0) {
                 close(syncp[0]);
+                close(relp[1]);
                 char w = 1;
                 write(syncp[1], &w, 1);   /* ready */
                 int spins = 0;
@@ -1207,9 +1253,20 @@ int main(int argc, char **argv) {
                     nanosleep(&z, 0);
                     spins++;
                 }
-                _exit(memchild_val == 0xcafeUL ? 0 : 7);
+                /* verdict is captured in the exit status, but the
+                   child must OUTLIVE the parent's read-back — exiting
+                   on first sight frees the very pages the parent is
+                   about to read (latent race since run-428: a tick
+                   landing between write and read-back hit freed
+                   frames). Park on the release pipe until the parent
+                   says the window is closed. */
+                int seen = memchild_val == 0xcafeUL;
+                char rel;
+                read(relp[0], &rel, 1);
+                _exit(seen ? 0 : 7);
             }
             close(syncp[1]);
+            close(relp[0]);
             char r;
             read(syncp[0], &r, 1);
             close(syncp[0]);
@@ -1228,6 +1285,11 @@ int main(int argc, char **argv) {
                     check(rd == (int)sizeof rb && rb == 0xcafeUL, "proc mem proof");
                 } else check(0, "proc mem proof");
                 close(cf);
+            }
+            {
+                char rel = 1;
+                write(relp[1], &rel, 1);   /* read-back done — release */
+                close(relp[1]);
             }
             int mst = 0;
             waitpid(mc, &mst, 0);
@@ -1249,7 +1311,7 @@ int main(int argc, char **argv) {
                 snprintf(xp, sizeof xp, "/proc/%d/mem", xc);
                 errno = 0;
                 int xf = open(xp, O_RDONLY);
-                int denied = (xf == -1 && errno == EACCES);
+                int denied = (xf == -1 && errno == ENOENT);
                 if (xf >= 0) close(xf);
                 _exit(denied ? 0 : 8);
             }
