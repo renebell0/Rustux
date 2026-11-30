@@ -51130,6 +51130,24 @@ pub fn translate_r(pml4: u64, va: u64) -> Option<u64> {
 /// load. Returns false on allocation failure — caller reaps `c`.
 fn fork_address_space(c: &mut Task, p: &Task) -> bool {
     let ppml4 = p.pml4;
+    // Window gate — same shape as mmap/munmap: no yielding while the
+    // mm is shared (a sibling could mutate the tables mid-copy), and
+    // a fixed batch counter across the whole walk so a fork of a
+    // large process doesn't pin the core for the copy's duration
+    // (run-441 measured clone at 67ms).
+    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(ppml4);
+    let mut since = 0u32;
+    macro_rules! forkwin {
+        () => {
+            if yield_ok {
+                since += 1;
+                if since == 64 {
+                    since = 0;
+                    cond_resched();
+                }
+            }
+        };
+    }
     // Kernel-shared slots copy by reference: the identity map in
     // 0..128 plus the physmap band 256..512 (all supervisor entries,
     // so the USER check below never deep-copies them).
@@ -51193,6 +51211,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
                             .copy_from(crate::mm::pmap(le & PHYS_MASK) as *const u8, 4096)
                     };
                     wr64(cpt + 8 * l, nf | (le & !PHYS_MASK));
+                    forkwin!();
                 }
             }
         }
@@ -51250,6 +51269,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
                     };
                     // Leaf flags verbatim — USER/RW/NX preserved.
                     wr64(cpt + 8 * l as u64, nf | (le & !PHYS_MASK));
+                    forkwin!();
                 }
             }
         }
@@ -51267,9 +51287,11 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     reap_dead_threads(); // reclaim dead-thread slots first
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let Some(slot) = tasks.iter().position(Option::is_none) else {
+    // Fast-fail when the table is full — insertion re-scans (a
+    // mid-copy yield can interleave a concurrent fork).
+    if tasks.iter().all(Option::is_some) {
         return EAGAIN;
-    };
+    }
     let Some(p) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         return EAGAIN;
     };
@@ -51587,6 +51609,25 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     let cpid = c.pid;
     secfilt_share(c.filtmask);
     iop_inherit(p.tgid, c.tgid);
+    // Re-scan the slot AT INSERTION: fork_address_space can yield
+    // mid-copy (preemption windows), and a concurrent fork may have
+    // claimed the early-scan slot meanwhile — inserting there would
+    // silently clobber its child. Same cleanup shape as the copy
+    // failure above.
+    let Some(slot) = tasks.iter().position(Option::is_none) else {
+        c.free_user_mappings();
+        kalloc::free_frame(c.pml4);
+        pidtab_release(cpidni);
+        mnttab_release(cmnti);
+        nettab_release(cnetni);
+        ipctab_release(cipci);
+        utstab_release(cutsi);
+        fstab_release(cfsi);
+        fdtab_release(cfdi);
+        sigtab_release(csigh);
+        unsafe { kalloc::kfree(ks as *mut u8) };
+        return EAGAIN;
+    };
     tasks[slot] = Some(c);
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     cpid
