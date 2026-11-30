@@ -190,19 +190,23 @@ kframe_yield:
     // and ret-ing into the caller of this fn.
     push rbp
     push rbx
+    push rdi
+    push rsi
     push r12
     push r13
     push r14
     push r15
     mov qword ptr [rcx], rsp
     mov rcx, rdx
-    sub rsp, 8               // 16-align for the call (6 pushes kept parity)
+    sub rsp, 8               // 16-align for the call (8 pushes kept parity)
     call kf_post_yield
     // unreachable in both directions (see the Rust side).
     pop r15
     pop r14
     pop r13
     pop r12
+    pop rsi
+    pop rdi
     pop rbx
     pop rbp
     ret
@@ -215,6 +219,8 @@ kframe_restore:
     pop r14
     pop r13
     pop r12
+    pop rsi
+    pop rdi
     pop rbx
     pop rbp
     ret
