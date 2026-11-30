@@ -51146,6 +51146,14 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     if t.tracer != me.0 {
         return ESRCH_; // not our tracee
     }
+    // ptrace_may_access is per-OPERATION in Linux, not attach-time:
+    // a same-uid tracee that re-escalates through the suid dance
+    // (setresuid(1000,1000,0) then setuid(0)) must not stay
+    // controllable by the lower-privileged tracer it acquired while
+    // unprivileged — every request re-validates the uid pair.
+    if me.1 != 0 && me.1 != t.uid {
+        return EPERM_;
+    }
     if req == PTRACE_INTERRUPT {
         pend_one(t, 5, SIGSRC_NONE); // SIGTRAP
         return 0;
