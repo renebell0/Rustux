@@ -1332,6 +1332,411 @@ int main(void) {
         vl = 4;
         check(getsockopt(s, SOL_SOCKET, SO_PROTOCOL, &v, &vl) == 0 &&
               v == IPPROTO_TCP, "sockopt protocol");
+        /* ---- SOL_SOCKET residual parity (run-424) ---- */
+        char bnd[64];
+        /* BSDCOMPAT: set accepted, get always 0. */
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 14, &v, 4) == 0,
+              "sox bsdcompat set");
+        vl = 4; v = -1;
+        check(getsockopt(u, SOL_SOCKET, 14, &v, &vl) == 0 && v == 0,
+              "sox bsdcompat get0");
+        /* BINDTODEVICE: uid0 stores a known ifname — get reports
+         * strlen+1 INCLUDING the NUL and needs optlen>=16 while
+         * bound; unknown names ENODEV; a bound socket EPERMs
+         * every rebind/clear (optlen 0 unbinds only unbound). */
+        int bd = socket(AF_INET, SOCK_DGRAM, 0);
+        vl = sizeof bnd;
+        check(getsockopt(bd, SOL_SOCKET, 25, bnd, &vl) == 0 && vl == 0,
+              "sox binddev unbound");
+        check(setsockopt(bd, SOL_SOCKET, 25, "lo", 3) == 0,
+              "sox binddev lo");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(bd, SOL_SOCKET, 25, bnd, &vl) == 0 &&
+              vl == 3 && !memcmp(bnd, "lo", 3), "sox binddev get lo");
+        /* the name bind stores the shared sk_bound_dev_if
+         * ifindex — get(62) reports it (host-verified). */
+        vl = 4; v = 0;
+        check(getsockopt(bd, SOL_SOCKET, 62, &v, &vl) == 0 && v == 1,
+              "sox binddev get62");
+        vl = 15; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bd, SOL_SOCKET, 25, bnd, &vl) == -1 &&
+              errno == EINVAL, "sox binddev get cap15 EINVAL");
+        vl = 16; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bd, SOL_SOCKET, 25, bnd, &vl) == 0 && vl == 3,
+              "sox binddev get cap16");
+        check(setsockopt(bd, SOL_SOCKET, 25, "lo", 3) == -1 &&
+              errno == EPERM, "sox binddev rebind EPERM");
+        check(setsockopt(bd, SOL_SOCKET, 25, "no0", 4) == -1 &&
+              errno == ENODEV, "sox binddev ENODEV");
+        check(setsockopt(bd, SOL_SOCKET, 25, "", 0) == -1 &&
+              errno == EPERM, "sox binddev clear EPERM");
+        vl = sizeof bnd; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bd, SOL_SOCKET, 25, bnd, &vl) == 0 && vl == 3,
+              "sox binddev stays");
+        /* optlen>15 clamps to IFNAMSIZ — "lo\0pad" still binds
+         * "lo"; a fresh socket's optlen-0 set is a no-op ok. */
+        int bd2 = socket(AF_INET, SOCK_DGRAM, 0);
+        char lnp[24]; memset(lnp, 0, sizeof lnp); memcpy(lnp, "lo", 3);
+        check(setsockopt(bd2, SOL_SOCKET, 25, lnp, 20) == 0,
+              "sox binddev len20 clamp");
+        vl = sizeof bnd; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bd2, SOL_SOCKET, 25, bnd, &vl) == 0 && vl == 3,
+              "sox binddev len20 get");
+        int bd3 = socket(AF_INET, SOCK_DGRAM, 0);
+        check(setsockopt(bd3, SOL_SOCKET, 25, "", 0) == 0,
+              "sox binddev len0 unbound ok");
+        close(bd); close(bd2); close(bd3);
+        /* GET_FILTER: no BPF ever — empty list, optlen 0. */
+        vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 26, bnd, &vl) == 0 && vl == 0,
+              "sox getfilter empty");
+        check(setsockopt(u, SOL_SOCKET, 27, &v, 4) == -1 &&
+              errno == ENOENT, "sox detachfilter ENOENT");
+        /* PEERNAME: unconnected ENOTCONN; connected UDP answers
+         * the peer sockaddr_in. */
+        vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 28, bnd, &vl) == -1 &&
+              errno == ENOTCONN, "sox peername unconn");
+        int pc = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in pn = {0};
+        pn.sin_family = AF_INET;
+        pn.sin_port = htons(55555);
+        pn.sin_addr.s_addr = htonl(0x7f000001);
+        check(connect(pc, (void *)&pn, sizeof pn) == 0,
+              "sox peername connect");
+        memset(bnd, 0, sizeof bnd); vl = 16;
+        check(getsockopt(pc, SOL_SOCKET, 28, bnd, &vl) == 0 &&
+              vl == 16 && *(short *)bnd == AF_INET &&
+              (unsigned char)bnd[2] == 0xD9 &&
+              (unsigned char)bnd[3] == 0x03 &&
+              (unsigned char)bnd[4] == 127 &&
+              (unsigned char)bnd[5] == 0 &&
+              (unsigned char)bnd[6] == 0 &&
+              (unsigned char)bnd[7] == 1, "sox peername addr");
+        /* move_addr_to_user: optlen beyond the sockaddr length
+         * EINVALs; shorter caps still truncate. */
+        vl = 17; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(pc, SOL_SOCKET, 28, bnd, &vl) == -1 &&
+              errno == EINVAL, "sox peername cap17 EINVAL");
+        vl = 8; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(pc, SOL_SOCKET, 28, bnd, &vl) == 0 && vl == 8,
+              "sox peername cap8 trunc");
+        /* getpeername(2) reports the as-connected 127.x tuple
+         * (peer_given), not the wire-canonicalized our_ip. */
+        struct sockaddr_in gp; socklen_t gl = sizeof gp;
+        check(getpeername(pc, (void *)&gp, &gl) == 0 && gl == 16 &&
+              gp.sin_port == htons(55555) &&
+              gp.sin_addr.s_addr == htonl(0x7f000001),
+              "sox getpeername 127");
+        /* sign-bit optlen is EINVAL, not a huge cap. */
+        vl = (socklen_t)-1;
+        check(getsockopt(u, SOL_SOCKET, 4, &v, &vl) == -1 &&
+              errno == EINVAL, "sox neg optlen EINVAL");
+        /* PASSSEC: no LSM — EOPNOTSUPP both directions. */
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 34, &v, &vl) == -1 &&
+              errno == EOPNOTSUPP, "sox passsec get EOPNOTSUPP");
+        check(setsockopt(u, SOL_SOCKET, 34, &v, 4) == -1 &&
+              errno == EOPNOTSUPP, "sox passsec set EOPNOTSUPP");
+        /* TIMESTAMPING(37): 8-byte {flags,0}; mask-validated. */
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == 0,
+              "sox ts set");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 37, bnd, &vl) == 0 &&
+              vl == 8 && *(unsigned *)bnd == 1 &&
+              *(unsigned *)(bnd + 4) == 0, "sox ts get");
+        v = 0x1000;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == -1 &&
+              errno == EINVAL, "sox ts bare STATS EINVAL");
+        v = 0x1800;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == 0,
+              "sox ts STATS|TSONLY ok");
+        v = 0x8000;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == -1 &&
+              errno == EOPNOTSUPP, "sox ts BIND_PHC EOPNOTSUPP");
+        v = 0x10000;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == -1 &&
+              errno == EINVAL, "sox ts ID_TCP EINVAL");
+        v = 0x80000;
+        check(setsockopt(u, SOL_SOCKET, 37, &v, 4) == -1 &&
+              errno == EINVAL, "sox ts bit19 EINVAL");
+        /* bool-normalized stores: set 2 -> get 1. */
+        v = 2;
+        check(setsockopt(u, SOL_SOCKET, 40, &v, 4) == 0,
+              "sox rxqovfl set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 40, &v, &vl) == 0 && v == 1,
+              "sox rxqovfl bool");
+        v = 2;
+        check(setsockopt(u, SOL_SOCKET, 75, &v, 4) == 0,
+              "sox rcvmark set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 75, &v, &vl) == 0 && v == 1,
+              "sox rcvmark bool");
+        /* PEEK_OFF: default -1, verbatim store. */
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 42, &v, &vl) == 0 && v == -1,
+              "sox peek dflt");
+        v = 5;
+        setsockopt(u, SOL_SOCKET, 42, &v, 4);
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 42, &v, &vl) == 0 && v == 5,
+              "sox peek set");
+        /* BUSY_POLL: nonnegative only, verbatim. */
+        v = -1;
+        check(setsockopt(u, SOL_SOCKET, 46, &v, 4) == -1 &&
+              errno == EINVAL, "sox busypoll neg EINVAL");
+        v = 100;
+        setsockopt(u, SOL_SOCKET, 46, &v, 4);
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 46, &v, &vl) == 0 && v == 100,
+              "sox busypoll get");
+        /* MAX_PACING_RATE: u64, ~0 default. */
+        unsigned long long pv = ~0ULL;
+        vl = 8;
+        check(getsockopt(u, SOL_SOCKET, 47, &pv, &vl) == 0 &&
+              vl == 8 && pv == ~0ULL, "sox pacing dflt");
+        pv = 0x100000005ULL;
+        check(setsockopt(u, SOL_SOCKET, 47, &pv, 8) == 0,
+              "sox pacing set");
+        pv = 0;
+        vl = 8;
+        check(getsockopt(u, SOL_SOCKET, 47, &pv, &vl) == 0 &&
+              pv == 0x100000005ULL, "sox pacing get");
+        /* optlen 4..8 reads a u32: 0xFFFFFFFF means u64::MAX,
+         * anything else zero-extends (host-verified). */
+        unsigned int pu = 0xFFFFFFFFu;
+        check(setsockopt(u, SOL_SOCKET, 47, &pu, 4) == 0,
+              "sox pacing len4 set");
+        pv = 0; vl = 8;
+        check(getsockopt(u, SOL_SOCKET, 47, &pv, &vl) == 0 &&
+              pv == ~0ULL, "sox pacing len4 max");
+        unsigned long long p5 = 0x1122334455667788ULL;
+        check(setsockopt(u, SOL_SOCKET, 47, &p5, 5) == 0,
+              "sox pacing len5 set");
+        pv = 0; vl = 8;
+        check(getsockopt(u, SOL_SOCKET, 47, &pv, &vl) == 0 &&
+              pv == 0x55667788ULL, "sox pacing len5 u32");
+        /* BPF_EXTENSIONS: no BPF -> 0. */
+        vl = 4; v = -1;
+        check(getsockopt(u, SOL_SOCKET, 48, &v, &vl) == 0 && v == 0,
+              "sox bpfext 0");
+        /* INCOMING_CPU: -1 default, verbatim store. */
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 49, &v, &vl) == 0 && v == -1,
+              "sox incpu dflt");
+        v = 3;
+        setsockopt(u, SOL_SOCKET, 49, &v, 4);
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 49, &v, &vl) == 0 && v == 3,
+              "sox incpu set");
+        /* MEMINFO: 36 bytes, rcvbuf/sndbuf at words 1/3. */
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 55, bnd, &vl) == 0 &&
+              vl == 36 && *(unsigned *)(bnd + 4) == 212992 &&
+              *(unsigned *)(bnd + 12) == 212992,
+              "sox meminfo udp");
+        vl = 4; v = -1;
+        check(getsockopt(u, SOL_SOCKET, 56, &v, &vl) == 0 && v == 0,
+              "sox napiid 0");
+        /* COOKIE: unique nonzero u64 per socket. */
+        unsigned long long ck1 = 0, cko = 0; vl = 8;
+        check(getsockopt(u, SOL_SOCKET, 57, &ck1, &vl) == 0 &&
+              vl == 8 && ck1 != 0, "sox cookie u");
+        check(getsockopt(pc, SOL_SOCKET, 57, &cko, &vl) == 0 &&
+              cko != 0 && cko != ck1, "sox cookie uniq");
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 59, &v, &vl) == -1 &&
+              errno == ENODATA, "sox peergroups ENODATA");
+        /* ZEROCOPY: strictly 0/1. */
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 60, &v, 4) == 0,
+              "sox zerocopy set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 60, &v, &vl) == 0 && v == 1,
+              "sox zerocopy get");
+        v = 2;
+        check(setsockopt(u, SOL_SOCKET, 60, &v, 4) == -1 &&
+              errno == EINVAL, "sox zerocopy EINVAL");
+        /* inet-only: unix dgram answers EOPNOTSUPP. */
+        int ux = socket(AF_UNIX, SOCK_DGRAM, 0);
+        v = 1;
+        check(setsockopt(ux, SOL_SOCKET, 60, &v, 4) == -1 &&
+              errno == EOPNOTSUPP, "sox zerocopy unix EOPNOTSUPP");
+        close(ux);
+        /* TXTIME: exactly-8 struct, MONOTONIC only, flags<=3. */
+        unsigned tt[2] = { 1, 3 };
+        check(setsockopt(u, SOL_SOCKET, 61, tt, 8) == 0,
+              "sox txtime set");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 61, bnd, &vl) == 0 &&
+              vl == 8 && *(unsigned *)bnd == 1 &&
+              *(unsigned *)(bnd + 4) == 3, "sox txtime get");
+        tt[0] = 99;
+        check(setsockopt(u, SOL_SOCKET, 61, tt, 8) == -1 &&
+              errno == EPERM, "sox txtime clk EPERM");
+        tt[0] = 1; tt[1] = 4;
+        check(setsockopt(u, SOL_SOCKET, 61, tt, 8) == -1 &&
+              errno == EINVAL, "sox txtime flags EINVAL");
+        check(setsockopt(u, SOL_SOCKET, 61, tt, 4) == -1 &&
+              errno == EINVAL, "sox txtime len EINVAL");
+        /* BINDTOIFINDEX: signed ifindex sharing the bound state
+         * with SO_BINDTODEVICE — negative EINVAL; host accepts
+         * ANY nonnegative ifindex with no existence check (0 is
+         * a no-op ok unbound, unknown indexes store and only
+         * fail get(25)'s name resolution with ENODEV); rebind
+         * EPERM; while bound get(62) echoes the ifindex and
+         * get(25) resolves it back to a name. (state-changing
+         * binds run on dedicated sockets so `u` stays unbound.) */
+        v = -1;
+        check(setsockopt(u, SOL_SOCKET, 62, &v, 4) == -1 &&
+              errno == EINVAL, "sox bindtoif neg EINVAL");
+        v = 0;
+        check(setsockopt(u, SOL_SOCKET, 62, &v, 4) == 0,
+              "sox bindtoif zero ok");
+        int bi = socket(AF_INET, SOCK_DGRAM, 0);
+        v = 99;
+        check(setsockopt(bi, SOL_SOCKET, 62, &v, 4) == 0,
+              "sox bindtoif anyidx");
+        vl = 4; v = 0;
+        check(getsockopt(bi, SOL_SOCKET, 62, &v, &vl) == 0 && v == 99,
+              "sox bindtoif get99");
+        vl = sizeof bnd; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bi, SOL_SOCKET, 25, bnd, &vl) == -1 &&
+              errno == ENODEV, "sox bindtoif get25 ENODEV");
+        v = 2;
+        check(setsockopt(bi, SOL_SOCKET, 62, &v, 4) == -1 &&
+              errno == EPERM, "sox bindtoif rebind EPERM");
+        check(setsockopt(bi, SOL_SOCKET, 25, "lo", 3) == -1 &&
+              errno == EPERM, "sox bindtoif setdev EPERM");
+        /* ifindex 2 resolves back to "eth0" through get(25). */
+        int bi3 = socket(AF_INET, SOCK_DGRAM, 0);
+        v = 2;
+        check(setsockopt(bi3, SOL_SOCKET, 62, &v, 4) == 0,
+              "sox bindtoif eth0");
+        vl = sizeof bnd; memset(bnd, 0, sizeof bnd);
+        check(getsockopt(bi3, SOL_SOCKET, 25, bnd, &vl) == 0 &&
+              vl == 5 && !memcmp(bnd, "eth0", 4),
+              "sox bindtoif get25 eth0");
+        close(bi3);
+        /* a fresh socket binds by name then get62 reports the
+         * resolved ifindex and refuses ifindex rebind. */
+        int bi2 = socket(AF_INET, SOCK_DGRAM, 0);
+        check(setsockopt(bi2, SOL_SOCKET, 25, "lo", 3) == 0,
+              "sox binddev bi lo");
+        vl = 4; v = 0;
+        check(getsockopt(bi2, SOL_SOCKET, 62, &v, &vl) == 0 && v == 1,
+              "sox binddev bi get62");
+        v = 1;
+        check(setsockopt(bi2, SOL_SOCKET, 62, &v, 4) == -1 &&
+              errno == EPERM, "sox bindtoif namebound EPERM");
+        close(bi); close(bi2);
+        v = 2;
+        check(setsockopt(u, SOL_SOCKET, 72, &v, 4) == 0,
+              "sox buflock set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 72, &v, &vl) == 0 && v == 2,
+              "sox buflock get");
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 69, &v, 4) == 0,
+              "sox preferbusy set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 69, &v, &vl) == 0 && v == 1,
+              "sox preferbusy get");
+        /* NETNS_COOKIE: get EINVAL. */
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 71, &v, &vl) == -1 &&
+              errno == EINVAL, "sox netnscookie EINVAL");
+        /* RESERVE_MEM get 0, set EOPNOTSUPP; TXREHASH/PASSPIDFD
+         * EOPNOTSUPP; DETACH_REUSEPORT_BPF EINVAL; BUSY_POLL_
+         * BUDGET uid0 EINVAL; PEERPIDFD ENODATA. */
+        vl = 4; v = -1;
+        check(getsockopt(u, SOL_SOCKET, 73, &v, &vl) == 0 && v == 0,
+              "sox reservemem get");
+        check(setsockopt(u, SOL_SOCKET, 73, &v, 4) == -1 &&
+              errno == EOPNOTSUPP, "sox reservemem set");
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 74, &v, &vl) == -1 &&
+              errno == EOPNOTSUPP, "sox txrehash get");
+        check(setsockopt(u, SOL_SOCKET, 76, &v, 4) == -1 &&
+              errno == EOPNOTSUPP, "sox passpidfd set");
+        check(setsockopt(u, SOL_SOCKET, 68, &v, 4) == -1 &&
+              errno == EINVAL, "sox detachreuseport EINVAL");
+        check(setsockopt(u, SOL_SOCKET, 70, &v, 4) == -1 &&
+              errno == EPERM, "sox busypollbudget EPERM");
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 77, &v, &vl) == -1 &&
+              errno == ENODATA, "sox peerpidfd ENODATA");
+        /* CNX_ADVICE: set-only — get stays ENOPROTOOPT. */
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 53, &v, 4) == 0,
+              "sox cnxadvice set");
+        vl = 4;
+        check(getsockopt(u, SOL_SOCKET, 53, &v, &vl) == -1 &&
+              errno == ENOPROTOOPT, "sox cnxadvice get");
+        /* TIMESTAMP_NEW(63)/NS_NEW(64): same flag bits as
+         * 29/35 — set63 must read back on get29. */
+        v = 1;
+        check(setsockopt(u, SOL_SOCKET, 63, &v, 4) == 0,
+              "sox tnew set");
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 29, &v, &vl) == 0 && v == 1,
+              "sox tnew alias");
+        v = 1;
+        setsockopt(u, SOL_SOCKET, 64, &v, 4);
+        vl = 4; v = 0;
+        check(getsockopt(u, SOL_SOCKET, 35, &v, &vl) == 0 && v == 1,
+              "sox tsnnew alias");
+        /* TIMESTAMPING_NEW(65): same 8-byte store as 37. */
+        v = 2;
+        check(setsockopt(u, SOL_SOCKET, 65, &v, 4) == 0,
+              "sox tsnew set");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 65, bnd, &vl) == 0 &&
+              vl == 8 && *(unsigned *)bnd == 2, "sox tsnew get");
+        /* RCVTIMEO_NEW(66)/SNDTIMEO_NEW(67): alias 20/21. */
+        long long ntv[2] = { 7, 250000 };
+        check(setsockopt(u, SOL_SOCKET, 66, ntv, 16) == 0,
+              "sox rcvtimeo new set");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 20, bnd, &vl) == 0 &&
+              vl == 16 && *(long long *)bnd == 7 &&
+              *(long long *)(bnd + 8) == 250000,
+              "sox rcvtimeo new alias");
+        check(setsockopt(u, SOL_SOCKET, 67, ntv, 16) == 0,
+              "sox sndtimeo new set");
+        memset(bnd, 0, sizeof bnd); vl = sizeof bnd;
+        check(getsockopt(u, SOL_SOCKET, 21, bnd, &vl) == 0 &&
+              vl == 16 && *(long long *)bnd == 7,
+              "sox sndtimeo new alias");
+        v = 99;
+        check(setsockopt(u, SOL_SOCKET, 66, ntv, 8) == -1 &&
+              errno == EINVAL, "sox timeo new len EINVAL");
+        /* Accepted TCP child mints its own SO_COOKIE — the
+         * sk_clone copy doesn't carry the listener's id. */
+        int clis = socket(AF_INET, SOCK_STREAM, 0);
+        la.sin_port = htons(4477);
+        check(clis >= 0 &&
+              bind(clis, (struct sockaddr *)&la, sizeof(la)) == 0 &&
+              listen(clis, 1) == 0, "sox cookie listener");
+        d2.sin_port = htons(4477);
+        int ccli = socket(AF_INET, SOCK_STREAM, 0);
+        check(ccli >= 0 &&
+              connect(ccli, (struct sockaddr *)&d2, sizeof(d2)) == 0,
+              "sox cookie connect");
+        int cacc = accept(clis, NULL, NULL);
+        check(cacc >= 0, "sox cookie accept");
+        unsigned long long lck = 0, ack = 0;
+        vl = 8;
+        check(getsockopt(clis, SOL_SOCKET, 57, &lck, &vl) == 0 &&
+              vl == 8 && lck != 0, "sox cookie lis");
+        vl = 8;
+        check(getsockopt(cacc, SOL_SOCKET, 57, &ack, &vl) == 0 &&
+              vl == 8 && ack != 0 && ack != lck,
+              "sox cookie accept uniq");
+        close(cacc); close(ccli); close(clis);
         v = 99;
         check(setsockopt(s, SOL_SOCKET, SO_PRIORITY, &v, 4) == -1 &&
               errno == EINVAL, "sockopt prio 99 EINVAL");
