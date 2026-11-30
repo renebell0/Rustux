@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**620 unique CVEs recorded.**
+**621 unique CVEs recorded.**
 
 ## klib ports
 
@@ -170,6 +170,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-3153 | real dpkg -i end-to-end: fcntl/flock POSIX+OFD byte-range locks (FLockReq table MAX_FLOCK… | audit run-106 manual scoped (rubric + cve.now MCP absent on this host — re-verify once configured): verified live locks always imply a live owner OFD or tgid so LockTag::Ram slots… |
 | CVE-2014-4699 | run-390 | fixed in-tree — `cld` before Rust calls in `dispatch`, `sched_dispatch`, `syscall_entry`, and `int80_entry` (preserving user `DF` in `TrapFrame`/`UCtx`); `MSR_SFMASK` widened to `… |
 | CVE-2014-4699 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF |
+| CVE-2014-8989 | run-433 |  |
+| CVE-2014-8989 | run-433 |  |
 | CVE-2014-9090 | run-341 stall-flake fix — per-task ds/es save/restore on every switch path (PRE-EXISTING… | audit run-84 scoped quick (security-audit skill): 3 confirmed, all fixed in-run — (1) unvalidated load_gs: set_thread_area seg_not_present desc + unconditional gs_sel -> mov gs #N… |
 | CVE-2014-9090 | run-341 stall-flake fix — per-task ds/es save/restore on every switch path (PRE-EXISTING… | audit run-84 scoped quick (security-audit skill): 3 confirmed, all fixed in-run — (1) unvalidated load_gs: set_thread_area seg_not_present desc + unconditional gs_sel -> mov gs #N… |
 | CVE-2014-9090 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… | audit run-83 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2020-29534, CVE-2017-17053, CVE-2019-13233, CVE-2014-9090, CVE-2010-3698 — absent-subsystem cla… |
