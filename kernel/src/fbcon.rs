@@ -409,9 +409,53 @@ impl FbConsole {
         if src_off.saturating_add(move_bytes) <= self.size
             && dst_off.saturating_add(move_bytes) <= self.size
         {
-            // SAFETY: both ends stay inside `self.size` verified above.
-            unsafe {
-                ptr::copy(self.fb().add(src_off), self.fb().add(dst_off), move_bytes);
+            // Chunk the move with preemption windows: a full-screen
+            // scroll is a multi-ms single kernel stretch (run-441
+            // measured write/fbcon at 88ms worst). Direction-safe
+            // batching — ptr::copy handles overlap within a batch,
+            // and batches step in the copy's own direction so no
+            // batch clobbers a later batch's source. Memory safety
+            // holds under interleaving: all offsets prevalidated
+            // against self.size, which never changes.
+            let batch = rb * gh * 4; // 4 text rows per batch
+            if dst_off < src_off {
+                // Forward: reading ahead of the writes is safe.
+                let mut done = 0usize;
+                while done < move_bytes {
+                    let n = batch.min(move_bytes - done);
+                    // SAFETY: inside `self.size` as verified above.
+                    unsafe {
+                        ptr::copy(
+                            self.fb().add(src_off + done),
+                            self.fb().add(dst_off + done),
+                            n,
+                        );
+                    }
+                    done += n;
+                    if done < move_bytes {
+                        crate::user::cond_resched();
+                    }
+                }
+            } else {
+                // Backward: dst above src — forward batches would
+                // clobber later batches' sources.
+                let mut left = move_bytes;
+                while left > 0 {
+                    let n = batch.min(left);
+                    let off = left - n;
+                    // SAFETY: inside `self.size` as verified above.
+                    unsafe {
+                        ptr::copy(
+                            self.fb().add(src_off + off),
+                            self.fb().add(dst_off + off),
+                            n,
+                        );
+                    }
+                    left -= n;
+                    if left > 0 {
+                        crate::user::cond_resched();
+                    }
+                }
             }
         }
         // Grid shift.
