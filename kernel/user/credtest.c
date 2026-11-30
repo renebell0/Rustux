@@ -34,6 +34,8 @@ static void cred_cusr2(int s) { (void)s; cred_cgot = 1; }
 #define SYS_execveat 322
 #endif
 
+static volatile unsigned long memchild_val = 0xdeadbeefUL;
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--execd")) {
         return 42; /* execveat positive path proof */
@@ -1150,6 +1152,113 @@ int main(int argc, char **argv) {
         waitpid(dc, &dst, 0);
         check(WIFEXITED(dst) && WEXITSTATUS(dst) == 0,
               "archive cpio member DAC matrix");
+    }
+
+    
+    /* ---- /proc/<pid>/mem: live memory window with ptrace-class gating ---- */
+    {
+        static volatile unsigned long memcanary = 0x4142434445464748UL;
+        char mp[64];
+        snprintf(mp, sizeof mp, "/proc/self/mem");
+        errno = 0;
+        int mf = open(mp, O_RDWR);
+        if (mf < 0) { char eb[64]; int en = snprintf(eb, sizeof eb, "credtest: mem open errno=%d\n", errno); write(2, eb, en); }
+        check(mf >= 0, "proc mem proof");
+        if (mf >= 0) {
+            /* read own canary through the window */
+            unsigned long val = 0;
+            if (lseek(mf, (off_t)(unsigned long)&memcanary, SEEK_SET) >= 0) {
+                int got = read(mf, &val, sizeof val);
+                check(got == (int)sizeof val && val == 0x4142434445464748UL, "proc mem proof");
+                /* write through the window — must bypass the read-mostly
+                   nature of static storage exactly like FOLL_FORCE */
+                unsigned long repl = 0x1122334455667788UL;
+                /* the read advanced the OFD position — reseek before
+                   the write or it lands past the canary */
+                lseek(mf, (off_t)(unsigned long)&memcanary, SEEK_SET);
+                int wr = write(mf, &repl, sizeof repl);
+                check(wr == (int)sizeof repl && memcanary == 0x1122334455667788UL, "proc mem proof");
+                memcanary = 0x4142434445464748UL;
+            } else check(0, "proc mem proof");
+            /* an unmapped VA answers EIO */
+            lseek(mf, 0x1000, SEEK_SET);
+            errno = 0;
+            char tmp[4];
+            int rr = read(mf, tmp, sizeof tmp);
+            check(rr == -1 && errno == EIO, "proc mem proof");
+            close(mf);
+        }
+        /* parent writes a child's memory across the fork — the
+           debugger use case the ABI exists for. fork copies the
+           address space verbatim, so the file-scope static sits at
+           the same VA in both; the write must land in the CHILD's
+           tables, proving the cross-space translate */
+        {
+            int syncp[2];
+            pipe(syncp);
+            pid_t mc = fork();
+            if (mc == 0) {
+                close(syncp[0]);
+                char w = 1;
+                write(syncp[1], &w, 1);   /* ready */
+                int spins = 0;
+                while (memchild_val != 0xcafeUL && spins < 300) {
+                    struct timespec z = {0, 20000000};
+                    nanosleep(&z, 0);
+                    spins++;
+                }
+                _exit(memchild_val == 0xcafeUL ? 0 : 7);
+            }
+            close(syncp[1]);
+            char r;
+            read(syncp[0], &r, 1);
+            close(syncp[0]);
+            snprintf(mp, sizeof mp, "/proc/%d/mem", mc);
+            int cf = open(mp, O_RDWR);
+            check(cf >= 0, "proc mem proof");
+            if (cf >= 0) {
+                unsigned long repl = 0xcafeUL;
+                if (lseek(cf, (off_t)(unsigned long)&memchild_val, SEEK_SET) >= 0) {
+                    int wr = write(cf, &repl, sizeof repl);
+                    check(wr == (int)sizeof repl, "proc mem proof");
+                    /* read-back through the same window */
+                    unsigned long rb = 0;
+                    lseek(cf, (off_t)(unsigned long)&memchild_val, SEEK_SET);
+                    int rd = read(cf, &rb, sizeof rb);
+                    check(rd == (int)sizeof rb && rb == 0xcafeUL, "proc mem proof");
+                } else check(0, "proc mem proof");
+                close(cf);
+            }
+            int mst = 0;
+            waitpid(mc, &mst, 0);
+            check(WIFEXITED(mst) && WEXITSTATUS(mst) == 0, "proc mem proof");
+        }
+        /* cross-uid denial: a non-root opener is EACCES on a foreign
+           task's mem even before any byte moves */
+        {
+            pid_t xc = fork();
+            if (xc == 0) {
+                struct timespec z = {0, 400000000};
+                nanosleep(&z, 0); nanosleep(&z, 0);
+                _exit(0);
+            }
+            pid_t dc = fork();
+            if (dc == 0) {
+                if (setuid(1000) != 0) _exit(9);
+                char xp[64];
+                snprintf(xp, sizeof xp, "/proc/%d/mem", xc);
+                errno = 0;
+                int xf = open(xp, O_RDONLY);
+                int denied = (xf == -1 && errno == EACCES);
+                if (xf >= 0) close(xf);
+                _exit(denied ? 0 : 8);
+            }
+            int xst = 0, dst2 = 0;
+            waitpid(dc, &xst, 0);
+            check(WIFEXITED(xst) && WEXITSTATUS(xst) == 0, "proc mem proof");
+            kill(xc, 9);
+            waitpid(xc, &dst2, 0);
+        }
     }
 
     printf("credtest: %d failures\n", fails);

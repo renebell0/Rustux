@@ -663,6 +663,11 @@ enum FdKind {
     /// reads and stats see one consistent image even if the task
     /// it describes exits before the last read.
     Proc { buf: u64, len: usize },
+    /// /proc/<pid>/mem — a live seekable window into the target
+    /// task's address space, NOT a snapshot: reads/writes translate
+    /// through the target's pml4 at the OFD position. Carries the
+    /// task slot; a dead target answers EIO like Linux.
+    ProcMem(usize),
     /// A character-device node — VFILES[i] holds the node (name,
     /// metadata, rdev). Data lives in driver semantics: null/zero/
     /// full/random sink or mint bytes, tty/console bridge the
@@ -2122,6 +2127,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Pidfd(_) => "Pidfd",
         FdKind::MQueue(_) => "MQueue",
         FdKind::Proc { .. } => "Proc",
+        FdKind::ProcMem(_) => "ProcMem",
         FdKind::Dev(_) => "Dev",
         FdKind::Mount(_) => "Mount",
         FdKind::FsCtx(_) => "FsCtx",
@@ -17044,6 +17050,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 FdKind::Proc { len, .. } => {
                     len.saturating_sub(o.pos) as u64
                 }
+                // mem is a VA window, not a stream — no readable
+                // count exists to report.
+                FdKind::ProcMem(_) => 0,
                 FdKind::Ram(i) => vfile(*i)
                     .map_or(0, |v| v.len.saturating_sub(o.pos))
                     as u64,
@@ -18099,6 +18108,9 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         FdKind::Proc { buf, len } => {
             (0o100444, *len as u64, buf / 4096)
         }
+        // /proc/<pid>/mem stats 0600 like Linux — owner-only even in
+        // the metadata, size 0 (the window is unbounded).
+        FdKind::ProcMem(_) => (0o100600, 0, 0),
         FdKind::Pipe { .. } => (0o10644, 0, 0), // S_IFIFO
         FdKind::Udp(_)
         | FdKind::Tcp(_)
@@ -25580,6 +25592,54 @@ fn blk_write(o: &mut OpenFile, rdev: u32, buf: u64, len: u64) -> u64 {
 }
 
 
+/// read/write /proc/<pid>/mem — per-byte translate through the
+/// target's tables at the OFD position. Partial-copy semantics like
+/// Linux: an unmapped VA mid-copy returns the bytes done, zero bytes
+/// is EIO; a dead target is EIO outright. Writes bypass the target
+/// page's write-protect bit (the physical-map store never consults
+/// pte flags), matching access_remote_vm's FOLL_FORCE — gdb's .text
+/// patching depends on exactly that. Short-io is POSIX-legal, so the
+/// per-byte walk caps at one frame per call.
+fn proc_mem_rw(write: bool, slot: usize, pos: &mut usize, buf: u64, len: u64) -> u64 {
+    const EIO_: u64 = (-5i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let Some(tt) = tasks.get(slot).and_then(|s| s.as_ref()) else {
+        return ESRCH_;
+    };
+    if tt.state == TaskState::Exited || len == 0 {
+        return if len == 0 { 0 } else { EIO_ };
+    }
+    let cap = len.min(4096);
+    let ok = if write { range_ok(buf, cap) } else { range_ok_w(buf, cap) };
+    if !ok {
+        return EFAULT;
+    }
+    let mut done = 0u64;
+    while done < cap {
+        let Some(pa) = translate_r(tt.pml4, *pos as u64 + done) else {
+            break;
+        };
+        // SAFETY: pa is a present user frame in tt's tables,
+        // physmap-reachable; the caller window validated above.
+        unsafe {
+            if write {
+                let byte = ((buf + done) as *const u8).read();
+                (crate::mm::pmap(pa) as *mut u8).write(byte);
+            } else {
+                let byte = (crate::mm::pmap(pa) as *const u8).read();
+                ((buf + done) as *mut u8).write(byte);
+            }
+        }
+        done += 1;
+    }
+    if done == 0 {
+        return EIO_;
+    }
+    *pos += done as usize;
+    done
+}
+
 pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     // Drain any decoded keys sitting in the scancode ring before the
     // ready check — the tick pump also runs, but a read should never
@@ -25587,9 +25647,20 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     stdin_pump();
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
+    if let FdKind::ProcMem(slot) = &o.kind {
+        if o.accmode == 1 {
+            return EBADF; // O_WRONLY
+        }
+        let mut pos = o.pos;
+        let r = proc_mem_rw(false, *slot, &mut pos, buf, len);
+        o.pos = pos;
+        return r;
+    }
     match &o.kind {
         FdKind::Stdin => tty_input_read(t, ctx, buf, len),
         FdKind::Console => EBADF,
+        // Unreachable — ProcMem early-dispatches above the match.
+        FdKind::ProcMem(_) => EBADF,
         FdKind::Dev(i) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -25958,6 +26029,15 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
 pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
+    if let FdKind::ProcMem(slot) = &o.kind {
+        if o.accmode == 0 {
+            return EBADF; // O_RDONLY
+        }
+        let mut pos = o.pos;
+        let r = proc_mem_rw(true, *slot, &mut pos, buf, len);
+        o.pos = pos;
+        return r;
+    }
     if let FdKind::Tcp(i) = &o.kind {
         return tcp_send(*i, buf, len, false);
     }
@@ -27860,10 +27940,10 @@ fn dir_exists(p: &[u8]) -> bool {
 /// Leaf entries a per-task dir exports. "exe"/"cwd"/"root" aren't
 /// rendered text — they resolve like symlinks; "fd"/"fdinfo" are
 /// directories of the task's live fd table.
-const PROC_TFILES: [&[u8]; 14] = [
+const PROC_TFILES: [&[u8]; 15] = [
     b"stat", b"status", b"comm", b"cmdline", b"statm", b"environ",
     b"wchan", b"io", b"exe", b"cwd", b"root", b"fd", b"fdinfo",
-    b"task",
+    b"task", b"mem",
 ];
 /// Synthetic system files under /proc itself.
 const PROC_GFILES: [&[u8]; 8] = [
@@ -28486,7 +28566,7 @@ fn proc_leaf_sensitive(leaf: &[u8]) -> bool {
     matches!(
         leaf,
         b"environ" | b"io" | b"wchan" | b"exe" | b"cwd" | b"root"
-            | b"fd" | b"fdinfo"
+            | b"fd" | b"fdinfo" | b"mem"
     )
 }
 
@@ -28504,6 +28584,12 @@ fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
 
 fn proc_open(path: &[u8]) -> Option<FdKind> {
     let ent = proc_parse(path)?;
+    if let ProcEnt::Task(slot, b"mem") = ent {
+        // /proc/<pid>/mem is a live window, not a snapshot — the OFD
+        // names the target slot and every read/write translates
+        // through its tables at the OFD position.
+        return Some(FdKind::ProcMem(slot));
+    }
     if let ProcEnt::Task(slot, b"exe") = ent {
         // The exe link opens its target — the image in the initrd,
         // exactly what fs_lookup's proc/self/exe case does for self.
@@ -28585,6 +28671,14 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
     match kind {
         FdKind::Stdin | FdKind::Console => {
             s.puts(b"/dev/console");
+        }
+        FdKind::ProcMem(slot) => {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let pid = tasks
+                .get(*slot)
+                .and_then(|x| x.as_ref())
+                .map_or(0, |tt| tt.pid);
+            s.printf(b"/proc/%d/mem", &[klib::fmt::Arg::I(pid as i64)]);
         }
         FdKind::File(d) => {
             // Contents back to a name: walk the archive for the
@@ -29208,7 +29302,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         cloexec_set(t, fi, flags & O_CLOEXEC != 0);
         return fi as u64;
     }
-    if writing && mount_ro(path) {
+    if writing && mount_ro(path)
+        // /proc/<pid>/mem is the one writable proc leaf — Linux's
+        // procfs is rw-mounted with per-file write denial, so the
+        // mount-level veto must not reach it; the per-leaf EROFS
+        // wall in the proc arm below governs everything else.
+        && !matches!(proc_parse(path), Some(ProcEnt::Task(_, leaf)) if leaf == b"mem")
+    {
         return EROFS;
     }
     let kind = if let Some(i) = vfile_find(path) {
@@ -29446,8 +29546,11 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // Generated /proc files are read-only like the archive —
         // checked BEFORE the snapshot frame is rendered so an
         // EROFS/EEXIST miss never owns one. TaskDir parses too but
-        // is a directory — it falls through to dir_exists.
-        if writing {
+        // is a directory — it falls through to dir_exists. The mem
+        // leaf is the one writable proc file — Linux carries it 0600
+        // for the owner (the sensitive-class gate above already
+        // EACCES'd every foreign opener before this line).
+        if writing && !matches!(proc_parse(path), Some(ProcEnt::Task(_, b"mem"))) {
             return EROFS;
         }
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
@@ -31055,6 +31158,10 @@ pub fn fd_lseek(fd: u64, off: i64, whence: u64) -> u64 {
     let dlen = match &o.kind {
         FdKind::File(d) => d.len(),
         FdKind::Proc { len, .. } => *len,
+        // mem seeks are VA positioning — SEEK_SET/CUR arithmetic on a
+        // zero-length "end" (SEEK_END is meaningless for a memory
+        // window; Linux's mem_lseek is fixed-sizeless too).
+        FdKind::ProcMem(_) => 0,
         FdKind::Ram(i) => match vfile(*i) {
             Some(v) => v.len,
             None => return EBADF,
@@ -32728,6 +32835,10 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 0
             }
         }
+        // mem is always io-ready like a regular file — no blocking
+        // state exists (unmapped VAs answer EIO at io time, never
+        // at poll).
+        FdKind::ProcMem(_) => POLLIN | POLLOUT,
         FdKind::Nl(i) => {
             if nl_q(*i).iter().any(|g| g.is_some()) {
                 POLLIN
