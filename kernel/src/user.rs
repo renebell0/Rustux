@@ -21345,13 +21345,26 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
     let umask = cur_mut().map_or(0, |t| fst(t).umask);
     let (s, ns) = now();
     let psgid = parent_setgid(p);
+    let par: &[u8] = match p.iter().rposition(|&c| c == b'/') {
+        Some(pi) => &p[..pi],
+        None => &[],
+    };
+    let inherit = acl_inherit_create(
+        vdir_xkey(i), par, true, (mode & 0o777) as u16,
+    );
+    let base_mode = match inherit {
+        // default-ACL inheritance: umask ignored, the masked ACL
+        // recomputes the permission bits; the dir also gained its own
+        // copy of the default ACL inside the helper.
+        Some(bits) => (mode & 0o7000) | bits as u64,
+        None => mode & 0o7777 & !(umask as u64),
+    };
     let mut d = VDir {
         path: [0; 128],
         nlen: p.len(),
         // subdirectories of a setgid dir inherit the bit itself —
         // Linux's S_ISGID propagation in inode_init_owner.
-        mode: ((mode & 0o7777 & !(umask as u64))
-            | if psgid.is_some() { 0o2000 } else { 0 }) as u16,
+        mode: (base_mode | if psgid.is_some() { 0o2000 } else { 0 }) as u16,
         uid: cur_mut().map_or(0, |t| t.uid),
         gid: psgid.unwrap_or_else(|| cur_mut().map_or(0, |t| t.egid)),
         atime: s,
@@ -21424,6 +21437,7 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
             if !sticky_check_path(p, ouid) {
                 return (-1i64) as u64; // EPERM — sticky dir, foreign object
             }
+            xattr_purge(vdir_xkey(i));
             vdir_remove(i);
             ino_report(p, IN_DELETE | IN_ISDIR, 0);
             ino_report_self_loss(p, IN_DELETE_SELF, 0);
@@ -27588,7 +27602,16 @@ pub fn fs_mknod(dfd: u64, path: &[u8], mode: u64, rdev: u64) -> u64 {
     }
     let umask = cur_mut().map_or(0, |t| fst(t).umask);
     let Some(v) = vfile(r as usize) else { return ENOSPC_ };
-    vfile_stamp(v, mode & 0o7777, umask);
+    let par: &[u8] = match p.iter().rposition(|&c| c == b'/') {
+        Some(pi) => &p[..pi],
+        None => &[],
+    };
+    match acl_inherit_create(r as usize, par, false, (mode & 0o777) as u16) {
+        // default-ACL inheritance: umask ignored, mode recomputed
+        // from the masked ACL base entries.
+        Some(bits) => vfile_stamp(v, (mode & 0o7000) | bits as u64, 0),
+        None => vfile_stamp(v, mode & 0o7777, umask),
+    }
     v.fmt = if fmt == 0 { 0o100000 } else { fmt };
     v.rdev = rdev as u32;
     ino_report(p, IN_CREATE, 0);
@@ -29069,6 +29092,21 @@ fn dac_vfile(vfi: usize, uid: u32, v: &VFile, need: u16) -> bool {
 /// write+exec DAC on one directory path — the object itself, not
 /// its parent. Untracked prefixes (the flat model's implicit root
 /// and archive-only dirs) carry no metadata to enforce -> allow.
+/// vdir DAC with ACL preference: a valid system.posix_acl_access on
+/// the directory decides through posix_acl_permission exactly like
+/// the vfile path; absent or malformed, the mode-bit classes apply.
+fn dac_vdir(i: usize, uid: u32, ouid: u32, ogid: u32, mode: u16, need: u16) -> bool {
+    if let Some(xi) = xattr_slot(vdir_xkey(i), b"system.posix_acl_access") {
+        let xs = unsafe { &*core::ptr::addr_of!(XATTRS) };
+        if let Some(x) = xs[xi].as_ref() {
+            if posix_acl_valid(x) {
+                return posix_acl_perm(x, uid, ouid, ogid, need, cur_in_group);
+            }
+        }
+    }
+    dac_check(uid, ouid, ogid, mode, need)
+}
+
 fn vdir_wx_allow(dir: &[u8]) -> bool {
     let Some(t) = cur_mut() else { return false };
     if t.uid == 0 {
@@ -29080,7 +29118,7 @@ fn vdir_wx_allow(dir: &[u8]) -> bool {
     let Some(i) = vdir_find(dir) else { return true };
     let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
     let Some(d) = ds[i].as_ref() else { return true };
-    dac_check(t.uid, d.uid, d.gid, d.mode, 2 | 1)
+    dac_vdir(i, t.uid, d.uid, d.gid, d.mode, 2 | 1)
 }
 
 /// exec/search DAC on one directory itself — chdir's final-
@@ -29096,7 +29134,7 @@ fn vdir_x_allow(dir: &[u8]) -> bool {
     let Some(i) = vdir_find(dir) else { return true };
     let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
     let Some(d) = ds[i].as_ref() else { return true };
-    dac_check(t.uid, d.uid, d.gid, d.mode, 1)
+    dac_vdir(i, t.uid, d.uid, d.gid, d.mode, 1)
 }
 
 /// write+exec DAC on the parent directory of `path` — the
@@ -29830,7 +29868,16 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             return r;
         }
         if let Some(v) = vfile(r as usize) {
-            vfile_stamp(v, mode, fst(t).umask);
+            let par: &[u8] = match path.iter().rposition(|&c| c == b'/') {
+                Some(pi) => &path[..pi],
+                None => &[],
+            };
+            match acl_inherit_create(
+                r as usize, par, false, (mode & 0o777) as u16,
+            ) {
+                Some(bits) => vfile_stamp(v, (mode & 0o7000) | bits as u64, 0),
+                None => vfile_stamp(v, mode, fst(t).umask),
+            }
         }
         ino_report(path, IN_CREATE, 0);
         FdKind::Ram(r as usize)
@@ -30277,6 +30324,148 @@ struct XAttr {
 }
 static mut XATTRS: [Option<XAttr>; MAX_XATTRS] = [const { None }; MAX_XATTRS];
 
+/// vdirs carry xattrs too — the default-ACL home. The table keys on
+/// the same `vfi` field with vdir indices offset past the vfile
+/// index space, so every slot/purge/list scan works unchanged; only
+/// resolution, owner/type gates and the purge-on-death differ.
+const VDIR_XATTR_BASE: usize = 1 << 16;
+
+fn vdir_xkey(i: usize) -> usize {
+    VDIR_XATTR_BASE + i
+}
+
+/// Decode an xattr key: true when it names a vdir rather than a
+/// vfile. Vfile indices are bounded by MAX_VFILES so there is no
+/// overlap.
+fn xkey_is_vdir(vfi: usize) -> bool {
+    vfi >= VDIR_XATTR_BASE
+}
+
+/// Owning uid of an xattr target across both tables.
+fn xattr_owner_uid(vfi: usize) -> u32 {
+    if xkey_is_vdir(vfi) {
+        let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+        return ds[vfi - VDIR_XATTR_BASE].as_ref().map_or(0, |d| d.uid);
+    }
+    vfile(vfi).map_or(0, |v| v.uid)
+}
+
+/// user.* targets: regular files and directories like Linux.
+fn xattr_target_ok(vfi: usize) -> bool {
+    if xkey_is_vdir(vfi) {
+        let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+        return ds[vfi - VDIR_XATTR_BASE].is_some();
+    }
+    let Some(v) = vfile(vfi) else { return false };
+    xattr_settable(v)
+}
+
+/// Kernel-internal xattr insert — no user memory, no flags; used by
+/// ACL inheritance. Best-effort: a full table silently drops the
+/// attr (availability-only quota, documented).
+fn xattr_mint_direct(vfi: usize, name: &[u8], blob: &[u8]) {
+    if blob.len() > XATTR_VALUE_MAX || name.len() > XATTR_NAME_MAX {
+        return;
+    }
+    let xs = unsafe { &mut *core::ptr::addr_of_mut!(XATTRS) };
+    let hit = xs.iter().position(|x| {
+        x.as_ref().is_some_and(|x| x.vfi == vfi && &x.name[..x.nlen] == name)
+    });
+    let Some(i) = hit.or_else(|| xs.iter().position(Option::is_none)) else {
+        return;
+    };
+    let mut x = XAttr {
+        vfi,
+        name: [0; XATTR_NAME_MAX],
+        nlen: name.len(),
+        vlen: blob.len(),
+        value: [0; XATTR_VALUE_MAX],
+    };
+    x.name[..name.len()].copy_from_slice(name);
+    x.value[..blob.len()].copy_from_slice(blob);
+    xs[i] = Some(x);
+}
+
+/// posix_acl_create (fs/posix-acl.c) inheritance: when the parent
+/// directory carries system.posix_acl_default, the new object gains
+/// a copy as its ACCESS ACL with the base entries masked by the
+/// creation mode's class bits — and the umask is IGNORED entirely.
+/// Directories additionally copy the default ACL itself so the
+/// property descends the tree. Returns the permission bits to stamp
+/// (the mode recomputed from the masked ACL), or None when the
+/// parent has no default ACL and the umask path proceeds.
+fn acl_inherit_create(
+    child_key: usize,
+    parent: &[u8],
+    is_dir: bool,
+    mode: u16,
+) -> Option<u16> {
+    if parent.is_empty() {
+        return None; // the implicit root carries no metadata
+    }
+    let pi = vdir_find(parent)?;
+    let xi = xattr_slot(vdir_xkey(pi), b"system.posix_acl_default")?;
+    // copy the blob out of the table before any further mutation.
+    let mut blob = [0u8; XATTR_VALUE_MAX];
+    let vlen = {
+        let xs = unsafe { &*core::ptr::addr_of!(XATTRS) };
+        let x = xs[xi].as_ref()?;
+        blob[..x.vlen].copy_from_slice(&x.value[..x.vlen]);
+        x.vlen
+    };
+    if vlen < 4 + 3 * 8 || (vlen - 4) % 8 != 0 {
+        return None; // malformed — can't happen post-validation
+    }
+    let n = (vlen - 4) / 8;
+    let rd16 = |d: &[u8], o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
+    let mut has_mask = false;
+    for i in 0..n {
+        if rd16(&blob, 4 + i * 8) == ACL_MASK {
+            has_mask = true;
+        }
+    }
+    // mask the base entries by the creation mode's class bits, in a
+    // working copy — the ORIGINAL blob stays intact for the dir's
+    // own default-ACL copy.
+    let mut acl = blob;
+    let mut owner_bits = 0u16;
+    let mut group_bits = 0u16;
+    let mut other_bits = 0u16;
+    for i in 0..n {
+        let o = 4 + i * 8;
+        let tag = rd16(&acl, o);
+        let mut perm = rd16(&acl, o + 2);
+        match tag {
+            ACL_USER_OBJ => {
+                perm &= (mode >> 6) & 7;
+                owner_bits = perm;
+            }
+            ACL_GROUP_OBJ => {
+                if !has_mask {
+                    perm &= (mode >> 3) & 7;
+                    group_bits = perm;
+                }
+            }
+            ACL_MASK => {
+                perm &= (mode >> 3) & 7;
+                group_bits = perm;
+            }
+            ACL_OTHER => {
+                perm &= mode & 7;
+                other_bits = perm;
+            }
+            _ => {}
+        }
+        acl[o + 2] = (perm & 0xff) as u8;
+        acl[o + 3] = (perm >> 8) as u8;
+    }
+    xattr_mint_direct(child_key, b"system.posix_acl_access", &acl[..vlen]);
+    if is_dir {
+        xattr_mint_direct(child_key, b"system.posix_acl_default", &blob[..vlen]);
+    }
+    Some((owner_bits << 6) | (group_bits << 3) | other_bits)
+}
+
 fn xattr_slot(vfi: usize, name: &[u8]) -> Option<usize> {
     let xs = unsafe { &*core::ptr::addr_of!(XATTRS) };
     xs.iter()
@@ -30309,6 +30498,11 @@ pub fn xattr_vfi(dfd: u64, path: &[u8], follow: bool) -> Result<usize, u64> {
     let (cb, cn) = canon_path(dfd, path)?;
     let (rb, rn, _) = resolve_links(&cb[..cn], follow)?;
     let Some(i) = vfile_find(&rb[..rn]) else {
+        // directories carry xattrs (the default-ACL home) — resolved
+        // through the vdir table with the encoded key.
+        if let Some(di) = vdir_find(&rb[..rn]) {
+            return Ok(vdir_xkey(di));
+        }
         return Err(ENOENT);
     };
     Ok(if follow { vfile_real(i) } else { i })
@@ -30331,9 +30525,11 @@ pub fn fd_xattr_vfi(fd: u64) -> Result<usize, u64> {
 /// size caps, then the user-buffer read and the table write.
 pub fn fs_setxattr(vfi: usize, name: &[u8], value: u64, size: u64, flags: u64) -> u64 {
     const EROFS_: u64 = (-30i64) as u64;
-    if let Some(v) = vfile(vfi) {
-        if mount_ro(&v.name[..v.nlen]) {
-            return EROFS_;
+    if !xkey_is_vdir(vfi) {
+        if let Some(v) = vfile(vfi) {
+            if mount_ro(&v.name[..v.nlen]) {
+                return EROFS_;
+            }
         }
     }
     const EEXIST_: u64 = (-17i64) as u64;
@@ -30349,22 +30545,31 @@ pub fn fs_setxattr(vfi: usize, name: &[u8], value: u64, size: u64, flags: u64) -
         return ERANGE_;
     }
     let is_acl = name == b"system.posix_acl_access";
-    if !name.starts_with(b"user.") && !is_acl {
+    let is_dacl = name == b"system.posix_acl_default";
+    if !name.starts_with(b"user.") && !is_acl && !is_dacl {
         return EOPNOTSUPP_;
     }
     if size > XATTR_VALUE_MAX as u64 {
         return E2BIG_;
     }
-    let Some(v) = vfile(vfi) else { return ENOENT };
-    if !xattr_settable(v) {
-        return (-1i64) as u64; // EPERM
+    if !xattr_target_ok(vfi) {
+        return if xkey_is_vdir(vfi) || vfile(vfi).is_some() {
+            (-1i64) as u64 // EPERM — links/specials
+        } else {
+            ENOENT
+        };
     }
-    if is_acl {
+    if is_dacl && !xkey_is_vdir(vfi) {
+        // Linux posix_acl_xattr_set: the default ACL is a directory-
+        // only concept — a plain file answers EINVAL.
+        return EINVAL;
+    }
+    if is_acl || is_dacl {
         // Linux: only the owner or CAP_FOWNER writes the ACL, and the
         // payload must be a valid posix_acl xattr — the kernel is the
         // enforcement consumer, so a malformed ACL can never mint.
         let Some(t) = cur_mut() else { return EINVAL };
-        if t.uid != 0 && t.uid != v.uid {
+        if t.uid != 0 && t.uid != xattr_owner_uid(vfi) {
             return (-1i64) as u64; // EPERM
         }
         if size > 0 && range_ok(value, size) {
@@ -30434,7 +30639,8 @@ pub fn fs_getxattr(vfi: usize, name: &[u8], buf: u64, size: u64) -> u64 {
     if name.is_empty() || name.len() > XATTR_NAME_MAX {
         return ERANGE_;
     }
-    if !name.starts_with(b"user.") && name != b"system.posix_acl_access" {
+    if !name.starts_with(b"user.") && name != b"system.posix_acl_access"
+        && name != b"system.posix_acl_default" {
         return ENODATA_;
     }
     let Some(i) = xattr_slot(vfi, name) else { return ENODATA_ };
@@ -30503,9 +30709,11 @@ pub fn fs_listxattr(vfi: usize, buf: u64, size: u64) -> u64 {
 /// removexattr core: name gates like get; clears the slot.
 pub fn fs_removexattr(vfi: usize, name: &[u8]) -> u64 {
     const EROFS_: u64 = (-30i64) as u64;
-    if let Some(v) = vfile(vfi) {
-        if mount_ro(&v.name[..v.nlen]) {
-            return EROFS_;
+    if !xkey_is_vdir(vfi) {
+        if let Some(v) = vfile(vfi) {
+            if mount_ro(&v.name[..v.nlen]) {
+                return EROFS_;
+            }
         }
     }
     const ENODATA_: u64 = (-61i64) as u64;
@@ -30513,15 +30721,16 @@ pub fn fs_removexattr(vfi: usize, name: &[u8]) -> u64 {
     if name.is_empty() || name.len() > XATTR_NAME_MAX {
         return ERANGE_;
     }
-    if !name.starts_with(b"user.") && name != b"system.posix_acl_access" {
+    if !name.starts_with(b"user.") && name != b"system.posix_acl_access"
+        && name != b"system.posix_acl_default" {
         return ENODATA_;
     }
     let Some(i) = xattr_slot(vfi, name) else { return ENODATA_ };
     // removing the ACL is owner-or-root like setting it — Linux
     // posix_acl squash control of the namespace.
-    if name == b"system.posix_acl_access" {
-        if let (Some(t), Some(v)) = (cur_mut(), vfile(vfi)) {
-            if t.uid != 0 && t.uid != v.uid {
+    if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
+        if let Some(t) = cur_mut() {
+            if t.uid != 0 && t.uid != xattr_owner_uid(vfi) {
                 return (-1i64) as u64; // EPERM
             }
         }
@@ -30882,6 +31091,7 @@ fn vdir_rename(old: &[u8], new: &[u8]) -> u64 {
         if occ {
             return ENOTEMPTY_;
         }
+        xattr_purge(vdir_xkey(j));
         vdir_remove(j);
     } else if dir_exists(new) {
         return ENOTEMPTY_; // implicit dir — existing, non-empty

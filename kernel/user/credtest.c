@@ -21,6 +21,9 @@
 #ifndef SYS_removexattr
 #define SYS_removexattr 197
 #endif
+#ifndef SYS_getxattr
+#define SYS_getxattr 191
+#endif
 
 /* no sys/capability.h in this toolchain — raw ABI values */
 #define CAP_V1 0x19980330u
@@ -1620,6 +1623,130 @@ int main(int argc, char **argv) {
         check(WIFEXITED(dst3) && WEXITSTATUS(dst3) == 0 &&
                   stat("sgopen/nmdir", &s6) == 0 && s6.st_gid == 300,
               "nonmember dir inherits");
+    }
+
+    /* ---- default ACLs: directory inheritance (run-435) ---- */
+    {
+        int bad = 0;
+        unsigned char da[4 + 8 * 5];
+        memset(da, 0, sizeof da);
+        da[0] = 2; /* version */
+        #define DENT(k, tg, pm, id) do {             unsigned char *e = da + 4 + (k) * 8;             e[0] = (tg) & 0xff; e[1] = (tg) >> 8;             e[2] = (pm); e[3] = 0;             e[4] = (unsigned char)((id) & 0xff);             e[5] = (unsigned char)(((id) >> 8) & 0xff);             e[6] = (unsigned char)(((id) >> 16) & 0xff);             e[7] = (unsigned char)(((id) >> 24) & 0xff);         } while (0)
+        /* USER_OBJ rwx, USER 1000 r-x, GROUP_OBJ ---, MASK r-x, OTHER --- */
+        DENT(0, 1, 7, 0);
+        DENT(1, 2, 5, 1000);
+        DENT(2, 4, 0, 0);
+        DENT(3, 0x10, 5, 0);
+        DENT(4, 0x20, 0, 0);
+        mkdir("daclin", 0777);
+        chmod("daclin", 0777);
+        errno = 0;
+        if (syscall(SYS_setxattr, "daclin", "system.posix_acl_default",
+                    da, 4 + 8 * 5, 0L) != 0) {
+            printf("credtest: setxattr default acl errno=%d\n", errno);
+            bad++;
+        }
+        /* negative: default ACL on a regular file EINVALs */
+        {
+            int rf = open("daclinplain.txt", O_CREAT | O_WRONLY, 0644);
+            if (rf >= 0) close(rf);
+            errno = 0;
+            long rr = syscall(SYS_setxattr, "daclinplain.txt",
+                              "system.posix_acl_default", da, 4 + 8 * 5, 0L);
+            if (!(rr == -1 && errno == EINVAL)) bad++;
+        }
+        /* negative: non-owner may not write the default ACL */
+        {
+            pid_t nw = fork();
+            if (nw == 0) {
+                if (setuid(1000) != 0) _exit(9);
+                errno = 0;
+                long rr = syscall(SYS_setxattr, "daclin",
+                                  "system.posix_acl_default", da, 4 + 8 * 5, 0L);
+                _exit(rr == -1 && errno == EPERM ? 0 : 8);
+            }
+            int nws = 0;
+            waitpid(nw, &nws, 0);
+            if (!(WIFEXITED(nws) && WEXITSTATUS(nws) == 0)) bad++;
+        }
+        /* create with a hostile umask — the ACL must IGNORE it:
+           mode 0666 masks USER_OBJ rw-, MASK rw-, OTHER stays ---
+           -> recomputed mode 0660 regardless of umask 0077 */
+        umask(0077);
+        int f1 = open("daclin/f1", O_CREAT | O_WRONLY, 0666);
+        if (f1 >= 0) close(f1); else bad++;
+        umask(0022);
+        struct stat st1;
+        if (stat("daclin/f1", &st1) != 0 || (st1.st_mode & 0777) != 0660) {
+            printf("credtest: inherit mode=%o\n", (int)(st1.st_mode & 0777));
+            bad++;
+        }
+        /* the child carries the access ACL — same size as the default */
+        {
+            unsigned char gb[128];
+            long gs = syscall(SYS_getxattr, "daclin/f1",
+                              "system.posix_acl_access", gb, sizeof gb);
+            if (gs != 4 + 8 * 5) {
+                printf("credtest: child access acl size=%ld\n", gs);
+                bad++;
+            }
+        }
+        /* enforcement through the inherited ACL: uid 1000 reads via
+           the named-user entry bounded by the mask (r-x & rw- = r),
+           but write is denied */
+        {
+            pid_t ac = fork();
+            if (ac == 0) {
+                if (setuid(1000) != 0) _exit(9);
+                int rf = open("daclin/f1", O_RDONLY);
+                if (rf < 0) _exit(7);
+                close(rf);
+                errno = 0;
+                int wf = open("daclin/f1", O_WRONLY);
+                int wdenied = (wf == -1 && errno == EACCES);
+                if (wf >= 0) close(wf);
+                _exit(wdenied ? 0 : 8);
+            }
+            int acs = 0;
+            waitpid(ac, &acs, 0);
+            if (!(WIFEXITED(acs) && WEXITSTATUS(acs) == 0)) bad++;
+        }
+        /* subdirectory inheritance: the subdir carries BOTH the
+           access and the default ACL, and grandchildren inherit */
+        mkdir("daclin/sub", 0777);
+        {
+            unsigned char gb[128];
+            long g1 = syscall(SYS_getxattr, "daclin/sub",
+                              "system.posix_acl_access", gb, sizeof gb);
+            long g2 = syscall(SYS_getxattr, "daclin/sub",
+                              "system.posix_acl_default", gb, sizeof gb);
+            if (g1 != 4 + 8 * 5 || g2 != 4 + 8 * 5) {
+                printf("credtest: subdir acls %ld/%ld\n", g1, g2);
+                bad++;
+            }
+            int f2 = open("daclin/sub/gc", O_CREAT | O_WRONLY, 0666);
+            if (f2 >= 0) close(f2); else bad++;
+            long g3 = syscall(SYS_getxattr, "daclin/sub/gc",
+                              "system.posix_acl_access", gb, sizeof gb);
+            if (g3 != 4 + 8 * 5) bad++;
+        }
+        /* removal reverts to umask semantics */
+        if (syscall(SYS_removexattr, "daclin", "system.posix_acl_default") != 0) {
+            bad++;
+        }
+        umask(0077);
+        int f3 = open("daclin/f3", O_CREAT | O_WRONLY, 0666);
+        if (f3 >= 0) close(f3); else bad++;
+        umask(0022);
+        struct stat st3;
+        if (stat("daclin/f3", &st3) != 0 || (st3.st_mode & 0777) != 0600) bad++;
+        {
+            unsigned char gb[128];
+            long g4 = syscall(SYS_getxattr, "daclin/f3",
+                              "system.posix_acl_access", gb, sizeof gb);
+            if (g4 >= 0) bad++; /* no ACL on umask-path files */
+        }
+        check(bad == 0, "default ACL inheritance matrix");
     }
 
     printf("credtest: %d failures\n", fails);
