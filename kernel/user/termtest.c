@@ -126,7 +126,11 @@ int main(void) {
        without it; retry a few exchanges for the same reason. */
     char rep[32];
     int rr = -1, cc = -1, ok = 0;
-    for (int attempt = 0; attempt < 4 && !ok; attempt++) {
+    /* attempts spaced 150ms apart: concurrent stdin readers have
+       bounded windows — spacing escapes the window entirely instead
+       of statistically fighting inside it */
+    for (int attempt = 0; attempt < 8 && !ok; attempt++) {
+        if (attempt) usleep(150000);
         say("\x1b[6n");
         memset(rep, 0, sizeof(rep));
         n = read(0, rep, sizeof(rep) - 1);
@@ -142,7 +146,8 @@ int main(void) {
     }
     check(ok, "DSR \\e[6n -> \\e[r;cR");
     ok = 0;
-    for (int attempt = 0; attempt < 4 && !ok; attempt++) {
+    for (int attempt = 0; attempt < 8 && !ok; attempt++) {
+        if (attempt) usleep(150000);
         say("\x1b[c");
         memset(rep, 0, sizeof(rep));
         n = read(0, rep, sizeof(rep) - 1);

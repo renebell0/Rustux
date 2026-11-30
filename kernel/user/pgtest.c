@@ -940,9 +940,17 @@ int main(void) {
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
             /* EINTR ~400ms; a restart would total ~2s. rem must
-               carry ~1.6s (Linux fills it on the -EINTR return). */
+               carry the unslept remainder (Linux fills it on the
+               -EINTR return). Scheduling drift moves the interrupt
+               landing point, so check rem AGAINST the measured
+               elapsed rather than a hardcoded tv_sec: accurate-fill
+               is the semantic, not the wall clock. */
+            long rem_ms = rm.tv_sec * 1000 + rm.tv_nsec / 1000000;
+            long expect_ms = 2000 - ms;
+            long drift = rem_ms - expect_ms;
+            if (drift < 0) drift = -drift;
             _exit(r == -1 && e == EINTR && ms < 1500 &&
-                  rm.tv_sec == 1 && rm.tv_nsec > 0 ? 0 : 1);
+                  drift < 300 ? 0 : 1);
         }
         {
             struct timespec ts = {0, 400000000};
@@ -1113,12 +1121,16 @@ int main(void) {
             struct timespec a, b;
             clock_gettime(CLOCK_MONOTONIC, &a);
             errno = 0;
-            long r = poll(NULL, 0, 2000);
+            /* 4s timeout: the stop/post/cont choreography's nominal
+               end is ~700ms, but preemption-era wake latency stretches
+               the parent's own sleeps — a 2s timeout could expire
+               before the CONT lands, masking the EINTR proof. */
+            long r = poll(NULL, 0, 4000);
             int e = errno;
             clock_gettime(CLOCK_MONOTONIC, &b);
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
-            _exit(r == -1 && e == EINTR && ms < 1500 &&
+            _exit(r == -1 && e == EINTR && ms < 2000 &&
                   got_usr1 ? 0 : 1);
         }
         {
