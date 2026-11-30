@@ -2795,6 +2795,51 @@ pub fn kill(pid: i64, sig: u64) -> u64 {
     kill_impl(g, sig, 0)
 }
 
+/// MSG_NOSIGNAL — send-side flag suppressing the SIGPIPE an EPIPE
+/// result would otherwise raise (Linux's sendmsg flag bit).
+const MSG_NOSIGNAL: u64 = 0x4000;
+/// SIGPIPE — the signal Linux's sock_sendmsg/send_sig pair raises
+/// on a broken-pipe EPIPE unless MSG_NOSIGNAL rode the call.
+const SIGPIPE_: usize = 13;
+
+/// Pend SIGPIPE on the current task; the ordinary delivery path
+/// (mask/IGN/fatal-default) resolves it before user mode resumes.
+fn raise_sigpipe() {
+    if let Some(t) = cur_mut() {
+        t.pending |= 1u32 << (SIGPIPE_ - 1);
+    }
+}
+
+/// EPIPE with Linux's send_sig side effect folded in — `nosig`
+/// is the caller's MSG_NOSIGNAL. Flagless send-family entries
+/// (write/sendfile/splice/tee/vmsplice) pass false.
+fn sigpipe_ret(nosig: bool) -> u64 {
+    const EPIPE_: u64 = (-32i64) as u64;
+    if !nosig {
+        raise_sigpipe();
+    }
+    EPIPE_
+}
+
+/// Pending-bit snapshot for multi-send aggregation (writev /
+/// sendmsg iovec loops): Linux suppresses SIGPIPE when the outer
+/// call returns a positive byte count — tcp_sendmsg's
+/// `if (copied) goto out` skips sk_stream_error entirely.
+pub fn sigpipe_pending() -> u64 {
+    cur_mut()
+        .map(|t| (t.pending & (1u32 << (SIGPIPE_ - 1))) as u64)
+        .unwrap_or(0)
+}
+
+/// Restore the pre-loop SIGPIPE pending state after an aggregated
+/// send answered a positive count.
+pub fn sigpipe_restore(bit: u64) {
+    if let Some(t) = cur_mut() {
+        t.pending =
+            (t.pending & !(1u32 << (SIGPIPE_ - 1))) | (bit as u32);
+    }
+}
+
 /// rt_sigaction(sig, act, oldact, sigsetsize): read/swap the kernel
 /// sigaction {handler@0, flags@8, restorer@16, mask@24} — handler is
 /// 0=SIG_DFL, 1=SIG_IGN, else a user VA (validated at delivery, like
@@ -13196,7 +13241,6 @@ pub fn sys_splice(
 ) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     const ESPIPE_: u64 = (-29i64) as u64;
     if flags & !0xf != 0 {
         return EINVAL;
@@ -13302,15 +13346,19 @@ pub fn sys_splice(
     match (ins, outs) {
         (SpliceEnd::File, SpliceEnd::Pipe { id, .. }) => {
             let f = fside.unwrap();
-            let want = core::cmp::min(len as usize, f.len.saturating_sub(f.pos));
-            if want == 0 {
-                return 0; // EOF
-            }
+            // splice_file_to_pipe's wait_for_space runs BEFORE
+            // do_splice_read can observe input EOF — a readerless
+            // destination answers EPIPE+SIGPIPE even when the
+            // source sits at end-of-file (or len == 0).
             let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
                 return EBADF;
             };
             if p.readers == 0 {
-                return EPIPE_;
+                return sigpipe_ret(false);
+            }
+            let want = core::cmp::min(len as usize, f.len.saturating_sub(f.pos));
+            if want == 0 {
+                return 0; // EOF
             }
             let room = PIPE_SIZE - (p.tail - p.head);
             let n = core::cmp::min(want, room);
@@ -13416,16 +13464,21 @@ pub fn sys_splice(
                 (b[0].as_mut(), a[i2].as_mut())
             };
             let (Some(pr), Some(pw)) = (pr, pw) else { return EBADF };
-            if pw.readers == 0 {
-                return EPIPE_;
-            }
+            // splice_pipe_to_pipe breaks with ret = 0 on an empty
+            // source (writers gone) or len == 0 BEFORE the
+            // !opipe->readers EPIPE check — a no-op splice never
+            // signals.
             let avail = pr.tail - pr.head;
+            if len == 0 || (avail == 0 && pr.writers == 0) {
+                return 0;
+            }
+            if pw.readers == 0 {
+                return sigpipe_ret(false);
+            }
             let room = PIPE_SIZE - (pw.tail - pw.head);
             let n = core::cmp::min(len as usize, core::cmp::min(avail, room));
             if n == 0 {
-                return if avail == 0 && pr.writers == 0 {
-                    0
-                } else if eagain {
+                return if eagain {
                     EAGAIN_
                 } else {
                     0
@@ -13459,7 +13512,6 @@ pub fn sys_splice(
 /// semantics are identical for a byte ring).
 pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     if flags & !0xf != 0 {
         return EINVAL;
     }
@@ -13486,10 +13538,16 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
         (b[0].as_mut(), a[i2].as_mut())
     };
     let (Some(pr), Some(pw)) = (pr, pw) else { return EBADF };
-    if pw.readers == 0 {
-        return EPIPE_;
-    }
+    // tee shares splice_pipe_to_pipe's ordering: an empty source
+    // (or len == 0) answers 0 before the destination's readers
+    // check can raise EPIPE/SIGPIPE.
     let avail = pr.tail - pr.head;
+    if len == 0 || (avail == 0 && pr.writers == 0) {
+        return 0;
+    }
+    if pw.readers == 0 {
+        return sigpipe_ret(false);
+    }
     let room = PIPE_SIZE - (pw.tail - pw.head);
     let n = core::cmp::min(len as usize, core::cmp::min(avail, room));
     if n == 0 {
@@ -13519,7 +13577,6 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
 pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     if flags & !0xf != 0 {
         return EINVAL;
     }
@@ -13539,8 +13596,25 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
     let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
         return EBADF;
     };
+    // do_vmsplice's iov_iter_count == 0 check precedes
+    // vmsplice_to_pipe's readers test — an all-empty iovec set
+    // is a no-op even on a readerless pipe (no EPIPE/SIGPIPE).
+    let mut total = 0u64;
+    for i in 0..cnt {
+        // SAFETY: iov range gate-checked above.
+        let l = unsafe {
+            ((iov + i * 16 + 8) as *const u64).read_unaligned()
+        };
+        total = total.saturating_add(l);
+        if total > 0 {
+            break;
+        }
+    }
+    if total == 0 {
+        return 0;
+    }
     if p.readers == 0 {
-        return EPIPE_;
+        return sigpipe_ret(false);
     }
     let mut done = 0u64;
     for i in 0..cnt {
@@ -25575,11 +25649,10 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
 /// else (initrd files are read-only, dirs, stdin, read-end) is EBADF.
 /// Blocks when the ring can't take the write atomically.
 pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
-    const EPIPE: u64 = (-32i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     if let FdKind::Tcp(i) = &o.kind {
-        return tcp_send(*i, buf, len);
+        return tcp_send(*i, buf, len, false);
     }
     if let FdKind::Udp(_) = &o.kind {
         // write() on a datagram socket = send() — needs a
@@ -25629,11 +25702,13 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 }
             });
         if let Some((conn, side)) = stream {
-            return unix_send_stream(ctx, conn, side, buf, len, o.nonblock);
+            return unix_send_stream(
+                ctx, conn, side, buf, len, o.nonblock, false,
+            );
         }
         // write() on a unix dgram = send() — needs a peer.
         return unix_send_dgram(
-            t, ui, buf, len, 0, 0, None,
+            t, ui, buf, len, 0, 0, false, None,
             UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
         );
     }
@@ -25814,8 +25889,14 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
         return EBADF;
     };
+    // anon_pipe_write's `if (!buf->len) return 0` precedes the
+    // readers check — write(fd, buf, 0) on a readerless pipe is
+    // 0, never EPIPE/SIGPIPE.
+    if len == 0 {
+        return 0;
+    }
     if p.readers == 0 {
-        return EPIPE; // SIGPIPE would fire here once signals exist
+        return sigpipe_ret(false); // write() carries no MSG_NOSIGNAL
     }
     let mut free = PIPE_SIZE - (p.tail - p.head);
     let want = len as usize;
@@ -25849,7 +25930,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         if p.readers == 0 {
             t.wait_on = WaitOn::None;
             t.state = TaskState::Runnable;
-            return EPIPE;
+            return sigpipe_ret(false); // write() carries no MSG_NOSIGNAL
         }
         if want > free && (want <= PIPE_SIZE || free == 0) {
             block_switch();
@@ -25893,7 +25974,6 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
     const EBADF_: u64 = (-9i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     const EAGAIN_: u64 = (-11i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     let Some(t) = cur_mut() else { return EBADF_ };
     let pi = {
         let Some(o) = ofd(t, out_fd) else { return EBADF_ };
@@ -25933,17 +26013,20 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
             (p, l, o.pos)
         }
     };
-    let avail = slen.saturating_sub(spos);
-    let want = core::cmp::min(count as usize, avail);
-    if want == 0 {
-        return 0; // input at EOF — nothing to move
-    }
+    // splice_file_to_pipe's wait_for_space precedes the read —
+    // a readerless destination answers EPIPE+SIGPIPE even at
+    // input EOF or count == 0.
     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
     let Some(p) = pipes.get_mut(pi).and_then(|s| s.as_mut()) else {
         return EBADF_;
     };
     if p.readers == 0 {
-        return EPIPE_;
+        return sigpipe_ret(false);
+    }
+    let avail = slen.saturating_sub(spos);
+    let want = core::cmp::min(count as usize, avail);
+    if want == 0 {
+        return 0; // input at EOF — nothing to move
     }
     let room = PIPE_SIZE - (p.tail - p.head);
     let n = core::cmp::min(want, room);
@@ -31810,6 +31893,11 @@ fn wake_pipe_waiters(on: WaitOn, ret: u64) {
         if let Some(t) = s.as_mut() {
             if t.state == TaskState::Blocked && t.wait_on == on {
                 t.ctx.rax = ret;
+                // A parked writer woken EPIPE gets Linux's send_sig
+                // too — pipe writes carry no MSG_NOSIGNAL.
+                if ret == (-32i64) as u64 {
+                    t.pending |= 1u32 << (SIGPIPE_ - 1);
+                }
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
                 t.state = TaskState::Runnable;
@@ -38254,13 +38342,18 @@ pub fn fd_sendto(
     alen: u64,
 ) -> u64 {
     const EMSGSIZE: u64 = (-90i64) as u64;
+    let nosig = _flags & MSG_NOSIGNAL != 0;
     let Some(t) = cur_mut() else { return EBADF };
     // sendto on a stream socket is a plain send; a non-null
     // destination on a connected socket is EISCONN like Linux.
     let Some(si) = (match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Tcp(i)) => {
             const EISCONN: u64 = (-106i64) as u64;
-            return if sa == 0 { tcp_send(*i, buf, len) } else { EISCONN };
+            return if sa == 0 {
+                tcp_send(*i, buf, len, _flags & MSG_NOSIGNAL != 0)
+            } else {
+                EISCONN
+            };
         }
         Some(FdKind::Udp(i)) => Some(*i),
         Some(FdKind::Packet(i)) => {
@@ -38301,10 +38394,12 @@ pub fn fd_sendto(
                 }
                 let dw = ofd(t, fd).map(|o| o.nonblock).unwrap_or(false)
                     || _flags & 0x40 != 0; // MSG_DONTWAIT
-                return unix_send_stream(ctx, conn, side, buf, len, dw);
+                return unix_send_stream(
+                    ctx, conn, side, buf, len, dw, nosig,
+                );
             }
             return unix_send_dgram(
-                t, *i, buf, len, sa, alen, None,
+                t, *i, buf, len, sa, alen, nosig, None,
                 UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
             );
         }
@@ -38329,13 +38424,20 @@ pub fn fd_sendto(
             len as usize,
         );
     }
-    udp_send_core(t, si, &pay[..len as usize], sa, alen)
+    udp_send_core(t, si, &pay[..len as usize], sa, alen, nosig)
 }
 
 /// Shared UDP send: sockaddr-or-peer destination resolution,
 /// ephemeral bind, ARP route, wire transmit. `pay` is the
 /// already-staged datagram; callers hold the pointer gates.
-fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64 {
+fn udp_send_core(
+    t: &mut Task,
+    si: usize,
+    pay: &[u8],
+    sa: u64,
+    alen: u64,
+    _nosig: bool,
+) -> u64 {
     const EAFNOSUPPORT: u64 = (-97i64) as u64;
     const EHOSTUNREACH: u64 = (-113i64) as u64;
     const EADDRNOTAVAIL: u64 = (-99i64) as u64;
@@ -38345,7 +38447,6 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
     // EISCONN like Linux; send() with no peer is EDESTADDRREQ.
     const EISCONN_: u64 = (-106i64) as u64;
     const EDESTADDRREQ: u64 = (-89i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     let (peer, shut) = {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
         socks
@@ -38382,9 +38483,12 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64) -> u64
     }
     // ip_append_data's SEND_SHUTDOWN check — a write-shut socket
     // answers EPIPE however the datagram is addressed (the mask
-    // latches even on the ENOTCONN shutdown return).
+    // latches even on the ENOTCONN shutdown return). Datagram
+    // sockets never raise SIGPIPE — Linux's udp_sendmsg has no
+    // send_sig path (verified: send() after SHUT_WR → EPIPE,
+    // zero signal deliveries).
     if shut & 2 != 0 {
-        return EPIPE_;
+        return (-32i64) as u64; // EPIPE
     }
     // NET-ns: a non-root namespace has no route to the wire —
     // rustux has no veth. Loopback IS up per-namespace though
@@ -38765,8 +38869,13 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
     match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Tcp(_)) => {
             // Byte stream: feed each segment, stop on the first
-            // error like Linux's per-iter sendmsg loop.
+            // error like Linux's per-iter sendmsg loop. A failed
+            // segment after earlier progress returns the count —
+            // and un-pends the SIGPIPE its inner send raised,
+            // since tcp_sendmsg's `if (copied) goto out` never
+            // reaches sk_stream_error once bytes moved.
             let mut sent = 0u64;
+            let sp0 = sigpipe_pending();
             for e in 0..iovlen {
                 let Some(base) = read_task_u(t.pml4, iov + e * 16, 8)
                 else {
@@ -38781,7 +38890,11 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 }
                 let r = fd_sendto(ctx, fd, base, l, flags, 0, 0);
                 if (r as i64) < 0 {
-                    return if sent > 0 { sent } else { r };
+                    if sent > 0 {
+                        sigpipe_restore(sp0);
+                        return sent;
+                    }
+                    return r;
                 }
                 sent += r;
             }
@@ -38816,7 +38929,10 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 }
                 n += l as usize;
             }
-            udp_send_core(t, *i, &pay[..n], name, namelen)
+            udp_send_core(
+                t, *i, &pay[..n], name, namelen,
+                flags & MSG_NOSIGNAL != 0,
+            )
         }
         Some(&FdKind::Nl(ni)) => {
             // Same gather shape as UDP; the staged datagram is a
@@ -38922,8 +39038,8 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                         bail!(EINVAL)
                     }
                     unix_send_dgram_core(
-                        t, ui, &pay[..n], name, namelen, fbatch,
-                        scred,
+                        t, ui, &pay[..n], name, namelen,
+                        flags & MSG_NOSIGNAL != 0, fbatch, scred,
                     )
                 }
                 Some(2) => {
@@ -38967,6 +39083,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                             || ofd(t, fd)
                                 .map(|o| o.nonblock)
                                 .unwrap_or(false),
+                        flags & MSG_NOSIGNAL != 0,
                         fbatch,
                         scred,
                     )
@@ -40775,6 +40892,9 @@ fn unix_wake(conn: usize) {
                     if wc == conn =>
                 {
                     t.ctx.rax = (-32i64) as u64; // EPIPE
+                    if t.wait_ptr2 & 1 == 0 {
+                        t.pending |= 1u32 << (SIGPIPE_ - 1);
+                    }
                     if let WaitOn::UnixSendK(_, _) = t.wait_on {
                         let p = t.wait_ptr;
                         let al = t.wait_len as usize;
@@ -40941,6 +41061,9 @@ fn unix_wake(conn: usize) {
                     };
                 if !peer_rx {
                     t.ctx.rax = (-32i64) as u64; // EPIPE
+                    if t.wait_ptr2 & 1 == 0 {
+                        t.pending |= 1u32 << (SIGPIPE_ - 1);
+                    }
                     t.wait_on = WaitOn::None;
                     t.wait_deadline = 0;
                     t.state = TaskState::Runnable;
@@ -41084,6 +41207,9 @@ fn unix_wake(conn: usize) {
                     };
                 if !open {
                     t.ctx.rax = (-32i64) as u64; // EPIPE
+                    if t.wait_ptr2 & 1 == 0 {
+                        t.pending |= 1u32 << (SIGPIPE_ - 1);
+                    }
                     // Same disarm-first order — a released unix
                     // ofd can re-enter unix_wake.
                     let p = t.wait_ptr;
@@ -41696,10 +41822,10 @@ fn unix_send_stream(
     buf: u64,
     len: u64,
     dw: bool,
+    nosig: bool,
 ) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     const EMSGSIZE_: u64 = (-90i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     // seqpacket: the whole record must fit the ring atomically —
@@ -41734,7 +41860,7 @@ fn unix_send_stream(
                 }
             };
             if !open {
-                return EPIPE_;
+                return sigpipe_ret(nosig);
             }
             if free >= need {
                 if len > 0 && !range_ok(buf, len) {
@@ -41792,6 +41918,7 @@ fn unix_send_stream(
             t.wait_on = WaitOn::UnixSend(conn, side as u8);
             t.wait_ptr = buf;
             t.wait_len = len.min(UNIX_BUF as u64);
+            t.wait_ptr2 = nosig as u64;
             t.wait_deadline =
                 sock_deadline(unix_stream_timeo(conn, side, true));
             t.ctx = *ctx;
@@ -41817,7 +41944,7 @@ fn unix_send_stream(
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
                 t.state = TaskState::Runnable;
-                return EPIPE_;
+                return sigpipe_ret(nosig);
             }
             if free2 < need {
                 block_switch();
@@ -41842,7 +41969,7 @@ fn unix_send_stream(
             }
         };
         if !open {
-            return EPIPE_;
+            return sigpipe_ret(nosig);
         }
         if free == 0 {
             if len > 0 && !range_ok(buf, 1) {
@@ -41857,6 +41984,7 @@ fn unix_send_stream(
             t.wait_on = WaitOn::UnixSend(conn, side as u8);
             t.wait_ptr = buf;
             t.wait_len = len.min(UNIX_BUF as u64);
+            t.wait_ptr2 = nosig as u64;
             t.wait_deadline =
                 sock_deadline(unix_stream_timeo(conn, side, true));
             t.ctx = *ctx;
@@ -41884,7 +42012,7 @@ fn unix_send_stream(
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
                 t.state = TaskState::Runnable;
-                return EPIPE_;
+                return sigpipe_ret(nosig);
             }
             if free2 == 0 {
                 block_switch();
@@ -41940,18 +42068,19 @@ fn unix_send_stream(
 /// (block_switch diverges, so a parked send could never reach
 /// the caller's post-return attach): [u16 dlen][ring image]
 /// [u8 n][u16 ofd×8][i32 pid][u32 uid][u32 gid].
+#[allow(clippy::too_many_arguments)]
 fn unix_send_stream_slice(
     ctx: &mut UCtx,
     conn: usize,
     side: usize,
     pay: &[u8],
     dw: bool,
+    nosig: bool,
     fp: Option<UnixFds>,
     cred: UCred,
 ) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     const EMSGSIZE_: u64 = (-90i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let s = side & 1;
@@ -41985,7 +42114,7 @@ fn unix_send_stream_slice(
         if let Some(f) = fp {
             scm_release(f);
         }
-        return EPIPE_;
+        return sigpipe_ret(nosig);
     }
     // seqpacket: atomic framed record — header+payload as one
     // staging unit so the waker never half-writes a record.
@@ -42064,6 +42193,7 @@ fn unix_send_stream_slice(
         t.wait_on = WaitOn::UnixSendK(conn, side as u8);
         t.wait_ptr = p as u64;
         t.wait_len = alloc as u64;
+        t.wait_ptr2 = nosig as u64;
         t.wait_deadline =
             sock_deadline(unix_stream_timeo(conn, side, true));
         t.ctx = *ctx;
@@ -42920,6 +43050,7 @@ fn unix_recv_dgram(
 /// Datagram send: resolve the destination (explicit name or the
 /// connect/pair peer), push into its queue or its blocked
 /// receiver. ENOENT when no socket owns the name.
+#[allow(clippy::too_many_arguments)]
 fn unix_send_dgram(
     t: &mut Task,
     si: usize,
@@ -42927,6 +43058,7 @@ fn unix_send_dgram(
     len: u64,
     sa: u64,
     alen: u64,
+    nosig: bool,
     fds: Option<UnixFds>,
     cred: UCred,
 ) -> u64 {
@@ -42948,19 +43080,21 @@ fn unix_send_dgram(
         );
     }
     unix_send_dgram_core(
-        t, si, &pay[..len as usize], sa, alen, fds, cred,
+        t, si, &pay[..len as usize], sa, alen, nosig, fds, cred,
     )
 }
 
 /// Slice core shared with sendmsg — the payload is already
 /// gathered so the caller's buffer shape doesn't matter. Every
 /// error path releases `fds`: rights die with a failed send.
+#[allow(clippy::too_many_arguments)]
 fn unix_send_dgram_core(
     t: &mut Task,
     si: usize,
     pay: &[u8],
     sa: u64,
     alen: u64,
+    _nosig: bool,
     fds: Option<UnixFds>,
     cred: UCred,
 ) -> u64 {
@@ -43046,14 +43180,16 @@ fn unix_send_dgram_core(
     };
     // sock_alloc_send_pskb's SEND_SHUTDOWN gate: our own write
     // side is shut — EPIPE before any delivery, however the
-    // datagram was addressed.
+    // datagram was addressed. unix_dgram_sendmsg carries no
+    // send_sig — datagram EPIPE never raises SIGPIPE (verified
+    // on Linux: peer-shut and own-shut sends → EPIPE, no signal).
     if self_shut & 2 != 0 {
         bail!((-32i64) as u64); // EPIPE
     }
     // Linux checks the DESTINATION's RCV_SHUTDOWN at send time —
     // a read-shut peer answers EPIPE however the datagram was
     // addressed (connect() pin or sendto() name lookup both
-    // resolve to di here).
+    // resolve to di here). Same no-signal rule as above.
     {
         let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
         if socks
@@ -45545,21 +45681,14 @@ fn tcp_recv_or_block(
 }
 
 /// Stream send shared by write()/sendto() on a TCP fd.
-fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
+fn tcp_send(si: usize, buf: u64, len: u64, nosig: bool) -> u64 {
     const ENOTCONN: u64 = (-107i64) as u64;
     const EMSGSIZE: u64 = (-90i64) as u64;
-    const EPIPE_: u64 = (-32i64) as u64;
     if cur_mut().is_none() {
         return EBADF;
     }
-    if len == 0 {
-        return 0;
-    }
     if len > 1400 {
         return EMSGSIZE;
-    }
-    if !range_ok(buf, len) {
-        return EFAULT;
     }
     let mut taken = 0i32;
     let (state, dead, shut) = {
@@ -45576,13 +45705,22 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     };
     if dead {
         // sock_error() in tcp_sendmsg: the first send consumes
-        // sk_err (-ECONNRESET); later sends hit the EPIPE state arm.
-        return if taken != 0 { (-(taken as i64)) as u64 } else { EPIPE_ };
+        // sk_err — ECONNRESET/ECONNREFUSED report plain, but a
+        // latched EPIPE (CloseWait RST) still raises SIGPIPE via
+        // sk_stream_error like the dead-state EPIPE arm does.
+        return if taken != 0 && taken != 32 {
+            (-(taken as i64)) as u64
+        } else {
+            sigpipe_ret(nosig)
+        };
     }
     // SEND_SHUTDOWN latched by shutdown() — tcp_sendmsg answers
-    // EPIPE even though the state already moved to FinWait.
+    // EPIPE even though the state already moved to FinWait. The
+    // check precedes the len==0 fast path: Linux's do_error runs
+    // for a zero-length send too (send(fd, buf, 0) on a shut
+    // socket is EPIPE+SIGPIPE, not 0).
     if shut & 2 != 0 {
-        return EPIPE_;
+        return sigpipe_ret(nosig);
     }
     // NET-ns: non-root sockets may only reach loopback peers —
     // the peer canonicalizes to our own address at connect time.
@@ -45598,6 +45736,12 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
     }
     if !matches!(state, TcpState::Estab | TcpState::CloseWait) {
         return ENOTCONN;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if !range_ok(buf, len) {
+        return EFAULT;
     }
     // SAFETY: buf validated readable for len under this task's
     // page table; the slice is consumed by tcp_tx before any
@@ -45626,7 +45770,7 @@ fn tcp_send(si: usize, buf: u64, len: u64) -> u64 {
             k.snd_nxt = k.snd_nxt.wrapping_add(len as u32);
             len
         }
-        None => EPIPE_, // loopback teardown freed it mid-send
+        None => sigpipe_ret(nosig), // loopback teardown freed it mid-send
     }
 }
 

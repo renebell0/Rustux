@@ -45,6 +45,8 @@ static int fails;
    the shared CLONE_FILES table must resolve EBADF — never
    strand, never meet a reused slot. */
 static volatile int sfd, sop, sdone, sarm, srevents;
+static volatile int sp_hits;
+static void onpipe(int s) { (void)s; sp_hits++; }
 static volatile long sres;
 static struct sockaddr_in saddr;
 static char sdata[16];
@@ -91,6 +93,12 @@ static int strand_thr(void *p) {
         /* WAITALL with an EMPTY rxb: the first call itself must
            park, and partial arrivals must not release it. */
         r = recv(sfd, sdata, 8, MSG_WAITALL);
+    } else if (sop == 23) {
+        /* Blocking unix-stream send parked on a FULL ring — the
+           parent's peer close must wake it EPIPE *and* pend
+           SIGPIPE (the nosig stash rides wait_ptr2). */
+        static char sbuf[512];
+        r = send(sfd, sbuf, sizeof sbuf, 0);
     } else if (sop == 22) {
         /* WAITALL recvmsg scatter: two iovecs {3,5} parked on an
            empty rxb — the wake must fill BOTH, not just the
@@ -187,6 +195,9 @@ static int wait_fd(int fd, short events, int ms) {
 
 int main(void) {
     say("nettest: slirp end-to-end\n");
+    /* EPIPE-expecting checks below must not die on the SIGPIPE
+       they now correctly raise — real programs ignore it. */
+    signal(SIGPIPE, SIG_IGN);
 
     /* DNS query for deb.debian.org -> slirp's resolver 10.0.2.3. */
     const char *qname = "deb.debian.org";
@@ -1792,6 +1803,163 @@ int main(void) {
     close(ckC);
     close(asC);
     close(blC);
+
+    /* SIGPIPE on EPIPE sends + MSG_NOSIGNAL suppression —
+       Linux's sock_sendmsg send_sig parity. */
+    struct sigaction psa;
+    memset(&psa, 0, sizeof psa);
+    psa.sa_handler = onpipe;
+    sigaction(SIGPIPE, &psa, NULL);
+    int sp_[2];
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, sp_) == 0,
+          "sigp socketpair");
+    if (sp_[0] >= 0) {
+        check(shutdown(sp_[1], SHUT_RD) == 0, "sigp peer shutrd");
+        sp_hits = 0;
+        check(send(sp_[0], "x", 1, 0) < 0 && errno == EPIPE,
+              "sigp unix stream EPIPE");
+        check(sp_hits == 1, "sigp SIGPIPE delivered");
+        check(send(sp_[0], "y", 1, MSG_NOSIGNAL) < 0 &&
+              errno == EPIPE, "sigp nosignal EPIPE");
+        check(sp_hits == 1, "sigp MSG_NOSIGNAL suppressed");
+        /* SIG_IGN: EPIPE still answers, no signal death. */
+        psa.sa_handler = SIG_IGN;
+        sigaction(SIGPIPE, &psa, NULL);
+        check(send(sp_[0], "z", 1, 0) < 0 && errno == EPIPE,
+              "sigp ign EPIPE");
+        check(sp_hits == 1, "sigp SIG_IGN alive");
+        /* write() carries no flags — SIGPIPE always pends. */
+        psa.sa_handler = onpipe;
+        sigaction(SIGPIPE, &psa, NULL);
+        check(write(sp_[0], "w", 1) < 0 && errno == EPIPE,
+              "sigp write EPIPE");
+        check(sp_hits == 2, "sigp write SIGPIPE");
+        /* zero-length send still hits the open check — Linux's
+           unix_stream_sendmsg answers EPIPE+SIGPIPE for len 0 on
+           a shut peer too. */
+        check(send(sp_[0], "v", 0, 0) < 0 && errno == EPIPE,
+              "sigp unix send0 EPIPE");
+        check(sp_hits == 3, "sigp unix send0 SIGPIPE");
+        close(sp_[0]);
+        close(sp_[1]);
+    }
+    /* unix dgram: destination RCV_SHUTDOWN -> EPIPE but NO
+       SIGPIPE — unix_dgram_sendmsg has no send_sig path
+       (Linux-verified: datagram EPIPE never signals). */
+    int sd_[2];
+    check(socketpair(AF_UNIX, SOCK_DGRAM, 0, sd_) == 0,
+          "sigp dgram pair");
+    if (sd_[0] >= 0) {
+        check(shutdown(sd_[1], SHUT_RD) == 0, "sigp dgram shutrd");
+        sp_hits = 0;
+        check(send(sd_[0], "q", 1, 0) < 0 && errno == EPIPE,
+              "sigp dgram EPIPE");
+        check(sp_hits == 0, "sigp dgram no SIGPIPE");
+        close(sd_[0]);
+        close(sd_[1]);
+    }
+    /* TCP: own SEND_SHUTDOWN -> EPIPE + SIGPIPE (needs a live
+       conn — unconnected shutdown answers ENOTCONN). */
+    int lb9 = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in la9, d9;
+    memset(&la9, 0, sizeof la9);
+    memset(&d9, 0, sizeof d9);
+    la9.sin_family = AF_INET;
+    la9.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    la9.sin_port = htons(4413);
+    d9 = la9;
+    check(lb9 >= 0 &&
+          bind(lb9, (struct sockaddr *)&la9, sizeof(la9)) == 0 &&
+          listen(lb9, 1) == 0, "sigp tcp listener");
+    int ck9 = socket(AF_INET, SOCK_STREAM, 0);
+    check(ck9 >= 0 &&
+          connect(ck9, (struct sockaddr *)&d9, sizeof(d9)) == 0,
+          "sigp tcp connect");
+    int as9 = accept(lb9, NULL, NULL);
+    check(as9 >= 0, "sigp tcp accept");
+    if (ck9 >= 0 && as9 >= 0) {
+        check(shutdown(ck9, SHUT_RDWR) == 0, "sigp tcp shut");
+        sp_hits = 0;
+        /* zero-length send still hits do_error — EPIPE+SIGPIPE. */
+        check(send(ck9, "t", 0, 0) < 0 && errno == EPIPE,
+              "sigp tcp send0 EPIPE");
+        check(sp_hits == 1, "sigp tcp send0 SIGPIPE");
+        check(send(ck9, "t", 1, 0) < 0 && errno == EPIPE,
+              "sigp tcp EPIPE");
+        check(sp_hits == 2, "sigp tcp SIGPIPE");
+    }
+    if (ck9 >= 0) close(ck9);
+    if (as9 >= 0) close(as9);
+    if (lb9 >= 0) close(lb9);
+    /* pipe write with no readers -> EPIPE + SIGPIPE. */
+    int pp_[2];
+    check(pipe(pp_) == 0, "sigp pipe");
+    if (pp_[0] >= 0) {
+        close(pp_[0]);
+        /* anon_pipe_write's len==0 precedes the readers check —
+           a no-op write is 0, never EPIPE/SIGPIPE. */
+        sp_hits = 0;
+        check(write(pp_[1], "p", 0) == 0 && sp_hits == 0,
+              "sigp pipe write0");
+        check(write(pp_[1], "p", 1) < 0 && errno == EPIPE,
+              "sigp pipe EPIPE");
+        check(sp_hits == 1, "sigp pipe SIGPIPE");
+        close(pp_[1]);
+    }
+    /* Parked send woken EPIPE: fill the 4096B unix ring
+       nonblock, park a blocking send in a sibling, close the
+       peer's read side — the waker must pend SIGPIPE too. */
+    int pk_[2];
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, pk_) == 0,
+          "sigp park pair");
+    if (pk_[0] >= 0) {
+        static char fill[4200];
+        memset(fill, 'f', sizeof fill);
+        int fg = 0;
+        while (fg < 4096) {
+            long v = send(pk_[0], fill + fg,
+                          sizeof fill - fg, MSG_DONTWAIT);
+            if (v <= 0) break;
+            fg += (int)v;
+        }
+        check(fg == 4096, "sigp park fill");
+        sp_hits = 0;
+        sfd = pk_[0]; sop = 23; sres = -7; sdone = 0; sarm = 0;
+        tc = clone(strand_thr, sstk[7] + 8192,
+                   CLONE_FILES | CLONE_VM | SIGCHLD, 0);
+        check(tc > 0, "sigp park clone");
+        if (tc > 0) {
+            for (int i = 0; i < 400 && !sarm; i++) usleep(5000);
+            usleep(20000); /* let the send park on the full ring */
+            check(shutdown(pk_[1], SHUT_RDWR) == 0,
+                  "sigp park peer close");
+            for (int i = 0; i < 400 && !sdone; i++)
+                usleep(5000);
+            check(sdone == 1 && sres == EPIPE,
+                  "sigp parked send EPIPE");
+            check(sp_hits == 1, "sigp parked SIGPIPE");
+        }
+        close(pk_[0]);
+        close(pk_[1]);
+    }
+    /* SIG_DFL: SIGPIPE is fatal — a forked child dies by signal. */
+    pid_t fp = fork();
+    if (fp == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        int bp[2];
+        if (pipe(bp) == 0) {
+            close(bp[0]);
+            char b = 0;
+            (void)!write(bp[1], &b, 1);
+        }
+        _exit(0); /* unreachable if SIGPIPE kills */
+    }
+    int fst = 0;
+    if (fp > 0) {
+        waitpid(fp, &fst, 0);
+        check(WIFSIGNALED(fst) && WTERMSIG(fst) == SIGPIPE,
+              "sigp default fatal");
+    }
 
     close(c);
     close(u);

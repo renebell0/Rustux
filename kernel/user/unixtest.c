@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -100,6 +101,9 @@ static socklen_t unabs(struct sockaddr_un *u, const char *name, int n) {
 }
 
 int main(void) {
+    /* EPIPE-expecting checks below must not die on the SIGPIPE
+       they now correctly raise — real programs ignore it. */
+    signal(SIGPIPE, SIG_IGN);
     struct sockaddr_un un;
     struct pollfd pfd;
     char buf[128];

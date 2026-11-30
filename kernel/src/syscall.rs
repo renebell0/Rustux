@@ -2656,6 +2656,7 @@ fn sys_writev32(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
         return EINVAL;
     }
     let mut done = 0u64;
+    let sp0 = user::sigpipe_pending();
     for i in 0..cnt {
         let (base, len) = unsafe {
             (
@@ -2668,7 +2669,15 @@ fn sys_writev32(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
         }
         let n = sys_write(ctx, fd, base, len);
         if (n as i64) < 0 {
-            return if done > 0 { done } else { n };
+            // Positive progress suppresses the SIGPIPE a failed
+            // segment raised — Linux's stream sendmsg answers the
+            // copied count without reaching sk_stream_error.
+            return if done > 0 {
+                user::sigpipe_restore(sp0);
+                done
+            } else {
+                n
+            };
         }
         done += n;
         if n < len {
@@ -2690,6 +2699,7 @@ fn sys_writev(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
         return EINVAL;
     }
     let mut done = 0u64;
+    let sp0 = user::sigpipe_pending();
     for i in 0..cnt {
         // SAFETY: range_ok proved the iovec array readable user memory.
         let (base, len) = unsafe {
@@ -2703,7 +2713,14 @@ fn sys_writev(ctx: &mut user::UCtx, fd: u64, iov: u64, cnt: u64) -> u64 {
         }
         let n = sys_write(ctx, fd, base, len);
         if (n as i64) < 0 {
-            return if done > 0 { done } else { n };
+            // Positive progress suppresses the SIGPIPE a failed
+            // segment raised — same rule as the sendmsg arm.
+            return if done > 0 {
+                user::sigpipe_restore(sp0);
+                done
+            } else {
+                n
+            };
         }
         done += n;
         if n < len {
