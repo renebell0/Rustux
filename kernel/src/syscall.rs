@@ -181,24 +181,24 @@ sched_launch:
     mov [rip + KSP], rsp
     .globl kframe_yield
 kframe_yield:
-    // rdi = &mut cur.kf_sp, rsi = pre-picked next task index.
-    // Push callee-saved; the image + return chain stay on this
-    // kstack untouched (everything below executes deeper). The
-    // initial direction tail-calls kf_post_yield and never comes
-    // back; the resumed direction is entered by kframe_restore
-    // popping the image and ret-ing into the caller of this fn.
+    // WINDOWS x64 ABI (uefi target): rcx = &mut cur.kf_sp,
+    // rdx = pre-picked next task index. Push callee-saved; the
+    // image + return chain stay on this kstack untouched
+    // (everything below executes deeper). The initial direction
+    // calls kf_post_yield and never comes back; the resumed
+    // direction is entered by kframe_restore popping the image
+    // and ret-ing into the caller of this fn.
     push rbp
     push rbx
     push r12
     push r13
     push r14
     push r15
-    mov [rdi], rsp
-    mov rdi, rsi
+    mov qword ptr [rcx], rsp
+    mov rcx, rdx
+    sub rsp, 8               // 16-align for the call (6 pushes kept parity)
     call kf_post_yield
-    // unreachable in the initial direction; the resumed direction
-    // never passes through here either (kframe_restore rets into
-    // the caller) — kept only for layout clarity.
+    // unreachable in both directions (see the Rust side).
     pop r15
     pop r14
     pop r13
@@ -209,8 +209,8 @@ kframe_yield:
 
     .globl kframe_restore
 kframe_restore:
-    // rdi = a suspended task's kf_sp — adopt its kernel frame.
-    mov rsp, rdi
+    // rcx = a suspended task's kf_sp — adopt its kernel frame.
+    mov rsp, rcx
     pop r15
     pop r14
     pop r13
