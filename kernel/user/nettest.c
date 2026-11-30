@@ -2703,6 +2703,44 @@ int main(void) {
         sigprocmask(SIG_SETMASK, &om, NULL);
     }
 
+    /* Fatal SIGIO mid-scan: a SigTimed-blocked owner whose armed
+       signum is fatal-default dies INLINE inside sigio_scan's
+       delivery — pend_exit_sweep -> exit_bookkeeping -> ofd_release
+       mutates OFDS while the scan walks it. The per-index
+       snapshot-fire must keep this clean: the child dies of
+       SIGSEGV and the suite survives. */
+    {
+        int fp[2];
+        if (pipe(fp) == 0) {
+            pid_t wp = fork();
+            if (wp == 0) {
+                close(fp[1]);
+                fcntl(fp[0], F_SETOWN, getpid());
+                fcntl(fp[0], F_SETSIG, SIGSEGV);
+                fcntl(fp[0], F_SETFL,
+                      fcntl(fp[0], F_GETFL) | O_ASYNC);
+                sigset_t ws, om3;
+                sigemptyset(&ws);
+                sigaddset(&ws, SIGUSR1);
+                sigprocmask(SIG_BLOCK, &ws, &om3);
+                sigtimedwait(&ws, NULL, NULL);
+                _exit(0); /* only reached if SIGSEGV never lands */
+            }
+            if (wp > 0) {
+                usleep(200000); /* let the child arm + block */
+                char qb = 'q';
+                check(write(fp[1], &qb, 1) == 1,
+                      "sigio fatal write");
+                int st;
+                waitpid(wp, &st, 0);
+                check(WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV,
+                      "sigio fatal mid-scan");
+            }
+            close(fp[0]);
+            close(fp[1]);
+        }
+    }
+
     /* TCP_INFO getsockopt — 280-byte struct tcp_info; honest
        state/mss/pmtu/rcv_space fills, zeroed untracked fields. */
     {

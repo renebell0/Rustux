@@ -33876,28 +33876,48 @@ fn wake_pipe_writers(id: usize) -> usize {
 /// Raise the owner's signal on one armed OFD — Linux's
 /// kill_fasync send half. signo falls back to SIGIO(29) like
 /// fown.signo's default.
-fn sigio_fire(o: &OpenFile) {
-    if !o.async_ || o.own_pid == 0 {
+/// Armed-owner snapshot copied out of an OpenFile before firing —
+/// sigio_scan holds NO OFDS borrow across the delivery: a
+/// fatal-default SIGIO into a SigTimed waiter runs
+/// pend_exit_sweep -> exit_bookkeeping -> ofd_release inline,
+/// mutating the very table a slice iterator would still be
+/// walking (slots only die mid-scan — nothing mints — so a stale
+/// fire is impossible once the fields are copied).
+#[derive(Clone, Copy)]
+struct SigioArm {
+    pid: i64,
+    pgid: u64,
+    sig: u32,
+    uid: u32,
+    sid: u64,
+    tgid: u64,
+    pidni: u8,
+}
+
+fn sigio_fire_arm(a: SigioArm) {
+    // own_pid==0 means unarmed — pgrp owners always carry a
+    // negative own_pid marker, so this single gate covers both.
+    if a.pid == 0 {
         return;
     }
-    let sig = if o.own_sig != 0 { o.own_sig } else { 29 };
+    let sig = if a.sig != 0 { a.sig } else { 29 };
     if sig > 31 {
         return; // pend_src/pending cover signals 1..=31 only
     }
     // Permission runs against the F_SETOWN-time credential
     // snapshot (Linux's fown uid/euid), never the task whose I/O
     // happened to cause the transition.
-    let me = (o.own_uid as u64, o.own_sid, o.own_tgid);
+    let me = (a.uid as u64, a.sid, a.tgid);
     let src = SigSrc {
         code: SI_USER,
-        pid: o.own_tgid as u32,
-        uid: o.own_uid,
+        pid: a.tgid as u32,
+        uid: a.uid,
         aux: 0,
     };
-    if o.own_pid > 0 {
-        sigio_kill_pid(o.own_pid, sig as u64, me, src, o.own_pidni);
-    } else if o.own_pgid != 0 {
-        sigio_pgrp(o.own_pgid, sig as u64, me, src, o.own_pidni);
+    if a.pid > 0 {
+        sigio_kill_pid(a.pid, sig as u64, me, src, a.pidni);
+    } else if a.pgid != 0 {
+        sigio_pgrp(a.pgid, sig as u64, me, src, a.pidni);
     }
 }
 
@@ -33971,13 +33991,31 @@ fn sigio_pgrp(
 }
 
 /// Scan live OFDs for kind matches and fire each armed owner —
-/// the readiness-transition hook socket families share.
+/// the readiness-transition hook socket families share. Per-index
+/// re-borrow + field snapshot: the delivery can synchronously exit
+/// a task (fatal SIGIO -> pend_exit_sweep -> ofd_release), so the
+/// array is never held borrowed across sigio_fire_arm.
 fn sigio_scan(f: impl Fn(&FdKind) -> bool) {
-    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
-    for o in ofds.iter().flatten() {
-        if f(&o.kind) {
-            sigio_fire(o);
-        }
+    for i in 0..MAX_OFDS {
+        let arm = {
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            let Some(o) = ofds[i].as_ref() else { continue };
+            // Predicates must stay pure — they run under the shared
+            // borrow for every slot, armed or not.
+            if !o.async_ || !f(&o.kind) {
+                continue;
+            }
+            SigioArm {
+                pid: o.own_pid,
+                pgid: o.own_pgid,
+                sig: o.own_sig,
+                uid: o.own_uid,
+                sid: o.own_sid,
+                tgid: o.own_tgid,
+                pidni: o.own_pidni,
+            }
+        };
+        sigio_fire_arm(arm);
     }
 }
 

@@ -173,8 +173,16 @@ int main(void) {
            exchange a few times like termtest's DSR loop; a
            one-shot thief exits after its bite and later attempts
            land clean. */
+        /* FIONREAD depth delta is the thief-proof proof: canonical
+           bytes sit in LINEBUF (invisible to FIONREAD) until the
+           '\n' flush lands them in READY atomically, and the woken
+           thieves can't run until the next schedule — our ioctl
+           pair sees the full delta. A read() race lost this check
+           a whole gate: the pre-read sleep handed thieves the line. */
         int line_ok = 0;
-        for (int attempt = 0; attempt < 6 && !line_ok; attempt++) {
+        for (int attempt = 0; attempt < 8 && !line_ok; attempt++) {
+            int depth_pre = 0;
+            ioctl(0, FIONREAD, &depth_pre);
             char inj;
             for (int i = 0; i < 120; i++) {
                 inj = 'x';
@@ -182,24 +190,19 @@ int main(void) {
             }
             inj = '\n';
             if (ioctl(cfd, TIOCSTI, &inj) != 0) continue;
+            int depth_post = 0;
+            ioctl(0, FIONREAD, &depth_post);
+            if (depth_pre >= 0 && depth_post - depth_pre >= 100)
+                line_ok = 1;
+            /* drain what we can — thieves may take the rest; the
+               depth delta already proved arrival */
+            while (read(0, buf, sizeof(buf)) > 0) {}
             usleep(50000);
-            int rn = -1;
-            for (int tr = 0; tr < 5; tr++) {
-                rn = read(0, buf, sizeof(buf) - 1);
-                if (rn >= 0 || (errno != EINTR && errno != EAGAIN)) break;
-                usleep(20000);
-            }
-            /* head bytes may have been eaten by a concurrent
-               blocked reader — accept any x-suffix ending '\n' */
-            line_ok = rn >= 2 && buf[rn - 1] == '\n';
-            for (int i = 0; line_ok && i < rn - 1; i++) {
-                if (buf[i] != 'x') line_ok = 0;
-            }
         }
         check(ttyio_hits >= 1, "tty sigio fd0 on input");
         if (cfd >= 0)
             check(ttyio2_hits >= 1, "tty sigio console on input");
-        check(line_ok, "tty tiocsti line readable");
+        check(line_ok, "tty tiocsti input queued");
         /* TIOCSTI must also wake poll/select/epoll waiters — the
            inject path bypasses stdin_pump, so it owes its own
            wake_pollers rescan. A child injects a long line while
