@@ -367,6 +367,10 @@ enum WaitOn {
     Any,
     /// wait4 on a specific child pid.
     Child(u64),
+    /// open() on a fifo rendezvous: the task waits for a
+    /// complementary end on the vfile index — no data moves, the
+    /// wake just re-evaluates the open.
+    Fifo(usize),
     /// read() on an empty pipe: `wait_ptr/len` is the user buffer.
     PipeRead(usize),
     /// write() on a full pipe: `wait_ptr/len` is the user buffer.
@@ -731,6 +735,20 @@ struct Pipe {
 }
 
 static mut PIPES: [Option<Pipe>; MAX_PIPES] = [const { None }; MAX_PIPES];
+
+/// FIFO rendezvous state: vfile index -> pipe id backing the named
+/// fifo's shared ring (u16::MAX = no live pipe). The pipe is created
+/// on the first open of any end and dies when both end counts drain
+/// (pipe_end_closed clears the entry) — exactly Linux's fifo_inode
+/// lifetime: data in a fully-closed fifo is gone, the next open
+/// pairs into a fresh ring.
+static mut FIFO_PIPE: [u16; MAX_VFILES] = [u16::MAX; MAX_VFILES];
+/// Live user ctx of the in-flight syscall — set at syscall entry,
+/// read by in-open parks that must save the resume frame before
+/// their kernel frame is abandoned (block_switch never returns).
+/// Valid only for the duration of a syscall: syscalls are
+/// non-preemptive, so nothing clobbers it mid-handler.
+pub static mut SYSCALL_CTX: *mut UCtx = core::ptr::null_mut();
 
 /// Max concurrent pty pairs — same fixed-table discipline.
 const MAX_PTYS: usize = 4;
@@ -28928,6 +28946,35 @@ fn may_open_protected_regular(path: &[u8], v: &VFile) -> bool {
     d.uid == v.uid
 }
 
+/// fs.protected_fifos: write opens of foreign fifo nodes inside
+/// sticky world-writable dirs are EACCES even when the mode bits
+/// allow — the planted-fifo-in-/tmp data-injection class. Same shape
+/// as protected_regular: owner, victim's-own-tree exception, uid 0
+/// bypass.
+fn may_open_protected_fifo(path: &[u8], v: &VFile) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.uid == 0 {
+        return true;
+    }
+    if v.fmt != 0o10000 {
+        return true;
+    }
+    let parent = match path.iter().rposition(|&c| c == b'/') {
+        Some(pos) => &path[..pos],
+        None => return true,
+    };
+    if !dir_sticky_world_writable(parent) {
+        return true;
+    }
+    if t.uid == v.uid {
+        return true;
+    }
+    let Some(di) = vdir_find(parent) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[di].as_ref() else { return true };
+    d.uid == v.uid
+}
+
 /// Linux fs.protected_hardlinks may_linkat: a hardlink to an inode
 /// the caller neither owns nor can write is EPERM — closing the
 /// plant-a-link-to-shadow/passwd class inside shared directories.
@@ -29209,7 +29256,19 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             v.ctime_ns = tns;
             ino_report(path, IN_MODIFY, 0);
         }
-        if dev_node {
+        // A fifo node intercepts before the device dispatch: the
+        // rendezvous pairs ends into the inode's shared ring through
+        // the anonymous-pipe machinery, and fs.protected_fifos gates
+        // write opens of foreign fifos in sticky world-writable dirs.
+        if vfile(i).is_some_and(|v| v.fmt == 0o10000) {
+            if acc != 0 && !may_open_protected_fifo(path, vfile(i).unwrap()) {
+                return (-13i64) as u64; // EACCES
+            }
+            match fifo_open_kind(i, acc as u8, flags & O_NONBLOCK != 0) {
+                Ok(k) => k,
+                Err(e) => return e,
+            }
+        } else if dev_node {
             const ENODEV: u64 = (-19i64) as u64;
             const ENXIO: u64 = (-6i64) as u64;
             let v = vfile(i).unwrap();
@@ -29239,9 +29298,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                     11 => i,
                     _ => return ENODEV,
                 },
-                // A fifo node exists but no fifo semantics live
-                // here yet — ENXIO is the documented divergence
-                // (Linux blocks for a peer; there is no peer).
+                // Socket nodes have no transport — ENXIO like a
+                // driverless device. Fifo nodes never reach this
+                // match: the vfile branch intercepts them into the
+                // rendezvous path below.
                 0o10000 | 0o140000 => return ENXIO,
                 0o20000 => {
                     match v.rdev >> 8 {
@@ -29530,6 +29590,24 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     cloexec_set(t, fi, flags & O_CLOEXEC != 0);
     ino_report(path, IN_OPEN, 0);
     fano_emit(path, FAN_OPEN);
+    // Fifo rendezvous park: fifo_open_kind marked wait_on when the
+    // opposite end was missing. The fd is minted and visible — a
+    // parked opener counts as the end it is, which is what lets the
+    // sibling open complete and wake us. The result is pre-deposited
+    // in the resume frame: block_switch abandons this kernel frame
+    // (it never returns), and the wake iret's straight to userland
+    // with rax already carrying the fd — the open completes exactly
+    // as if it had never slept.
+    if matches!(t.wait_on, WaitOn::Fifo(_)) {
+        let ctxp = unsafe { *core::ptr::addr_of!(SYSCALL_CTX) };
+        if !ctxp.is_null() {
+            t.ctx = unsafe { *ctxp };
+            t.ctx.rax = fi as u64;
+            t.state = TaskState::Blocked;
+            block_switch();
+        }
+        t.wait_on = WaitOn::None;
+    }
     fi as u64
 }
 
@@ -32231,6 +32309,155 @@ fn ofd_release(oi: usize) {
     }
 }
 
+/// Wake every task parked in a fifo open rendezvous on vfile `vi`
+/// — a complementary end just minted; the waiters re-evaluate
+/// inline, so no result is deposited.
+fn wake_fifo(vi: usize) {
+    // A waiter completes only when the OPPOSITE side exists: same-side
+    // mints must not release it — a second reader arriving while the
+    // first waits for a writer is no rendezvous. Ends count at mint,
+    // so the pipe counts are the whole truth; the waiter's side rides
+    // in wait_ptr (0 = reader, anything else = writer).
+    let fps = unsafe { &*core::ptr::addr_of!(FIFO_PIPE) };
+    if vi >= fps.len() || fps[vi] == u16::MAX {
+        return;
+    }
+    let (readers, writers) = {
+        let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+        match pipes.get(fps[vi] as usize).and_then(|sp| sp.as_ref()) {
+            Some(p) => (p.readers, p.writers),
+            None => return,
+        }
+    };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        if let Some(t) = s.as_mut() {
+            if t.state == TaskState::Blocked
+                && t.wait_on == WaitOn::Fifo(vi)
+            {
+                let satisfied = if t.wait_ptr == 0 {
+                    writers > 0
+                } else {
+                    readers > 0
+                };
+                if satisfied {
+                    t.state = TaskState::Runnable;
+                    t.wait_on = WaitOn::None;
+                }
+            }
+        }
+    }
+}
+
+/// The pipe backing fifo vfile `vi`, creating it on first use with
+/// zeroed end counts — fifo ends increment as they mint, unlike
+/// pipe2's born-paired rings.
+fn fifo_pipe_get_or_create(vi: usize) -> Option<usize> {
+    let fps = unsafe { &mut *core::ptr::addr_of_mut!(FIFO_PIPE) };
+    if vi >= fps.len() {
+        return None;
+    }
+    if fps[vi] != u16::MAX {
+        let id = fps[vi] as usize;
+        let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+        if pipes.get(id).and_then(|s| s.as_ref()).is_some() {
+            return Some(id);
+        }
+        fps[vi] = u16::MAX; // stale — pipe died, entry not yet cleared
+    }
+    let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
+    let id = pipes.iter().position(Option::is_none)?;
+    let (b, _order) = pipe_alloc(PIPE_SIZE)?;
+    pipes[id] = Some(Pipe {
+        buf: b, cap: PIPE_SIZE, head: 0, tail: 0, readers: 0, writers: 0,
+    });
+    fps[vi] = id as u16;
+    Some(id)
+}
+
+/// open() on a fifo node: the Linux rendezvous. O_RDONLY blocking
+/// parks until a writer is inside; O_WRONLY blocking parks until a
+/// reader is inside (nonblock ENXIO — the only fifo-specific errno);
+/// O_RDWR succeeds immediately. Ends share the inode's one ring —
+/// every read/write/poll/close path downstream is the anonymous-pipe
+/// machinery unchanged. Returns the Pipe kind for the common mint
+/// tail, or the error.
+fn fifo_open_kind(
+    vi: usize,
+    acc: u8,
+    nonblock: bool,
+) -> Result<FdKind, u64> {
+    const ENXIO_: u64 = (-6i64) as u64;
+    const ENFILE_: u64 = (-23i64) as u64;
+    // The nonblock write-with-no-reader answer never waits — and the
+    // probe must not CREATE the pipe: a bare ENXIO probe mints no end,
+    // so a created-never-endowed ring would leak its slot forever
+    // (pipe teardown is end-count driven).
+    if acc == 1 && nonblock {
+        let fps = unsafe { &*core::ptr::addr_of!(FIFO_PIPE) };
+        let some_reader = vi < fps.len() && fps[vi] != u16::MAX && {
+            let id = fps[vi] as usize;
+            let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+            pipes.get(id).and_then(|sp| sp.as_ref())
+                .is_some_and(|p| p.readers > 0)
+        };
+        if !some_reader {
+            return Err(ENXIO_);
+        }
+    }
+    let Some(id) = fifo_pipe_get_or_create(vi) else {
+        return Err(ENFILE_);
+    };
+    // Rendezvous evaluation rides BEFORE minting the opener's own
+    // end — the opposite-side count is unaffected either way, and
+    // a blocking opener whose side is absent must park. Because the
+    // end count increments at mint (before the park), a parked
+    // opener IS visible to the next opener: the rendezvous never
+    // deadlocks on waiter bookkeeping the way mint-at-completion
+    // would.
+    let (readers, writers) = {
+        let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+        let Some(p) = pipes[id].as_ref() else { return Err(ENFILE_) };
+        (p.readers, p.writers)
+    };
+    let wait = match acc {
+        0 => writers == 0 && !nonblock,
+        1 => readers == 0,
+        _ => false,
+    };
+    {
+        let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
+        let p = pipes[id].as_mut().unwrap();
+        // Exactly one end count per minted OFD — the close path
+        // decrements by the kind's flag, so double-counting an
+        // O_RDWR open would skew the teardown arithmetic forever.
+        // O_RDWR mints the read end (writes answer EBADF like a
+        // read-only pipe end — the documented divergence; Linux's
+        // both-directions rdwr fifo fd is a rare corner).
+        if acc == 1 {
+            p.writers += 1;
+        } else {
+            p.readers += 1;
+        }
+    }
+    // A new end may complete a sibling opener's rendezvous — wake
+    // discriminates by the waiter's side, so a same-side mint is
+    // a no-op for the parked set.
+    wake_fifo(vi);
+    if wait {
+        // Mark the park: the fd mint tail in fd_open picks this up
+        // once the fd number exists, deposits it as the open's
+        // result, and blocks — the resume returns to userland with
+        // rax already carrying the fd, so the open completes
+        // exactly as if it had never slept.
+        if let Some(t) = cur_mut() {
+            t.wait_on = WaitOn::Fifo(vi);
+            t.wait_ptr = acc as u64;
+        }
+    }
+    Ok(FdKind::Pipe { id, write: acc == 1 })
+}
+
 /// The last fd naming one pipe end went away. Decrement the endpoint
 /// count; free the ring when both ends are gone; otherwise wake the
 /// opposite side — writers see EPIPE with no readers left, readers
@@ -32255,6 +32482,14 @@ fn pipe_end_closed(id: usize, write: bool) {
         wake_pipe_waiters(WaitOn::PipeWrite(id), (-32i64) as u64);
         kalloc::free_frames_order(p.buf, pipe_order(p.cap));
         pipes[id] = None;
+        // A fifo ring that drained both ends dies with the data —
+        // the inode's next open pairs into a fresh pipe.
+        let fps = unsafe { &mut *core::ptr::addr_of_mut!(FIFO_PIPE) };
+        for fp in fps.iter_mut() {
+            if *fp == id as u16 {
+                *fp = u16::MAX;
+            }
+        }
         return;
     }
     if gone {

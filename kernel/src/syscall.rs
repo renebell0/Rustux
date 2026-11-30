@@ -445,6 +445,12 @@ const MAX_READ: u64 = 1 << 20;
 extern "win64" fn handle_syscall(c: *mut user::UCtx) {
     // SAFETY: the stub built this UCtx on the current task's kstack.
     let ctx = unsafe { &mut *c };
+    // Publish the live frame for in-syscall parks that must save the
+    // resume image before their kernel frame is abandoned (fifo
+    // rendezvous open) — syscalls are non-preemptive, so the pointer
+    // is valid for the whole handler.
+    unsafe { *core::ptr::addr_of_mut!(user::SYSCALL_CTX) = c };
+
     // NT-personality tasks share this stub but speak the Windows
     // convention (r10=arg1, stack args, NTSTATUS in rax) — route
     // before the Linux number table reads rdi-args that aren't set.
