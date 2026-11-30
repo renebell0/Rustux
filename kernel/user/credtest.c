@@ -142,14 +142,22 @@ int main(int argc, char **argv) {
     check(syscall(SYS_setresgid, -1L, -1L, -1L) == 0, "setresgid keep");
     gid_t g[1] = {0};
     check(syscall(SYS_setgroups, 0L, 0) == 0, "setgroups empty");
+    check(syscall(SYS_getgroups, 8, g) == 0, "getgroups empty list");
     check(syscall(SYS_setgroups, 1L, g) == 0, "setgroups one");
+    /* the list really stores now (run-431): one entry round-trips */
+    {
+        gid_t rb[4] = {9, 9, 9, 9};
+        check(syscall(SYS_getgroups, 4, rb) == 1 && rb[0] == 0,
+              "getgroups round-trips the stored list");
+    }
     errno = 0;
     check(syscall(SYS_setgroups, 70000L, g) == -1 && errno == EINVAL,
           "setgroups > NGROUPS_MAX EINVAL");
     errno = 0;
     check(syscall(SYS_setgroups, 1L, (gid_t *)0x1) == -1 && errno == EFAULT,
           "setgroups bad ptr EFAULT");
-    check(syscall(SYS_getgroups, 8, g) == 0, "getgroups empty list");
+    /* leave the list empty for the rest of the suite */
+    syscall(SYS_setgroups, 0L, 0);
 
     // --- capget/capset
     struct { uint32_t version; int32_t pid; } hdr = { CAP_V3, 0 };
@@ -1196,6 +1204,96 @@ int main(int argc, char **argv) {
         waitpid(dc, &dst, 0);
         check(WIFEXITED(dst) && WEXITSTATUS(dst) == 0,
               "archive cpio member DAC matrix");
+    }
+
+
+    /* ---- supplementary groups + the gid permission matrix (run-431) ---- */
+    {
+        int bad = 0;
+        if (!(getgid() == 0 && getegid() == 0)) {
+            printf("credtest: gid initial %d/%d\n", getgid(), getegid());
+            bad++;
+        }
+        /* root stores a supplementary list; getgroups round-trips it */
+        gid_t gl[2] = {100, 200};
+        errno = 0;
+        if (syscall(SYS_setgroups, 2L, gl) != 0) {
+            printf("credtest: setgroups root errno=%d\n", errno);
+            bad++;
+        }
+        gid_t out[8] = {0};
+        int ng = syscall(SYS_getgroups, 8L, out);
+        if (!(ng == 2 && out[0] == 100 && out[1] == 200)) {
+            printf("credtest: getgroups roundtrip ng=%d %d/%d\n", ng, out[0], out[1]);
+            bad++;
+        }
+        if (syscall(SYS_getgroups, 0L, 0) != 2) bad++;
+        errno = 0;
+        if (!(syscall(SYS_getgroups, 1L, out) == -1 && errno == EINVAL)) bad++;
+        /* plant a group-200 file no other-class bits can read */
+        int pf = open("grpcanary.txt", O_CREAT | O_WRONLY, 0640);
+        if (pf >= 0) {
+            write(pf, "g", 1);
+            close(pf);
+            chown("grpcanary.txt", 0, 200);
+            chmod("grpcanary.txt", 0640);
+        } else bad++;
+        /* fork inherits the list; a uid-1000 child whose supplementary
+           groups survive the drop reads the file through the group class */
+        pid_t gc = fork();
+        if (gc == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("grpcanary.txt", O_RDONLY);
+            if (f < 0) {
+                printf("credtest: supp-grp read errno=%d\n", errno);
+                _exit(8);
+            }
+            close(f);
+            _exit(0);
+        }
+        int gst = 0;
+        waitpid(gc, &gst, 0);
+        if (!(WIFEXITED(gst) && WEXITSTATUS(gst) == 0)) bad++;
+        /* control: same uid drop, list reset to exclude 200 -> EACCES */
+        pid_t gc2 = fork();
+        if (gc2 == 0) {
+            gid_t only100[1] = {100};
+            syscall(SYS_setgroups, 1L, only100);
+            if (setuid(1000) != 0) _exit(9);
+            errno = 0;
+            int f = open("grpcanary.txt", O_RDONLY);
+            int denied = (f == -1 && errno == EACCES);
+            if (f >= 0) close(f);
+            _exit(denied ? 0 : 8);
+        }
+        int gst2 = 0;
+        waitpid(gc2, &gst2, 0);
+        if (!(WIFEXITED(gst2) && WEXITSTATUS(gst2) == 0)) bad++;
+        /* the egid half: setresgid rewrites the triple as root, the
+           file's gid matches egid directly (no supplementary needed),
+           and getresgid reports the real values */
+        pid_t gc3 = fork();
+        if (gc3 == 0) {
+            if (syscall(SYS_setresgid, 200L, 200L, 0L) != 0) _exit(9);
+            unsigned int rr = 0, ee = 0, ss = 0;
+            syscall(SYS_getresgid, &rr, &ee, &ss);
+            if (!(rr == 200 && ee == 200 && ss == 0)) _exit(7);
+            if (setuid(1000) != 0) _exit(9);
+            int f = open("grpcanary.txt", O_RDONLY);
+            if (f < 0) _exit(8);
+            close(f);
+            /* the setgid permission matrix: uid-1000 with a zeroed
+               gid triple cannot reach an arbitrary gid */
+            if (syscall(SYS_setgid, 500L) != -1 || errno != EPERM) _exit(6);
+            _exit(0);
+        }
+        int gst3 = 0;
+        waitpid(gc3, &gst3, 0);
+        if (!(WIFEXITED(gst3) && WEXITSTATUS(gst3) == 0)) bad++;
+        check(bad == 0, "supplementary groups + gid matrix");
+        syscall(SYS_setgroups, 0L, 0); /* restore the empty list */
+        unlink("grpcanary.txt");
     }
 
     

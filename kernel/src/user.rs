@@ -3153,6 +3153,21 @@ pub struct Task {
     ruid: u32,
     /// Saved uid — fork copies, exec snapshots the effective uid.
     suid: u32,
+    /// Effective gid — the gid family mirrors the uid triple
+    /// (rgid/sgid below); spawn mints 0, the setgid family rewrites.
+    egid: u32,
+    /// Real gid — setgid as root rewrites all three slots; non-root
+    /// transitions are only ever INTO rgid/egid/sgid.
+    rgid: u32,
+    /// Saved gid — fork copies, exec snapshots the effective gid.
+    sgid: u32,
+    /// Supplementary groups — setgroups stores, fork copies, exec
+    /// preserves. dac_check's group class matches the file's gid
+    /// against egid plus this list. Bounded at 32 (Linux NGROUPS_MAX
+    /// is 65536 — the bounded-cap divergence is documented).
+    groups: [u32; 32],
+    /// Live entries in groups[].
+    ngroups: u16,
 
     /// apic::TICKS deadline for a timed Poll wait — 0 means none.
     wait_deadline: u64,
@@ -4385,7 +4400,7 @@ pub fn root_copy_dir(path: &[u8], mode: u16) -> bool {
         nlen: path.len(),
         mode: mode & 0o7777,
         uid: cur_mut().map_or(0, |t| t.uid),
-        gid: 0,
+        gid: cur_mut().map_or(0, |t| t.egid),
         atime: s,
         atime_ns: ns,
         mtime: s,
@@ -4412,7 +4427,7 @@ fn vfile_stamp(v: &mut VFile, mode: u64, umask: u16) {
     let (s, ns) = now();
     v.mode = (mode & 0o7777 & !(umask as u64)) as u16;
     v.uid = cur_mut().map_or(0, |t| t.uid);
-    v.gid = 0;
+    v.gid = cur_mut().map_or(0, |t| t.egid);
     v.atime = s;
     v.atime_ns = ns;
     v.mtime = s;
@@ -10359,6 +10374,11 @@ fn load(img: &[u8]) -> Option<Task> {
         uid: 0,
         ruid: 0,
         suid: 0,
+        egid: 0,
+        rgid: 0,
+        sgid: 0,
+        groups: [0; 32],
+        ngroups: 0,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -21637,10 +21657,30 @@ pub fn sys_fstatfs(fd: u64, buf: u64) -> u64 {
     0
 }
 
-/// getgroups(n, list): single-user model — the task is in no
-/// supplementary groups; size 0 either way.
-pub fn sys_getgroups(_n: u64, _list: u64) -> u64 {
-    0
+/// getgroups(n, list): n==0 or an absent list returns the count;
+/// n smaller than the count EINVALs like Linux; otherwise the list
+/// is copied out and the count returned.
+pub fn sys_getgroups(n: u64, list: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let cnt = t.ngroups as u64;
+    if n == 0 {
+        return cnt;
+    }
+    if n < cnt {
+        return EINVAL_;
+    }
+    if cnt > 0 {
+        if !range_ok_w(list, cnt * 4) {
+            return EFAULT_;
+        }
+        for i in 0..cnt {
+            let g = t.groups[i as usize];
+            write_task_u32(t.pml4, list + i * 4, g);
+        }
+    }
+    cnt
 }
 
 /// getuid(102)/geteuid(107): the task's uid — spawn mints 0
@@ -21657,11 +21697,11 @@ pub fn sys_geteuid() -> u64 {
 /// getgid(104)/getegid(108): no gid field exists — the single-
 /// user model runs as group 0, like a never-switched root.
 pub fn sys_getgid() -> u64 {
-    0
+    cur_mut().map(|t| t.rgid as u64).unwrap_or(0)
 }
-/// getegid(108): effective gid — same answer.
+/// getegid(108): effective gid.
 pub fn sys_getegid() -> u64 {
-    0
+    cur_mut().map(|t| t.egid as u64).unwrap_or(0)
 }
 
 /// setuid(105): every task runs with CAP_SETUID (the uid-0
@@ -21688,19 +21728,29 @@ pub fn sys_setuid(uid: u64) -> u64 {
     }
     EPERM_ // unprivileged: only ruid/euid/suid are reachable
 }
-/// setgid(106): same permission collapse; no gid field receives
-/// the value, so the gate returns root's success 0.
+/// setgid(106): mirrors the setuid permission matrix on the gid
+/// triple — root rewrites all three slots; unprivileged callers may
+/// only reach their own rgid/egid/sgid values, into egid.
 pub fn sys_setgid(gid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     if gid >= u32::MAX as u64 {
         return EINVAL_;
     }
+    let new = gid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 && gid != 0 {
-        return EPERM_; // CAP_SETGID — the collapsed gid is 0
+    if t.uid == 0 {
+        // CAP_SETGID: root's setgid rewrites all three slots.
+        t.egid = new;
+        t.rgid = new;
+        t.sgid = new;
+        return 0;
     }
-    0
+    if new == t.rgid || new == t.egid || new == t.sgid {
+        t.egid = new;
+        return 0;
+    }
+    EPERM_ // unprivileged: only rgid/egid/sgid are reachable
 }
 
 /// setreuid(113): -1 keeps a slot; the effective uid becomes the
@@ -21737,16 +21787,30 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     }
     0
 }
-/// setregid(114): same collapse — no gid field to store into.
+/// setregid(114): mirrors setreuid on the gid slots — -1 keeps;
+/// unprivileged rewrites must stay within the caller's own triple;
+/// sgid follows like Linux.
 pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
+    let r32 = rgid as u32;
+    let e32 = egid as u32;
+    let kr = r32 == u32::MAX;
+    let ke = e32 == u32::MAX;
     let Some(t) = cur_mut() else { return EINVAL };
+    let (or, oe, os) = (t.rgid, t.egid, t.sgid);
+    let nr = if kr { or } else { r32 };
+    let ne = if ke { oe } else { e32 };
     if t.uid != 0 {
-        let r = rgid as u32;
-        let e = egid as u32;
-        if (r != u32::MAX && r != 0) || (e != u32::MAX && e != 0) {
+        if (!kr && nr != or && nr != oe && nr != os)
+            || (!ke && ne != or && ne != oe && ne != os)
+        {
             return EPERM_;
         }
+    }
+    t.rgid = nr;
+    t.egid = ne;
+    if !kr || (!ke && ne != or) {
+        t.sgid = ne;
     }
     0
 }
@@ -21774,17 +21838,29 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     t.suid = ns;
     0
 }
-/// setresgid(119): same collapse, nothing stored.
+/// setresgid(119): mirrors setresuid on the gid triple — -1 keeps a
+/// slot; unprivileged callers may only shuffle values already held
+/// in their own rgid/egid/sgid.
 pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
+    let (r32, e32, s32) = (rgid as u32, egid as u32, sgid as u32);
     let Some(t) = cur_mut() else { return EINVAL };
+    let (or, oe, os) = (t.rgid, t.egid, t.sgid);
+    let nr = if r32 == u32::MAX { or } else { r32 };
+    let ne = if e32 == u32::MAX { oe } else { e32 };
+    let ns = if s32 == u32::MAX { os } else { s32 };
+    // CAP_SETGID is uid-0 in the collapsed capability model — unlike
+    // the uid matrix, an egid of 0 is NOT itself the privilege.
     if t.uid != 0 {
-        for x in [rgid as u32, egid as u32, sgid as u32] {
-            if x != u32::MAX && x != 0 {
+        for v in [nr, ne, ns] {
+            if v != or && v != oe && v != os {
                 return EPERM_;
             }
         }
     }
+    t.rgid = nr;
+    t.egid = ne;
+    t.sgid = ns;
     0
 }
 
@@ -21812,22 +21888,24 @@ pub fn sys_getresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    write_task_u32(t.pml4, rgid, 0);
-    write_task_u32(t.pml4, egid, 0);
-    write_task_u32(t.pml4, sgid, 0);
+    write_task_u32(t.pml4, rgid, t.rgid);
+    write_task_u32(t.pml4, egid, t.egid);
+    write_task_u32(t.pml4, sgid, t.sgid);
     0
 }
 
-/// setgroups(116): root may set the supplementary list — the
-/// size gate is Linux's (EINVAL > NGROUPS_MAX=65536, EFAULT on
-/// a bad list pointer) but nothing is stored; getgroups still
-/// reports the empty set.
+/// setgroups(116): root (CAP_SETGID) stores the supplementary list;
+/// fork inherits it, exec preserves it, and setuid drops do NOT
+/// clear it — matching Linux, where the list is credential-state
+/// independent of the uid slots. The table is bounded at 32 — a
+/// smaller NGROUPS_MAX than Linux's 65536, documented divergence:
+/// a larger list EINVALs rather than truncating silently.
 pub fn sys_setgroups(size: u64, list: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
-    if size > 65536 {
-        return EINVAL_;
+    if size > 32 {
+        return EINVAL_; // the bounded NGROUPS_MAX
     }
     if size > 0 && !range_ok(list, size.saturating_mul(4)) {
         return EFAULT_;
@@ -21836,6 +21914,12 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
     if t.uid != 0 {
         return EPERM_; // CAP_SETGID — even the empty list
     }
+    let mut gs = [0u32; 32];
+    for i in 0..size as usize {
+        gs[i] = read_task_u(t.pml4, list + i as u64 * 4, 4).unwrap_or(0) as u32;
+    }
+    t.groups = gs;
+    t.ngroups = size as u16;
     0
 }
 
@@ -24143,6 +24227,11 @@ pub fn nt_thread_create(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        egid: p.egid,
+        rgid: p.rgid,
+        sgid: p.sgid,
+        groups: p.groups,
+        ngroups: p.ngroups,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -26126,7 +26215,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // write() on a unix dgram = send() — needs a peer.
         return unix_send_dgram(
             t, ui, buf, len, 0, 0, false, None,
-            UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+            UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid },
         );
     }
     if let FdKind::Eventfd(i) = &o.kind {
@@ -28886,12 +28975,25 @@ fn dac_check(uid: u32, ouid: u32, ogid: u32, mode: u16, need: u16) -> bool {
     }
     let shift = if uid == ouid {
         6u16
-    } else if ogid == 0 {
+    } else if cur_in_group(ogid) {
         3u16
     } else {
         0u16
     };
     ((mode >> shift) & need) == need
+}
+
+/// The caller's group membership for DAC: the file's gid matches
+/// when it equals the effective gid or any supplementary group —
+/// Linux's in_group_p shape. Every caller of dac_check passes the
+/// current task's uid, so reading the group context from cur is
+/// consistent.
+fn cur_in_group(gid: u32) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.egid == gid {
+        return true;
+    }
+    t.groups[..t.ngroups as usize].contains(&gid)
 }
 
 /// write+exec DAC on one directory path — the object itself, not
@@ -39078,7 +39180,7 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
         let Some(conn) = conns.iter().position(Option::is_none) else {
             return ENFILE_;
         };
-        let mk = UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
+        let mk = UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid };
         conns[conn] = Some(UnixConn {
             r: [URING, URING],
             open: [true, true],
@@ -39605,7 +39707,7 @@ pub fn fd_sendto(
             }
             return unix_send_dgram(
                 t, *i, buf, len, sa, alen, nosig, None,
-                UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+                UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid },
             );
         }
         _ => None,
@@ -42958,7 +43060,7 @@ fn unix_wake_conn(li: usize) {
             rd_shut: [shut & 1 != 0, false],
             fp: [[None, None, None, None], [None, None, None, None]],
             cred: [
-                UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+                UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid },
                 lcred,
             ],
             cr: [[None, None, None, None], [None, None, None, None]],
@@ -43336,7 +43438,7 @@ fn unix_send_stream(
                 let at = c.r[1 - s].tail as u64;
                 c.r[1 - s].tail += need;
                 let cred =
-                    UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
+                    UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid };
                 for slot in c.cr[1 - s].iter_mut() {
                     if slot.is_none() {
                         *slot = Some(CrAttach { at, cred });
@@ -43488,7 +43590,7 @@ fn unix_send_stream(
         }
         let at = c.r[1 - s].tail as u64;
         c.r[1 - s].tail += n;
-        let cred = UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 };
+        let cred = UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid };
         for slot in c.cr[1 - s].iter_mut() {
             if slot.is_none() {
                 *slot = Some(CrAttach { at, cred });
@@ -44828,7 +44930,7 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
                 rd_shut: [shut & 1 != 0, false],
                 fp: [[None, None, None, None], [None, None, None, None]],
                 cred: [
-                    UCred { pid: t.tgid as u32, uid: t.uid, gid: 0 },
+                    UCred { pid: t.tgid as u32, uid: t.uid, gid: t.egid },
                     lcred,
                 ],
                 cr: [[None, None, None, None], [None, None, None, None]],
@@ -48342,6 +48444,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.wait_tv_dl = 0;
     t.wait_tv_ns = false;
     t.suid = t.uid; // exec snapshots the effective uid into the saved slot
+    t.sgid = t.egid; // the gid half of the same snapshot
     t.did_exec = true; // pgid/sid persist; parent setpgid now EACCES
     if let Some(p) = &pe_img {
         if !pe_load_inner(t, p, img) {
@@ -50099,6 +50202,11 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        egid: p.egid,
+        rgid: p.rgid,
+        sgid: p.sgid,
+        groups: p.groups,
+        ngroups: p.ngroups,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
@@ -50458,6 +50566,11 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        egid: p.egid,
+        rgid: p.rgid,
+        sgid: p.sgid,
+        groups: p.groups,
+        ngroups: p.ngroups,
         sig_sp: 0,
         sig_size: 0,
         sig_sflags: 0,
