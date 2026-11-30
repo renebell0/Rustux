@@ -10,6 +10,8 @@
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/ptrace.h>
+#include <signal.h>
 #include <signal.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -1012,6 +1014,96 @@ int main(int argc, char **argv) {
         waitpid(c5, &st5, 0);
         check(WIFEXITED(st5) && WEXITSTATUS(st5) == 0,
               "proc fd-dir enumeration owner-only");
+
+        /* run-418/419 proof: ptrace re-validates the uid pair per
+           operation — a tracer that SEIZEd its target while same-uid
+           must lose access once the target re-escalates through the
+           suid dance. SEIZE stops nobody; the victim escalates on a
+           file flag and exits on its own — no kill choreography. */
+        mkdir("ptdir", 0777);
+        chmod("ptdir", 0777);
+        unlink("ptdir/ptgo");
+        unlink("ptdir/ptup");
+        unlink("ptdir/ptready");
+        pid_t victim = fork();
+        if (victim == 0) {
+            if (setresuid(1000, 1000, 0) != 0) _exit(9);
+            int rf = open("ptdir/ptready", O_CREAT | O_WRONLY, 0644);
+            if (rf >= 0) close(rf);
+            struct timespec zs = {0, 1000000};
+            for (int it = 0; it < 300; it++) {
+                nanosleep(&zs, 0);
+                if (access("ptdir/ptgo", F_OK) == 0) break;
+            }
+            if (setuid(0) != 0) _exit(7); /* suid dance back to root */
+            int pf = open("ptdir/ptup", O_CREAT | O_WRONLY, 0644);
+            if (pf >= 0) close(pf);
+            for (int it = 0; it < 60; it++)
+                nanosleep(&zs, 0);
+            _exit(0);
+        }
+        pid_t tr = fork();
+        if (tr == 0) {
+            int bad = 0;
+            if (setuid(1000) != 0) _exit(9);
+            /* wait for the victim to drop into uid 1000 first */
+            struct timespec ts = {0, 1000000};
+            int rdy = 0;
+            for (int it = 0; it < 400 && !rdy; it++) {
+                nanosleep(&ts, 0);
+                rdy = (access("ptdir/ptready", F_OK) == 0);
+            }
+            if (!rdy) _exit(6);
+            printf("credtest: PTT tracer seizing\n");
+            /* same-uid SEIZE must succeed */
+            if (ptrace(PTRACE_SEIZE, victim, 0, 0) != 0) {
+                printf("credtest: ptrace seize same-uid errno=%d\n",
+                       errno);
+                _exit(5);
+            }
+            int gf = open("ptdir/ptgo", O_CREAT | O_WRONLY, 0644);
+            if (gf >= 0) close(gf);
+            int up = 0;
+            for (int it = 0; it < 400 && !up; it++) {
+                nanosleep(&ts, 0);
+                up = (access("ptdir/ptup", F_OK) == 0);
+            }
+            if (!up) {
+                printf("credtest: victim never re-escalated\n");
+                _exit(4);
+            }
+            printf("credtest: PTT tracer probing\n");
+            /* victim is uid 0 now — continued ptrace must EPERM */
+            errno = 0;
+            long r = ptrace(PTRACE_KILL, victim, 0, 0);
+            if (!(r == -1 && errno == EPERM)) {
+                printf("credtest: ptrace kill post-escalation ret=%ld errno=%d\n",
+                       r, errno);
+                bad++;
+            }
+            errno = 0;
+            r = ptrace(PTRACE_PEEKDATA, victim, (void*)0x1000, 0);
+            if (!(r == -1 && errno == EPERM)) {
+                printf("credtest: ptrace peek post-escalation ret=%ld errno=%d\n",
+                       r, errno);
+                bad++;
+            }
+            /* the victim is the tracer's ptrace-child — reap it
+               here so no orphan zombie re-keying is involved */
+            int wst2 = 0;
+            pid_t wr = waitpid(victim, &wst2, 0);
+            printf("credtest: PTT tracer reaped victim=%d bad=%d\n",
+                   (int)wr, bad);
+            _exit(bad);
+        }
+        int stt = 0, stv = 0;
+        waitpid(tr, &stt, 0);
+        waitpid(victim, &stv, 0);
+        unlink("ptdir/ptgo");
+        unlink("ptdir/ptup");
+        unlink("ptdir/ptready");
+        check(WIFEXITED(stt) && WEXITSTATUS(stt) == 0,
+              "ptrace re-validates uid per operation");
     }
 
     printf("credtest: %d failures\n", fails);
