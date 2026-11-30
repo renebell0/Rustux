@@ -235,6 +235,44 @@ int main(void) {
               "tun child exit");
     }
 
+    /* TUNSETIFF wake proof: a sibling fd (fork-inherited) parks in
+       poll(POLLOUT) while unconfigured — attach must wake it; the
+       fd flips writable the moment tun_cfg lands. */
+    {
+        int tw = tun_open();
+        check(tw >= 0, "tunsetiff wake fd opens");
+        int sp4[2];
+        check(pipe(sp4) == 0, "tunsetiff sync pipe");
+        pid_t k4 = fork();
+        if (k4 == 0) {
+            char r;
+            if (read(sp4[0], &r, 1) != 1) _exit(9);
+            usleep(200000); // let the parent park in poll first
+            int rc = tun_iff(tw, IFF_TUN, "w");
+            if (read(sp4[0], &r, 1) != 1) _exit(9); // hold till poll done
+            _exit(rc == 0 ? 0 : 10);
+        }
+        close(sp4[0]);
+        char g = 'g';
+        if (write(sp4[1], &g, 1) != 1) _exit(8);
+        pfd.fd = tw;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr4;
+        do { pr4 = poll(&pfd, 1, 4000); } while (pr4 < 0 && errno == EINTR);
+        check(pr4 == 1 && (pfd.revents & POLLOUT),
+              "TUNSETIFF wakes parked poller");
+        char rel = 'r';
+        if (write(sp4[1], &rel, 1) != 1) _exit(8);
+        close(sp4[1]);
+        int st4 = 0;
+        pid_t wr4;
+        do { wr4 = waitpid(k4, &st4, 0); } while (wr4 < 0 && errno == EINTR);
+        check(wr4 == k4 && WIFEXITED(st4) && WEXITSTATUS(st4) == 0,
+              "tunsetiff child exit");
+        close(tw);
+    }
+
     // ---- tun1: PI header mode (slot 1, 10.200.1.0/24) ----
     int t1 = tun_open();
     check(t1 >= 0 && tun_iff(t1, IFF_TUN, "p0") == 0,

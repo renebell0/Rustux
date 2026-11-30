@@ -66,6 +66,15 @@ int main(void) {
     int s2 = ioctl(m, TIOCGPTPEER, O_RDWR | O_CLOEXEC);
     check(s2 >= 0, "ioctl TIOCGPTPEER");
     if (s2 >= 0) close(s2);
+    /* open-style arg honors O_ASYNC like open(2) — the peer fd is
+       fasync-capable (major 136) so the flag must stick in F_GETFL. */
+    int s3 = ioctl(m, TIOCGPTPEER, O_RDWR | O_CLOEXEC | O_ASYNC);
+    check(s3 >= 0, "ioctl TIOCGPTPEER O_ASYNC");
+    if (s3 >= 0) {
+        check((fcntl(s3, F_GETFL) & O_ASYNC) != 0,
+              "TIOCGPTPEER O_ASYNC sticks");
+        close(s3);
+    }
 
     /* bidirectional flow: master -> slave and slave -> master. */
     checke(write(m, "abc", 3) - 3, "master write");

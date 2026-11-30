@@ -16717,6 +16717,14 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                     )
                 };
             }
+            // Attach flips poll() to POLLOUT and read/write from EIO
+            // to live — sibling fds (fork/SCM_RIGHTS sharers) parked
+            // in poll/epoll must wake. Edge before wake like
+            // pipe_write: the unlatch must precede the scan that
+            // delivers, or an ET interest sees one duplicate event.
+            // No SIGIO: Linux doesn't kill_fasync on TUNSETIFF.
+            epoll_edge(&FdKind::Tun(*ti));
+            wake_pollers();
             0
         }
         0x800454D2 => {
@@ -17262,9 +17270,11 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 return (-24i64) as u64;
             };
             p.sopen += 1;
+            let kind = FdKind::Dev(svi);
             ofds[oi] = Some(OpenFile {
-                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
-                kind: FdKind::Dev(svi),
+                own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
+                async_: arg & O_ASYNC != 0 && fasync_capable(&kind),
+                kind,
                 pos: 0,
                 refs: 1,
                 append: false,
@@ -34187,20 +34197,29 @@ fn wakeq_drain() {
     if p | n | u == 0 {
         return;
     }
-    wake_pollers();
+    // Edges before the single wake rescan — same edge-then-wake
+    // order as every inline producer, so ET latches clear before
+    // epoll_scan re-evaluates (run-445 audit fold).
     for i in 0..8 {
         if p & (1 << i) != 0 {
-            // epoll_edge too — an ET-armed interest must see every
-            // arrival edge or it latches and stalls (audit fold).
             epoll_edge(&FdKind::Packet(i));
-            sigio_scan(|k| matches!(k, FdKind::Packet(x) if *x == i));
         }
         if n & (1 << i) != 0 {
             epoll_edge(&FdKind::Nl(i));
-            sigio_scan(|k| matches!(k, FdKind::Nl(x) if *x == i));
         }
         if u & (1 << i) != 0 {
             epoll_edge(&FdKind::Tun(i));
+        }
+    }
+    wake_pollers();
+    for i in 0..8 {
+        if p & (1 << i) != 0 {
+            sigio_scan(|k| matches!(k, FdKind::Packet(x) if *x == i));
+        }
+        if n & (1 << i) != 0 {
+            sigio_scan(|k| matches!(k, FdKind::Nl(x) if *x == i));
+        }
+        if u & (1 << i) != 0 {
             sigio_scan(|k| matches!(k, FdKind::Tun(x) if *x == i));
         }
     }
