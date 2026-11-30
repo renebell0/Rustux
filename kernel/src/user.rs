@@ -32087,6 +32087,7 @@ const POLLOUT: u16 = 0x0004;
 const POLLERR: u16 = 0x0008;
 const POLLHUP: u16 = 0x0010;
 const POLLNVAL: u16 = 0x0020;
+const POLLRDHUP: u16 = 0x2000;
 /// Bounded pollfd array — same fixed-table discipline as MAX_FDS.
 const MAX_POLL: u64 = 32;
 
@@ -32296,6 +32297,13 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                         {
                             r |= POLLIN; // queued data or read-EOF
                         }
+                        // unix_dgram_poll's POLLRDHUP tracks our
+                        // own RCV_SHUTDOWN only — a peer's
+                        // write-side close never reaches a
+                        // datagram socket.
+                        if k.shut & 1 != 0 {
+                            r |= POLLRDHUP;
+                        }
                         r
                     }
                     UnixKind::Listen { n, .. } => {
@@ -32320,6 +32328,16 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                                     || c.rd_shut[s2]
                                 {
                                     r |= POLLIN;
+                                }
+                                // unix_poll's POLLRDHUP on stream
+                                // conns: the peer's write half is
+                                // closed, our read half is shut,
+                                // or the peer side is gone.
+                                if !c.open[1 - s2]
+                                    || c.rd_shut[s2]
+                                    || peer_gone
+                                {
+                                    r |= POLLRDHUP;
                                 }
                                 if c.open[s2]
                                     && !peer_gone
@@ -32377,6 +32395,12 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                         || k.state == TcpState::Closed
                     {
                         r |= POLLIN;
+                    }
+                    // tcp_poll's POLLRDHUP: peer FIN (fin_rx) or
+                    // our own RCV shutdown — request-gated like
+                    // Linux, never in the unconditional ERR/HUP set.
+                    if k.fin_rx || k.shut & 1 != 0 {
+                        r |= POLLRDHUP;
                     }
                     if matches!(k.state, TcpState::Estab | TcpState::CloseWait) {
                         r |= POLLOUT;
@@ -34431,6 +34455,9 @@ fn epoll_scan(t: &Task, ei: usize, out: u64, max: u64) -> u64 {
         if e.spent {
             continue; // ONESHOT fired — MOD re-arms it.
         }
+        // EPOLL* readiness bits alias POLL* 1:1 through EPOLLRDHUP
+        // (both 0x2000); ET/ONESHOT/WAKEUP/EXCLUSIVE live above
+        // bit 16 and are flags, not readiness.
         let r = ofd_revents(t.pending, e.ofd, e.events as u16);
         // NVAL means the interest's OFD is dead — the purge in
         // ofd_release normally beats this; either way Linux would

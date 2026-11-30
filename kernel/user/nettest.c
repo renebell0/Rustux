@@ -2024,6 +2024,102 @@ int main(void) {
         }
     }
 
+    /* POLLRDHUP — request-gated stream-socket bit: peer FIN or our
+       own SHUT_RD sets it; datagrams and unrequested polls never
+       see it. */
+    {
+        int l2 = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in r2;
+        memset(&r2, 0, sizeof r2);
+        r2.sin_family = AF_INET;
+        r2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        r2.sin_port = htons(4416);
+        if (l2 >= 0 &&
+            bind(l2, (struct sockaddr *)&r2, sizeof(r2)) == 0 &&
+            listen(l2, 1) == 0) {
+            int ck2 = socket(AF_INET, SOCK_STREAM, 0);
+            int ac2 = -1;
+            if (ck2 >= 0 &&
+                connect(ck2, (struct sockaddr *)&r2, sizeof(r2)) == 0)
+                ac2 = accept(l2, NULL, NULL);
+            if (ac2 >= 0) {
+                struct pollfd rp = { ac2, POLLIN | POLLRDHUP, 0 };
+                check(poll(&rp, 1, 2000) >= 0 &&
+                      !(rp.revents & POLLRDHUP), "rdhup clean");
+                shutdown(ck2, SHUT_WR);
+                rp.revents = 0;
+                check(poll(&rp, 1, 2000) > 0 &&
+                      (rp.revents & POLLIN) != 0 &&
+                      (rp.revents & POLLRDHUP) != 0,
+                      "rdhup peer fin");
+                /* request-gated: POLLIN alone never reports it */
+                struct pollfd rq = { ac2, POLLIN, 0 };
+                poll(&rq, 1, 0);
+                check((rq.revents & POLLRDHUP) == 0,
+                      "rdhup gated");
+                /* our own SHUT_RD sets it too (fin_rx latch) */
+                shutdown(ac2, SHUT_RD);
+                rp.revents = 0;
+                check(poll(&rp, 1, 2000) > 0 &&
+                      (rp.revents & POLLRDHUP) != 0,
+                      "rdhup self shut_rd");
+                close(ac2);
+            }
+            if (ck2 >= 0) close(ck2);
+            close(l2);
+        }
+        /* epoll: EPOLLRDHUP rides the same readiness bit */
+        int l3 = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in r3;
+        memset(&r3, 0, sizeof r3);
+        r3.sin_family = AF_INET;
+        r3.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        r3.sin_port = htons(4417);
+        if (l3 >= 0 &&
+            bind(l3, (struct sockaddr *)&r3, sizeof(r3)) == 0 &&
+            listen(l3, 1) == 0) {
+            int ck3 = socket(AF_INET, SOCK_STREAM, 0);
+            int ac3 = -1;
+            if (ck3 >= 0 &&
+                connect(ck3, (struct sockaddr *)&r3, sizeof(r3)) == 0)
+                ac3 = accept(l3, NULL, NULL);
+            int ep2 = epoll_create1(0);
+            if (ac3 >= 0 && ep2 >= 0) {
+                struct epoll_event e2;
+                memset(&e2, 0, sizeof e2);
+                e2.events = EPOLLIN | EPOLLRDHUP;
+                e2.data.fd = ac3;
+                check(epoll_ctl(ep2, EPOLL_CTL_ADD, ac3, &e2) == 0,
+                      "rdhup epoll add");
+                /* negatives: own SHUT_WR and peer SHUT_RD (our
+                   write side) must NOT set it */
+                struct pollfd rn = { ac3, POLLIN | POLLRDHUP, 0 };
+                check(shutdown(ac3, SHUT_WR) == 0,
+                      "rdhup own shut_wr");
+                poll(&rn, 1, 0);
+                check((rn.revents & POLLRDHUP) == 0,
+                      "rdhup own shut_wr none");
+                rn.revents = 0;
+                check(shutdown(ck3, SHUT_RD) == 0,
+                      "rdhup peer shut_rd");
+                poll(&rn, 1, 0);
+                check((rn.revents & POLLRDHUP) == 0,
+                      "rdhup peer shut_rd none");
+                shutdown(ck3, SHUT_WR);
+                struct epoll_event o2[2];
+                int en = epoll_wait(ep2, o2, 2, 2000);
+                check(en == 1 &&
+                      (o2[0].events & EPOLLRDHUP) != 0 &&
+                      (o2[0].events & EPOLLIN) != 0,
+                      "rdhup epoll");
+            }
+            if (ac3 >= 0) close(ac3);
+            if (ck3 >= 0) close(ck3);
+            if (ep2 >= 0) close(ep2);
+            close(l3);
+        }
+    }
+
     close(c);
     close(u);
     snprintf(lb, sizeof(lb), "nettest: %d failures, done\n", fails);

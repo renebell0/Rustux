@@ -228,6 +228,62 @@ int main(void) {
     check(read(sv[0], buf, 1) == 0, "then EOF");
     close(sv[0]);
 
+    /* POLLRDHUP — stream conns report it on peer write-close and
+       on our own SHUT_RD; request-gated, never for datagrams. */
+    {
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+              "rdhup pair");
+        struct pollfd rp = { sv[0], POLLIN | POLLRDHUP, 0 };
+        check(poll(&rp, 1, 0) == 0 ||
+              !(rp.revents & POLLRDHUP), "rdhup clean");
+        check(shutdown(sv[1], SHUT_WR) == 0, "rdhup peer wr");
+        rp.revents = 0;
+        check(poll(&rp, 1, 2000) > 0 &&
+              (rp.revents & POLLIN) != 0 &&
+              (rp.revents & POLLRDHUP) != 0, "rdhup peer fin");
+        /* request-gated: POLLIN alone never reports it */
+        struct pollfd rq = { sv[0], POLLIN, 0 };
+        poll(&rq, 1, 0);
+        check((rq.revents & POLLRDHUP) == 0, "rdhup gated");
+        close(sv[0]); close(sv[1]);
+        /* own SHUT_RD sets it too */
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+              "rdhup pair2");
+        rp.fd = sv[0]; rp.revents = 0;
+        check(shutdown(sv[0], SHUT_RD) == 0, "rdhup own rd");
+        check(poll(&rp, 1, 2000) > 0 &&
+              (rp.revents & POLLRDHUP) != 0, "rdhup self shut_rd");
+        close(sv[0]); close(sv[1]);
+        /* negatives: peer SHUT_RD (our write side) and own
+           SHUT_WR must NOT set it */
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+              "rdhup pair3");
+        rp.fd = sv[0]; rp.revents = 0;
+        check(shutdown(sv[1], SHUT_RD) == 0, "rdhup peer rd");
+        poll(&rp, 1, 200);
+        check((rp.revents & POLLRDHUP) == 0, "rdhup peer rd none");
+        rp.revents = 0;
+        check(shutdown(sv[0], SHUT_WR) == 0, "rdhup own wr");
+        poll(&rp, 1, 200);
+        check((rp.revents & POLLRDHUP) == 0, "rdhup own wr none");
+        close(sv[0]); close(sv[1]);
+        /* datagram sockets never report it */
+        int dg[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, dg) == 0,
+              "rdhup dgram pair");
+        rp.fd = dg[0]; rp.revents = 0;
+        check(shutdown(dg[1], SHUT_WR) == 0, "rdhup dgram peer wr");
+        poll(&rp, 1, 200);
+        check((rp.revents & POLLRDHUP) == 0, "rdhup dgram none");
+        /* but own SHUT_RD does report it on a dgram socket */
+        rp.revents = 0;
+        check(shutdown(dg[0], SHUT_RD) == 0, "rdhup dgram own rd");
+        check(poll(&rp, 1, 200) > 0 &&
+              (rp.revents & POLLRDHUP) != 0,
+              "rdhup dgram self shut_rd");
+        close(dg[0]); close(dg[1]);
+    }
+
     // --- SOCK_STREAM via bind/listen/connect/accept ---
     int ls = socket(AF_UNIX, SOCK_STREAM, 0);
     check(ls >= 0, "listen socket");
