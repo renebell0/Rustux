@@ -10,14 +10,18 @@
 #include <string.h>
 #include <unistd.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <netinet/in.h>
 #include <linux/if_packet.h>
 #include <linux/if_ether.h>
 
 static int fails;
+static volatile int io_hits;
+static void onio(int s) { (void)s; io_hits++; }
 
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
@@ -176,6 +180,56 @@ int main(void) {
         if (sll.sll_pkttype == PACKET_OUTGOING) seen++;
     }
     check(seen >= 1, "outgoing frames queued");
+
+    /* wakeq proof: a fork'd sender's TX frame lands while the
+       parent is parked in poll(); the deferred drain wakes the
+       poller AND fires SIGIO on the armed O_ASYNC owner (arrival
+       sites run under TASKS borrows — Linux's sk_data_ready ->
+       kill_fasync + wake_up, deferred <=1 tick). */
+    signal(SIGUSR2, onio);
+    io_hits = 0;
+    check(fcntl(p, F_SETOWN, getpid()) == 0, "pkt sigio setown");
+    check(fcntl(p, F_SETSIG, SIGUSR2) == 0, "pkt sigio setsig");
+    check(fcntl(p, F_SETFL, fcntl(p, F_GETFL) | O_ASYNC) >= 0 &&
+          (fcntl(p, F_GETFL) & O_ASYNC) != 0, "pkt O_ASYNC arms");
+    {
+        int sp2[2];
+        check(pipe(sp2) == 0, "pkt sync pipe");
+        pid_t k2 = fork();
+        if (k2 == 0) {
+            close(sp2[1]);
+            char r;
+            if (read(sp2[0], &r, 1) != 1) _exit(9);
+            usleep(200000);
+            (void)tx_udp();
+            /* stay alive until the parent's poll has returned —
+               a child _exit would wake_pollers itself and mask a
+               missing drain (audit fold). */
+            if (read(sp2[0], &r, 1) != 1) _exit(9);
+            _exit(0);
+        }
+        close(sp2[0]);
+        char g = 'g';
+        if (write(sp2[1], &g, 1) != 1) _exit(8);
+        pfd.fd = p;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr;
+        do { pr = poll(&pfd, 1, 4000); } while (pr < 0 && errno == EINTR);
+        check(pr == 1 && (pfd.revents & POLLIN),
+              "pkt poll wakes on async arrival");
+        usleep(50000);
+        check(io_hits == 1, "pkt SIGIO delivered");
+        char d = 'd';
+        if (write(sp2[1], &d, 1) != 1) _exit(8);
+        close(sp2[1]);
+        int st2 = 0;
+        pid_t wr;
+        do { wr = waitpid(k2, &st2, 0); } while (wr < 0 && errno == EINTR);
+        check(wr == k2 && WIFEXITED(st2) && WEXITSTATUS(st2) == 0,
+              "pkt child exit");
+        while (recvfrom(p, fr, sizeof(fr), 0, NULL, NULL) > 0) {}
+    }
 
     close(p);
     close(ck);

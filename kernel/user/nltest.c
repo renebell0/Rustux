@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/ioctl.h>
@@ -18,6 +19,8 @@
 #include <linux/rtnetlink.h>
 
 static int fails;
+static volatile int io_hits;
+static void onio(int s) { (void)s; io_hits++; }
 
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
@@ -305,6 +308,65 @@ int main(void) {
     n = bb_run(a_route, out, sizeof(out), &ec);
     check(n > 0 && ec == 0 && strstr(out, "10.0.2.2"),
           "busybox ip route");
+
+    /* wakeq proof: netlink replies are generated inside the
+       SENDER's sendmsg — a sibling task parked in poll() on the
+       shared socket must still wake when the reply queues, and
+       the armed O_ASYNC owner gets SIGIO. Both run under the
+       deferred drain (sendmsg holds the sender's Task borrow). */
+    {
+        int nls = socket(AF_NETLINK, SOCK_DGRAM, 0);
+        struct sockaddr_nl nsa;
+        memset(&nsa, 0, sizeof(nsa));
+        nsa.nl_family = AF_NETLINK;
+        nsa.nl_pid = 424242; /* pid 0 would collide: it means "my pid" */
+        check(nls >= 0 &&
+              bind(nls, (struct sockaddr *)&nsa, sizeof(nsa)) == 0,
+              "nl wakeq socket+bind");
+        signal(SIGUSR2, onio);
+        io_hits = 0;
+        check(fcntl(nls, F_SETOWN, getpid()) == 0, "nl sigio setown");
+        check(fcntl(nls, F_SETSIG, SIGUSR2) == 0, "nl sigio setsig");
+        check(fcntl(nls, F_SETFL, fcntl(nls, F_GETFL) | O_ASYNC) >= 0 &&
+              (fcntl(nls, F_GETFL) & O_ASYNC) != 0,
+              "nl O_ASYNC arms");
+        int rp2[2];
+        check(pipe(rp2) == 0, "nl sync pipe");
+        pid_t k4 = fork();
+        if (k4 == 0) {
+            close(rp2[1]);
+            char r;
+            if (read(rp2[0], &r, 1) != 1) _exit(9);
+            struct pollfd np = { nls, POLLIN, 0 };
+            if (poll(&np, 1, 3000) == 1 && (np.revents & POLLIN)) {
+                char tb[512];
+                (void)recv(nls, tb, sizeof(tb), 0);
+                _exit(0);
+            }
+            _exit(1);
+        }
+        close(rp2[0]);
+        char g = 'g';
+        if (write(rp2[1], &g, 1) != 1) _exit(8);
+        close(rp2[1]);
+        struct { struct nlmsghdr h; struct ifinfomsg i; } qr;
+        memset(&qr, 0, sizeof(qr));
+        qr.h.nlmsg_len = sizeof(qr);
+        qr.h.nlmsg_type = RTM_GETLINK;
+        qr.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+        qr.h.nlmsg_seq = 77;
+        usleep(150000); /* let the child park in poll */
+        check(send(nls, &qr, sizeof(qr), 0) == (ssize_t)sizeof(qr),
+              "nl wakeq request sent");
+        int st3 = 0;
+        pid_t wr4;
+        do { wr4 = waitpid(k4, &st3, 0); } while (wr4 < 0 && errno == EINTR);
+        check(wr4 == k4 && WIFEXITED(st3) && WEXITSTATUS(st3) == 0,
+              "nl poll woke on reply");
+        usleep(50000);
+        check(io_hits == 1, "nl SIGIO delivered");
+        close(nls);
+    }
 
     close(fd);
     char fin[64];

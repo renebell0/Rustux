@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <poll.h>
+#include <signal.h>
 #include <wait.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
@@ -20,6 +21,8 @@
 #include <linux/if_tun.h>
 
 static int fails;
+static volatile int io_hits;
+static void onio(int s) { (void)s; io_hits++; }
 
 static void say(const char *s) {
     if (write(1, s, strlen(s)) < 0) { /* ignore */ }
@@ -181,6 +184,56 @@ int main(void) {
     waitpid(kid, &st, 0);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
           "blocked read delivered the packet");
+
+    /* wakeq proof on the TUN queue: a fork'd UDP->tun0 frame lands
+       while the parent parks in poll(); the deferred drain wakes
+       the poller and fires SIGIO on the armed O_ASYNC owner. */
+    signal(SIGUSR2, onio);
+    io_hits = 0;
+    check(fcntl(t0, F_SETOWN, getpid()) == 0, "tun sigio setown");
+    check(fcntl(t0, F_SETSIG, SIGUSR2) == 0, "tun sigio setsig");
+    check(fcntl(t0, F_SETFL, fcntl(t0, F_GETFL) | O_ASYNC) >= 0 &&
+          (fcntl(t0, F_GETFL) & O_ASYNC) != 0, "tun O_ASYNC arms");
+    {
+        int sp3[2];
+        check(pipe(sp3) == 0, "tun sync pipe");
+        pid_t k3 = fork();
+        if (k3 == 0) {
+            close(sp3[1]);
+            char r;
+            if (read(sp3[0], &r, 1) != 1) _exit(9);
+            usleep(200000);
+            (void)tx_udp(0, "async-tun", 9);
+            /* stay alive until the parent's poll has returned —
+               a child _exit would wake_pollers itself and mask a
+               missing drain (audit fold). */
+            if (read(sp3[0], &r, 1) != 1) _exit(9);
+            _exit(0);
+        }
+        close(sp3[0]);
+        char g = 'g';
+        if (write(sp3[1], &g, 1) != 1) _exit(8);
+        pfd.fd = t0;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr3;
+        do { pr3 = poll(&pfd, 1, 4000); } while (pr3 < 0 && errno == EINTR);
+        check(pr3 == 1 && (pfd.revents & POLLIN),
+              "tun poll wakes on async arrival");
+        usleep(50000);
+        check(io_hits == 1, "tun SIGIO delivered");
+        n = read(t0, buf, sizeof(buf));
+        check(n >= 29 && memcmp(buf + 28, "async-tun", 9) == 0,
+              "tun async packet read");
+        char d = 'd';
+        if (write(sp3[1], &d, 1) != 1) _exit(8);
+        close(sp3[1]);
+        int st3 = 0;
+        pid_t wr3;
+        do { wr3 = waitpid(k3, &st3, 0); } while (wr3 < 0 && errno == EINTR);
+        check(wr3 == k3 && WIFEXITED(st3) && WEXITSTATUS(st3) == 0,
+              "tun child exit");
+    }
 
     // ---- tun1: PI header mode (slot 1, 10.200.1.0/24) ----
     int t1 = tun_open();

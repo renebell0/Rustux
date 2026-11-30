@@ -33868,9 +33868,8 @@ fn sigio_pty_hup(n: usize, slave: bool) {
 /// epoll all refuse the flag while F_SETOWN still stores).
 /// `async_` therefore arms only on kinds this kernel actually
 /// delivers SIGIO on — a stuck-but-never-fired flag would lie to
-/// F_GETFL. Linux-fasync kinds WITHOUT delivery sites here
-/// (AF_PACKET/netlink/TUN, tty-class dev nodes) stay false until
-/// the deferred wake_pollers infra lands; revisit then.
+/// F_GETFL. tty-class dev nodes (major 5) stay false: Linux
+/// fasync's them but this kernel has no delivery sites.
 fn fasync_capable(k: &FdKind) -> bool {
     match k {
         FdKind::Pipe { .. }
@@ -33878,13 +33877,92 @@ fn fasync_capable(k: &FdKind) -> bool {
         | FdKind::Tcp(_)
         | FdKind::Unix(_)
         | FdKind::Inotify(_)
-        | FdKind::Fano(_) => true,
+        | FdKind::Fano(_)
+        | FdKind::Packet(_)
+        | FdKind::Nl(_)
+        | FdKind::Tun(_) => true,
         // pty master/slave Dev ends only — /dev/null-class nodes
         // and every other major refuse fasync like Linux.
         FdKind::Dev(i) => vfile(*i).is_some_and(|v| {
             matches!(v.rdev >> 8, 128 | 136)
         }),
         _ => false,
+    }
+}
+
+/// Deferred readiness-wake queue for AF_PACKET / netlink / TUN
+/// arrivals. Their push sites run under TASKS-adjacent borrows —
+/// pkt_tap iterates PKTSOCKS while probing TASKS for parked
+/// receivers, tun_push_g holds TASKS then TUNS, and nl_deliver
+/// fires inside sendmsg with the sender's Task still borrowed —
+/// so neither wake_pollers nor sigio_scan can run inline (a
+/// fatal-default SIGIO delivery would ofd_release under a live
+/// borrow, the run-435 hazard). Arrival sets a per-table bit;
+/// tick() drains: one wake_pollers rescan plus a sigio_scan per
+/// armed family — Linux's sk_data_ready -> kill_fasync +
+/// wake_up, deferred by at most one tick.
+static mut PKT_WAKE: u8 = 0; // MAX_PKTS = 4
+static mut NL_WAKE: u8 = 0; // MAX_NL = 8
+static mut TUN_WAKE: u8 = 0; // TUNS_N = 4
+
+/// Record that slot-table `fam` (0=pkt, 1=nl, 2=tun) index `i`
+/// just became readable. irq-safe: pkt_tap can run from the e1000
+/// poll path inside a task's blocked-recv retry.
+fn wakeq_note(fam: u8, i: usize) {
+    if i >= 8 {
+        return;
+    }
+    let irq = crate::pio::irq_save();
+    unsafe {
+        let m = match fam {
+            0 => &mut *core::ptr::addr_of_mut!(PKT_WAKE),
+            1 => &mut *core::ptr::addr_of_mut!(NL_WAKE),
+            _ => &mut *core::ptr::addr_of_mut!(TUN_WAKE),
+        };
+        *m |= 1 << i;
+    }
+    unsafe { crate::pio::irq_restore(irq) };
+}
+
+/// tick() drain — same deferred-delivery context the socket
+/// sigio paths already rely on. Collect-then-fire: no table
+/// borrow is live across wake_pollers/sigio_scan.
+fn wakeq_drain() {
+    let (p, n, u) = unsafe {
+        let irq = crate::pio::irq_save();
+        let p = core::ptr::addr_of_mut!(PKT_WAKE);
+        let n = core::ptr::addr_of_mut!(NL_WAKE);
+        let u = core::ptr::addr_of_mut!(TUN_WAKE);
+        let r = (
+            core::ptr::read_volatile(p),
+            core::ptr::read_volatile(n),
+            core::ptr::read_volatile(u),
+        );
+        core::ptr::write_volatile(p, 0);
+        core::ptr::write_volatile(n, 0);
+        core::ptr::write_volatile(u, 0);
+        crate::pio::irq_restore(irq);
+        r
+    };
+    if p | n | u == 0 {
+        return;
+    }
+    wake_pollers();
+    for i in 0..8 {
+        if p & (1 << i) != 0 {
+            // epoll_edge too — an ET-armed interest must see every
+            // arrival edge or it latches and stalls (audit fold).
+            epoll_edge(&FdKind::Packet(i));
+            sigio_scan(|k| matches!(k, FdKind::Packet(x) if *x == i));
+        }
+        if n & (1 << i) != 0 {
+            epoll_edge(&FdKind::Nl(i));
+            sigio_scan(|k| matches!(k, FdKind::Nl(x) if *x == i));
+        }
+        if u & (1 << i) != 0 {
+            epoll_edge(&FdKind::Tun(i));
+            sigio_scan(|k| matches!(k, FdKind::Tun(x) if *x == i));
+        }
     }
 }
 
@@ -44816,6 +44894,7 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
             t.wait_deadline = 0;
             t.wait_ptr2 = 0;
             t.state = TaskState::Runnable;
+            wakeq_note(1, si);
             return true;
         }
         if t.state == TaskState::Blocked
@@ -44826,6 +44905,7 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
+            wakeq_note(1, si);
             return true;
         }
     }
@@ -44837,6 +44917,7 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
     g.data[..n].copy_from_slice(&blob[..n]);
     g.len = n as u16;
     *slot = Some(g);
+    wakeq_note(1, si);
     true
 }
 
@@ -45093,6 +45174,7 @@ fn tun_push_g(ti: usize, rec: &[u8]) -> bool {
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
+            wakeq_note(2, ti);
             return true;
         }
     }
@@ -45107,6 +45189,7 @@ fn tun_push_g(ti: usize, rec: &[u8]) -> bool {
     q[slot][..rec.len()].copy_from_slice(rec);
     ql[slot] = rec.len() as u16;
     tn.n += 1;
+    wakeq_note(2, ti);
     true
 }
 
@@ -45880,8 +45963,14 @@ pub fn pkt_tap(fr: &[u8], ifindex: u8, outgoing: bool) {
                 break;
             }
         }
-        if woke || k.n == PKT_QCAP {
-            continue; // delivered — or capture loss on a full ring
+        if woke {
+            // Direct delivery still counts as an arrival — Linux
+            // queues-then-fasync's before the recv dequeues.
+            wakeq_note(0, si);
+            continue;
+        }
+        if k.n == PKT_QCAP {
+            continue; // capture loss on a full ring — no event
         }
         let wr = (k.rd + k.n) % PKT_QCAP;
         let n = fr.len().min(PKT_FRAME);
@@ -45892,6 +45981,7 @@ pub fn pkt_tap(fr: &[u8], ifindex: u8, outgoing: bool) {
         k.q[wr].proto = proto;
         k.q[wr].mac = mac;
         k.n += 1;
+        wakeq_note(0, si);
     }
     unsafe { *core::ptr::addr_of_mut!(PKT_TAP_BUSY) = false };
 }
@@ -50382,6 +50472,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     nt_wait_expire(); // NT thread-object waits: dead/timeout wakes
     kmsg_expire(); // blocked syslog(READ) waiters: new-record wakes
     crate::e1000::rx_drain(); // feed socket queues from the live ring
+    wakeq_drain(); // deferred pkt/nl/tun readiness wakes + SIGIO
     tcp_retx(); // SYN retransmit on the initial-RTO schedule
     stdin_pump(); // feed the tty input queue from the scancode ring
     // Stall watchdog: 300 consecutive ticks (~3s) with NO runnable
