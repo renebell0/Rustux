@@ -18876,7 +18876,7 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
     };
     ofds[oi] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
-        async_: flags & O_ASYNC != 0,
+        async_: flags & O_ASYNC != 0 && fasync_capable(&kind),
         kind,
         pos: 0,
         refs: 1,
@@ -29971,7 +29971,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     };
     ofds[oi] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
-        async_: flags & O_ASYNC != 0,
+        async_: flags & O_ASYNC != 0 && fasync_capable(&kind),
         kind,
         pos: 0,
         refs: 1,
@@ -32650,7 +32650,9 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             let Some(o) = ofd(t, fd) else { return EBADF };
             o.append = arg & O_APPEND != 0;
             o.nonblock = arg & O_NONBLOCK != 0;
-            o.async_ = arg & O_ASYNC_ != 0;
+            // O_ASYNC drops silently on non-fasync fds — Linux
+            // stores no flag there (host-verified matrix).
+            o.async_ = arg & O_ASYNC_ != 0 && fasync_capable(&o.kind);
             0
         }
         F_DUPFD => fd_dup_at(fd, arg),
@@ -33858,6 +33860,32 @@ fn sigio_pty_ring(id: usize, rd: bool, wr: bool) {
 /// both directions; the closing end is mid-release.
 fn sigio_pty_hup(n: usize, slave: bool) {
     sigio_pty_dev(if slave { 136 } else { 128 }, n);
+}
+
+/// The fasync boundary: Linux attaches .fasync per-fops, so
+/// F_SETFL O_ASYNC silently drops on fds whose driver has no
+/// fasync (host-verified: eventfd/timerfd/signalfd//dev/null/
+/// epoll all refuse the flag while F_SETOWN still stores).
+/// `async_` therefore arms only on kinds this kernel actually
+/// delivers SIGIO on — a stuck-but-never-fired flag would lie to
+/// F_GETFL. Linux-fasync kinds WITHOUT delivery sites here
+/// (AF_PACKET/netlink/TUN, tty-class dev nodes) stay false until
+/// the deferred wake_pollers infra lands; revisit then.
+fn fasync_capable(k: &FdKind) -> bool {
+    match k {
+        FdKind::Pipe { .. }
+        | FdKind::Udp(_)
+        | FdKind::Tcp(_)
+        | FdKind::Unix(_)
+        | FdKind::Inotify(_)
+        | FdKind::Fano(_) => true,
+        // pty master/slave Dev ends only — /dev/null-class nodes
+        // and every other major refuse fasync like Linux.
+        FdKind::Dev(i) => vfile(*i).is_some_and(|v| {
+            matches!(v.rdev >> 8, 128 | 136)
+        }),
+        _ => false,
+    }
 }
 
 /// After a pipe's fill level changes, settle both wait directions.

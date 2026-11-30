@@ -24,6 +24,7 @@
 #include <sys/timerfd.h>
 #include <sys/time.h>
 #include <sys/inotify.h>
+#include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -2670,6 +2671,36 @@ int main(void) {
             }
             close(m);
         }
+    }
+    /* signalfd fasync parity (host-verified): upstream signalfd has
+       no .fasync — F_SETOWN/F_SETSIG still store, but F_SETFL O_ASYNC
+       silently drops and no SIGIO ever fires. Same matrix as
+       eventfd/timerfd//dev/null/epoll. */
+    {
+        sigset_t om, bm;
+        sigemptyset(&bm);
+        sigaddset(&bm, SIGUSR1);
+        sigprocmask(SIG_BLOCK, &bm, &om);
+        int sf = signalfd(-1, &bm, SFD_NONBLOCK);
+        check(sf >= 0, "sigio sfd create");
+        if (sf >= 0) {
+            signal(SIGUSR2, onio2);
+            io_hits2 = 0;
+            check(fcntl(sf, F_SETOWN, getpid()) == 0, "sigio sfd setown");
+            check(fcntl(sf, F_SETSIG, SIGUSR2) == 0, "sigio sfd setsig");
+            int fl = fcntl(sf, F_GETFL);
+            fcntl(sf, F_SETFL, fl | O_ASYNC);
+            check((fcntl(sf, F_GETFL) & O_ASYNC) == 0,
+                  "sigio sfd O_ASYNC drops");
+            check(kill(getpid(), SIGUSR1) == 0, "sigio sfd raise");
+            usleep(60000); /* would-be delivery window */
+            check(io_hits2 == 0, "sigio sfd no SIGIO");
+            struct signalfd_siginfo si;
+            check(read(sf, &si, sizeof si) == (ssize_t)sizeof si &&
+                  si.ssi_signo == SIGUSR1, "sigio sfd still reads");
+            close(sf);
+        }
+        sigprocmask(SIG_SETMASK, &om, NULL);
     }
 
     /* TCP_INFO getsockopt — 280-byte struct tcp_info; honest
