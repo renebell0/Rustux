@@ -218,8 +218,14 @@ int main(void) {
         do { pr = poll(&pfd, 1, 4000); } while (pr < 0 && errno == EINTR);
         check(pr == 1 && (pfd.revents & POLLIN),
               "pkt poll wakes on async arrival");
-        usleep(50000);
-        check(io_hits == 1, "pkt SIGIO delivered");
+        /* the fasync kill is deferred <=1 tick AND wake latency under
+           load is multi-tick (run-440 measured 40-80ms kernel holds) —
+           a fixed 50ms margin is marginal. Bounded wait loop instead. */
+        for (int w = 0; w < 100 && io_hits == 0; w++) usleep(20000);
+        /* >= 1 not == 1: the ETH_P_ALL capture sees ALL system traffic —
+           concurrent net tests (udp/tcp/wget run in this boot) legitimately
+           fire additional SIGIOs in the armed window; exact-count fails. */
+        check(io_hits >= 1, "pkt SIGIO delivered");
         char d = 'd';
         if (write(sp2[1], &d, 1) != 1) _exit(8);
         close(sp2[1]);
