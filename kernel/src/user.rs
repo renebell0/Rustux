@@ -4391,6 +4391,59 @@ unsafe fn sock_o_mut(tab: u8, i: usize) -> Option<*mut SockO> {
     }
 }
 
+/// TCP_INFO payload — the 280-byte struct tcp_info layout Linux
+/// reports (fields past tcpi_delivery_rate exist only as zero
+/// padding for the counters this stack doesn't model). Honest
+/// fills: tcpi_state (Linux TCP_* numbering), tcpi_rto (the
+/// ctl_tries-backed-off retransmit timeout in usec), the 1400-byte
+/// segment cap as mss/advmss, PMTU 1500, rcv_space = free bytes in
+/// the 64 KiB rxb, and the infinite ssthreshs. unacked/cwnd/rtt/
+/// retrans/timestamp fields stay 0 — no such model exists
+/// (loopback ACKs inline; there is no congestion window).
+fn tcp_info_get(si: usize, vb: &mut [u8]) {
+    vb[..280].fill(0);
+    fn w32(b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let k = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }
+        .get(si)
+        .and_then(|s| s.as_ref());
+    let (state, rxl, tries) = k
+        .map(|k| {
+            (
+                match k.state {
+                    TcpState::Init | TcpState::Closed => 7u8, // TCP_CLOSE
+                    TcpState::Listen => 10,                  // TCP_LISTEN
+                    TcpState::SynSent => 2,                  // TCP_SYN_SENT
+                    TcpState::SynRecv => 3,                  // TCP_SYN_RECV
+                    TcpState::Estab => 1,                    // TCP_ESTABLISHED
+                    TcpState::CloseWait => 8,                // TCP_CLOSE_WAIT
+                    // fin_acked splits FIN_WAIT1/FIN_WAIT2.
+                    TcpState::FinWait => {
+                        if k.fin_acked { 5 } else { 4 }
+                    }
+                    TcpState::LastAck => 9, // TCP_LAST_ACK
+                },
+                k.rxl,
+                k.ctl_tries,
+            )
+        })
+        .unwrap_or((7u8, 0usize, 0u8)); // stale slot reads CLOSED
+    vb[0] = state;
+    // tcpi_options/wscale bytes stay 0 — build_tcp4 emits no TCP
+    // options, so there is no timestamps/SACK/wscale to report.
+    // tcpi_rto: 1 s base << ctl_tries, in microseconds.
+    w32(vb, 8, 1_000_000u32.wrapping_shl(tries.min(20) as u32));
+    w32(vb, 16, 1400); // tcpi_snd_mss — the send() segment cap
+    w32(vb, 20, 1400); // tcpi_rcv_mss
+    w32(vb, 60, 1500); // tcpi_pmtu
+    w32(vb, 64, 0x7fff_ffff); // tcpi_rcv_ssthresh — never reduced
+    w32(vb, 76, 0x7fff_ffff); // tcpi_snd_ssthresh — same
+    w32(vb, 84, 1400); // tcpi_advmss
+    w32(vb, 96, (TCP_RX_CAP - rxl.min(TCP_RX_CAP)) as u32);
+    // tcpi_rcv_space: free bytes left in the receive ring buffer.
+}
+
 pub fn fd_getsockopt(
     fd: u64,
     level: u64,
@@ -4614,7 +4667,7 @@ pub fn fd_getsockopt(
             None => return EBADF,
         };
     let o = unsafe { sock_o_get(tab, si) }.unwrap_or_default();
-    let mut vb = [0u8; 20];
+    let mut vb = [0u8; 280];
     let vl = match (level, optname) {
         // ---- SOL_SOCKET ----
         (1, 3) => {
@@ -4835,6 +4888,14 @@ pub fn fd_getsockopt(
                 };
                 vb[..16].copy_from_slice(nm);
                 16
+            }
+            11 => {
+                // TCP_INFO — struct tcp_info, the 280-byte modern
+                // layout. Fields the stack doesn't model (rtt,
+                // cwnd, retrans counters, jiffies stamps) stay 0;
+                // state/mss/pmtu/rcv_space/rto carry real values.
+                tcp_info_get(si, &mut vb);
+                280
             }
             _ => return ENOPROTOOPT,
         },

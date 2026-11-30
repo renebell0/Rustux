@@ -1961,6 +1961,69 @@ int main(void) {
               "sigp default fatal");
     }
 
+    /* TCP_INFO getsockopt — 280-byte struct tcp_info; honest
+       state/mss/pmtu/rcv_space fills, zeroed untracked fields. */
+    {
+        int li = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in ti;
+        memset(&ti, 0, sizeof ti);
+        ti.sin_family = AF_INET;
+        ti.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ti.sin_port = htons(4414);
+        char ib[280];
+        struct tcp_info *tb = (struct tcp_info *)ib;
+        socklen_t tl;
+        memset(ib, 0, sizeof ib);
+        if (li >= 0 &&
+            bind(li, (struct sockaddr *)&ti, sizeof(ti)) == 0 &&
+            listen(li, 1) == 0) {
+            tl = sizeof ib;
+            check(getsockopt(li, IPPROTO_TCP, TCP_INFO,
+                             ib, &tl) == 0 && tl == 280 &&
+                  tb->tcpi_state == 10, "tcpi listen");
+            int ck = socket(AF_INET, SOCK_STREAM, 0);
+            check(ck >= 0 &&
+                  connect(ck, (struct sockaddr *)&ti,
+                          sizeof(ti)) == 0, "tcpi connect");
+            int ac = accept(li, NULL, NULL);
+            check(ac >= 0, "tcpi accept");
+            if (ac >= 0) {
+                memset(ib, 0, sizeof ib);
+                tl = sizeof ib;
+                check(getsockopt(ac, IPPROTO_TCP, TCP_INFO,
+                                 ib, &tl) == 0 && tl == 280 &&
+                      tb->tcpi_state == 1, "tcpi estab state");
+                check(tb->tcpi_pmtu == 1500 &&
+                      tb->tcpi_snd_mss == 1400 &&
+                      tb->tcpi_advmss == 1400 &&
+                      tb->tcpi_rcv_space > 0 &&
+                      tb->tcpi_rcv_space <= 65536 &&
+                      tb->tcpi_rcv_ssthresh == 0x7fffffffU &&
+                      tb->tcpi_snd_ssthresh == 0x7fffffffU,
+                      "tcpi fields");
+                /* partial optlen copies min(cap, 280) like Linux */
+                unsigned char small[16];
+                socklen_t sl2 = sizeof small;
+                memset(small, 0, sizeof small);
+                check(getsockopt(ac, IPPROTO_TCP, TCP_INFO,
+                                 small, &sl2) == 0 && sl2 == 16 &&
+                      small[0] == 1, "tcpi partial");
+                close(ac);
+            }
+            if (ck >= 0) close(ck);
+        }
+        if (li >= 0) close(li);
+        /* non-TCP socket: ENOPROTOOPT like Linux */
+        int ud = socket(AF_INET, SOCK_DGRAM, 0);
+        if (ud >= 0) {
+            tl = sizeof ib;
+            check(getsockopt(ud, IPPROTO_TCP, TCP_INFO,
+                             ib, &tl) == -1 &&
+                  errno == ENOPROTOOPT, "tcpi udp ENOPROTOOPT");
+            close(ud);
+        }
+    }
+
     close(c);
     close(u);
     snprintf(lb, sizeof(lb), "nettest: %d failures, done\n", fails);
