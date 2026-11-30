@@ -500,7 +500,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
     // hold time. Blocking syscalls diverge mid-arm (waker
     // completion) and simply never measure — correct, since they
     // are not the CPU-hog population.
-    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+    let t0 = if STRETCH_MEASURE { unsafe { core::arch::x86_64::_rdtsc() } } else { 0 };
     ctx.rax = match nr {
         // fd_read validates the write-target range itself because only
         // it knows how many bytes the source will actually produce.
@@ -927,8 +927,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
             ENOSYS
         }
     };
-    let dt = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
-    if (nr as usize) < 512 {
+    let dt = if STRETCH_MEASURE { unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) } else { 0 };
+    if STRETCH_MEASURE && (nr as usize) < 512 {
         let st = unsafe { &mut *core::ptr::addr_of_mut!(SYSC_STRETCH) };
         if dt > st[nr as usize] {
             st[nr as usize] = dt;
@@ -2885,6 +2885,11 @@ fn sys_exit(code: u64) -> ! {
 
 /// run-440: per-nr maximum in-syscall tick stretch (continuous kernel
 /// hold time — kernel frames never preempt) and call counts.
+/// Compile-time gate: the per-syscall rdtsc pair measurably shifts
+/// timing margins in async-sensitive tests (pkttest capture/SIGIO
+/// lines flaked under measurement). Flip to true for measurement
+/// boots — the report still prints unconditionally (all-zero when off).
+pub const STRETCH_MEASURE: bool = false;
 static mut SYSC_STRETCH: [u64; 512] = [0; 512];
 static mut SYSC_CALLS: [u64; 512] = [0; 512];
 
