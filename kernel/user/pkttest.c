@@ -201,12 +201,14 @@ int main(void) {
             char r;
             if (read(sp2[0], &r, 1) != 1) _exit(9);
             usleep(200000);
-            (void)tx_udp();
+            int txr = tx_udp();
             /* stay alive until the parent's poll has returned —
                a child _exit would wake_pollers itself and mask a
                missing drain (audit fold). */
             if (read(sp2[0], &r, 1) != 1) _exit(9);
-            _exit(0);
+            /* exit 7 when the tx itself failed (arp/EHOSTUNREACH
+               swallowed silently otherwise — the flake investigation) */
+            _exit(txr > 0 ? 0 : 7);
         }
         close(sp2[0]);
         char g = 'g';
