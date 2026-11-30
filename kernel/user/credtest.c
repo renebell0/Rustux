@@ -1822,6 +1822,11 @@ int main(int argc, char **argv) {
             if (gn2 != 2 || gb2[0] != 'v') bad++;
             close(dfd);
         }
+        /* hygiene: free the frame-backed vfile data — persistent
+           files hold their allocation past reap (the frame-count
+           "leak" this matrix otherwise introduces) */
+        unlink("accsacl.txt");
+        unlink("daclinplain.txt");
         check(bad == 0, "ACL completeness matrix");
     }
 
