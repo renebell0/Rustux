@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**616 unique CVEs recorded.**
+**617 unique CVEs recorded.**
 
 ## klib ports
 
@@ -334,6 +334,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-0847 | pipes: pipe/pipe2 + blocking IPC over fork | ring is a dedicated kernel frame — zeroed, never aliases page cache, no buffer flags at all (Dirty Pipe class structurally absent); endpoints counted per-OFD so dup/fork share cor… |
 | CVE-2022-0847 | real Debian package install: busybox dpkg-deb -x extracts hello-traditional_2.10-6 (ar +… | audit run-105 manual scoped (rubric + cve.now MCP still absent on this host): verified range_ok precedes every ring copy (wlen<=free<=PIPE_SIZE), waker len capped to avail with tr… |
 | CVE-2022-0847 | rseq(334) registration + sendfile(40): per-task rseq_va (not fork-inherited, exec-cleared… | 0847 architecturally absent: Dirty Pipe was uninit flags in pipe_buffer letting partial writes merge into shared page-cache pages; Rustux pipes are private kernel rings and sendfi… |
+| CVE-2022-0847 | run-423 | fixed in-tree — `Pipe.cap` pow2-page capacity over contiguous `alloc_frames` blocks, `PIPE_BUF`=4096 kept as the atomic-write threshold across all ~31 ring-math sites, `F_SETPIPE_… |
 | CVE-2022-0847 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2022-0847 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2022-1304 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… | audit run-259 scoped quick (security-audit skill): cve-now e2fsprogs class — CVE-2022-1304, CVE-2019-5188, CVE-2019-5094, CVE-2015-0247, CVE-2015-1572, CVE-2007-5497 all crafted-i… |
@@ -425,6 +426,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-52504 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2023-52646 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2023-52646 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
+| CVE-2023-52672 | run-423 | fixed in-tree — `Pipe.cap` pow2-page capacity over contiguous `alloc_frames` blocks, `PIPE_BUF`=4096 kept as the atomic-write threshold across all ~31 ring-math sites, `F_SETPIPE_… |
 | CVE-2023-52705 | install prompt/eject + read-cap split + ATA recovery: demomenu verifies, ATAPI-ejects /de… | audit run-113 manual scoped + cve.now over HTTP JSON-RPC (entities.search — analogs above; no mapped sr/cdrom-ioctl CVE): verified every fd_read arm bounds n by source availabilit… |
 | CVE-2023-52772 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… | audit run-50 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2024-26923, CVE-2026-53005, CVE-2024-35970, CVE-2025-38236, CVE-2026-52928, CVE… |
@@ -696,6 +698,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31446 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-31484 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
 | CVE-2026-31495 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
+| CVE-2026-31507 | run-423 | fixed in-tree — `Pipe.cap` pow2-page capacity over contiguous `alloc_frames` blocks, `PIPE_BUF`=4096 kept as the atomic-write threshold across all ~31 ring-math sites, `F_SETPIPE_… |
 | CVE-2026-31507 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-31507 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
