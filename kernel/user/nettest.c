@@ -48,7 +48,9 @@ static volatile int sfd, sop, sdone, sarm, srevents;
 static volatile int sp_hits;
 static void onpipe(int s) { (void)s; sp_hits++; }
 static volatile int io_hits;
+static volatile int io_hits2;
 static void onio(int s) { (void)s; io_hits++; }
+static void onio2(int s) { (void)s; io_hits2++; }
 static volatile long sres;
 static struct sockaddr_in saddr;
 static char sdata[16];
@@ -2502,6 +2504,91 @@ int main(void) {
             close(sl);
         }
         (void)ib;
+    }
+
+    /* SIGIO on AF_UNIX stream/dgram + TCP connect/accept edges. */
+    {
+        int us[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, us) == 0,
+              "sigiox unix sp");
+        if (us[0] >= 0) {
+            signal(SIGUSR1, onio);
+            io_hits = 0;
+            fcntl(us[0], F_SETOWN, getpid());
+            fcntl(us[0], F_SETSIG, SIGUSR1);
+            fcntl(us[0], F_SETFL,
+                  fcntl(us[0], F_GETFL) | O_ASYNC);
+            check(write(us[1], "u", 1) == 1, "sigiox unix write");
+            usleep(20000);
+            check(io_hits == 1, "sigiox unix delivered");
+            /* Peer close -> EOF readability signals again. */
+            io_hits = 0;
+            char ur[4];
+            (void)read(us[0], ur, sizeof ur);
+            close(us[1]);
+            usleep(20000);
+            check(io_hits >= 1, "sigiox unix eof");
+            close(us[0]);
+        }
+        int ud[2];
+        check(socketpair(AF_UNIX, SOCK_DGRAM, 0, ud) == 0,
+              "sigiox unix dgram sp");
+        if (ud[0] >= 0) {
+            io_hits = 0;
+            fcntl(ud[0], F_SETOWN, getpid());
+            fcntl(ud[0], F_SETSIG, SIGUSR1);
+            fcntl(ud[0], F_SETFL,
+                  fcntl(ud[0], F_GETFL) | O_ASYNC);
+            check(send(ud[1], "g", 1, 0) == 1,
+                  "sigiox dgram send");
+            usleep(20000);
+            check(io_hits == 1, "sigiox dgram delivered");
+            char gd[8];
+            (void)recv(ud[0], gd, sizeof gd, MSG_DONTWAIT);
+            close(ud[0]);
+            close(ud[1]);
+        }
+    }
+    /* TCP listener-readable (backlog push) + connect-completion
+       (writability) edges — distinct signals so pends can't
+       coalesce. */
+    {
+        int sl2 = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in sa2;
+        memset(&sa2, 0, sizeof sa2);
+        sa2.sin_family = AF_INET;
+        sa2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sa2.sin_port = htons(4466);
+        if (sl2 >= 0 && bind(sl2, (struct sockaddr *)&sa2,
+                            sizeof(sa2)) == 0 &&
+            listen(sl2, 4) == 0) {
+            signal(SIGUSR2, onio2);
+            io_hits = 0;
+            io_hits2 = 0;
+            fcntl(sl2, F_SETOWN, getpid());
+            fcntl(sl2, F_SETSIG, SIGUSR1);
+            fcntl(sl2, F_SETFL,
+                  fcntl(sl2, F_GETFL) | O_ASYNC);
+            int c2 = socket(AF_INET, SOCK_STREAM, 0);
+            if (c2 >= 0) {
+                fcntl(c2, F_SETOWN, getpid());
+                fcntl(c2, F_SETSIG, SIGUSR2);
+                fcntl(c2, F_SETFL,
+                      fcntl(c2, F_GETFL) | O_ASYNC);
+            }
+            check(c2 >= 0 &&
+                  connect(c2, (struct sockaddr *)&sa2,
+                          sizeof(sa2)) == 0,
+                  "sigiox tcp connect");
+            usleep(50000);
+            check(io_hits == 1, "sigiox listen readable");
+            check(io_hits2 == 1, "sigiox connect writable");
+            int a2 = accept(sl2, NULL, NULL);
+            check(a2 >= 0, "sigiox tcp accept2");
+            close(a2);
+            close(c2);
+            close(sl2);
+        }
     }
 
     /* TCP_INFO getsockopt — 280-byte struct tcp_info; honest

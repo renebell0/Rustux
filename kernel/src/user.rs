@@ -34329,18 +34329,30 @@ fn poll_expire() {
                         // The internal SYN bound kills the socket;
                         // a user sndtimeo answers EAGAIN and the
                         // handshake keeps running (Linux's
-                        // sock_sndtimeo only bounds the wait).
-                        if let Some(k) =
-                            tcp_socks()[si].as_mut().filter(|k| k.gen == g)
-                        {
-                            k.dead = true;
-                            k.err = 110; // ETIMEDOUT — sk_err
-                            k.state = TcpState::Closed;
+                        // sock_sndtimeo only bounds the wait). The
+                        // gen gate keeps a close+reused slot from
+                        // answering for — or dead-marking — an
+                        // unrelated connection (run-365); observers
+                        // rescan only when the kill actually landed.
+                        let killed = tcp_socks()[si]
+                            .as_mut()
+                            .filter(|k| k.gen == g)
+                            .map(|k| {
+                                k.dead = true;
+                                k.err = 110; // ETIMEDOUT — sk_err
+                                k.state = TcpState::Closed;
+                                true
+                            })
+                            .unwrap_or(false);
+                        if killed {
+                            // Other observers (poll/epoll siblings on
+                            // the same fd) must rescan for POLLERR.
+                            epoll_edge(&FdKind::Tcp(si));
+                            sigio_scan(|k| {
+                                matches!(k, FdKind::Tcp(i) if *i == si)
+                            });
+                            wake_pollers();
                         }
-                        // Other observers (poll/epoll siblings on
-                        // the same fd) must rescan for POLLERR.
-                        epoll_edge(&FdKind::Tcp(si));
-                        wake_pollers();
                     }
                 }
                 WaitOn::Timer => t.ctx.rax = 0, // nanosleep elapsed
@@ -42240,6 +42252,7 @@ fn unix_dgram_disconnected(si: usize, old: UnixPeer) {
     };
     if notify {
         epoll_edge(&FdKind::Unix(old.si));
+        sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == old.si));
         wake_pollers();
         // The first parked receiver consumes the error (Linux's
         // xchg clears sk_err for the rest, which just re-sleep).
@@ -42298,6 +42311,7 @@ fn unix_dgram_push(
     // receiver — its Linux recheck sees sk_err before the new
     // datagram; later waiters still take it.
     let mut err_checked = false;
+    let mut delivered = false;
     for t in tasks.iter_mut().flatten() {
         if t.state == TaskState::Blocked
             && matches!(t.wait_on,
@@ -42340,7 +42354,8 @@ fn unix_dgram_push(
             if let Some(f) = fds {
                 scm_release(f); // recvfrom-style wait can't take fds
             }
-            return true;
+            delivered = true;
+            break;
         }
         if t.state == TaskState::Blocked
             && t.wait_on == WaitOn::UnixDgramM(di)
@@ -42360,8 +42375,16 @@ fn unix_dgram_push(
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
-            return true;
+            delivered = true;
+            break;
         }
+    }
+    if delivered {
+        // Datagram arrival is a 0->data readiness edge whether the
+        // parked receiver or the queue takes it — same placement
+        // udp_rx uses ahead of its delivery split.
+        sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == di));
+        return true;
     }
     let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
     if !matches!(
@@ -42379,6 +42402,7 @@ fn unix_dgram_push(
     d.len = n as u16;
     *slot = Some(d);
     epoll_edge(&FdKind::Unix(di));
+    sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == di));
     true
 }
 
@@ -42848,6 +42872,7 @@ fn unix_wake(conn: usize) {
         if matches!(k.kind, UnixKind::Stream { conn: c, .. } if c == conn)
         {
             epoll_edge(&FdKind::Unix(i));
+            sigio_scan(|k| matches!(k, FdKind::Unix(x) if *x == i));
         }
     }
     wake_pollers();
@@ -43012,6 +43037,10 @@ fn unix_wake_accept(li: usize) {
 /// push backlog, flip the sleeper's sock to Stream side 0); a
 /// full backlog again leaves it asleep for the next accept.
 fn unix_wake_conn(li: usize) {
+    // SIGIO fires after the task sweep — sigio_scan reborrows
+    // TASKS, which the iter_mut below still holds.
+    static mut SIGIO_UIS: [usize; MAX_TASKS] = [usize::MAX; MAX_TASKS];
+    let mut nuis = 0usize;
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for t in tasks.iter_mut().flatten() {
         if t.state != TaskState::Blocked {
@@ -43081,6 +43110,23 @@ fn unix_wake_conn(li: usize) {
         t.wait_on = WaitOn::None;
         t.wait_deadline = 0;
         t.state = TaskState::Runnable;
+        // Backlog push made the listener readable; the connector's
+        // Fresh->Stream flip made it writable — collect for the
+        // post-sweep SIGIO (each task enqueues at most once, so
+        // nuis stays within MAX_TASKS).
+        unsafe {
+            (*core::ptr::addr_of_mut!(SIGIO_UIS))[nuis] = ui;
+        }
+        nuis += 1;
+    }
+    if nuis > 0 {
+        // One listener-readable edge covers every enqueue this
+        // sweep performed.
+        sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == li));
+        for j in 0..nuis {
+            let ui = unsafe { (*core::ptr::addr_of!(SIGIO_UIS))[j] };
+            sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == ui));
+        }
     }
 }
 
@@ -44941,6 +44987,11 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
             socks[ui].as_mut().unwrap().kind =
                 UnixKind::Stream { conn, side: 0 };
             unix_wake_accept(li);
+            // Listener gained a pending conn (readable); the
+            // connector's Fresh->Stream flip made it writable.
+            sigio_scan(|k| {
+                matches!(k, FdKind::Unix(i) if *i == li || *i == ui)
+            });
             return 0;
         }
     }
@@ -45980,6 +46031,7 @@ fn tcp_rx_conn(
                 wake_waiter(WaitOn::TcpConn(ci, k.gen), 0);
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
+                sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
             }
         }
         TcpState::SynRecv => {
@@ -46002,6 +46054,8 @@ fn tcp_rx_conn(
                     wake_accept(li);
                     epoll_edge(&FdKind::Tcp(li));
                     wake_pollers();
+                    // Pending conn makes the listener readable.
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == li));
                 } else {
                     // Listener gone or backlog full — RST the child.
                     let (pm, pi, sp, dp, sn, xns) = {
@@ -46023,6 +46077,7 @@ fn tcp_rx_conn(
                 k.fin_acked = true;
             }
             let mut close_me = false;
+            let mut lclosed = false;
             if seq != k.rcv_nxt {
                 // Out-of-order, duplicate, or retransmitted segment:
                 // answer with the cumulative ack like a real stack —
@@ -46067,11 +46122,14 @@ fn tcp_rx_conn(
                 {
                     k.state = TcpState::Closed;
                     close_me = k.orphan;
+                    lclosed = true;
                 }
                 wake_tcp_recv(ci);
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
-                if adv > 0 {
+                // adv==0 bare ACKs still transition FinWait->Closed —
+                // the EOF/HUP edge is a readiness change too.
+                if adv > 0 || lclosed {
                     sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
                 }
             }
@@ -46088,6 +46146,7 @@ fn tcp_rx_conn(
                 wake_tcp_recv(ci);
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
+                sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
             }
         }
         _ => {}
@@ -46383,6 +46442,7 @@ fn tcp_retx() {
                     wake_waiter(WaitOn::TcpConn(si, gen),
                                 (-110i64) as u64);
                     epoll_edge(&FdKind::Tcp(si));
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
                     wake_pollers();
                     continue;
                 }
@@ -47403,6 +47463,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                         k.shut |= pmask as u8;
                     }
                     epoll_edge(&FdKind::Unix(pi));
+                    sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == pi));
                 }
             }
             // unix_shutdown runs sk_state_change on every kind —
@@ -47436,6 +47497,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                 }
             }
             epoll_edge(&FdKind::Unix(ui));
+            sigio_scan(|k| matches!(k, FdKind::Unix(i) if *i == ui));
             wake_pollers();
             0
         }
@@ -47478,6 +47540,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                 }
             }
             epoll_edge(&FdKind::Udp(si));
+            sigio_scan(|k| matches!(k, FdKind::Udp(i) if *i == si));
             wake_pollers();
             if connected {
                 0
@@ -47508,6 +47571,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                     // fires on the ENOTCONN path too — the latched
                     // mask already changed ofd_revents' answer.
                     epoll_edge(&FdKind::Tcp(si));
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
                     wake_pollers();
                     return ENOTCONN;
                 }
@@ -47559,6 +47623,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                 // fin_rx arm answers 0).
                 wake_tcp_recv(si);
                 epoll_edge(&FdKind::Tcp(si));
+                sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
                 wake_pollers();
             }
             if how >= 1 {
@@ -47606,6 +47671,7 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                 }
             }
             epoll_edge(&FdKind::Tcp(si));
+            sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
             wake_pollers(); // either direction's readiness changed
             0
         }
@@ -47695,6 +47761,7 @@ fn tcp_listener_hangup(si: usize) {
     // poll/epoll waiters rescan — the Closed state now reports
     // POLLIN|POLLHUP where Listen reported nothing.
     epoll_edge(&FdKind::Tcp(si));
+    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
     wake_pollers();
 }
 
@@ -47724,6 +47791,7 @@ fn tcp_abort_connect(si: usize) {
     wake_waiter(WaitOn::TcpConn(si, gen), (-104i64) as u64); // ECONNRESET
     wake_tcp_recv(si);
     epoll_edge(&FdKind::Tcp(si));
+    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
     wake_pollers();
 }
 
