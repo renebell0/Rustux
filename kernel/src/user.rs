@@ -934,6 +934,9 @@ fn pty_read(
     len: u64,
 ) -> u64 {
     const EIO_: u64 = (-5i64) as u64;
+    if len == 0 {
+        return 0; // 0-byte I/O moves nothing — no wake, no SIGIO
+    }
     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
     let Some(p) = pipes.get_mut(ring).and_then(|s| s.as_mut()) else {
         return EBADF;
@@ -1003,6 +1006,9 @@ fn pty_write(
     len: u64,
 ) -> u64 {
     const EIO_: u64 = (-5i64) as u64;
+    if len == 0 {
+        return 0; // 0-byte I/O moves nothing — no wake, no SIGIO
+    }
     let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
     let Some(p) = pipes.get_mut(ring).and_then(|s| s.as_mut()) else {
         return EBADF;
@@ -32916,6 +32922,7 @@ fn ofd_release(oi: usize) {
             _ => None,
         }) {
             let ptys = unsafe { &mut *core::ptr::addr_of_mut!(PTYS) };
+            let mut hup = 0u8;
             if let Some(p) = ptys.get_mut(n).and_then(|s| s.as_mut()) {
                 if master {
                     if p.mopen == 0 {
@@ -32931,6 +32938,7 @@ fn ofd_release(oi: usize) {
                     if p.mopen == 0 {
                         wake_pipe_waiters(WaitOn::PipeRead(p.m2s), (-5i64) as u64);
                         wake_pipe_waiters(WaitOn::PipeWrite(p.s2m), (-5i64) as u64);
+                        hup |= 2; // master gone — slave survives
                     }
                 } else {
                     if p.sopen == 0 {
@@ -32943,6 +32951,7 @@ fn ofd_release(oi: usize) {
                     if p.sopen == 0 {
                         wake_pipe_waiters(WaitOn::PipeRead(p.s2m), (-5i64) as u64);
                         wake_pipe_waiters(WaitOn::PipeWrite(p.m2s), (-5i64) as u64);
+                        hup |= 1; // slave gone — master survives
                     }
                 }
                 if p.mopen == 0 && p.sopen == 0 {
@@ -32980,6 +32989,21 @@ fn ofd_release(oi: usize) {
                         }
                         vfile_free_if_dead(pi);
                     }
+                }
+            }
+            // Hangup SIGIO deferred past the PTYS/p borrows — a
+            // fatal-default delivery would ofd_release under them.
+            // A both-closed retire leaves no survivor to signal.
+            if hup != 0
+                && (unsafe { &*core::ptr::addr_of!(PTYS) })
+                    .get(n)
+                    .is_some_and(|x| x.is_some())
+            {
+                if hup & 1 != 0 {
+                    sigio_pty_hup(n, false);
+                }
+                if hup & 2 != 0 {
+                    sigio_pty_hup(n, true);
                 }
             }
         }
@@ -33522,6 +33546,56 @@ fn sigio_pipe(id: usize, rd: bool, wr: bool) {
     });
 }
 
+/// Dev-OFD matcher for one pty minor: rdev major 128 is the ptm
+/// master, 136 the pts/N slave (ptmx_open's encoding). Matches
+/// ofd_pty's major-only rule — no fmt gate.
+fn sigio_pty_dev(maj: u32, n: usize) {
+    sigio_scan(|k| match k {
+        FdKind::Dev(j) => vfile(*j).is_some_and(|v| {
+            v.rdev == ((maj << 8) | n as u32)
+        }),
+        _ => false,
+    });
+}
+
+/// SIGIO for a pty ring transition, called from pipe_wake_dir with
+/// the settled both-directions flags — same contract as sigio_pipe.
+/// `rd` names the end that READS `ring` (data landed → readable);
+/// `wr` the end that WRITES it (space freed → writable). m2s's
+/// reader is the slave (136) and writer the master (128); s2m
+/// inverts both.
+fn sigio_pty_ring(id: usize, rd: bool, wr: bool) {
+    if !rd && !wr {
+        return;
+    }
+    let ptys = unsafe { &*core::ptr::addr_of!(PTYS) };
+    let Some((n, m2s)) = ptys.iter().enumerate().find_map(|(n, p)| {
+        p.as_ref().and_then(|p| {
+            if p.m2s == id {
+                Some((n, true))
+            } else if p.s2m == id {
+                Some((n, false))
+            } else {
+                None
+            }
+        })
+    }) else {
+        return;
+    };
+    if rd {
+        sigio_pty_dev(if m2s { 136 } else { 128 }, n);
+    }
+    if wr {
+        sigio_pty_dev(if m2s { 128 } else { 136 }, n);
+    }
+}
+
+/// SIGIO for a pty hangup — the surviving end's Dev OFD sees HUP on
+/// both directions; the closing end is mid-release.
+fn sigio_pty_hup(n: usize, slave: bool) {
+    sigio_pty_dev(if slave { 136 } else { 128 }, n);
+}
+
 /// After a pipe's fill level changes, settle both wait directions.
 /// A woken reader frees space (writers may fit); a woken writer adds
 /// data (more readers may be fed). Every wake clears wait_on, so
@@ -33545,6 +33619,7 @@ fn pipe_wake_dir(id: usize, mut rd: bool, mut wr: bool) {
         }
     }
     sigio_pipe(id, rd, wr);
+    sigio_pty_ring(id, rd, wr);
     wake_pollers();
 }
 
@@ -35146,12 +35221,18 @@ fn signalfd_read(ctx: &mut UCtx, i: usize, buf: u64, len: u64) -> u64 {
 
 /// Queue one event on an instance; overflow marks the flag rather
 /// than dropping silently.
-fn ino_q_push(i: usize, ev: InoEv) {
+/// Queue one event on instance `i`. Returns false only when the
+/// instance slot is dead — callers collecting SIGIO targets use it
+/// to skip phantom fires. The SIGIO scan itself is deferred to the
+/// emitter's top level: every caller reaches here under a live
+/// `&mut INOTIFY`, and a delivered fatal signal can synchronously
+/// exit a task whose ofd_release writes this same table.
+fn ino_q_push(i: usize, ev: InoEv) -> bool {
     let Some(inst) = (unsafe { &mut *core::ptr::addr_of_mut!(INOTIFY) })
         .get_mut(i)
         .and_then(|s| s.as_mut())
     else {
-        return;
+        return false;
     };
     if let Some(s) = inst.q.iter_mut().find(|s| s.is_none()) {
         *s = Some(ev);
@@ -35159,6 +35240,7 @@ fn ino_q_push(i: usize, ev: InoEv) {
         inst.overflow = true;
     }
     epoll_edge(&FdKind::Inotify(i));
+    true
 }
 
 /// Emit a filesystem event: `path` is canonical (no leading '/').
@@ -35174,6 +35256,7 @@ fn ino_report(path: &[u8], mask: u32, cookie: u32) {
     let parent = &path[..path.len() - base.len() - (base.len() < path.len()) as usize];
     let selfmask = mask & (IN_DELETE_SELF | IN_MOVE_SELF);
     let mut queued = false;
+    let mut sigio_mask = 0u8;
     let insts = unsafe { &mut *core::ptr::addr_of_mut!(INOTIFY) };
     for ii in 0..MAX_INOTIFY {
         let Some(inst) = insts[ii].as_mut() else { continue };
@@ -35185,10 +35268,12 @@ fn ino_report(path: &[u8], mask: u32, cookie: u32) {
                 // events need the mask bit like Linux filtering.
                 let m = if selfmask != 0 { selfmask } else { mask };
                 if m & w.mask & IN_ALL_EVENTS != 0 || selfmask != 0 {
-                    ino_q_push(ii, InoEv {
+                    if ino_q_push(ii, InoEv {
                         wd: wi as i32 + 1, mask: m, cookie,
                         name: [0; 128], nlen: 0,
-                    });
+                    }) {
+                        sigio_mask |= 1 << ii;
+                    }
                     queued = true;
                 }
             } else if w.dir && wpath == parent {
@@ -35200,7 +35285,9 @@ fn ino_report(path: &[u8], mask: u32, cookie: u32) {
                     let n = base.len().min(128);
                     ev.name[..n].copy_from_slice(&base[..n]);
                     ev.nlen = n as u8;
-                    ino_q_push(ii, ev);
+                    if ino_q_push(ii, ev) {
+                        sigio_mask |= 1 << ii;
+                    }
                     queued = true;
                 }
             }
@@ -35219,6 +35306,13 @@ fn ino_report(path: &[u8], mask: u32, cookie: u32) {
             if let WaitOn::Inotify(ii) = t.wait_on {
                 ino_deposit(t, ii);
             }
+        }
+    }
+    // SIGIO fires only now — every INOTIFY borrow above is dead, so
+    // a fatal-default delivery can't release_fds under a live &mut.
+    for ii in 0..MAX_INOTIFY {
+        if sigio_mask & (1 << ii) != 0 {
+            sigio_scan(|k| matches!(k, FdKind::Inotify(x) if *x == ii));
         }
     }
 }
@@ -35264,6 +35358,7 @@ fn ino_watch_kill(ii: usize, wi: usize) {
 
 /// Drop every watch that sits on `path` (self-delete or move).
 fn ino_report_self_loss(path: &[u8], selfmask: u32, cookie: u32) {
+    let mut sigio_mask = 0u8;
     let insts = unsafe { &mut *core::ptr::addr_of_mut!(INOTIFY) };
     for ii in 0..MAX_INOTIFY {
         let Some(inst) = insts[ii].as_mut() else { continue };
@@ -35272,12 +35367,20 @@ fn ino_report_self_loss(path: &[u8], selfmask: u32, cookie: u32) {
                 .as_ref()
                 .is_some_and(|w| &w.path[..w.nlen as usize] == path);
             if kill {
-                ino_q_push(ii, InoEv {
+                if ino_q_push(ii, InoEv {
                     wd: wi as i32 + 1, mask: selfmask, cookie,
                     name: [0; 128], nlen: 0,
-                });
+                }) {
+                    sigio_mask |= 1 << ii;
+                }
                 ino_watch_kill(ii, wi);
             }
+        }
+    }
+    // Deferred like ino_report — INOTIFY borrows are all dead here.
+    for ii in 0..MAX_INOTIFY {
+        if sigio_mask & (1 << ii) != 0 {
+            sigio_scan(|k| matches!(k, FdKind::Inotify(x) if *x == ii));
         }
     }
 }
@@ -35421,6 +35524,7 @@ pub fn inotify_rm_watch(fd: u64, wd: u64) -> u64 {
                 && inst.watches[wi - 1].is_some() =>
         {
             ino_watch_kill(i, wi - 1);
+            sigio_scan(|k| matches!(k, FdKind::Inotify(x) if *x == i));
             0
         }
         _ => EINVAL,
@@ -35601,6 +35705,7 @@ fn fano_emit(path: &[u8], evmask: u64) {
         return;
     }
     let is_dir = dir_exists(path) && !is_file(path);
+    let mut sigio_mask = 0u8;
     for (gi, g) in insts.iter().enumerate() {
         let hit = g.as_ref().is_some_and(|inst| {
             inst.marks
@@ -35614,18 +35719,29 @@ fn fano_emit(path: &[u8], evmask: u64) {
         let mask = if is_dir { evmask | FAN_ONDIR } else { evmask };
         let Ok((hn, enc, mid)) = handle_encode(path) else { continue };
         let Some(ev) = fano_record(mask, &enc, hn, mid) else { continue };
-        fano_push(gi, ev);
+        if fano_push(gi, ev) {
+            sigio_mask |= 1 << gi;
+        }
+    }
+    // Deferred like ino_report — no FANOS borrow is live here, so a
+    // fatal-default SIGIO delivery can't ofd_release under one.
+    for gi in 0..MAX_FANOS {
+        if sigio_mask & (1 << gi) != 0 {
+            sigio_scan(|k| matches!(k, FdKind::Fano(x) if *x == gi));
+        }
     }
 }
 
 /// Queue `ev` on group `gi`, edge-trigger epoll interests, and
-/// drain into any blocked reader's buffer.
-fn fano_push(gi: usize, ev: FanoEv) {
+/// drain into any blocked reader's buffer. Returns false only when
+/// the group slot is dead. SIGIO is the emitter's job — see
+/// fano_emit's deferred scan.
+fn fano_push(gi: usize, ev: FanoEv) -> bool {
     let Some(inst) = (unsafe { &mut *core::ptr::addr_of_mut!(FANOS) })
         .get_mut(gi)
         .and_then(|s| s.as_mut())
     else {
-        return;
+        return false;
     };
     if let Some(s) = inst.q.iter_mut().find(|s| s.is_none()) {
         *s = Some(ev);
@@ -35640,6 +35756,7 @@ fn fano_push(gi: usize, ev: FanoEv) {
             fano_deposit(t, gi);
         }
     }
+    true
 }
 
 /// ofd_release sweeps WaitOn::Fano sleepers before FANOS dies —

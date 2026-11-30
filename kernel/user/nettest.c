@@ -24,10 +24,12 @@
 #include <sys/timerfd.h>
 #include <sys/time.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <mqueue.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <linux/netlink.h>
 #include <linux/if_packet.h>
@@ -2588,6 +2590,85 @@ int main(void) {
             close(a2);
             close(c2);
             close(sl2);
+        }
+    }
+
+    /* Non-socket SIGIO (host-verified): inotify event queues and
+       pty Dev fds deliver like sockets; eventfd/timerfd confirmed
+       silent on Linux and stay silent here by design. */
+    {
+        signal(SIGUSR1, onio);
+        io_hits = 0;
+        int iof = inotify_init1(0);
+        check(iof >= 0, "sigioi init");
+        if (iof >= 0) {
+            fcntl(iof, F_SETOWN, getpid());
+            fcntl(iof, F_SETSIG, SIGUSR1);
+            fcntl(iof, F_SETFL, fcntl(iof, F_GETFL) | O_ASYNC);
+            check(mkdir("/sigioi.d", 0700) == 0 ||
+                  errno == EEXIST, "sigioi mkdir");
+            int iwd = inotify_add_watch(iof, "/sigioi.d",
+                                        IN_CREATE);
+            check(iwd >= 0, "sigioi watch");
+            int cf = open("/sigioi.d/x", O_CREAT | O_WRONLY,
+                          0600);
+            check(cf >= 0, "sigioi create");
+            if (cf >= 0) close(cf);
+            usleep(30000);
+            check(io_hits == 1, "sigioi delivered");
+            unlink("/sigioi.d/x");
+            rmdir("/sigioi.d");
+            close(iof);
+        }
+    }
+    {
+        signal(SIGUSR1, onio);
+        signal(SIGUSR2, onio2);
+        io_hits = 0;
+        io_hits2 = 0;
+        int m = posix_openpt(O_RDWR | O_NOCTTY);
+        check(m >= 0, "sigio pty master");
+        if (m >= 0) {
+            check(unlockpt(m) == 0, "sigio pty unlock");
+            char *pn = ptsname(m);
+            int s = pn ? open(pn, O_RDWR | O_NOCTTY) : -1;
+            check(s >= 0, "sigio pty slave");
+            if (s >= 0) {
+                /* slave armed on SIGUSR1: master->slave data makes
+                   the slave readable; master armed on SIGUSR2 for
+                   the reverse direction and the hangup edge. */
+                fcntl(s, F_SETOWN, getpid());
+                fcntl(s, F_SETSIG, SIGUSR1);
+                fcntl(s, F_SETFL,
+                      fcntl(s, F_GETFL) | O_ASYNC);
+                fcntl(m, F_SETOWN, getpid());
+                fcntl(m, F_SETSIG, SIGUSR2);
+                fcntl(m, F_SETFL,
+                      fcntl(m, F_GETFL) | O_ASYNC);
+                char pb[8];
+                check(write(m, "x", 1) == 1, "sigio pty m2s");
+                usleep(30000);
+                check(io_hits == 1, "sigio pty slave rd");
+                /* Draining frees ring space — the peer WRITER's
+                   fd gains writability and signals too. */
+                read(s, pb, 1);
+                usleep(20000);
+                check(io_hits2 == 1, "sigio pty master wr");
+                io_hits2 = 0;
+                io_hits = 0;
+                check(write(s, "y", 1) == 1, "sigio pty s2m");
+                usleep(30000);
+                check(io_hits2 == 1, "sigio pty master rd");
+                read(m, pb, 1);
+                usleep(20000);
+                check(io_hits == 1, "sigio pty slave wr");
+                io_hits = 0;
+                int h0 = io_hits2;
+                close(s);
+                usleep(30000);
+                check(io_hits2 == h0 + 1, "sigio pty hup");
+            }
+            close(m);
         }
     }
 
