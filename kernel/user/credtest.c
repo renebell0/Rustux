@@ -1670,14 +1670,15 @@ int main(int argc, char **argv) {
             if (!(WIFEXITED(nws) && WEXITSTATUS(nws) == 0)) bad++;
         }
         /* create with a hostile umask — the ACL must IGNORE it:
-           mode 0666 masks USER_OBJ rw-, MASK rw-, OTHER stays ---
-           -> recomputed mode 0660 regardless of umask 0077 */
+           mode 0666 masks USER_OBJ rwx->rw-, MASK r-x->r--,
+           OTHER stays --- -> recomputed mode 0640 regardless of
+           umask 0077 */
         umask(0077);
         int f1 = open("daclin/f1", O_CREAT | O_WRONLY, 0666);
         if (f1 >= 0) close(f1); else bad++;
         umask(0022);
         struct stat st1;
-        if (stat("daclin/f1", &st1) != 0 || (st1.st_mode & 0777) != 0660) {
+        if (stat("daclin/f1", &st1) != 0 || (st1.st_mode & 0777) != 0640) {
             printf("credtest: inherit mode=%o\n", (int)(st1.st_mode & 0777));
             bad++;
         }

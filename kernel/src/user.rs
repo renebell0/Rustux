@@ -29195,7 +29195,7 @@ pub fn path_x_allow(cpath: &[u8]) -> bool {
         let Some(di) = vdir_find(&cpath[..i]) else { continue };
         let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
         let Some(d) = ds[di].as_ref() else { continue };
-        if !dac_check(t.uid, d.uid, d.gid, d.mode, 1) {
+        if !dac_vdir(di, t.uid, d.uid, d.gid, d.mode, 1) {
             return false;
         }
     }
@@ -29837,7 +29837,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if let Some(di) = vdir_find(path) {
             let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
             if let Some(d) = ds[di].as_ref() {
-                if !dac_check(t.uid, d.uid, d.gid, d.mode, 4) {
+                if !dac_vdir(di, t.uid, d.uid, d.gid, d.mode, 4) {
                     return (-13i64) as u64; // EACCES
                 }
             }
@@ -30299,6 +30299,50 @@ fn posix_acl_perm(
 }
 
 /// Fetch a vfile's access ACL, if it carries a valid one.
+/// posix_acl_update_mode: chmod rewrites an access ACL's base
+/// entries from the mode's class bits — user_obj/other directly,
+/// the MASK (or group_obj when maskless) for the group class.
+/// Applies to vfiles and vdirs alike; a no-op without an ACL.
+fn acl_chmod_sync(key: usize, mode: u64) {
+    let Some(xi) = xattr_slot(key, b"system.posix_acl_access") else {
+        return;
+    };
+    let xs = unsafe { &mut *core::ptr::addr_of_mut!(XATTRS) };
+    let Some(x) = xs[xi].as_mut() else { return };
+    if x.vlen < 4 + 3 * 8 {
+        return;
+    }
+    let n = (x.vlen - 4) / 8;
+    let uperm = ((mode >> 6) & 7) as u16;
+    let gperm = ((mode >> 3) & 7) as u16;
+    let operm = (mode & 7) as u16;
+    let mut has_mask = false;
+    for k in 0..n {
+        let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
+        let newp = match tag {
+            ACL_USER_OBJ => Some(uperm),
+            ACL_OTHER => Some(operm),
+            ACL_MASK => {
+                has_mask = true;
+                Some(gperm)
+            }
+            _ => None,
+        };
+        if let Some(p) = newp {
+            x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&p.to_le_bytes());
+        }
+    }
+    if !has_mask {
+        for k in 0..n {
+            let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
+            if tag == ACL_GROUP_OBJ {
+                x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&gperm.to_le_bytes());
+                break;
+            }
+        }
+    }
+}
+
 fn xattr_acl(vfi: usize) -> Option<usize> {
     xattr_slot(vfi, b"system.posix_acl_access")
 }
@@ -31290,44 +31334,9 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
         v.mode = (mode & 0o7777) as u16;
         v.ctime = s;
         v.ctime_ns = ns;
-        // POSIX ACL mask sync (Linux posix_acl_update_mode): chmod on
-        // an ACL-bearing file rewrites the base entries to the mode's
-        // class bits — user_obj/other directly, the MASK (or group_obj
-        // when maskless) for the group class.
-        if let Some(xi) = xattr_acl(vfile_real(i)) {
-            let xs = unsafe { &mut *core::ptr::addr_of_mut!(XATTRS) };
-            if let Some(x) = xs[xi].as_mut() {
-                let n = (x.vlen - 4) / 8;
-                let uperm = ((mode >> 6) & 7) as u16;
-                let gperm = ((mode >> 3) & 7) as u16;
-                let operm = (mode & 7) as u16;
-                let mut has_mask = false;
-                for k in 0..n {
-                    let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
-                    let newp = match tag {
-                        ACL_USER_OBJ => Some(uperm),
-                        ACL_OTHER => Some(operm),
-                        ACL_MASK => {
-                            has_mask = true;
-                            Some(gperm)
-                        }
-                        _ => None,
-                    };
-                    if let Some(p) = newp {
-                        x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&p.to_le_bytes());
-                    }
-                }
-                if !has_mask {
-                    for k in 0..n {
-                        let tag = u16::from_le_bytes([x.value[4 + k * 8], x.value[4 + k * 8 + 1]]);
-                        if tag == ACL_GROUP_OBJ {
-                            x.value[4 + k * 8 + 2..4 + k * 8 + 4].copy_from_slice(&gperm.to_le_bytes());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        // POSIX ACL mask sync (Linux posix_acl_update_mode) — the
+        // shared helper covers vfiles and vdirs alike.
+        acl_chmod_sync(vfile_real(i), mode);
         ino_report(p, IN_ATTRIB, 0);
         return 0;
     }
@@ -31341,6 +31350,7 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
         d.mode = (mode & 0o7777) as u16;
         d.ctime = s;
         d.ctime_ns = ns;
+        acl_chmod_sync(vdir_xkey(i), mode);
         ino_report(p, IN_ATTRIB, 0);
         return 0;
     }
@@ -31382,6 +31392,7 @@ pub fn fd_chmod(fd: u64, mode: u64) -> u64 {
             v.mode = (mode & 0o7777) as u16;
             v.ctime = s;
             v.ctime_ns = ns;
+            acl_chmod_sync(*i, mode);
             let mut nm = [0u8; 128];
             nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
             ino_report(&nm[..v.nlen], IN_ATTRIB, 0);
@@ -31400,6 +31411,7 @@ pub fn fd_chmod(fd: u64, mode: u64) -> u64 {
             d.mode = (mode & 0o7777) as u16;
             d.ctime = s;
             d.ctime_ns = ns;
+            acl_chmod_sync(vdir_xkey(i), mode);
             let mut nm = [0u8; 128];
             nm[..d.nlen].copy_from_slice(&d.path[..d.nlen]);
             ino_report(&nm[..d.nlen], IN_ATTRIB, 0);
