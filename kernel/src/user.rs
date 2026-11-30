@@ -2214,7 +2214,12 @@ pub fn fault_signal(
 fn deliver_for(n: usize) -> bool {
     let st = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
-        if unmasked_pending(t).is_some() {
+        // A kernel-frame-suspended task's ctx is stale — delivery
+        // into it would be consumed but never observed (the frame
+        // completes through the syscall exit path, whose own
+        // deliver_current handles the pend). Skip; latency is one
+        // batch.
+        if t.kf_sp == 0 && unmasked_pending(t).is_some() {
             let mut c = t.ctx;
             maybe_deliver(t, &mut c);
             t.ctx = c;
@@ -2239,6 +2244,91 @@ fn deliver_for(n: usize) -> bool {
         return false;
     }
     st == TaskState::Runnable
+}
+
+/// Voluntary kernel-frame preemption point (run-442). Callable only
+/// from syscall-context loops where every logical invariant is closed
+/// per iteration (no shared-mm mutation in flight — callers gate on
+/// mm_is_shared). Kernel IF is masked throughout syscall execution,
+/// so the pick-then-suspend sequence is inherently atomic: nothing
+/// can run between the pick and the suspension.
+pub fn cond_resched() {
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    if cur == usize::MAX {
+        return;
+    }
+    // pick_next scans AFTER cur round-robin — returning cur means
+    // nothing else is runnable (cheap path, no suspension).
+    let Some(n) = pick_next() else { return };
+    if n == cur {
+        return;
+    }
+    // Deliver n's pending signals BEFORE suspending — delivery is
+    // atomic here and ordering doesn't matter since n hasn't run.
+    // A fatal landing kills n at delivery: bail on this window.
+    if !deliver_for(n) {
+        return;
+    }
+    let kfp: *mut u64 = {
+        let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut().unwrap() };
+        &mut t.kf_sp
+    };
+    // Suspend: the callee-saved image and this return chain persist
+    // on the kstack. Control reaches the next line ONLY when a later
+    // switch resumes this frame (kf_sp zeroed by the resume path) —
+    // the initial direction diverges inside kf_post_yield.
+    unsafe { crate::syscall::kf_yield(kfp, n) };
+}
+
+/// Tail target of the kframe_yield asm — the initial direction of a
+/// voluntary preemption. Diverges into the pre-picked task: kernel
+/// frame if IT is also suspended, user/syscall ctx otherwise.
+#[no_mangle]
+pub extern "C" fn kf_post_yield(n: usize) -> ! {
+    let kf = {
+        let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
+        t.kf_sp
+    };
+    if kf != 0 {
+        kf_resume_into(n)
+    } else {
+        switch_to(n)
+    }
+}
+
+/// Resume a kernel-frame-suspended task: the mirror of switch_to's
+/// incoming side ending in the callee-saved restore instead of iret.
+fn kf_resume_into(n: usize) -> ! {
+    // Outgoing bookkeeping for the current task — same as switch_to.
+    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
+        fxsave(t);
+        let (d, e) = cpu::rd_ds_es();
+        t.ds_sel = d;
+        t.es_sel = e;
+    }
+    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    let sp = {
+        let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
+        t.nswitch += 1;
+        fxrstor(&t.fx);
+        // SAFETY: MSR write of a task-owned user FS base.
+        unsafe { cpu::wrmsr(cpu::MSR_FS_BASE, t.fs_base) };
+        unsafe { cpu::wrmsr(cpu::MSR_GS_BASE, t.gs_base) };
+        for (i, &d) in t.tls.iter().enumerate() {
+            cpu::install_tls(i, d);
+        }
+        cpu::load_iomap(iop_map(t.tgid));
+        load_ldt_of(t);
+        load_data_sels(t);
+        syscall::set_kstack(t.kstack_top);
+        // SAFETY: pml4 is a live task-owned PML4.
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) t.pml4) };
+        let sp = t.kf_sp;
+        t.kf_sp = 0;
+        sp
+    };
+    unsafe { crate::syscall::kf_restore(sp) }
 }
 
 /// pick_next + signal delivery: the chosen task's ctx is rewritten
@@ -3413,6 +3503,11 @@ pub struct Task {
     /// utime/stime; perf_event_open's software events read them.
     pfaults: u64,
     nswitch: u64,
+    /// Kernel-frame suspension (run-442 cond_resched): nonzero while
+    /// this task is voluntarily preempted mid-syscall — the rsp of
+    /// its callee-saved image on its own kstack. Zero in every other
+    /// state (user ctx, blocked, zombie).
+    kf_sp: u64,
     /// setitimer/alarm state: [deadline, interval] per which — REAL
     /// counts TICKS (wall), VIRTUAL counts utime, PROF utime+stime.
     /// deadline==0 means disarmed. Fork doesn't inherit (fresh
@@ -10502,6 +10597,7 @@ fn load(img: &[u8]) -> Option<Task> {
         stime: 0,
         pfaults: 0,
         nswitch: 0,
+        kf_sp: 0,
         itimers: [[0; 2]; 3],
         cmdline: [0; 256],
         cmdline_len: 0,
@@ -11126,6 +11222,14 @@ pub fn sys_mmap(
         return ENOMEM;
     }
     let leaf = prot_leaf(prot);
+    // run-442: yield inside the population loop every 64 pages —
+    // the run-441 measurement's worst offender (489ms for large
+    // arenas). Gated on a private mm: a CLONE_VM sibling could
+    // otherwise interleave mm mutations against the open loop
+    // invariant (Linux holds mmap_lock here; rustux has none —
+    // syscalls were atomic until this rung).
+    let yield_ok = !mm_is_shared(t.pml4);
+    let mut since = 0u32;
     let mut v = va;
     while v < va + len {
         if map_page(t, v, leaf).is_none() {
@@ -11138,6 +11242,13 @@ pub fn sys_mmap(
             return ENOMEM;
         }
         v += PAGE;
+        if yield_ok {
+            since += 1;
+            if since == 64 {
+                since = 0;
+                cond_resched();
+            }
+        }
     }
     if let Some(ui) = uring_slot {
         if let Some(u) = urings()[ui].as_mut() {
@@ -14547,10 +14658,23 @@ pub fn sys_munmap(addr: u64, len: u64) -> u64 {
     if clip_entry_count(t, lo, hi) > MAX_RANGES {
         return (-12i64) as u64; // ENOMEM — atomic bail before touching
     }
+    // run-442: same voluntary-yield window as mmap — the VMA clip
+    // after the loop is ledger-only state no concurrent operation
+    // can observe inconsistently on a private mm (signal teardown
+    // can't run mid-syscall; fork/exec are same-task serialized).
+    let yield_ok = !mm_is_shared(t.pml4);
+    let mut since = 0u32;
     let mut v = lo;
     while v < hi {
         unmap_page(t, v);
         v += PAGE;
+        if yield_ok {
+            since += 1;
+            if since == 64 {
+                since = 0;
+                cond_resched();
+            }
+        }
     }
     shm_unmap_range(t, lo, hi);
     range_clip(t, lo, hi);
@@ -24422,6 +24546,7 @@ pub fn nt_thread_create(
         stime: 0,
         pfaults: 0,
         nswitch: 0,
+        kf_sp: 0,
         itimers: [[0; 2]; 3],
         cmdline: p.cmdline,
         cmdline_len: p.cmdline_len,
@@ -49705,7 +49830,7 @@ fn switch_to(n: usize) -> ! {
         t.es_sel = e;
     }
     unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
-    let (ctx, pml4, kst) = {
+    let (ctx, pml4, kst, kf) = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
         fxrstor(&t.fx);
@@ -49721,9 +49846,21 @@ fn switch_to(n: usize) -> ! {
         cpu::load_iomap(iop_map(t.tgid));
         load_ldt_of(t);
         load_data_sels(t);
-        (&t.ctx as *const UCtx, t.pml4, t.kstack_top)
+        let kf = t.kf_sp;
+        if kf != 0 {
+            t.kf_sp = 0;
+        }
+        (&t.ctx as *const UCtx, t.pml4, t.kstack_top, kf)
     };
     syscall::set_kstack(kst);
+    if kf != 0 {
+        // A kernel-frame-suspended task resumes through its
+        // callee-saved image, not a user iret frame. cr3 is still
+        // needed — sched_iret does it inline, so do it here.
+        // SAFETY: pml4 is a live task-owned PML4.
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) pml4) };
+        unsafe { crate::syscall::kf_restore(kf) }
+    }
     unsafe { syscall::sched_iret(ctx, pml4) }
 }
 
@@ -50461,6 +50598,44 @@ fn block_switch() -> ! {
     }
 }
 
+/// IRQ-path mirror of resume_ctx for a kernel-frame-suspended task:
+/// identical incoming setup, divergence through the callee-saved
+/// image instead of returning a ctx pointer. EOI already happened
+/// (timer_tick issues it first), so abandoning the IRQ frame here
+/// is interrupt-controller safe; the frame memory itself is dead
+/// stack space the next syscall reuses.
+fn resume_kf_irq(n: usize) -> ! {
+    if let Some(t) = unsafe {
+        (*core::ptr::addr_of_mut!(TASKS))[*core::ptr::addr_of!(CUR_I)].as_mut()
+    } {
+        let (d, e) = cpu::rd_ds_es();
+        t.ds_sel = d;
+        t.es_sel = e;
+    }
+    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    let sp = {
+        let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
+        t.nswitch += 1;
+        syscall::set_kstack(t.kstack_top);
+        // SAFETY: pml4 is a live task-owned PML4.
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) t.pml4) };
+        fxrstor(&t.fx);
+        // SAFETY: MSR write of a task-owned user FS base.
+        unsafe { cpu::wrmsr(cpu::MSR_FS_BASE, t.fs_base) };
+        unsafe { cpu::wrmsr(cpu::MSR_GS_BASE, t.gs_base) };
+        for (i, &d) in t.tls.iter().enumerate() {
+            cpu::install_tls(i, d);
+        }
+        cpu::load_iomap(iop_map(t.tgid));
+        load_ldt_of(t);
+        load_data_sels(t);
+        let sp = t.kf_sp;
+        t.kf_sp = 0;
+        sp
+    };
+    unsafe { crate::syscall::kf_restore(sp) }
+}
+
 /// Resume task n from the IRQ path: set kstack + cr3 and return its
 /// ctx for the dispatch stub to pop+iret.
 fn resume_ctx(n: usize) -> *const UCtx {
@@ -50734,6 +50909,11 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     // again after — same idiom as block_switch.
                     unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
                     if let Some(n) = pick_ready() {
+                        if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+                            .as_ref().is_some_and(|t| t.kf_sp != 0)
+                        {
+                            resume_kf_irq(n);
+                        }
                         return resume_ctx(n);
                     }
                 }
@@ -50743,6 +50923,11 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     if n == cur {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         return &tasks[cur].as_ref().unwrap().ctx;
+    }
+    if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+        .as_ref().is_some_and(|t| t.kf_sp != 0)
+    {
+        resume_kf_irq(n);
     }
     resume_ctx(n)
 }
@@ -51225,6 +51410,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         stime: 0,
         pfaults: 0,
         nswitch: 0,
+        kf_sp: 0,
         itimers: [[0; 2]; 3],
         cmdline: p.cmdline,
         cmdline_len: p.cmdline_len,
@@ -51591,6 +51777,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         stime: 0,
         pfaults: 0,
         nswitch: 0,
+        kf_sp: 0,
         itimers: [[0; 2]; 3],
         cmdline: p.cmdline,
         cmdline_len: p.cmdline_len,

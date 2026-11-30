@@ -179,6 +179,46 @@ sched_launch:
     mov rax, cr3
     mov [rip + KCR3], rax
     mov [rip + KSP], rsp
+    .globl kframe_yield
+kframe_yield:
+    // rdi = &mut cur.kf_sp, rsi = pre-picked next task index.
+    // Push callee-saved; the image + return chain stay on this
+    // kstack untouched (everything below executes deeper). The
+    // initial direction tail-calls kf_post_yield and never comes
+    // back; the resumed direction is entered by kframe_restore
+    // popping the image and ret-ing into the caller of this fn.
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rdi], rsp
+    mov rdi, rsi
+    call kf_post_yield
+    // unreachable in the initial direction; the resumed direction
+    // never passes through here either (kframe_restore rets into
+    // the caller) — kept only for layout clarity.
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+    .globl kframe_restore
+kframe_restore:
+    // rdi = a suspended task's kf_sp — adopt its kernel frame.
+    mov rsp, rdi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
     // Fall into sched_iret — rcx/rdx still carry the arguments.
     .globl sched_iret
 sched_iret:
@@ -226,6 +266,8 @@ user_terminate:
 unsafe extern "win64" {
     fn user_terminate() -> !;
     fn syscall_entry();
+    fn kframe_yield(kfp: *mut u64, next: usize);
+    fn kframe_restore(sp: u64) -> !;
     fn int80_entry();
     /// Resume a task ctx: cr3 = pml4, rsp = ctx, pop GPRs, iretq.
     /// Never returns — the caller's stack is abandoned.
@@ -2922,4 +2964,12 @@ pub fn stretch_report() {
             None => break,
         }
     }
+}
+
+/// Cond-resched primitives — implemented in the entry asm above.
+pub unsafe fn kf_yield(kfp: *mut u64, next: usize) {
+    unsafe { kframe_yield(kfp, next) };
+}
+pub unsafe fn kf_restore(sp: u64) -> ! {
+    unsafe { kframe_restore(sp) }
 }
