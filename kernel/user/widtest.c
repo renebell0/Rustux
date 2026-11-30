@@ -175,9 +175,22 @@ int main(void) {
           "WEXITED sees the same zombie");
 
     // ---- P_PGID ----------------------------------------------------------
+    int sg[2];
+    if (pipe(sg) != 0) die(90);
     pid_t c7 = fork();
-    if (c7 == 0) { setpgid(0, 0); die(7); }
-    msleep(60);
+    if (c7 == 0) {
+        close(sg[0]);
+        setpgid(0, 0);
+        /* readiness post AFTER the group switch — an unsequenced msleep
+           margin races multi-tick wake latency (run-440 measurement) */
+        char r = 'r';
+        if (write(sg[1], &r, 1) != 1) _exit(91);
+        die(7);
+    }
+    close(sg[1]);
+    char rd;
+    if (read(sg[0], &rd, 1) != 1) die(92);
+    close(sg[0]);
     memset(&si, 0, sizeof si);
     check(waitid(P_PGID, c7, &si, WEXITED) == 0 && si.si_pid == c7 &&
               si.si_status == 7,
