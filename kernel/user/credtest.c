@@ -758,6 +758,78 @@ int main(int argc, char **argv) {
         rmdir("dacsticky");
     }
 
+    // --- protected_symlinks / protected_hardlinks in sticky
+    // world-writable dirs (run-413)
+    {
+        mkdir("dacstash", 0755);
+        int lf = open("dacstash/loot", O_CREAT | O_WRONLY, 0644);
+        check(lf >= 0, "protected-links loot file created");
+        if (lf >= 0) close(lf);
+        chmod("dacstash/loot", 0644); // root-owned, world-readable, not writable
+        mkdir("dactmp", 0777);
+        chmod("dactmp", 01777);       // the /tmp shape
+        /* child1 (uid 1000): plants the link, follows its OWN link
+           (allowed), tests hardlink gates */
+        pid_t c1 = fork();
+        if (c1 == 0) {
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            int n = 0;
+#undef DACCK
+#define DACCK(cond) do { n++; errno = 0; long _r = (long)(cond); \
+            if (!_r) { printf("credtest: dac3check %d failed errno=%d\n", n, errno); \
+            bad++; } } while (0)
+            DACCK(symlink("/dacstash/loot", "dactmp/planted") == 0);
+            /* owner may follow their own link even in a sticky dir */
+            int of = open("dactmp/planted", O_RDONLY);
+            if (of >= 0) close(of);
+            DACCK(of >= 0);
+            /* protected_hardlinks: foreign + unwritable inode EPERMs */
+            errno = 0;
+            DACCK(link("dacstash/loot", "dactmp/hard") == -1 && errno == EPERM);
+            /* positive: hardlink to own file works */
+            int mf = open("dactmp/ownfile", O_CREAT | O_RDWR, 0600);
+            if (mf >= 0) close(mf);
+            DACCK(mf >= 0);
+            DACCK(link("dactmp/ownfile", "dactmp/ownhard") == 0);
+            _exit(bad);
+        }
+        int st1 = 0;
+        waitpid(c1, &st1, 0);
+        check(WIFEXITED(st1) && WEXITSTATUS(st1) == 0,
+              "protected-links owner-side matrix");
+        /* child2 (uid 1001): direct open works, but following the
+           foreign-owned planted link in the sticky dir is EACCES */
+        pid_t c2 = fork();
+        if (c2 == 0) {
+            if (setuid(1001) != 0) _exit(9);
+            int bad = 0;
+            int df = open("dacstash/loot", O_RDONLY);
+            if (df < 0) bad = 1;
+            if (df >= 0) close(df);
+            errno = 0;
+            int pf = open("dactmp/planted", O_RDONLY);
+            if (!(pf == -1 && errno == EACCES)) bad = 2;
+            if (pf >= 0) close(pf);
+            _exit(bad);
+        }
+        int st2b = 0;
+        waitpid(c2, &st2b, 0);
+        check(WIFEXITED(st2b) && WEXITSTATUS(st2b) == 0,
+              "protected_symlinks foreign-follow EACCES");
+        /* positive control: root follows anything */
+        int rf = open("dactmp/planted", O_RDONLY);
+        check(rf >= 0, "protected_symlinks root bypass");
+        if (rf >= 0) close(rf);
+        unlink("dactmp/planted");
+        unlink("dactmp/ownfile");
+        unlink("dactmp/ownhard");
+        unlink("dactmp/hard");
+        rmdir("dactmp");
+        unlink("dacstash/loot");
+        rmdir("dacstash");
+    }
+
     printf("credtest: %d failures\n", fails);
     return fails;
 }

@@ -26709,10 +26709,12 @@ pub fn resolve_links(
             // and the rewrite overwrites cur itself.
             let mut tgt = [0u8; 256];
             let mut tl = 0usize;
+            let mut link_uid = 0u32;
             if let Some(vi) = vfile_find(&cur[..end]) {
                 if let Some(v) = vfile(vi) {
                     if v.is_link && !v.data.is_null() {
                         tl = v.len.min(256);
+                        link_uid = v.uid;
                         // SAFETY: data is a live kmalloc buffer of
                         // len bytes; tl is clamped to both sides.
                         unsafe {
@@ -26743,6 +26745,12 @@ pub fn resolve_links(
                 }
             }
             if tl > 0 {
+                // fs.protected_symlinks: inside a world-writable
+                // sticky dir, following a foreign-owned link is
+                // EACCES — the planted-link-in-/tmp victim class.
+                if !may_follow_link(&cur[..end], link_uid) {
+                    return Err((-13i64) as u64); // EACCES
+                }
                 // A relative target joins the link's own directory;
                 // an absolute one re-roots at the jail like Linux.
                 let (lb, ln, tp, floor) = if tgt[..tl].starts_with(b"/") {
@@ -28414,6 +28422,56 @@ fn sticky_check_path(path: &[u8], obj_uid: u32) -> bool {
     }
 }
 
+/// Is `dir` a world-writable sticky directory (the /tmp shape)?
+/// Untracked implicit dirs answer false — no metadata, no rule.
+fn dir_sticky_world_writable(dir: &[u8]) -> bool {
+    let Some(di) = vdir_find(dir) else { return false };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[di].as_ref() else { return false };
+    d.mode & 0o1000 != 0 && d.mode & 0o002 != 0
+}
+
+/// Linux fs.protected_symlinks may_follow_link: inside a world-
+/// writable sticky directory a symlink is followed only when the
+/// follower's uid owns the link, or the directory's owner owns the
+/// link (the victim's own tree). Root bypasses via CAP_DAC_OVERRIDE
+/// like the rest of the walk. `lpath` is the canonical link path.
+fn may_follow_link(lpath: &[u8], link_uid: u32) -> bool {
+    let Some(t) = cur_mut() else { return true };
+    if t.uid == 0 {
+        return true;
+    }
+    let parent = match lpath.iter().rposition(|&c| c == b'/') {
+        Some(pos) => &lpath[..pos],
+        None => return true, // top-level — implicit root not sticky
+    };
+    if !dir_sticky_world_writable(parent) {
+        return true;
+    }
+    if t.uid == link_uid {
+        return true;
+    }
+    let Some(di) = vdir_find(parent) else { return true };
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    let Some(d) = ds[di].as_ref() else { return true };
+    d.uid == link_uid
+}
+
+/// Linux fs.protected_hardlinks may_linkat: a hardlink to an inode
+/// the caller neither owns nor can write is EPERM — closing the
+/// plant-a-link-to-shadow/passwd class inside shared directories.
+/// CAP_FOWNER (uid 0) bypasses outright.
+fn may_hardlink(v: &VFile) -> bool {
+    let Some(t) = cur_mut() else { return false };
+    if t.uid == 0 {
+        return true;
+    }
+    if t.uid == v.uid {
+        return true;
+    }
+    dac_check(t.uid, v.uid, v.gid, v.mode, 2)
+}
+
 /// exec-bit DAC on a resolved regular vfile — archive/proc images
 /// carry no owner metadata and keep the mode-only test in
 /// sys_execveat. Anything but a regular file passes through.
@@ -29471,6 +29529,9 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         let Some(v) = vfile(i) else { return ENOENT };
         if v.is_link {
             return EPERM_;
+        }
+        if !may_hardlink(v) {
+            return EPERM_; // fs.protected_hardlinks — foreign, unwritable inode
         }
     }
     let vs = unsafe { &mut *core::ptr::addr_of_mut!(VFILES) };
