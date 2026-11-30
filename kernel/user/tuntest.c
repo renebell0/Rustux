@@ -203,7 +203,13 @@ int main(void) {
             char r;
             if (read(sp3[0], &r, 1) != 1) _exit(9);
             usleep(200000);
-            (void)tx_udp(0, "async-tun", 9);
+            /* a tun push drop (TUNBUSY race, full queue) is honest
+               tx loss invisible to sendto — inject unconditionally
+               so the wake proof doesn't depend on one frame landing */
+            for (int tr = 0; tr < 3; tr++) {
+                tx_udp(0, "async-tun", 9);
+                usleep(100000);
+            }
             /* stay alive until the parent's poll has returned —
                a child _exit would wake_pollers itself and mask a
                missing drain (audit fold). */

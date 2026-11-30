@@ -201,7 +201,15 @@ int main(void) {
             char r;
             if (read(sp2[0], &r, 1) != 1) _exit(9);
             usleep(200000);
-            int txr = tx_udp();
+            /* tx loss under load is honest kernel behavior (arp spin
+               window, tx ring full) — retry so the proof doesn't
+               depend on a single transmission landing; exit 7 only
+               if every attempt fails, keeping the drop visible */
+            int txr = -1;
+            for (int tr = 0; tr < 3 && txr <= 0; tr++) {
+                txr = tx_udp();
+                if (txr <= 0) usleep(100000);
+            }
             /* stay alive until the parent's poll has returned —
                a child _exit would wake_pollers itself and mask a
                missing drain (audit fold). */

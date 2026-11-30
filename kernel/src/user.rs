@@ -45441,7 +45441,7 @@ pub fn tun_route(f: &[u8]) -> bool {
             if tap {
                 // TAP readers get the frame as-built — wire padding
                 // is part of the L2 record.
-                tun_push(ti, f)
+                tun_push(ti, f);
             } else {
                 // TUN readers get the bare IP datagram — strip the
                 // wire's 60B minimum-frame padding to ip total_len.
@@ -45451,8 +45451,13 @@ pub fn tun_route(f: &[u8]) -> bool {
                 } else {
                     f.len()
                 };
-                tun_push(ti, &f[14..end])
+                tun_push(ti, &f[14..end]);
             }
+            // The frame is CONSUMED either way: a push drop (TUNBUSY
+            // race, full queue) is honest tx loss like a full ring —
+            // never fall through to the wire, where a tun-bound
+            // frame would leak onto the wrong network.
+            true
         }
         None => false,
     }
