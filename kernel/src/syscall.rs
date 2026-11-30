@@ -196,8 +196,8 @@ kframe_yield:
     push r13
     push r14
     push r15
-    mov qword ptr [rcx], rsp
-    mov rcx, rdx
+    mov rax, qword ptr [rip + KF_KFP]
+    mov qword ptr [rax], rsp
     sub rsp, 8               // 16-align for the call (8 pushes kept parity)
     call kf_post_yield
     // unreachable in both directions (see the Rust side).
@@ -272,7 +272,7 @@ user_terminate:
 unsafe extern "win64" {
     fn user_terminate() -> !;
     fn syscall_entry();
-    fn kframe_yield(kfp: *mut u64, next: usize);
+    fn kframe_yield();
     fn kframe_restore(sp: u64) -> !;
     fn int80_entry();
     /// Resume a task ctx: cr3 = pml4, rsp = ctx, pop GPRs, iretq.
@@ -2972,9 +2972,22 @@ pub fn stretch_report() {
     }
 }
 
+/// ABI-proof transit for the yield asm (single-CPU, IF masked —
+/// inherently atomic): avoids every register-convention question.
+#[no_mangle]
+pub static mut KF_KFP: u64 = 0;
+#[no_mangle]
+pub static mut KF_NEXT: usize = 0;
+
 /// Cond-resched primitives — implemented in the entry asm above.
 pub unsafe fn kf_yield(kfp: *mut u64, next: usize) {
-    unsafe { kframe_yield(kfp, next) };
+    crate::log::printk(format_args!("rustux: kf: wrapper next={}", next));
+    crate::log::drain_task();
+    unsafe {
+        *core::ptr::addr_of_mut!(KF_KFP) = kfp as u64;
+        *core::ptr::addr_of_mut!(KF_NEXT) = next;
+        kframe_yield();
+    }
 }
 pub unsafe fn kf_restore(sp: u64) -> ! {
     unsafe { kframe_restore(sp) }

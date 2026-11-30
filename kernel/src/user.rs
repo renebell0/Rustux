@@ -2252,10 +2252,27 @@ fn deliver_for(n: usize) -> bool {
 /// mm_is_shared). Kernel IF is masked throughout syscall execution,
 /// so the pick-then-suspend sequence is inherently atomic: nothing
 /// can run between the pick and the suspension.
+/// Kill-switch for the experiment — false disables the windows'
+/// effect entirely (cond_resched becomes an immediate return).
+pub const PREEMPT_WINDOWS: bool = true;
+
 pub fn cond_resched() {
+    if !PREEMPT_WINDOWS {
+        return;
+    }
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     if cur == usize::MAX {
         return;
+    }
+    static mut ANCHORED: bool = false;
+    if unsafe { !*core::ptr::addr_of!(ANCHORED) } {
+        unsafe { *core::ptr::addr_of_mut!(ANCHORED) = true };
+        crate::log::printk(format_args!(
+            "rustux: kf: anchors cr={:#x} sw={:#x} ri={:#x} riq={:#x} py={:#x}",
+            cond_resched as usize, switch_to as usize, kf_resume_into as usize,
+            resume_kf_irq as usize, kf_post_yield as usize
+        ));
+        crate::log::drain_task();
     }
     // pick_next scans AFTER cur round-robin — returning cur means
     // nothing else is runnable (cheap path, no suspension).
@@ -2277,14 +2294,21 @@ pub fn cond_resched() {
     // on the kstack. Control reaches the next line ONLY when a later
     // switch resumes this frame (kf_sp zeroed by the resume path) —
     // the initial direction diverges inside kf_post_yield.
+    crate::log::printk(format_args!("rustux: kf: yield cur={} n={}", cur, n));
+    crate::log::drain_task();
     unsafe { crate::syscall::kf_yield(kfp, n) };
+    crate::log::printk(format_args!("rustux: kf: resumed cur={}", cur));
+    crate::log::drain_task();
 }
 
 /// Tail target of the kframe_yield asm — the initial direction of a
 /// voluntary preemption. Diverges into the pre-picked task: kernel
 /// frame if IT is also suspended, user/syscall ctx otherwise.
 #[no_mangle]
-pub extern "win64" fn kf_post_yield(n: usize) -> ! {
+pub extern "win64" fn kf_post_yield() -> ! {
+    let n = unsafe { *core::ptr::addr_of!(crate::syscall::KF_NEXT) };
+    crate::log::printk(format_args!("rustux: kf: post_yield n={}", n));
+    crate::log::drain_task();
     let kf = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
         t.kf_sp
@@ -2299,6 +2323,8 @@ pub extern "win64" fn kf_post_yield(n: usize) -> ! {
 /// Resume a kernel-frame-suspended task: the mirror of switch_to's
 /// incoming side ending in the callee-saved restore instead of iret.
 fn kf_resume_into(n: usize) -> ! {
+    crate::log::printk(format_args!("rustux: kf: resume_into n={}", n));
+    crate::log::drain_task();
     // Outgoing bookkeeping for the current task — same as switch_to.
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
@@ -49854,6 +49880,8 @@ fn switch_to(n: usize) -> ! {
     };
     syscall::set_kstack(kst);
     if kf != 0 {
+        crate::log::printk(format_args!("rustux: kf: switch_to kf n={}", n));
+        crate::log::drain_task();
         // A kernel-frame-suspended task resumes through its
         // callee-saved image, not a user iret frame. cr3 is still
         // needed — sched_iret does it inline, so do it here.
@@ -50605,6 +50633,13 @@ fn block_switch() -> ! {
 /// is interrupt-controller safe; the frame memory itself is dead
 /// stack space the next syscall reuses.
 fn resume_kf_irq(n: usize) -> ! {
+    crate::log::printk(format_args!("rustux: kf: resume_irq n={}", n));
+    crate::log::drain_task();
+    // The divergence never returns through sched_tick_frame, whose
+    // irq_enter/irq_exit pair would otherwise balance — exit here or
+    // IRQ_DEPTH leaks and every later CPL0 fault misclassifies as
+    // in-IRQ (unsurvivable) instead of recovering.
+    crate::surgeon::irq_exit();
     if let Some(t) = unsafe {
         (*core::ptr::addr_of_mut!(TASKS))[*core::ptr::addr_of!(CUR_I)].as_mut()
     } {
