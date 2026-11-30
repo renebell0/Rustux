@@ -28093,6 +28093,18 @@ fn proc_leaf_sensitive(leaf: &[u8]) -> bool {
     )
 }
 
+/// The owning task slot of a "proc/<pid>/fd" or ".../fdinfo"
+/// directory path — the owner-only enumeration class (Linux 0500).
+fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
+    let rest = path.strip_prefix(b"proc/")?;
+    let i = rest.iter().position(|&c| c == b'/')?;
+    let leaf = &rest[i + 1..];
+    if leaf != b"fd" && leaf != b"fdinfo" {
+        return None;
+    }
+    proc_pid_slot(&rest[..i])
+}
+
 fn proc_open(path: &[u8]) -> Option<FdKind> {
     let ent = proc_parse(path)?;
     if let ProcEnt::Task(slot, b"exe") = ent {
@@ -28994,6 +29006,12 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         };
         kind
     } else if dir_exists(path) {
+        // Cross-uid /proc DAC: /proc/<pid>/{fd,fdinfo} are the
+        // owner-only enumeration class — Linux carries them 0500,
+        // so a foreign opener never learns the fd count either.
+        if proc_fd_dir_slot(path).is_some_and(|slot| !proc_task_access(slot)) {
+            return (-13i64) as u64; // EACCES
+        }
         // A real directory: read-only opens only, like Linux — and
         // only with the class read bit, like Linux's inode_permission
         // on the final component.

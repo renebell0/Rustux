@@ -977,6 +977,41 @@ int main(int argc, char **argv) {
         int rf = open("/proc/self/environ", O_RDONLY);
         check(rf >= 0, "proc self environ root");
         if (rf >= 0) close(rf);
+        /* fd-dir enumeration is owner-only too (run-417) */
+        pid_t c5 = fork();
+        if (c5 == 0) {
+            pid_t pp = getppid();
+            if (setuid(1000) != 0) _exit(9);
+            int bad = 0;
+            char pb[96];
+            snprintf(pb, sizeof pb, "/proc/%d/fd", pp);
+            errno = 0;
+            int dd = open(pb, O_RDONLY | O_DIRECTORY);
+            if (!(dd == -1 && errno == EACCES)) {
+                printf("credtest: proc fd-dir enum errno=%d\n", errno);
+                bad++;
+            }
+            if (dd >= 0) close(dd);
+            snprintf(pb, sizeof pb, "/proc/%d/fdinfo", pp);
+            errno = 0;
+            int di2 = open(pb, O_RDONLY | O_DIRECTORY);
+            if (!(di2 == -1 && errno == EACCES)) {
+                printf("credtest: proc fdinfo-dir enum errno=%d\n", errno);
+                bad++;
+            }
+            if (di2 >= 0) close(di2);
+            int sd2 = open("/proc/self/fd", O_RDONLY | O_DIRECTORY);
+            if (sd2 < 0) {
+                printf("credtest: proc self fd-dir errno=%d\n", errno);
+                bad++;
+            }
+            if (sd2 >= 0) close(sd2);
+            _exit(bad);
+        }
+        int st5 = 0;
+        waitpid(c5, &st5, 0);
+        check(WIFEXITED(st5) && WEXITSTATUS(st5) == 0,
+              "proc fd-dir enumeration owner-only");
     }
 
     printf("credtest: %d failures\n", fails);
