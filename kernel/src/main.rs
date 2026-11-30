@@ -1981,6 +1981,8 @@ pub(crate) fn rustux_main(
     let after = kalloc::free_frames() + virtio::balloon_held();
     kprintln!(con, "rustux: tasks: {} ran, frames {} -> {} after reap{} (slab {})", queued, before, after,
         if after == before { " (zero leak)" } else { " (LEAK)" }, kalloc::slab_pages());
+    syscall::stretch_report();
+    crate::log::drain(&mut con);
     kprintln!(
         con,
         "rustux: log: {} records through klib::prb ring, {} dropped",

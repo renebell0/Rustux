@@ -495,6 +495,12 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         return;
     }
     user::ptrace_gate_entry(ctx);
+    // run-440 stretch measurement: kernel frames never preempt, so
+    // the tick delta across the dispatch IS the continuous kernel
+    // hold time. Blocking syscalls diverge mid-arm (waker
+    // completion) and simply never measure — correct, since they
+    // are not the CPU-hog population.
+    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
     ctx.rax = match nr {
         // fd_read validates the write-target range itself because only
         // it knows how many bytes the source will actually produce.
@@ -921,6 +927,15 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
             ENOSYS
         }
     };
+    let dt = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
+    if (nr as usize) < 512 {
+        let st = unsafe { &mut *core::ptr::addr_of_mut!(SYSC_STRETCH) };
+        if dt > st[nr as usize] {
+            st[nr as usize] = dt;
+        }
+        let ct = unsafe { &mut *core::ptr::addr_of_mut!(SYSC_CALLS) };
+        ct[nr as usize] += 1;
+    }
     user::ptrace_gate_exit(ctx);
     // Signals deliver on the way back to user mode — a handler
     // redirects this ctx; a default-fatal signal never returns.
@@ -2866,4 +2881,40 @@ fn sys_exit(code: u64) -> ! {
     ));
     log::drain_task();
     user::task_exit(code)
+}
+
+/// run-440: per-nr maximum in-syscall tick stretch (continuous kernel
+/// hold time — kernel frames never preempt) and call counts.
+static mut SYSC_STRETCH: [u64; 512] = [0; 512];
+static mut SYSC_CALLS: [u64; 512] = [0; 512];
+
+/// Dump the worst kernel-stretch offenders at boot end — the
+/// preemption-window design input. max is in 10ms ticks.
+pub fn stretch_report() {
+    let st = unsafe { &*core::ptr::addr_of!(SYSC_STRETCH) };
+    let ct = unsafe { &*core::ptr::addr_of!(SYSC_CALLS) };
+    let total: u64 = ct.iter().sum();
+    crate::log::printk(format_args!("rustux: stretch: {} measured syscalls", total));
+    // top-12 by repeated max scan — no allocation.
+    let mut printed = [false; 512];
+    for _ in 0..12 {
+        let mut best: Option<usize> = None;
+        for i in 0..512 {
+            if st[i] > 0 && !printed[i] && best.map_or(true, |j| st[i] > st[j]) {
+                best = Some(i);
+            }
+        }
+        match best {
+            Some(i) => {
+                printed[i] = true;
+                let hz = crate::rtc::tsc_hz();
+                let us = if hz > 0 { st[i] * 1_000_000 / hz } else { 0 };
+                crate::log::printk(format_args!(
+                    "rustux: stretch: nr {} max {}us ({}cyc) calls {}",
+                    i, us, st[i], ct[i]
+                ));
+            }
+            None => break,
+        }
+    }
 }
