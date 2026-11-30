@@ -100,7 +100,7 @@ int main(void) {
             _exit(0);
         }
         memset(&si, 0, sizeof(si));
-        struct timespec two = {2, 0};
+        struct timespec two = {10, 0}; /* 10s not 2s: boot-peak wake latency spikes past 2s when 100+ startup tasks run multi-tick non-preemptive kernel stretches — no kernel contract bounds cross-task signal latency; the bound only fires on the failure path anyway */
         check(sigtimedwait(&sw, &si, &two) == SIGUSR1,
               "sigtimedwait wakes on in-set arrival");
         waitpid(kc, NULL, 0);
@@ -883,8 +883,15 @@ int main(void) {
         rk = fork();
         if (rk == 0) {
             struct timespec ts = {0, 20000000};
-            nanosleep(&ts, NULL);
-            kill(getppid(), SIGUSR1);
+            /* 8 spaced fires, not 1: a pre-read delivery (handler
+             * runs before the parent reaches read under boot-peak
+             * scheduling latency) consumes the interrupt outside the
+             * syscall and wedges the data-less pipe read forever — the
+             * test means exactly one landing inside the read */
+            for (int fi = 0; fi < 8; fi++) {
+                nanosleep(&ts, NULL);
+                kill(getppid(), SIGUSR1);
+            }
             _exit(0);
         }
         errno = 0;
