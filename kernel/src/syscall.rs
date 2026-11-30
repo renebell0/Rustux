@@ -2981,8 +2981,6 @@ pub static mut KF_NEXT: usize = 0;
 
 /// Cond-resched primitives — implemented in the entry asm above.
 pub unsafe fn kf_yield(kfp: *mut u64, next: usize) {
-    crate::log::printk(format_args!("rustux: kf: wrapper next={}", next));
-    crate::log::drain_task();
     unsafe {
         *core::ptr::addr_of_mut!(KF_KFP) = kfp as u64;
         *core::ptr::addr_of_mut!(KF_NEXT) = next;
