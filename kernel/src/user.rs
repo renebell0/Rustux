@@ -2254,7 +2254,12 @@ fn deliver_for(n: usize) -> bool {
 /// can run between the pick and the suspension.
 /// Kill-switch for the experiment — false disables the windows'
 /// effect entirely (cond_resched becomes an immediate return).
-pub const PREEMPT_WINDOWS: bool = false;
+pub const PREEMPT_WINDOWS: bool = true;
+
+/// rdtsc of the last voluntary kernel-frame switch — paces yield
+/// decisions. The 64-page batch granularity otherwise round-robin
+/// switches every ~100us, and the cr3+MSR+fx dance is not cheap.
+static mut KF_LAST_SWITCH: u64 = 0;
 
 pub fn cond_resched() {
     if !PREEMPT_WINDOWS {
@@ -2263,6 +2268,18 @@ pub fn cond_resched() {
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     if cur == usize::MAX {
         return;
+    }
+    // Pace: at most one voluntary switch per ~1ms wall time. Ticks
+    // can't advance inside kernel mode (IF masked), so wall clock
+    // via rdtsc is the only honest measure. Cheap rejection BEFORE
+    // the pick — the pick itself reaps and walks the table.
+    let hz = crate::rtc::tsc_hz();
+    if hz > 0 {
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        let last = unsafe { *core::ptr::addr_of!(KF_LAST_SWITCH) };
+        if last != 0 && now.wrapping_sub(last) < hz / 1000 {
+            return;
+        }
     }
     // pick_next scans AFTER cur round-robin — returning cur means
     // nothing else is runnable (cheap path, no suspension).
@@ -2292,6 +2309,9 @@ pub fn cond_resched() {
 /// frame if IT is also suspended, user/syscall ctx otherwise.
 #[no_mangle]
 pub extern "win64" fn kf_post_yield() -> ! {
+    unsafe {
+        *core::ptr::addr_of_mut!(KF_LAST_SWITCH) = core::arch::x86_64::_rdtsc();
+    }
     let n = unsafe { *core::ptr::addr_of!(crate::syscall::KF_NEXT) };
     let kf = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
