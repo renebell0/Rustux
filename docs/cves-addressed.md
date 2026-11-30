@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**617 unique CVEs recorded.**
+**618 unique CVEs recorded.**
 
 ## klib ports
 
@@ -130,6 +130,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2011-2707 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2011-4127 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… | audit run-44 scoped quick (security-audit skill): 0 confirmed, 3 fixed in-run; cve-now checked: CVE-2018-1000204, CVE-2011-4127 — handled; CVE-2012-4542, CVE-2015-8962, CVE-2021-4… |
 | CVE-2011-4127 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… | audit run-44 scoped quick (security-audit skill): 0 confirmed, 3 fixed in-run; cve-now checked: CVE-2018-1000204, CVE-2011-4127 — handled; CVE-2012-4542, CVE-2015-8962, CVE-2021-4… |
+| CVE-2012-0056 | run-428 |  |
 | CVE-2012-0058 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
 | CVE-2012-0217 | ia32 compat foundation: ELFCLASS32/EM_386 static ELF32 loading + IA-32e compat-mode execu… | audit run-121 quick scoped + cve.now MCP (entities.search on ia32/compat classes — analogs above): verified int80 mask covers nr+a1..a6 (a REX-literate compat task can't smuggle h… |
 | CVE-2012-0217 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT |
