@@ -184,8 +184,12 @@ int main(void) {
             int depth_pre = 0;
             ioctl(0, FIONREAD, &depth_pre);
             char inj;
-            for (int i = 0; i < 120; i++) {
-                inj = 'x';
+            for (int l = 0; l < 4; l++) {
+                for (int i = 0; i < 30; i++) {
+                    inj = 'x';
+                    if (ioctl(cfd, TIOCSTI, &inj) != 0) break;
+                }
+                inj = '\n';
                 if (ioctl(cfd, TIOCSTI, &inj) != 0) break;
             }
             inj = '\n';
@@ -1222,14 +1226,20 @@ int main(void) {
            interleaves legitimately (the intermittent-FLAKe root
            cause); the IN_DELETE check below already used this shape */
         int seen_cre = 0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8 && !seen_cre; i++) {
             n1 = read(ifd, evbuf, sizeof(evbuf));
-            if (n1 <= 0) break;
-            ev = (struct inotify_event *)evbuf;
-            if ((ev->mask & IN_CREATE) && ev->len > 0 &&
-                strcmp(ev->name, "inochild.tmp") == 0) {
-                seen_cre = 1;
-                break;
+            if (n1 <= 0) { usleep(20000); continue; }
+            /* iterate WITHIN the buffer — inotify batches several
+               events per read; checking only the first hides events
+               behind foreign ones (preemption changed batching) */
+            for (char *p = evbuf; p < evbuf + n1;
+                 p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+                ev = (struct inotify_event *)p;
+                if ((ev->mask & IN_CREATE) && ev->len > 0 &&
+                    strcmp(ev->name, "inochild.tmp") == 0) {
+                    seen_cre = 1;
+                    break;
+                }
             }
         }
         check(seen_cre, "dir watch: IN_CREATE named inochild.tmp");
@@ -1240,40 +1250,49 @@ int main(void) {
               "rename for cookie pair");
         unsigned ck = 0;
         int seen_from = 0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8 && !seen_from; i++) {
             n1 = read(ifd, evbuf, sizeof(evbuf));
-            if (n1 <= 0) break;
-            ev = (struct inotify_event *)evbuf;
-            if ((ev->mask & IN_MOVED_FROM) &&
-                strcmp(ev->name, "inochild.tmp") == 0) {
-                ck = ev->cookie;
-                seen_from = 1;
-                break;
+            if (n1 <= 0) { usleep(20000); continue; }
+            for (char *p = evbuf; p < evbuf + n1;
+                 p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+                ev = (struct inotify_event *)p;
+                if ((ev->mask & IN_MOVED_FROM) && ev->len > 0 &&
+                    strcmp(ev->name, "inochild.tmp") == 0) {
+                    ck = ev->cookie;
+                    seen_from = 1;
+                    break;
+                }
             }
         }
         check(seen_from, "rename: IN_MOVED_FROM named old");
         int seen_to = 0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8 && !seen_to; i++) {
             n1 = read(ifd, evbuf, sizeof(evbuf));
-            if (n1 <= 0) break;
-            ev = (struct inotify_event *)evbuf;
-            if ((ev->mask & IN_MOVED_TO) &&
-                strcmp(ev->name, "inochild2.tmp") == 0) {
-                seen_to = (ev->cookie == ck && ck != 0);
-                break;
+            if (n1 <= 0) { usleep(20000); continue; }
+            for (char *p = evbuf; p < evbuf + n1;
+                 p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+                ev = (struct inotify_event *)p;
+                if ((ev->mask & IN_MOVED_TO) && ev->len > 0 &&
+                    strcmp(ev->name, "inochild2.tmp") == 0) {
+                    seen_to = (ev->cookie == ck && ck != 0);
+                    break;
+                }
             }
         }
         check(seen_to, "rename: IN_MOVED_TO same cookie");
         unlink("inochild2.tmp");
         /* drain to the DELETE record */
         int seen_del = 0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8 && !seen_del; i++) {
             n1 = read(ifd, evbuf, sizeof(evbuf));
-            if (n1 <= 0) break;
-            ev = (struct inotify_event *)evbuf;
-            if (ev->mask & IN_DELETE) {
-                seen_del = 1;
-                break;
+            if (n1 <= 0) { usleep(20000); continue; }
+            for (char *p = evbuf; p < evbuf + n1;
+                 p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+                ev = (struct inotify_event *)p;
+                if (ev->mask & IN_DELETE) {
+                    seen_del = 1;
+                    break;
+                }
             }
         }
         check(seen_del, "dir watch: IN_DELETE arrives");
