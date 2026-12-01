@@ -219,6 +219,17 @@ int main(void) {
             _exit(txr > 0 ? 0 : 7);
         }
         close(sp2[0]);
+        /* Drain p's ring NOW — after arming, before the poll. It is
+           only PKT_QCAP=8 deep and ETH_P_ALL sees every suite frame:
+           a ring already full makes each later arrival take pkt_tap's
+           capture-loss path — dropped WITHOUT wakeq_note, so no drain,
+           no SIGIO — while poll still returns POLLIN on the stale
+           frames (the observed flake: poll ok + SIGIO miss). Linux
+           drops full-ring frames identically, so the fix is a clean
+           ring, not kernel noise. Post-arm placement means anything
+           drained here already noted -> its deferred sigio_scan sees
+           the armed owner. */
+        while (recvfrom(p, fr, sizeof(fr), 0, NULL, NULL) > 0) {}
         char g = 'g';
         if (write(sp2[1], &g, 1) != 1) _exit(8);
         pfd.fd = p;

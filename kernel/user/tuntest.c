@@ -217,6 +217,16 @@ int main(void) {
             _exit(0);
         }
         close(sp3[0]);
+        /* Drain t0's queue post-arm/pre-poll: TUN_QD is only 4 deep
+           and tun_push_g drops a full queue WITHOUT wakeq_note
+           (Linux's full-ring drop emits no event), so stale frames
+           would let poll pass vacuously while the child's frame is
+           silently lost — no drain, no SIGIO. */
+        int fl3 = fcntl(t0, F_GETFL);
+        if (fl3 >= 0 && fcntl(t0, F_SETFL, fl3 | O_NONBLOCK) == 0) {
+            while (read(t0, buf, sizeof(buf)) > 0) {}
+            fcntl(t0, F_SETFL, fl3);
+        }
         char g = 'g';
         if (write(sp3[1], &g, 1) != 1) _exit(8);
         pfd.fd = t0;
