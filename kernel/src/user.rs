@@ -22190,6 +22190,110 @@ pub fn sys_times(buf: u64) -> u64 {
     t
 }
 
+/// time(13) for i386: time_t is 32-bit — write u32 secs, return the
+/// full seconds like the native ABI.
+pub fn sys_time32(tloc: u64) -> u64 {
+    let (s, _) = crate::rtc::wall_now();
+    if tloc != 0 {
+        if !range_ok_w(tloc, 4) {
+            return EFAULT;
+        }
+        let Some(t) = cur_mut() else { return s };
+        write_task_u32(t.pml4, tloc, s as u32);
+    }
+    s
+}
+
+/// ftime(35): struct timeb {i32 time, u16 millitm, i16 timezone,
+/// i16 dstflag} — 10 bytes on i386.
+pub fn sys_ftime32(buf: u64) -> u64 {
+    if !range_ok_w(buf, 10) {
+        return EFAULT;
+    }
+    let (s, ns) = crate::rtc::wall_now();
+    let Some(t) = cur_mut() else { return EBADF };
+    let p = t.pml4;
+    write_task_u32(p, buf, s as u32);
+    write_task_u16(p, buf + 4, (ns / 1_000_000) as u16);
+    write_task_u16(p, buf + 6, 0); // timezone
+    write_task_u16(p, buf + 8, 0); // dstflag
+    0
+}
+
+/// times(43) for i386: struct tms is 4×clock_t and i386 clock_t is
+/// 32-bit — four u32 writes in the same order.
+pub fn sys_times32(buf: u64) -> u64 {
+    let t = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    if buf != 0 {
+        if !range_ok_w(buf, 16) {
+            return EFAULT;
+        }
+        let Some(tk) = cur_mut() else { return EBADF };
+        let p = tk.pml4;
+        for i in 0..4u64 {
+            write_task_u32(p, buf + i * 4, if i == 0 { t as u32 } else { 0 });
+        }
+    }
+    t
+}
+
+/// setrlimit(75)/getrlimit(76) for i386: the pre-rlimit64 ABI uses
+/// struct rlimit {u32 cur, u32 max} — 8 bytes, u32::MAX infinity.
+/// Mirrors sys_prlimit64's accept-and-ignore semantics.
+pub fn sys_rlimit32(res: u64, ptr: u64, is_set: bool) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    if res >= 16 {
+        return EINVAL_;
+    }
+    if ptr == 0 {
+        return EFAULT_;
+    }
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let p = t.pml4;
+    if is_set {
+        if !range_ok(ptr, 8) {
+            return EFAULT_;
+        }
+        let (Some(cur), Some(max)) = (
+            read_task_u(p, ptr, 4),
+            read_task_u(p, ptr + 4, 4),
+        ) else {
+            return EFAULT_;
+        };
+        if cur > max {
+            return EINVAL_;
+        }
+    } else {
+        if !range_ok_w(ptr, 8) {
+            return EFAULT_;
+        }
+        write_task_u32(p, ptr, u32::MAX);
+        write_task_u32(p, ptr + 4, u32::MAX);
+    }
+    0
+}
+
+/// _llseek(140): (fd, offset_high i32, offset_low u32, result*,
+/// whence) — the pre-lseek64 split-offset ABI. Result is loff_t
+/// (i64), same width as native.
+pub fn sys_llseek32(fd: u64, hi: u64, lo: u64, result: u64, whence: u64) -> u64 {
+    let off = ((hi as u32 as i32 as i64) << 32) | (lo as u32 as i64);
+    let r = fd_lseek(fd, off, whence);
+    if (r as i64) < 0 {
+        return r;
+    }
+    if result == 0 {
+        return EFAULT; // Linux put_user's the offset unconditionally
+    }
+    if !range_ok_w(result, 8) {
+        return EFAULT;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    write_task_u64(t.pml4, result, r);
+    0
+}
+
 /// getrusage(who, ru): RUSAGE_SELF -> utime/stime zeroed except the
 /// real tick count in ru_utime; RUSAGE_CHILDREN -> zeros.
 pub fn sys_getrusage(who: u64, ru: u64) -> u64 {

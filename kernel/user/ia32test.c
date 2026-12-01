@@ -737,6 +737,71 @@ void main32(void) {
         sc1(6, sv[1]);
     }
 
+    // i386 classic syscall batch (run-473): the pre-*at family plus
+    // the small compat-width shims (time32/ftime/timeb/times32/
+    // rlimit32 u32 pairs/llseek32 split offset).
+    {
+        static char cpath[] = "/ia32creat";
+        static char lpath[] = "/ia32link";
+        static char mpath[] = "/ia32mk";
+        static char rpath[] = "/ia32renamed";
+        long fd = sc3(8, (long)cpath, 0644, 0); // creat
+        checkl(fd >= 0, __LINE__);
+        checkl(sc3(4, fd, (long)"x", 1) == 1, __LINE__);
+        checkl(sc3(9, (long)cpath, (long)lpath, 0) == 0, __LINE__); // link
+        checkl(sc3(12, (long)"/", 0, 0) == 0, __LINE__);            // chdir
+        checkl(sc3(14, (long)mpath, 0100644, 0) == 0, __LINE__);    // mknod reg
+        checkl(sc3(16, (long)cpath, 0, 0) == 0, __LINE__);          // lchown
+        checkl(sc3(38, (long)lpath, (long)rpath, 0) == 0, __LINE__); // rename
+        checkl(sc3(92, (long)cpath, 0, 0) == 0, __LINE__);          // truncate
+        checkl(sc3(193, (long)cpath, 4, 0) == 0, __LINE__);         // truncate64
+        checkl(sc3(57, 0, 0, 0) == 0, __LINE__);                    // setpgid
+        checkl(sc0(65) > 0, __LINE__);                              // getpgrp
+        checkl(sc1(132, sc0(20)) > 0, __LINE__);                    // getpgid
+        // time family: u32 time_t, 10-byte timeb, 4×i32 tms.
+        static unsigned int tt;
+        long tr = sc1(13, (long)&tt);
+        checkl(tr == (long)tt && tt != 0, __LINE__);
+        static unsigned char tb[10];
+        checkl(sc1(35, (long)tb) == 0, __LINE__);
+        checkl(*(unsigned int *)tb != 0, __LINE__);
+        static unsigned int tms[4];
+        checkl(sc1(43, (long)tms) == (long)tms[0] && tms[0] != 0, __LINE__);
+        // rlimit pair {u32 cur,u32 max}: set validates, get returns
+        // the kernel's RLIM_INFINITY pair (accept-and-ignore).
+        static unsigned int rl[2];
+        rl[0] = 100; rl[1] = 200;
+        checkl(sc3(75, 0, (long)rl, 0) == 0, __LINE__);
+        rl[0] = 300; rl[1] = 200;
+        checkl(sc3(75, 0, (long)rl, 0) == -22, __LINE__);
+        rl[0] = 0; rl[1] = 0;
+        checkl(sc3(76, 0, (long)rl, 0) == 0, __LINE__);
+        checkl(rl[0] == 0xffffffff && rl[1] == 0xffffffff, __LINE__);
+        checkl(sc3(76, 99, (long)rl, 0) == -22, __LINE__);
+        checkl(sc3(76, 0, 0x10, 0) == -14, __LINE__);
+        // _llseek(140): hi/lo split offset, loff_t result out.
+        long ufd = sc3(5, (long)cpath, 0, 0); // open O_RDONLY
+        checkl(ufd >= 0, __LINE__);
+        static unsigned long long lres;
+        checkl(sc6(140, ufd, 0, 4, (long)&lres, 0, 0) == 0, __LINE__);
+        checkl(lres == 4, __LINE__);
+        // Same-shape misc wires.
+        checkl(sc3(225, ufd, 0, 100) == 0, __LINE__);        // readahead
+        checkl(sc6(250, ufd, 0, 0, 0, 0, 0) == 0, __LINE__); // fadvise64
+        checkl(sc3(238, sc0(224), 0, 0) == 0, __LINE__);     // tkill(tid,0)
+        checkl(sc6(239, -1, ufd, 0, 10, 0, 0) == -9, __LINE__); // sendfile64 EBADF
+        checkl(sc1(136, 0xffffffff) >= 0, __LINE__);         // personality(-1)
+        sc1(6, ufd);
+        sc1(6, fd);
+        // VFile content is frame-backed at 4KiB minimum and a
+        // never-unlinked file holds it past reap — the documented
+        // matrix rule (HANDOVER run-4xx frame accounting). Unlink
+        // every file this block minted or renamed.
+        sc3(10, (long)cpath, 0, 0);   // unlink /ia32creat
+        sc3(10, (long)rpath, 0, 0);   // unlink /ia32renamed
+        sc3(10, (long)mpath, 0, 0);   // unlink /ia32mk
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

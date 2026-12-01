@@ -998,10 +998,10 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
 /// int 0x80 — the ia32 compat syscall table. nr in eax, args
 /// ebx/ecx/edx/esi/edi/ebp; -errno in eax like the 64-bit ABI.
 /// Every wired number shares its argument shapes with the 64-bit
-/// impl — calls whose ABI structs differ (timeval32, iovec32,
-/// stat64, linux_dirent, old rlimit) are ENOSYS until their compat
-/// shims land; fork/clone/exec and all signal calls are out of
-/// scope for compat tasks this rung.
+/// impl, or carries a compat shim where the ABI structs differ
+/// (timeval32, iovec32 pending, stat64, linux_dirent, old rlimit).
+/// fork/clone/exec and all signal calls are out of scope for compat
+/// tasks this rung.
 #[no_mangle]
 extern "win64" fn handle_int80(c: *mut user::UCtx) {
     // SAFETY: int80_entry built this UCtx on the current kstack.
@@ -1199,6 +1199,38 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         369 => user::fd_sendto(ctx, a1, a2, a3, a4, a5, a6),
         371 => user::fd_recvfrom(ctx, a1, a2, a3, a4, a5, a6),
         373 => user::fd_shutdown(a1, a2),
+        // Classic pre-*at syscall family — same arg shapes as the
+        // x86_64 arms they alias (u64::MAX dirfd = cwd sentinel).
+        8 => sys_openat(u64::MAX, a1, 0o1101, a2), // creat
+        9 => sys_linkat(u64::MAX, a1, u64::MAX, a2, 0),
+        12 => sys_chdir(a1),
+        14 => sys_mknodat(u64::MAX, a1, a2, a3),
+        16 => sys_chown_path(u64::MAX, a1, a2, a3, true), // lchown
+        36 => 0,                                     // sync
+        38 => sys_renameat2(u64::MAX, a1, u64::MAX, a2, 0),
+        57 => user::sys_setpgid(a1, a2),
+        65 => user::sys_getpgrp(),
+        74 => user::sys_sethostname(a1, a2),
+        75 => user::sys_rlimit32(a1, a2, true),  // setrlimit: rlimit{u32,u32}
+        76 => user::sys_rlimit32(a1, a2, false), // getrlimit
+        92 => sys_truncate(a1, a2),
+        121 => user::sys_setdomainname(a1, a2),
+        131 => sys_quotactl(a1, a2, a3, a4),
+        132 => user::sys_getpgid(a1),
+        135 => sys_sysfs(a1, a2, a3),
+        136 => user::sys_personality(a1),
+        193 => sys_truncate(a1, a2), // truncate64: same shape
+        225 => user::sys_readahead(a1, a2 as i64, a3),
+        238 => user::sys_tkill(a1, a2),
+        239 => user::sys_sendfile(a1, a2, a3, a4), // sendfile64: loff_t*
+        250 | 272 => user::sys_fadvise64(a1, a2, a3, a4),
+        184 => user::sys_capget(a1, a2),
+        185 => user::sys_capset(a1, a2),
+        // Compat-width time/offset shims.
+        13 => user::sys_time32(a1),          // time: u32 time_t
+        35 => user::sys_ftime32(a1),         // ftime: struct timeb
+        43 => user::sys_times32(a1),         // times: tms = 4×i32
+        140 => user::sys_llseek32(a1, a2, a3, a4, a5), // _llseek
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
