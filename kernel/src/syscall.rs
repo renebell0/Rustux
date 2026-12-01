@@ -1180,6 +1180,25 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         258 => user::sys_set_tid_address(),
         340 => user::sys_prlimit64(a1, a2, a3, a4),
         355 => user::sys_getrandom(a1, a2, a3),
+        // socketcall(call, args): the multiplexed i386 socket ABI —
+        // ebx=call, ecx=&int args[6].
+        102 => user::fd_socketcall32(ctx, a1, a2),
+        // Direct socket nrs (kernel >= 4.3 also exposes these on
+        // i386); sendmsg/recvmsg need the iovec32/msghdr32 shim —
+        // ENOSYS until it lands, same as socketcall's 16/17/19/20.
+        359 => user::fd_socket(a1, a2, a3),
+        360 => user::fd_socketpair(a1, a2, a3, a4),
+        361 => user::fd_bind(a1, a2, a3),
+        362 => user::fd_connect(ctx, a1, a2, a3),
+        363 => user::fd_listen(a1, a2),
+        364 => user::fd_accept(ctx, a1, a2, a3, a4),
+        365 => user::fd_getsockopt(a1, a2, a3, a4, a5),
+        366 => user::fd_setsockopt(a1, a2, a3, a4, a5),
+        367 => user::fd_getsockname(a1, a2, a3),
+        368 => user::fd_getpeername(a1, a2, a3),
+        369 => user::fd_sendto(ctx, a1, a2, a3, a4, a5, a6),
+        371 => user::fd_recvfrom(ctx, a1, a2, a3, a4, a5, a6),
+        373 => user::fd_shutdown(a1, a2),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

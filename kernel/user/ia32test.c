@@ -692,6 +692,51 @@ void main32(void) {
         checkl((q2 & m1) == m1 && (q2 & m2) == 0, __LINE__);
     }
 
+    // i386 socketcall(102) + direct socket nrs (run-472): the
+    // multiplexed ABI reads int args[6] through a u32 pointer.
+    // AF_UNIX/SOCK_DGRAM socketpair gives a deterministic loop —
+    // send(9)/recv(10) sub-calls, then the direct sendto(369)/
+    // recvfrom(371) nrs on the same pair.
+    {
+        static int sargs[6];
+        static int sv[2];
+        static char sbuf[] = "ia32-sock";
+        static char rbuf[32];
+        sargs[0] = 1; sargs[1] = 2; sargs[2] = 0;
+        sargs[3] = (int)(long)sv; sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 8, (long)sargs, 0) == 0, __LINE__);
+        checkl(sv[0] >= 0 && sv[1] >= 0 && sv[0] != sv[1], __LINE__);
+        // SYS_SEND: {fd, buf, len, flags}
+        sargs[0] = sv[0]; sargs[1] = (int)(long)sbuf;
+        sargs[2] = (int)sizeof(sbuf); sargs[3] = 0x40;
+        sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 9, (long)sargs, 0) == (long)sizeof(sbuf), __LINE__);
+        // SYS_RECV: MSG_DONTWAIT so an empty queue can't hang the
+        // gate; the send above must have landed.
+        rbuf[0] = 0;
+        sargs[0] = sv[1]; sargs[1] = (int)(long)rbuf;
+        sargs[2] = (int)sizeof(rbuf); sargs[3] = 0x40;
+        sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 10, (long)sargs, 0) == (long)sizeof(sbuf), __LINE__);
+        checkl(rbuf[0] == 'i' && rbuf[sizeof(sbuf) - 1] == 0, __LINE__);
+        // Direct nrs: sendto(369)/recvfrom(371), addr=NULL.
+        checkl(sc6(369, sv[0], (long)sbuf, sizeof(sbuf), 0x40, 0, 0)
+               == (long)sizeof(sbuf), __LINE__);
+        rbuf[0] = 0;
+        checkl(sc6(371, sv[1], (long)rbuf, sizeof(rbuf), 0x40, 0, 0)
+               == (long)sizeof(sbuf), __LINE__);
+        checkl(rbuf[0] == 'i', __LINE__);
+        // Errno shape: call=0 -> -EINVAL, short args ptr -> -EFAULT,
+        // msg-family sub-call 16 -> -ENOSYS (iovec32 deferred).
+        checkl(sc3(102, 0, (long)sargs, 0) == -22, __LINE__);
+        checkl(sc3(102, 8, 0x10, 0) == -14, __LINE__);
+        sargs[0] = 1; sargs[1] = 2; sargs[2] = 0; sargs[3] = 0;
+        sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 16, (long)sargs, 0) == -38, __LINE__);
+        sc1(6, sv[0]); // close = int80 nr 6 (no socketcall sub)
+        sc1(6, sv[1]);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

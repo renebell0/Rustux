@@ -40971,8 +40971,8 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
             let _ = fd_close(a);
             return b.unwrap_err();
         };
-        write_task_u64(t.pml4, sv, a);
-        write_task_u64(t.pml4, sv + 4, b);
+        write_task_u32(t.pml4, sv, a as u32);
+        write_task_u32(t.pml4, sv + 4, b as u32);
         0
     } else {
         let a = unix_mint_fd(
@@ -41028,9 +41028,62 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
                 k.pcred = ca;
             }
         }
-        write_task_u64(t.pml4, sv, a);
-        write_task_u64(t.pml4, sv + 4, b);
+        write_task_u32(t.pml4, sv, a as u32);
+        write_task_u32(t.pml4, sv + 4, b as u32);
         0
+    }
+}
+
+/// socketcall(call, args): i386's multiplexed socket ABI — ebx is
+/// the sub-call number, ecx a pointer to int args[n] where n is the
+/// per-call nargs table entry (u32 each). Sub-calls 1-15 and 18 take
+/// only scalar/pointer arguments whose shapes match the x86_64 impls,
+/// so they share them directly; the msg family (16/17/19/20) needs
+/// iovec32/msghdr32 readers and ENOSYSs until that compat shim lands.
+/// Linux copies only nargs[call] ints — a listen needs just 8 bytes.
+pub fn fd_socketcall32(ctx: &mut UCtx, call: u64, args: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const ENOSYS_: u64 = (-38i64) as u64;
+    // nargs per sub-call, indexed by call (Linux net/socket.c).
+    const NARGS: [u64; 21] = [
+        0, 3, 3, 3, 2, 3, 3, 3, 4, 4, 4, 6, 6, 2, 5, 5, 3, 3, 4, 5, 4,
+    ];
+    if !(1..=20).contains(&call) {
+        return EINVAL_;
+    }
+    let n = NARGS[call as usize];
+    if !range_ok(args, n * 4) {
+        return EFAULT_;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    let pml4 = t.pml4;
+    let mut av = [0u64; 6];
+    for (i, v) in av.iter_mut().take(n as usize).enumerate() {
+        let Some(x) = read_task_u(pml4, args + i as u64 * 4, 4) else {
+            return EFAULT_;
+        };
+        *v = x;
+    }
+    match call {
+        1 => fd_socket(av[0], av[1], av[2]),
+        2 => fd_bind(av[0], av[1], av[2]),
+        3 => fd_connect(ctx, av[0], av[1], av[2]),
+        4 => fd_listen(av[0], av[1]),
+        5 => fd_accept(ctx, av[0], av[1], av[2], 0),
+        6 => fd_getsockname(av[0], av[1], av[2]),
+        7 => fd_getpeername(av[0], av[1], av[2]),
+        8 => fd_socketpair(av[0], av[1], av[2], av[3]),
+        9 => fd_sendto(ctx, av[0], av[1], av[2], av[3], 0, 0),
+        10 => fd_recvfrom(ctx, av[0], av[1], av[2], av[3], 0, 0),
+        11 => fd_sendto(ctx, av[0], av[1], av[2], av[3], av[4], av[5]),
+        12 => fd_recvfrom(ctx, av[0], av[1], av[2], av[3], av[4], av[5]),
+        13 => fd_shutdown(av[0], av[1]),
+        14 => fd_setsockopt(av[0], av[1], av[2], av[3], av[4]),
+        15 => fd_getsockopt(av[0], av[1], av[2], av[3], av[4]),
+        16 | 17 | 19 | 20 => ENOSYS_,
+        18 => fd_accept(ctx, av[0], av[1], av[2], av[3]),
+        _ => EINVAL_,
     }
 }
 
