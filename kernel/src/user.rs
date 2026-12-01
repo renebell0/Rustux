@@ -2256,6 +2256,10 @@ fn deliver_for(n: usize) -> bool {
 /// effect entirely (cond_resched becomes an immediate return).
 pub const PREEMPT_WINDOWS: bool = true;
 
+/// Teardown-loop windows — gated OFF pending the mass-exit livelock
+/// analysis (run-454). Flip for a measurement boot.
+pub const TEARDOWN_WINDOWS: bool = false;
+
 /// rdtsc of the last voluntary kernel-frame switch — paces yield
 /// decisions. The 64-page batch granularity otherwise round-robin
 /// switches every ~100us, and the cr3+MSR+fx dance is not cheap.
@@ -5485,7 +5489,14 @@ impl Task {
         // (pick_ready's reap_dead_threads); these windows therefore
         // only fire in plain task frames, which is exactly where the
         // stretch lives. Shared-mm gated like every other site.
-        let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(self.pml4);
+        // GATED OFF (run-454): first boot wedged in the mass-exit
+        // phase — qemu spinning at 105% CPU, zero progress for 10min.
+        // The mass-exit teardown storm (100+ tasks yielding through
+        // their own walks) needs analysis before enablement — prime
+        // suspect: self-teardown yields interact with the exit
+        // path's final divergence in a way plain fork/mmap windows
+        // never exercise. Machinery + IN_PICK guard stay in-tree.
+        let yield_ok = TEARDOWN_WINDOWS && !mm_is_shared(self.pml4);
         let mut since = 0u32;
         macro_rules! teardownwin {
             () => {
