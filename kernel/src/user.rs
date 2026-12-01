@@ -41458,10 +41458,10 @@ pub fn fd_socketpair(domain: u64, ty: u64, _proto: u64, sv: u64) -> u64 {
 pub fn fd_socketcall32(ctx: &mut UCtx, call: u64, args: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
-    const ENOSYS_: u64 = (-38i64) as u64;
     // nargs per sub-call, indexed by call (Linux net/socket.c).
+    // sendmmsg=4 (fd,msgvec,vlen,flags), recvmmsg=5 (+timeout).
     const NARGS: [u64; 21] = [
-        0, 3, 3, 3, 2, 3, 3, 3, 4, 4, 4, 6, 6, 2, 5, 5, 3, 3, 4, 5, 4,
+        0, 3, 3, 3, 2, 3, 3, 3, 4, 4, 4, 6, 6, 2, 5, 5, 3, 3, 4, 4, 5,
     ];
     if !(1..=20).contains(&call) {
         return EINVAL_;
@@ -41495,7 +41495,13 @@ pub fn fd_socketcall32(ctx: &mut UCtx, call: u64, args: u64) -> u64 {
         13 => fd_shutdown(av[0], av[1]),
         14 => fd_setsockopt(av[0], av[1], av[2], av[3], av[4]),
         15 => fd_getsockopt(av[0], av[1], av[2], av[3], av[4]),
-        16 | 17 | 19 | 20 => ENOSYS_,
+        // msg family: msghdr32/mmsghdr32 layouts ride t.is_compat
+        // inside the shared impls; recvmmsg's timeout is timespec32
+        // here (the _time64 direct nr widens only that field).
+        16 => fd_sendmsg(ctx, av[0], av[1], av[2]),
+        17 => fd_recvmsg(ctx, av[0], av[1], av[2]),
+        19 => fd_sendmmsg(ctx, av[0], av[1], av[2], av[3]),
+        20 => fd_recvmmsg(ctx, av[0], av[1], av[2], av[3], av[4], false),
         18 => fd_accept(ctx, av[0], av[1], av[2], av[3]),
         _ => EINVAL_,
     }
@@ -42099,14 +42105,16 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
-    if !range_ok_w(msg, 56) {
+    let m32 = t.is_compat;
+    // msghdr is 56B native, 28B on i386.
+    if !range_ok_w(msg, if m32 { 28 } else { 56 }) {
         return EFAULT;
     }
-    let Some(m) = umsg_read(t.pml4, msg) else { return EFAULT };
+    let Some(m) = umsg_read(t.pml4, msg, m32) else { return EFAULT };
     if m.iovlen == 0 || m.iovlen > 1024 {
         return EINVAL; // UIO_MAXIOV
     }
-    if m.iovlen > 0 && !range_ok(m.iov, m.iovlen * 16) {
+    if !range_ok(m.iov, m.iovlen * umsg_iov_span(&m)) {
         return EFAULT;
     }
     if m.control != 0 && !range_ok_w(m.control, m.controllen) {
@@ -42266,15 +42274,12 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             }
             // First iovec carries the datagram (glibc resolver's
             // shape); oversized dgrams truncate like recvfrom.
-            let (Some(base), Some(l)) = (
-                read_task_u(t.pml4, m.iov, 8),
-                read_task_u(t.pml4, m.iov + 8, 8),
-            ) else {
+            let Some((base, l)) = umsg_iov_ent(t.pml4, &m, 0) else {
                 return EFAULT;
             };
             let r = udp_recv_or_block(ctx, i, base, l, m.name, dw);
             if (r as i64) >= 0 {
-                umsg_set_flags(t.pml4, msg, 0);
+                umsg_set_flags(t.pml4, msg, 0, m32);
             }
             r
         }
@@ -42293,8 +42298,7 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             let mut total = 0u64;
             if waitall {
                 for e in 0..m.iovlen {
-                    let Some(l) =
-                        read_task_u(t.pml4, m.iov + e * 16 + 8, 8)
+                    let Some((_, l)) = umsg_iov_ent(t.pml4, &m, e)
                     else {
                         return EFAULT;
                     };
@@ -42304,10 +42308,8 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             }
             let mut got = 0u64;
             'outer: for e in 0..m.iovlen {
-                let (Some(base), Some(l)) = (
-                    read_task_u(t.pml4, m.iov + e * 16, 8),
-                    read_task_u(t.pml4, m.iov + e * 16 + 8, 8),
-                ) else {
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e)
+                else {
                     return EFAULT;
                 };
                 if l == 0 {
@@ -42362,7 +42364,7 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 }
             }
             if (got as i64) >= 0 {
-                umsg_set_flags(t.pml4, msg, 0);
+                umsg_set_flags(t.pml4, msg, 0, m32);
             }
             got
         }
@@ -42370,15 +42372,12 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             if flags & 0x102 != 0 {
                 return EINVAL;
             }
-            let (Some(base), Some(l)) = (
-                read_task_u(t.pml4, m.iov, 8),
-                read_task_u(t.pml4, m.iov + 8, 8),
-            ) else {
+            let Some((base, l)) = umsg_iov_ent(t.pml4, &m, 0) else {
                 return EFAULT;
             };
             let r = pkt_recv_or_block(ctx, i, base, l, m.name, dw);
             if (r as i64) >= 0 {
-                umsg_set_flags(t.pml4, msg, 0);
+                umsg_set_flags(t.pml4, msg, 0, m32);
             }
             r
         }
@@ -42388,15 +42387,18 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
 
 pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
-    if !range_ok(msg, 48) {
+    let m32 = t.is_compat;
+    if !range_ok(msg, if m32 { 24 } else { 48 }) {
         return EFAULT;
     }
-    let name = read_task_u(t.pml4, msg, 8).unwrap_or(0);
-    let namelen = read_task_u(t.pml4, msg + 8, 4).unwrap_or(0);
-    let iov = read_task_u(t.pml4, msg + 16, 8).unwrap_or(0);
-    let iovlen = read_task_u(t.pml4, msg + 24, 8).unwrap_or(0);
-    let control = read_task_u(t.pml4, msg + 32, 8).unwrap_or(0);
-    let controllen = read_task_u(t.pml4, msg + 40, 8).unwrap_or(0);
+    let Some(m) = umsg_read(t.pml4, msg, m32) else { return EFAULT };
+    let (name, namelen, iovlen, control, controllen) = (
+        m.name,
+        m.namelen,
+        m.iovlen,
+        m.control,
+        m.controllen,
+    );
     if iovlen == 0 || iovlen > 1024 {
         return EINVAL; // UIO_MAXIOV
     }
@@ -42414,11 +42416,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             let mut sent = 0u64;
             let sp0 = sigpipe_pending();
             for e in 0..iovlen {
-                let Some(base) = read_task_u(t.pml4, iov + e * 16, 8)
-                else {
-                    return EFAULT;
-                };
-                let Some(l) = read_task_u(t.pml4, iov + e * 16 + 8, 8)
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e)
                 else {
                     return EFAULT;
                 };
@@ -42441,11 +42439,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             let mut pay = [0u8; 1400];
             let mut n = 0usize;
             for e in 0..iovlen {
-                let Some(base) = read_task_u(t.pml4, iov + e * 16, 8)
-                else {
-                    return EFAULT;
-                };
-                let Some(l) = read_task_u(t.pml4, iov + e * 16 + 8, 8)
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e)
                 else {
                     return EFAULT;
                 };
@@ -42477,12 +42471,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             let mut pay = [0u8; NL_BLOB];
             let mut n = 0usize;
             for e in 0..iovlen {
-                let Some(base) = read_task_u(t.pml4, iov + e * 16, 8)
-                else {
-                    return EFAULT;
-                };
-                let Some(l) =
-                    read_task_u(t.pml4, iov + e * 16 + 8, 8)
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e)
                 else {
                     return EFAULT;
                 };
@@ -42541,12 +42530,7 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 }};
             }
             for e in 0..iovlen {
-                let Some(base) = read_task_u(t.pml4, iov + e * 16, 8)
-                else {
-                    bail!(EFAULT)
-                };
-                let Some(l) =
-                    read_task_u(t.pml4, iov + e * 16 + 8, 8)
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e)
                 else {
                     bail!(EFAULT)
                 };
@@ -42649,16 +42633,28 @@ pub fn fd_sendmmsg(ctx: &mut UCtx, fd: u64, msgvec: u64, vlen: u64, flags: u64) 
         return EINVAL; // UIO_MAXIOV
     }
     let Some(t) = cur_mut() else { return EBADF };
-    if !range_ok(msgvec, vlen * 64) {
+    // mmsghdr: native 64B {msghdr, msg_len@56, msg_flags@60+pad};
+    // i386 36B {msghdr32, msg_len u32@28, msg_flags u32@32}.
+    let m32 = t.is_compat;
+    let (stride, lenoff) = if m32 { (36u64, 28u64) } else { (64, 56) };
+    if !range_ok(msgvec, vlen * stride) {
         return EFAULT;
     }
     let mut sent = 0u64;
     for i in 0..vlen {
-        let r = fd_sendmsg(ctx, fd, msgvec + i * 64, flags);
+        let r = fd_sendmsg(ctx, fd, msgvec + i * stride, flags);
         if (r as i64) < 0 {
             return if sent > 0 { sent } else { r };
         }
-        write_task_u64(t.pml4, msgvec + i * 64 + 56, r);
+        if m32 {
+            write_task_bytes(
+                t.pml4,
+                msgvec + i * stride + lenoff,
+                &(r as u32).to_le_bytes(),
+            );
+        } else {
+            write_task_u64(t.pml4, msgvec + i * stride + lenoff, r);
+        }
         sent += 1;
     }
     sent
@@ -42678,6 +42674,7 @@ pub fn fd_recvmmsg(
     vlen: u64,
     flags: u64,
     timeout: u64,
+    timeout64: bool,
 ) -> u64 {
     if vlen == 0 {
         return 0;
@@ -42685,20 +42682,32 @@ pub fn fd_recvmmsg(
     if vlen > 1024 {
         return EINVAL; // UIO_MAXIOV
     }
-    if timeout != 0 && !range_ok(timeout, 16) {
+    let Some(t) = cur_mut() else { return EBADF };
+    let m32 = t.is_compat;
+    // timeout is timespec* — 16B timespec64, 8B timespec32 on the
+    // i386 pre-time64 nr (recvmmsg_time64 widens only this field).
+    if timeout != 0 && !range_ok(timeout, if timeout64 { 16 } else { 8 }) {
         return EFAULT;
     }
-    let Some(t) = cur_mut() else { return EBADF };
-    if !range_ok(msgvec, vlen * 64) || !range_ok_w(msgvec, vlen * 64) {
+    let (stride, lenoff) = if m32 { (36u64, 28u64) } else { (64, 56) };
+    if !range_ok(msgvec, vlen * stride) || !range_ok_w(msgvec, vlen * stride) {
         return EFAULT;
     }
     let mut got = 0u64;
     for i in 0..vlen {
-        let r = fd_recvmsg(ctx, fd, msgvec + i * 64, flags);
+        let r = fd_recvmsg(ctx, fd, msgvec + i * stride, flags);
         if (r as i64) < 0 {
             return if got > 0 { got } else { r };
         }
-        write_task_u64(t.pml4, msgvec + i * 64 + 56, r);
+        if m32 {
+            write_task_bytes(
+                t.pml4,
+                msgvec + i * stride + lenoff,
+                &(r as u32).to_le_bytes(),
+            );
+        } else {
+            write_task_u64(t.pml4, msgvec + i * stride + lenoff, r);
+        }
         got += 1;
     }
     got
@@ -43774,27 +43783,60 @@ struct UMsg {
     iovlen: u64,
     control: u64,
     controllen: u64,
+    /// i386 msghdr: 7 u32 fields (28B) with iovec32 entries
+    /// {u32 base, u32 len} at 8-byte stride, versus the native
+    /// 56-byte layout with 16-byte iovecs.
+    m32: bool,
 }
 
-fn umsg_read(pml4: u64, msg: u64) -> Option<UMsg> {
-    if !range_ok(msg, 48) {
+/// msghdr field offsets per ABI: name, namelen, iov, iovlen,
+/// control, controllen — (offset, width) pairs.
+// namelen is socklen_t (u32) on both ABIs — native pads to the
+// next pointer, compat packs it tight.
+const MSG_F32: [(u64, u64); 6] = [(0, 4), (4, 4), (8, 4), (12, 4), (16, 4), (20, 4)];
+const MSG_F64: [(u64, u64); 6] = [(0, 8), (8, 4), (16, 8), (24, 8), (32, 8), (40, 8)];
+
+fn umsg_read(pml4: u64, msg: u64, m32: bool) -> Option<UMsg> {
+    let f = if m32 { &MSG_F32 } else { &MSG_F64 };
+    if !range_ok(msg, f[5].0 + f[5].1) {
         return None;
     }
+    let rd = |i: usize| read_task_u(pml4, msg + f[i].0, f[i].1);
     Some(UMsg {
-        name: read_task_u(pml4, msg, 8)?,
-        namelen: read_task_u(pml4, msg + 8, 8)?,
-        iov: read_task_u(pml4, msg + 16, 8)?,
-        iovlen: read_task_u(pml4, msg + 24, 8)?,
-        control: read_task_u(pml4, msg + 32, 8)?,
-        controllen: read_task_u(pml4, msg + 40, 8)?,
+        name: rd(0)?,
+        namelen: rd(1)?,
+        iov: rd(2)?,
+        iovlen: rd(3)?,
+        control: rd(4)?,
+        controllen: rd(5)?,
+        m32,
     })
+}
+
+/// iovec stride and entry shape per ABI.
+fn umsg_iov_span(m: &UMsg) -> u64 {
+    if m.m32 { 8 } else { 16 }
+}
+
+/// Read iovec entry `e` as (base, len) honoring the ABI's entry
+/// width — iovec32 {u32,u32} vs iovec64 {u64,u64}.
+fn umsg_iov_ent(pml4: u64, m: &UMsg, e: u64) -> Option<(u64, u64)> {
+    if m.m32 {
+        let b = read_task_u(pml4, m.iov + e * 8, 4)?;
+        let l = read_task_u(pml4, m.iov + e * 8 + 4, 4)?;
+        Some((b, l))
+    } else {
+        let b = read_task_u(pml4, m.iov + e * 16, 8)?;
+        let l = read_task_u(pml4, m.iov + e * 16 + 8, 8)?;
+        Some((b, l))
+    }
 }
 
 /// Total bytes the msghdr's iovec list can hold (capped).
 fn umsg_iov_cap(pml4: u64, m: &UMsg) -> usize {
     let mut cap = 0usize;
     for e in 0..m.iovlen.min(1024) {
-        if let Some(l) = read_task_u(pml4, m.iov + e * 16 + 8, 8) {
+        if let Some((_, l)) = umsg_iov_ent(pml4, m, e) {
             cap = cap.saturating_add(l as usize);
         }
     }
@@ -43806,10 +43848,7 @@ fn umsg_iov_cap(pml4: u64, m: &UMsg) -> usize {
 fn umsg_scatter(pml4: u64, m: &UMsg, pay: &[u8]) -> usize {
     let mut done = 0usize;
     for e in 0..m.iovlen.min(1024) {
-        let (Some(base), Some(l)) = (
-            read_task_u(pml4, m.iov + e * 16, 8),
-            read_task_u(pml4, m.iov + e * 16 + 8, 8),
-        ) else {
+        let Some((base, l)) = umsg_iov_ent(pml4, m, e) else {
             break;
         };
         if l == 0 {
@@ -43857,38 +43896,57 @@ fn scm_parse(
     if control == 0 || controllen == 0 {
         return Ok(NONE);
     }
-    if controllen < 16 || !range_ok(control, controllen) {
+    // cmsghdr: native {len:u64@0, level:i32@8, type:i32@12} = 16B,
+    // CMSG_ALIGN 8; i386 compat {len:u32@0, level:i32@4,
+    // type:i32@8} = 12B, CMSG_ALIGN 4. cmsg_len covers the header.
+    let m32 = t.is_compat;
+    let (hdr, align) = if m32 { (12u64, 4u64) } else { (16u64, 8u64) };
+    if controllen < hdr || !range_ok(control, controllen) {
         return Err(EFAULT);
     }
     let mut out = UnixFds { n: 0, ofd: [0; SCM_MAX] };
     let mut got = false;
     let mut cred = None;
     let mut off = 0u64;
-    while off + 16 <= controllen {
-        let (Some(cmsg_len), Some(lt)) = (
-            read_task_u(t.pml4, control + off, 8),
-            read_task_u(t.pml4, control + off + 8, 8),
-        ) else {
-            scm_release(out);
-            return Err(EFAULT);
+    while off + hdr <= controllen {
+        let (cmsg_len, level, ctype) = if m32 {
+            let (Some(l), Some(lv), Some(ty)) = (
+                read_task_u(t.pml4, control + off, 4),
+                read_task_u(t.pml4, control + off + 4, 4),
+                read_task_u(t.pml4, control + off + 8, 4),
+            ) else {
+                scm_release(out);
+                return Err(EFAULT);
+            };
+            (l, lv, ty)
+        } else {
+            let (Some(l), Some(lt)) = (
+                read_task_u(t.pml4, control + off, 8),
+                read_task_u(t.pml4, control + off + 8, 8),
+            ) else {
+                scm_release(out);
+                return Err(EFAULT);
+            };
+            (l, lt & 0xffff_ffff, (lt >> 32) & 0xffff_ffff)
         };
-        if cmsg_len < 16 || cmsg_len > controllen - off {
+        if cmsg_len < hdr || cmsg_len > controllen - off {
             scm_release(out);
             return Err(EINVAL);
         }
-        let (level, ctype) = (lt as u32, (lt >> 32) as u32);
         if level == 1 && ctype == 1 {
             // SOL_SOCKET / SCM_RIGHTS
-            let n = (cmsg_len - 16) / 4;
-            if n > SCM_MAX as u64 {
+            let n = (cmsg_len - hdr) / 4;
+            if n > SCM_MAX as u64 || out.n as u64 + n > SCM_MAX as u64 {
                 scm_release(out);
                 return Err(EINVAL);
             }
             let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
             for i in 0..n {
-                let Some(fd) =
-                    read_task_u(t.pml4, control + off + 16 + i * 4, 4)
-                else {
+                let Some(fd) = read_task_u(
+                    t.pml4,
+                    control + off + hdr + i * 4,
+                    4,
+                ) else {
                     scm_release(out);
                     return Err(EFAULT);
                 };
@@ -43910,14 +43968,14 @@ fn scm_parse(
         } else if level == 1 && ctype == 2 {
             // SOL_SOCKET / SCM_CREDENTIALS — struct ucred
             // {i32 pid, u32 uid, u32 gid}.
-            if cmsg_len < 28 {
+            if cmsg_len < hdr + 12 {
                 scm_release(out);
                 return Err(EINVAL);
             }
             let (Some(pid), Some(uid), Some(gid)) = (
-                read_task_u(t.pml4, control + off + 16, 4),
-                read_task_u(t.pml4, control + off + 20, 4),
-                read_task_u(t.pml4, control + off + 24, 4),
+                read_task_u(t.pml4, control + off + hdr, 4),
+                read_task_u(t.pml4, control + off + hdr + 4, 4),
+                read_task_u(t.pml4, control + off + hdr + 8, 4),
             ) else {
                 scm_release(out);
                 return Err(EFAULT);
@@ -43936,7 +43994,7 @@ fn scm_parse(
             }
             cred = Some(c);
         }
-        off += (cmsg_len + 7) & !7;
+        off += (cmsg_len + align - 1) & !(align - 1);
     }
     Ok(ScmBatch { fds: got.then_some(out), cred })
 }
@@ -43953,13 +44011,21 @@ fn scm_emit(
     fds: UnixFds,
     cloexec: bool,
 ) -> (u64, bool) {
-    let need = 16 + fds.n as u64 * 4;
+    let m32 = t.is_compat;
+    let (hdr, align) = if m32 { (12u64, 4u64) } else { (16u64, 8u64) };
+    let need = hdr + fds.n as u64 * 4;
     if control == 0 || controllen < need || !range_ok_w(control, need) {
         scm_release(fds);
         return (0, true);
     }
-    write_task_u64(t.pml4, control, need);
-    write_task_u64(t.pml4, control + 8, 1 | (1 << 32)); // SOL/SCM
+    if m32 {
+        write_task_u64(t.pml4, control, need & 0xffff_ffff);
+        write_task_bytes(t.pml4, control + 4, &1u32.to_le_bytes());
+        write_task_bytes(t.pml4, control + 8, &1u32.to_le_bytes());
+    } else {
+        write_task_u64(t.pml4, control, need);
+        write_task_u64(t.pml4, control + 8, 1 | (1 << 32)); // SOL/SCM
+    }
     let mut ctrunc = false;
     for i in 0..fds.n as usize {
         let oi = fds.ofd[i];
@@ -43976,17 +44042,18 @@ fn scm_emit(
         cloexec_set(t, fi, cloexec);
         write_task_bytes(
             t.pml4,
-            control + 16 + i as u64 * 4,
+            control + hdr + i as u64 * 4,
             &(fi as i32).to_le_bytes(),
         );
     }
-    ((need + 7) & !7, ctrunc)
+    ((need + align - 1) & !(align - 1), ctrunc)
 }
 
-/// Write the msghdr's msg_flags field (@48).
-fn umsg_set_flags(pml4: u64, msg: u64, flags: u32) {
-    if range_ok_w(msg + 48, 4) {
-        write_task_bytes(pml4, msg + 48, &flags.to_le_bytes());
+/// Write the msghdr's msg_flags field (@48 native, @24 on i386).
+fn umsg_set_flags(pml4: u64, msg: u64, flags: u32, m32: bool) {
+    let off = if m32 { 24 } else { 48 };
+    if range_ok_w(msg + off, 4) {
+        write_task_bytes(pml4, msg + off, &flags.to_le_bytes());
     }
 }
 
@@ -44091,29 +44158,37 @@ fn cred_emit(
     controllen: u64,
     cred: UCred,
 ) -> (u64, bool) {
-    let need = 16 + 12; // hdr + struct ucred
+    let m32 = t.is_compat;
+    let (hdr, align) = if m32 { (12u64, 4u64) } else { (16u64, 8u64) };
+    let need = hdr + 12; // hdr + struct ucred
     if control == 0 || controllen < need || !range_ok_w(control, need)
     {
         return (0, true);
     }
-    write_task_u64(t.pml4, control, need);
-    write_task_u64(t.pml4, control + 8, 1 | (2 << 32)); // SOL/CREDS
+    if m32 {
+        write_task_u64(t.pml4, control, need & 0xffff_ffff);
+        write_task_bytes(t.pml4, control + 4, &1u32.to_le_bytes());
+        write_task_bytes(t.pml4, control + 8, &2u32.to_le_bytes());
+    } else {
+        write_task_u64(t.pml4, control, need);
+        write_task_u64(t.pml4, control + 8, 1 | (2 << 32)); // SOL/CREDS
+    }
     write_task_bytes(
         t.pml4,
-        control + 16,
+        control + hdr,
         &cred.pid.to_le_bytes(),
     );
     write_task_bytes(
         t.pml4,
-        control + 20,
+        control + hdr + 4,
         &cred.uid.to_le_bytes(),
     );
     write_task_bytes(
         t.pml4,
-        control + 24,
+        control + hdr + 8,
         &cred.gid.to_le_bytes(),
     );
-    ((need + 7) & !7, false)
+    ((need + align - 1) & !(align - 1), false)
 }
 
 /// The SCM_RIGHTS tail of a staged UnixSendK record —
@@ -44200,7 +44275,8 @@ fn unix_msg_deliver(
     cred: Option<UCred>,
     fp_trunc: bool,
 ) -> u64 {
-    let Some(m) = umsg_read(t.pml4, msg) else {
+    let m32 = t.is_compat;
+    let Some(m) = umsg_read(t.pml4, msg, m32) else {
         if let Some(f) = fds {
             scm_release(f);
         }
@@ -44216,8 +44292,17 @@ fn unix_msg_deliver(
         let want = 2 + src.len as usize;
         let cp = core::cmp::min(m.namelen as usize, want);
         write_task_bytes(t.pml4, m.name, &u[..cp]);
-        // addrlen in/out lives at msghdr+8 (u64 here — namelen).
-        write_task_u64(t.pml4, msg + 8, want as u64);
+        // addrlen in/out: namelen field — u32@+4 on i386, u32@+8
+        // (of a u64 slot) native.
+        if m32 {
+            write_task_bytes(
+                t.pml4,
+                msg + 4,
+                &(want as u32).to_le_bytes(),
+            );
+        } else {
+            write_task_u64(t.pml4, msg + 8, want as u64);
+        }
     }
     let cloexec = flags & (1u64 << 30) != 0; // MSG_CMSG_CLOEXEC
     let mut coff = 0u64;
@@ -44243,7 +44328,7 @@ fn unix_msg_deliver(
     if fp_trunc {
         mflags |= 8;
     }
-    umsg_set_flags(t.pml4, msg, mflags);
+    umsg_set_flags(t.pml4, msg, mflags, m32);
     done as u64
 }
 
@@ -44283,10 +44368,11 @@ fn unix_stream_take(
         if e != 0 {
             return Some((-(e as i64)) as u64);
         }
-        umsg_set_flags(t.pml4, msg, 0);
+        umsg_set_flags(t.pml4, msg, 0, t.is_compat);
         return Some(0); // EOF
     }
-    let Some(m) = umsg_read(t.pml4, msg) else {
+    let m32 = t.is_compat;
+    let Some(m) = umsg_read(t.pml4, msg, m32) else {
         return Some(EFAULT);
     };
     let cap = umsg_iov_cap(t.pml4, &m);
@@ -44364,6 +44450,7 @@ fn unix_stream_take(
             msg,
             (if rl > n { 0x20 } else { 0 })
                 | (if ctr { 0x08 } else { 0 }),
+            m32,
         );
         unix_wake(conn);
         return Some(done);
@@ -44704,7 +44791,7 @@ fn unix_wake(conn: usize) {
                 }
                 WaitOn::UnixRecvM(wc, _) if wc == conn => {
                     t.ctx.rax = 0; // EOF
-                    umsg_set_flags(t.pml4, t.wait_ptr, 0);
+                    umsg_set_flags(t.pml4, t.wait_ptr, 0, t.is_compat);
                     t.wait_on = WaitOn::None;
                     t.wait_deadline = 0;
                     t.state = TaskState::Runnable;
@@ -46402,7 +46489,8 @@ fn nl_msg_deliver(
     _flags: u64,
     blob: &[u8],
 ) -> u64 {
-    let Some(m) = umsg_read(t.pml4, msg) else {
+    let m32 = t.is_compat;
+    let Some(m) = umsg_read(t.pml4, msg, m32) else {
         return EFAULT;
     };
     let done = umsg_scatter(t.pml4, &m, blob);
@@ -46414,9 +46502,17 @@ fn nl_msg_deliver(
         let u = sockaddr_nl(0, 0);
         let cp = core::cmp::min(m.namelen as usize, 12);
         write_task_bytes(t.pml4, m.name, &u[..cp]);
-        write_task_u64(t.pml4, msg + 8, 12);
+        if m32 {
+            write_task_bytes(
+                t.pml4,
+                msg + 4,
+                &12u32.to_le_bytes(),
+            );
+        } else {
+            write_task_u64(t.pml4, msg + 8, 12);
+        }
     }
-    umsg_set_flags(t.pml4, msg, mf);
+    umsg_set_flags(t.pml4, msg, mf, m32);
     done as u64
 }
 
@@ -49010,11 +49106,21 @@ fn wall_iov_locate(
     iov: u64,
     n: u64,
     pos: u64,
+    m32: bool,
 ) -> Option<(u64, u64, u64)> {
     let mut left = pos;
     for e in 0..n {
-        let b = read_task_u(pml4, iov + e * 16, 8)?;
-        let l = read_task_u(pml4, iov + e * 16 + 8, 8)?;
+        let (b, l) = if m32 {
+            (
+                read_task_u(pml4, iov + e * 8, 4)?,
+                read_task_u(pml4, iov + e * 8 + 4, 4)?,
+            )
+        } else {
+            (
+                read_task_u(pml4, iov + e * 16, 8)?,
+                read_task_u(pml4, iov + e * 16 + 8, 8)?,
+            )
+        };
         if left < l {
             return Some((e, b + left, l - left));
         }
@@ -49049,7 +49155,8 @@ fn tcp_wall_serve(
     // Scatter cursor: (iov index, write va, bytes left in entry).
     let mut cur: Option<(u64, u64, u64)> = None;
     if scat {
-        match wall_iov_locate(pml4, t.wait_ptr, scat_len, got) {
+        let m32 = t.is_compat;
+        match wall_iov_locate(pml4, t.wait_ptr, scat_len, got, m32) {
             Some((e, b, l)) => cur = Some((e, b, l)),
             // iov space exhausted under us — deliver what we have.
             None => return Some(got),
@@ -49122,13 +49229,26 @@ fn tcp_wall_serve(
                 // Entry filled — scan forward past zero-length
                 // iovecs to the next writable span.
                 let mut ne = e + 1;
+                let m32 = t.is_compat;
                 cur = loop {
                     if ne >= scat_len {
                         break None;
                     }
-                    let nb = read_task_u(pml4, t.wait_ptr + ne * 16, 8);
-                    let nl =
-                        read_task_u(pml4, t.wait_ptr + ne * 16 + 8, 8);
+                    let (nb, nl) = if m32 {
+                        (
+                            read_task_u(pml4, t.wait_ptr + ne * 8, 4),
+                            read_task_u(pml4, t.wait_ptr + ne * 8 + 4, 4),
+                        )
+                    } else {
+                        (
+                            read_task_u(pml4, t.wait_ptr + ne * 16, 8),
+                            read_task_u(
+                                pml4,
+                                t.wait_ptr + ne * 16 + 8,
+                                8,
+                            ),
+                        )
+                    };
                     match (nb, nl) {
                         (Some(b2), Some(l2)) if l2 > 0 => {
                             break Some((ne, b2, l2));
@@ -49176,9 +49296,10 @@ fn tcp_recv_park_all(
     if scat {
         // fd_recvmsg already range-checked the whole iov array;
         // re-checking guards direct callers.
+        let isz = if t.is_compat { 8 } else { 16 };
         if scat_len == 0
             || scat_len > 1024
-            || !range_ok(dst, scat_len * 16)
+            || !range_ok(dst, scat_len * isz)
         {
             return if got > 0 { got } else { EFAULT_ };
         }
@@ -49720,7 +49841,12 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
                             t.ctx.rax = 0; // EOF
                             if matches!(t.wait_on, WaitOn::UnixDgramM(_))
                             {
-                                umsg_set_flags(t.pml4, t.wait_ptr, 0);
+                                umsg_set_flags(
+                                    t.pml4,
+                                    t.wait_ptr,
+                                    0,
+                                    t.is_compat,
+                                );
                             }
                             t.wait_on = WaitOn::None;
                             t.wait_deadline = 0;

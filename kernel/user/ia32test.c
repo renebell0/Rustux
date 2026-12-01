@@ -41,6 +41,18 @@ static long sc4(long n, long a1, long a2, long a3, long a4) {
         : "memory");
     return r;
 }
+static long sc5(long n, long a1, long a2, long a3, long a4, long a5) {
+    long r;
+    __asm__ volatile(
+        "push %%ebp\n\t"
+        "movl %6, %%ebp\n\t"
+        "int $0x80\n\t"
+        "pop %%ebp"
+        : "=a"(r)
+        : "a"(n), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5)
+        : "memory");
+    return r;
+}
 static long sc6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     long r;
     __asm__ volatile(
@@ -744,12 +756,13 @@ void main32(void) {
                == (long)sizeof(sbuf), __LINE__);
         checkl(rbuf[0] == 'i', __LINE__);
         // Errno shape: call=0 -> -EINVAL, short args ptr -> -EFAULT,
-        // msg-family sub-call 16 -> -ENOSYS (iovec32 deferred).
+        // msg-family sub-call 16 with a bogus msghdr ptr -> -EFAULT
+        // (iovec32/msghdr32 landed in run-477).
         checkl(sc3(102, 0, (long)sargs, 0) == -22, __LINE__);
         checkl(sc3(102, 8, 0x10, 0) == -14, __LINE__);
         sargs[0] = 1; sargs[1] = 2; sargs[2] = 0; sargs[3] = 0;
         sargs[4] = 0; sargs[5] = 0;
-        checkl(sc3(102, 16, (long)sargs, 0) == -38, __LINE__);
+        checkl(sc3(102, 16, (long)sargs, 0) == -14, __LINE__);
         sc1(6, sv[0]); // close = int80 nr 6 (no socketcall sub)
         sc1(6, sv[1]);
     }
@@ -1069,6 +1082,138 @@ void main32(void) {
         // EINVAL; neither may answer ENOSYS.
         checkl(sc1(22, (long)"/") == -16, __LINE__);
         checkl(sc2(217, (long)"/", (long)"/") == -22, __LINE__);
+    }
+
+    // i386 msg family (run-477): msghdr32 = 7xu32 (28B), iovec32 =
+    // {u32 base, u32 len} (8B stride), cmsg32 hdr = 12B {len,level,
+    // type} + align-4 — all derived from t.is_compat in the shared
+    // impls. Covers direct nrs sendmsg(370)/recvmsg(372)/
+    // sendmmsg(345)/recvmmsg(337) and socketcall subcalls 16/17/19/20.
+    {
+        static int sargs[6];
+        static int sv[2];
+        sargs[0] = 1; sargs[1] = 2; sargs[2] = 0;
+        sargs[3] = (int)(long)sv;
+        checkl(sc3(102, 8, (long)sargs, 0) == 0, __LINE__);
+        checkl(sv[0] >= 0 && sv[1] >= 0, __LINE__);
+        static char m1[] = "ia32-msg-a";
+        static char m2[] = "ia32-msg-b";
+        static char rbuf[64];
+        static unsigned int mh[7];   // msghdr32
+        static unsigned int iov[4];  // 2 x iovec32
+        static unsigned int mm[18];  // 2 x mmsghdr32 (36B = 9xu32)
+        static unsigned int cb[16];  // cmsg32 buffer
+        // sendmsg(370): one iovec, MSG_DONTWAIT.
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        iov[0] = (unsigned)(long)m1; iov[1] = sizeof(m1);
+        checkl(sc3(370, sv[0], (long)mh, 0x40) == (long)sizeof(m1),
+              __LINE__);
+        // recvmsg(372): two iovecs split the payload; flags@24
+        // must stay clear on a full read.
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 2;
+        iov[0] = (unsigned)(long)rbuf; iov[1] = 5;
+        iov[2] = (unsigned)(long)rbuf + 5; iov[3] = sizeof(m1) - 5;
+        checkl(sc3(372, sv[1], (long)mh, 0x40) == (long)sizeof(m1),
+              __LINE__);
+        checkl(rbuf[0] == 'i' && rbuf[4] == '-'
+               && rbuf[5] == 'm' && rbuf[9] == 'a', __LINE__);
+        checkl(mh[6] == 0, __LINE__);
+        // MSG_TRUNC writeback: resend m1, recv with a 4-byte iov
+        // -> returns 4 and flags@24 gets MSG_TRUNC(0x20).
+        mh[3] = 1; iov[0] = (unsigned)(long)m1; iov[1] = sizeof(m1);
+        checkl(sc3(370, sv[0], (long)mh, 0x40) == (long)sizeof(m1),
+              __LINE__);
+        iov[0] = (unsigned)(long)rbuf; iov[1] = 4;
+        checkl(sc3(372, sv[1], (long)mh, 0x40) == 4, __LINE__);
+        checkl((mh[6] & 0x20) != 0, __LINE__);
+        // socketcall sendmsg(16)/recvmsg(17): same impls, args u32.
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        iov[0] = (unsigned)(long)m2; iov[1] = sizeof(m2);
+        sargs[0] = sv[0]; sargs[1] = (int)(long)mh; sargs[2] = 0x40;
+        sargs[3] = 0; sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 16, (long)sargs, 0) == (long)sizeof(m2),
+              __LINE__);
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        iov[0] = (unsigned)(long)rbuf; iov[1] = sizeof(rbuf);
+        sargs[0] = sv[1];
+        checkl(sc3(102, 17, (long)sargs, 0) == (long)sizeof(m2),
+              __LINE__);
+        checkl(rbuf[0] == 'i' && rbuf[8] == '-', __LINE__);
+        // sendmmsg(345): two mmsghdr32 entries, msg_len u32@+28
+        // per 36B stride.
+        for (int i = 0; i < 18; i++) mm[i] = 0;
+        mm[2] = (unsigned)(long)iov; mm[3] = 1;
+        mm[7] = 0; mm[8] = 0;             // entry0 msg_len/flags
+        mm[9 + 2] = (unsigned)(long)iov; mm[9 + 3] = 1;
+        mm[9 + 7] = 0; mm[9 + 8] = 0;     // entry1
+        iov[0] = (unsigned)(long)m1; iov[1] = sizeof(m1);
+        checkl(sc4(345, sv[0], (long)mm, 2, 0x40) == 2, __LINE__);
+        checkl(mm[7] == sizeof(m1) && mm[16] == sizeof(m1), __LINE__);
+        // recvmmsg(337): timeout=NULL (timespec32 ignored anyway);
+        // msg_len writeback at +28 of each 36B entry.
+        for (int i = 0; i < 18; i++) mm[i] = 0;
+        mm[2] = (unsigned)(long)iov; mm[3] = 1;
+        mm[9 + 2] = (unsigned)(long)iov; mm[9 + 3] = 1;
+        iov[0] = (unsigned)(long)rbuf; iov[1] = sizeof(rbuf);
+        checkl(sc5(337, sv[1], (long)mm, 2, 0x40, 0) == 2, __LINE__);
+        checkl(mm[7] == sizeof(m1) && mm[16] == sizeof(m1), __LINE__);
+        // socketcall sendmmsg(19)/recvmmsg(20).
+        for (int i = 0; i < 18; i++) mm[i] = 0;
+        mm[2] = (unsigned)(long)iov; mm[3] = 1;
+        mm[9 + 2] = (unsigned)(long)iov; mm[9 + 3] = 1;
+        iov[0] = (unsigned)(long)m2; iov[1] = sizeof(m2);
+        sargs[0] = sv[0]; sargs[1] = (int)(long)mm;
+        sargs[2] = 2; sargs[3] = 0x40; sargs[4] = 0; sargs[5] = 0;
+        checkl(sc3(102, 19, (long)sargs, 0) == 2, __LINE__);
+        for (int i = 0; i < 18; i++) mm[i] = 0;
+        mm[2] = (unsigned)(long)iov; mm[3] = 1;
+        mm[9 + 2] = (unsigned)(long)iov; mm[9 + 3] = 1;
+        iov[0] = (unsigned)(long)rbuf; iov[1] = sizeof(rbuf);
+        sargs[0] = sv[1]; sargs[4] = 0;
+        checkl(sc3(102, 20, (long)sargs, 0) == 2, __LINE__);
+        // SCM_RIGHTS round trip: cmsg32 {len u32, level u32,
+        // type u32} hdr 12B + fd u32 — send an open file's fd,
+        // recvmsg must mint a working fd from the 12B-header parse.
+        long xfd = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(xfd >= 0, __LINE__);
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        mh[4] = (unsigned)(long)cb; mh[5] = 16; // control+controllen
+        iov[0] = (unsigned)(long)m1; iov[1] = sizeof(m1);
+        cb[0] = 16; cb[1] = 1; cb[2] = 1; cb[3] = (unsigned)xfd;
+        checkl(sc3(370, sv[0], (long)mh, 0x40) == (long)sizeof(m1),
+              __LINE__);
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        mh[4] = (unsigned)(long)cb; mh[5] = 64;
+        for (int i = 0; i < 16; i++) cb[i] = 0;
+        iov[0] = (unsigned)(long)rbuf; iov[1] = sizeof(rbuf);
+        checkl(sc3(372, sv[1], (long)mh, 0x40) == (long)sizeof(m1),
+              __LINE__);
+        checkl(cb[0] == 16 && cb[1] == 1 && cb[2] == 1, __LINE__);
+        checkl(cb[3] >= 0 && cb[3] < 16, __LINE__);
+        sc1(6, (long)cb[3]); // minted fd closes cleanly
+        sc1(6, xfd);
+        // Cumulative SCM_MAX bound: two SCM_RIGHTS cmsgs with 5 fds
+        // each (10 > SCM_MAX 8) must EINVAL, not panic the kernel.
+        for (int i = 0; i < 7; i++) mh[i] = 0;
+        mh[2] = (unsigned)(long)iov; mh[3] = 1;
+        mh[4] = (unsigned)(long)cb; mh[5] = 64;
+        iov[0] = (unsigned)(long)m1; iov[1] = sizeof(m1);
+        // cmsg32: {len u32, level u32, type u32} 12B hdr, data @12.
+        // each cmsg_len = 12 + 5*4 = 32, align 4 -> stride 32.
+        for (int c = 0; c < 2; c++) {
+            unsigned *cc = cb + c * 8;
+            cc[0] = 32; cc[1] = 1; cc[2] = 1;
+            for (int j = 0; j < 5; j++) cc[3 + j] = (unsigned)sv[1];
+        }
+        checkl(sc3(370, sv[0], (long)mh, 0x40) == -22, __LINE__);
+        sc1(6, sv[0]);
+        sc1(6, sv[1]);
     }
 
     // Unknown ia32 number -> -ENOSYS (38), not a crash.

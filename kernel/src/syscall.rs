@@ -625,7 +625,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_SETSOCKOPT => user::fd_setsockopt(a1, a2, a3, a4, a5),
         55 => user::fd_getsockopt(a1, a2, a3, a4, a5),
         NR_SENDMMSG => user::fd_sendmmsg(ctx, a1, a2, a3, a4),
-        NR_RECVMMSG => user::fd_recvmmsg(ctx, a1, a2, a3, a4, a5),
+        NR_RECVMMSG => user::fd_recvmmsg(ctx, a1, a2, a3, a4, a5, true),
         NR_OPEN => sys_open(a1, a2, a3),
         NR_OPENAT => sys_openat(a1, a2, a3, a4),
         NR_PREAD64 => user::fd_pread(a1, a2, a3, a4 as i64),
@@ -1186,8 +1186,8 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // ebx=call, ecx=&int args[6].
         102 => user::fd_socketcall32(ctx, a1, a2),
         // Direct socket nrs (kernel >= 4.3 also exposes these on
-        // i386); sendmsg/recvmsg need the iovec32/msghdr32 shim —
-        // ENOSYS until it lands, same as socketcall's 16/17/19/20.
+        // i386); sendmsg/recvmsg/sendmmsg/recvmmsg parse
+        // iovec32/msghdr32 via the compat UMsg path.
         359 => user::fd_socket(a1, a2, a3),
         360 => user::fd_socketpair(a1, a2, a3, a4),
         361 => user::fd_bind(a1, a2, a3),
@@ -1284,6 +1284,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         217 => sys_pivot_root(a1, a2),
         241 => user::sys_sched_setaffinity32(a1 as u32 as i32 as i64 as u64, a2, a3),
         242 => user::sys_sched_getaffinity32(a1, a2, a3),
+        // msg family: msghdr32/iovec32/msghdr-cmsg32 layouts ride
+        // t.is_compat inside the shared impls; recvmmsg(337) takes a
+        // timespec32 timeout, recvmmsg_time64(417) a timespec64.
+        337 => user::fd_recvmmsg(ctx, a1, a2, a3, a4, a5, false),
+        345 => user::fd_sendmmsg(ctx, a1, a2, a3, a4),
+        370 => user::fd_sendmsg(ctx, a1, a2, a3),
+        372 => user::fd_recvmsg(ctx, a1, a2, a3),
+        417 => user::fd_recvmmsg(ctx, a1, a2, a3, a4, a5, true),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
