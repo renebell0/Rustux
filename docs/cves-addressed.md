@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**626 unique CVEs recorded.**
+**627 unique CVEs recorded.**
 
 ## klib ports
 
@@ -963,6 +963,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98163 | CLONE_SIGHAND+CLONE_THREAD: SIGTABS shared-disposition ledger (users refcount, sighand_st… | cgroup dying-task iteration UAF class — structurally absent: no cgroups, no resurrect-able task refs, slot free is synchronous under the IF-masked sweep; DEAD_THREADS flag + cur-g… |
 | CVE-2026-98163 | run-369 | fixed in-tree — zap_group_threads two-phase SIGKILL zap wired into x86_64+ia32 exit_group; SIGKILL exempt from ptrace interception; SIGKILL-first delivery ordering; vfork SIGKILL… |
 | CVE-2026-98205 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… | audit run-118 quick scoped + cve.now MCP live (entities.search on evdev/input classes — analogs above): verified ev_push bounded to EVR_SIZE with drop-on-full; ev_pop memmove stay… |
+| CVE-2026-98232 | run-478 | fixed in-tree — ~30 int80 arms; compat params on fd_pxvec/fd_pxvec2/process_vm/sys_clock_nanosleep/sig_wait/sys_io_getevents/pgetevents/sys_timer_*; pos64() reassembles i386 split… |
 | CVE-2026-98256 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2026-98256 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… | audit run-107 scoped quick (security-audit skill): VERDICT FIX-BEFORE-COMMIT — all findings addressed in-run: slide end now calls wake_pollers (POLLERR must wake blocked pollers l… |
 | CVE-2026-98256 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
