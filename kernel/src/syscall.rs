@@ -586,15 +586,15 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         213 => user::fd_epoll_create(a1, true),
         291 => user::fd_epoll_create(a1, false),
         233 => user::fd_epoll_ctl(a1, a2, a3, a4),
-        232 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as i64, 0, 0),
-        281 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as i64, a5, a6),
+        232 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as i64, 0, 0, false),
+        281 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as i64, a5, a6, false),
         // anon-inode semaphores + tick timers.
         284 => user::fd_eventfd(a1, 0),  // eventfd: no flags
         290 => user::fd_eventfd(a1, a2), // eventfd2
         // signalfd(fd,mask,sizemask) / signalfd4 +flags arg —
         // fd<0 creates a new instance, fd>=0 updates the mask.
-        282 => user::fd_signalfd(a1, a2, a3),
-        289 => user::fd_signalfd4(a1, a2, a3, a4),
+        282 => user::fd_signalfd(a1, a2, a3, false),
+        289 => user::fd_signalfd4(a1, a2, a3, a4, false),
         // inotify: init/init1 create; add_watch needs a canon path
         // like the open family; rm_watch is wd-by-number.
         253 => user::fd_inotify_init1(0),
@@ -606,8 +606,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         300 => user::fd_fanotify_init(a1, a2),
         301 => sys_fanotify_mark(a1, a2, a3, a4, a5),
         283 => user::fd_timerfd_create(a1, a2),
-        286 => user::fd_timerfd_settime(a1, a2, a3, a4),
-        287 => user::fd_timerfd_gettime(a1, a2),
+        286 => user::fd_timerfd_settime(a1, a2, a3, a4, false),
+        287 => user::fd_timerfd_gettime(a1, a2, false),
         NR_SOCKET => user::fd_socket(a1, a2, a3),
         NR_CONNECT => user::fd_connect(ctx, a1, a2, a3),
         NR_ACCEPT => user::fd_accept(ctx, a1, a2, a3, 0),
@@ -709,7 +709,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_PIDFD_GETFD => user::fd_pidfd_getfd(a1, a2, a3),
         NR_CLONE3 => user::sys_clone3(ctx, a1, a2),
         NR_CLOSE_RANGE => user::fd_close_range(a1, a2, a3),
-        NR_EPOLL_PWAIT2 => user::fd_epoll_pwait2(ctx, a1, a2, a3, a4, a5, a6),
+        NR_EPOLL_PWAIT2 => {
+            user::fd_epoll_pwait2(ctx, a1, a2, a3, a4, a5, a6, false)
+        }
         NR_OPENAT2 => sys_openat2(a1, a2, a3, a4),
         NR_PROCESS_MRELEASE => user::fd_process_mrelease(a1, a2),
         NR_FUTEX_WAITV => user::sys_futex_waitv(ctx, a1, a2, a3, a4, a5),
@@ -1231,6 +1233,40 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         35 => user::sys_ftime32(a1),         // ftime: struct timeb
         43 => user::sys_times32(a1),         // times: tms = 4×i32
         140 => user::sys_llseek32(a1, a2, a3, a4, a5), // _llseek
+        // i386 anon-fd + readiness family. epoll_wait/pwait take an
+        // int-ms timeout on every ABI (only pwait2 has a timespec);
+        // the timeout arg arrives zero-extended so it must be
+        // sign-extended back or -1 becomes ~49 days. signalfd and
+        // timerfd take 4-byte sigsets and 16-byte itimerspecs; the
+        // _time64 variants are layout-identical to native.
+        254 => user::fd_epoll_create(a1, true),
+        255 => user::fd_epoll_ctl(a1, a2, a3, a4),
+        256 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as u32 as i32 as i64, 0, 0, false),
+        319 => user::fd_epoll_wait(ctx, a1, a2, a3, a4 as u32 as i32 as i64, a5, a6, true),
+        329 => user::fd_epoll_create(a1, false),
+        441 => user::fd_epoll_pwait2_32(ctx, a1, a2, a3, a4, a5, a6),
+        321 => user::fd_signalfd(a1, a2, a3, true),
+        327 => user::fd_signalfd4(a1, a2, a3, a4, true),
+        322 => user::fd_timerfd_create(a1, a2),
+        325 => user::fd_timerfd_settime(a1, a2, a3, a4, true),
+        326 => user::fd_timerfd_gettime(a1, a2, true),
+        410 => user::fd_timerfd_gettime(a1, a2, false),
+        411 => user::fd_timerfd_settime(a1, a2, a3, a4, false),
+        323 => user::fd_eventfd(a1, 0),
+        328 => user::fd_eventfd(a1, a2),
+        291 => user::fd_inotify_init1(0),
+        332 => user::fd_inotify_init1(a1),
+        292 => sys_inotify_add(a1, a2, a3),
+        293 => user::inotify_rm_watch(a1, a2),
+        338 => user::fd_fanotify_init(a1, a2),
+        339 => sys_fanotify_mark(a1, a2, a3, a4, a5),
+        // mq: unlink and the _time64 send/receive are layout-
+        // identical; open/getsetattr need the 16-byte mq_attr,
+        // notify the compat sigevent, and 279/280 the timespec32
+        // abstime — deferred with those shims.
+        278 => user::sys_mq_unlink(a1),
+        418 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5),
+        419 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

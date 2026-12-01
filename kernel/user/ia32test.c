@@ -802,6 +802,142 @@ void main32(void) {
         sc3(10, (long)mpath, 0, 0);   // unlink /ia32mk
     }
 
+    // i386 anon-fd + readiness family (run-474): eventfd/timerfd/
+    // signalfd/epoll/inotify/fanotify plus the mq _time64 wires.
+    {
+        // eventfd2(328): u64 counter semaphore; eventfd(323)
+        // takes initval only.
+        static unsigned long long ev;
+        long efd = sc3(328, 5, 0, 0);
+        checkl(efd >= 0, __LINE__);
+        checkl(sc3(3, efd, (long)&ev, 8) == 8, __LINE__);
+        checkl(ev == 5, __LINE__);
+        ev = 0x1122334455667788ULL;
+        checkl(sc3(4, efd, (long)&ev, 8) == 8, __LINE__);
+        ev = 0;
+        checkl(sc3(3, efd, (long)&ev, 8) == 8, __LINE__);
+        checkl(ev == 0x1122334455667788ULL, __LINE__);
+        long efd0 = sc1(323, 0);
+        checkl(efd0 >= 0, __LINE__);
+        sc1(6, efd0);
+
+        // timerfd: compat itimerspec is 16B {i32 sec,i32 nsec}x2;
+        // the _time64 variants keep the 32B native layout.
+        long tf = sc3(322, 1, 04000, 0); // CLOCK_MONOTONIC|TFD_NONBLOCK
+        checkl(tf >= 0, __LINE__);
+        static unsigned long long its64[4];
+        its64[0] = 0; its64[1] = 0; its64[2] = 0; its64[3] = 500000000;
+        checkl(sc6(411, tf, 0, (long)its64, 0, 0, 0) == 0, __LINE__);
+        static unsigned long long cur64[4];
+        checkl(sc3(410, tf, (long)cur64, 0) == 0, __LINE__);
+        checkl(cur64[2] == 0 && cur64[3] > 0 && cur64[3] <= 500000000,
+              __LINE__);
+        // compat settime: interval 100ms, value 1s, old-out 16B.
+        static int its32[4];
+        its32[0] = 0; its32[1] = 100000000; its32[2] = 1; its32[3] = 0;
+        cur64[0] = 0; cur64[1] = 0; cur64[2] = 0; cur64[3] = 0;
+        checkl(sc6(325, tf, 0, (long)its32, (long)cur64, 0, 0) == 0,
+              __LINE__);
+        // old = the previous spec in i32 pairs: interval {0,0},
+        // remaining ~500ms -> sec 0, nsec in (0, 500M].
+        checkl(((int *)cur64)[0] == 0 && ((int *)cur64)[1] == 0 &&
+               ((int *)cur64)[2] == 0 &&
+               ((int *)cur64)[3] > 0 && ((int *)cur64)[3] <= 500000000,
+               __LINE__);
+        static int cur32[4];
+        checkl(sc3(326, tf, (long)cur32, 0) == 0, __LINE__);
+        checkl(cur32[0] == 0 && cur32[1] == 100000000 &&
+               cur32[2] == 1 && cur32[3] == 0, __LINE__);
+        // disarm via compat settime value {0,0} -> all-zero report.
+        its32[0] = 0; its32[1] = 0; its32[2] = 0; its32[3] = 0;
+        checkl(sc6(325, tf, 0, (long)its32, 0, 0, 0) == 0, __LINE__);
+        cur32[0] = 1; cur32[1] = 1; cur32[2] = 1; cur32[3] = 1;
+        checkl(sc3(326, tf, (long)cur32, 0) == 0, __LINE__);
+        checkl(cur32[0] == 0 && cur32[1] == 0 &&
+               cur32[2] == 0 && cur32[3] == 0, __LINE__);
+        // bad itimerspec nsec -> EINVAL on both widths.
+        its64[3] = -1;
+        checkl(sc6(411, tf, 0, (long)its64, 0, 0, 0) == -22, __LINE__);
+        its32[3] = -1;
+        checkl(sc6(325, tf, 0, (long)its32, 0, 0, 0) == -22, __LINE__);
+        sc1(6, tf);
+
+        // signalfd: block SIGUSR1, 4-byte compat sigset, tkill,
+        // 128-byte signalfd_siginfo with signo@0.
+        static unsigned int smask;
+        smask = 1u << 9; // SIGUSR1 = 10 -> bit 9
+        checkl(sc6(175, 0, (long)&smask, 0, 8, 0, 0) == 0, __LINE__);
+        long sfd = sc6(327, 0xffffffff, (long)&smask, 4, 0, 0, 0);
+        checkl(sfd >= 0, __LINE__);
+        checkl(sc6(327, sfd, (long)&smask, 3, 0, 0, 0) == -22, __LINE__);
+        checkl(sc3(238, sc0(224), 10, 0) == 0, __LINE__); // tkill(tid,USR1)
+        static unsigned char sinfo[128];
+        checkl(sc3(3, sfd, (long)sinfo, 128) == 128, __LINE__);
+        checkl(*(unsigned int *)sinfo == 10, __LINE__);
+        smask = 1u << 11; // SIGUSR2 = 12 -> update path, same fd
+        checkl(sc3(321, sfd, (long)&smask, 4) == sfd, __LINE__);
+        sc1(6, sfd);
+
+        // epoll: create1(329)/legacy create(254), ctl(255),
+        // wait(256)/pwait(319) take an INT-MS timeout on every ABI
+        // (only pwait2(441) has a timespec); compat sigsets are
+        // 4 bytes.
+        long ep = sc1(329, 0);
+        checkl(ep >= 0, __LINE__);
+        long ep0 = sc1(254, 1); // legacy size must be > 0
+        checkl(ep0 >= 0, __LINE__);
+        static unsigned char evs[48];
+        checkl(sc6(256, ep, (long)evs, 4, 20, 0, 0) == 0, __LINE__);
+        checkl(sc6(256, ep, (long)evs, 0, 20, 0, 0) == -22, __LINE__);
+        checkl(sc6(256, ep, 0x10, 4, 20, 0, 0) == -14, __LINE__);
+        static unsigned char epev[12]; // packed epoll_event
+        *(unsigned int *)epev = 1;    // EPOLLIN
+        *(unsigned long long *)(epev + 4) = 0;
+        checkl(sc6(255, ep, 1, efd, (long)epev, 0, 0) == 0, __LINE__);
+        ev = 1;
+        checkl(sc3(4, efd, (long)&ev, 8) == 8, __LINE__);
+        checkl(sc6(256, ep, (long)evs, 4, 1000, 0, 0) == 1, __LINE__);
+        checkl(*(unsigned int *)evs == 1, __LINE__);
+        checkl(sc6(319, ep, (long)evs, 4, 1000, 0, 0) == 1, __LINE__);
+        static unsigned long long pts[2];
+        pts[0] = 0; pts[1] = 50000000; // timespec64 for pwait2
+        checkl(sc6(441, ep, (long)evs, 4, (long)pts, 0, 0) == 1,
+              __LINE__);
+        static unsigned int psig;
+        psig = 0;
+        checkl(sc6(319, ep, (long)evs, 4, 1000, (long)&psig, 4) == 1,
+              __LINE__);
+        checkl(sc6(441, ep, (long)evs, 4, (long)pts, (long)&psig, 4)
+               == 1, __LINE__);
+        sc1(6, ep);
+        sc1(6, ep0);
+        sc1(6, efd);
+
+        // inotify: init(291)/init1(332), add_watch(292)/rm(293).
+        static char ipath[] = "/ia32ino";
+        long ifd0 = sc3(5, (long)ipath, 01101, 0); // WRONLY|CREAT|TRUNC
+        checkl(ifd0 >= 0, __LINE__);
+        checkl(sc3(4, ifd0, (long)"i", 1) == 1, __LINE__);
+        sc1(6, ifd0);
+        long ino = sc1(332, 0);
+        checkl(ino >= 0, __LINE__);
+        long ino0 = sc0(291);
+        checkl(ino0 >= 0, __LINE__);
+        long wd = sc3(292, ino, (long)ipath, 0xfff);
+        checkl(wd >= 0, __LINE__);
+        checkl(sc3(293, ino, wd, 0) == 0, __LINE__);
+        sc1(6, ino);
+        sc1(6, ino0);
+        sc3(10, (long)ipath, 0, 0); // unlink — frame-accounting rule
+
+        // fanotify_init(338) is CAP_SYS_ADMIN (uid 0) + FID reports.
+        if (sc0(24) == 0) {
+            long fo = sc3(338, 0x200, 0, 0); // FAN_REPORT_FID
+            checkl(fo >= 0, __LINE__);
+            sc1(6, fo);
+        }
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

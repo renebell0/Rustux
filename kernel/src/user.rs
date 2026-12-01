@@ -25155,6 +25155,18 @@ fn read_task_u64(pml4: u64, va: u64) -> Option<u64> {
     Some(v)
 }
 
+/// Byte-wise u32 read like read_task_u64 — for 32-bit compat fields
+/// (timespec32 halves, itimerspec32, signalfd masks).
+fn read_task_u32(pml4: u64, va: u64) -> Option<u32> {
+    let mut v = 0u32;
+    for i in 0..4u64 {
+        let pa = translate_r(pml4, va + i)?;
+        // SAFETY: pa is a present user frame in pml4.
+        v |= ((unsafe { (crate::mm::pmap(pa) as *const u8).read() }) as u32) << (i * 8);
+    }
+    Some(v)
+}
+
 /// (size, OFD position, is-dir) for an open fd — the
 /// QueryInformationFile backing data.
 pub fn nt_file_info(fd: u64) -> Option<(u64, u64, bool)> {
@@ -36330,22 +36342,35 @@ pub fn sys_rt_sigtimedwait(
 /// signalfd4(fd, mask, sizemask, flags): fd<0 creates an instance,
 /// fd>=0 replaces its mask. sizemask must be 8 like the sigset
 /// family; signalfd(282) is the same minus the flags arg.
-pub fn fd_signalfd4(fd: u64, mask_ptr: u64, sigsize: u64, flags: u64) -> u64 {
+pub fn fd_signalfd4(
+    fd: u64,
+    mask_ptr: u64,
+    sigsize: u64,
+    flags: u64,
+    sig32: bool,
+) -> u64 {
     const ENFILE_: u64 = (-23i64) as u64;
     const SFD_NONBLOCK: u64 = 0o4000;
     const SFD_CLOEXEC: u64 = 0o2000000;
-    if sigsize != 8 || flags & !(SFD_NONBLOCK | SFD_CLOEXEC) != 0 {
+    // Compat sigsets are 4 bytes; accept 4 or 8 like
+    // rt_sigprocmask32 and take the low u32 either way.
+    let size_ok = if sig32 { sigsize == 4 || sigsize == 8 } else { sigsize == 8 };
+    if !size_ok || flags & !(SFD_NONBLOCK | SFD_CLOEXEC) != 0 {
         return EINVAL;
     }
-    if !range_ok(mask_ptr, 8) {
+    if !range_ok(mask_ptr, sigsize) {
         return EFAULT;
     }
     // SAFETY: validated user sigset under cur cr3.
     // SIGKILL/SIGSTOP can't be caught — strip them like Linux's
     // dequeue_signal sig_kernel_only skip, or a parked reader could
     // swallow a fatal signal and become unkillable.
-    let mask = unsafe { (mask_ptr as *const u64).read_unaligned() } as u32
-        & !((1u32 << (SIGKILL - 1)) | (1u32 << (SIGSTOP - 1)));
+    let t0 = cur_mut().map(|t| t.pml4).unwrap_or(0);
+    let mask = (if sig32 {
+        read_task_u32(t0, mask_ptr).unwrap_or(0)
+    } else {
+        (unsafe { (mask_ptr as *const u64).read_unaligned() }) as u32
+    }) & !((1u32 << (SIGKILL - 1)) | (1u32 << (SIGSTOP - 1)));
     let Some(t) = cur_mut() else { return EINVAL };
     // fd is an int: user space's -1 arrives zero-extended as
     // 0xFFFFFFFF, not u64::MAX — compare the low word.
@@ -36377,8 +36402,8 @@ pub fn fd_signalfd4(fd: u64, mask_ptr: u64, sigsize: u64, flags: u64) -> u64 {
 
 /// signalfd(fd, mask, sizemask) — the pre-flags call; SFD_NONBLOCK
 /// can't be requested here (glibc fcntls it on when needed).
-pub fn fd_signalfd(fd: u64, mask_ptr: u64, sigsize: u64) -> u64 {
-    fd_signalfd4(fd, mask_ptr, sigsize, 0)
+pub fn fd_signalfd(fd: u64, mask_ptr: u64, sigsize: u64, sig32: bool) -> u64 {
+    fd_signalfd4(fd, mask_ptr, sigsize, 0, sig32)
 }
 
 /// signalfd read: dequeue the reader's lowest pending in-mask
@@ -37524,6 +37549,7 @@ pub fn fd_epoll_wait(
     timeout_ms: i64,
     sigmask: u64,
     sigsize: u64,
+    sig32: bool,
 ) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     if maxevents == 0 || maxevents > MAX_EPOLL_FDS as u64 {
@@ -37546,11 +37572,18 @@ pub fn fd_epoll_wait(
     }
     let saved_mask = t.sigmask;
     if sigmask != 0 {
-        if sigsize != 8 || !range_ok(sigmask, 8) {
+        // Compat sigsets are 4 bytes; accept 4 or 8 like
+        // rt_sigprocmask32 and take the low u32 either way.
+        let ok = if sig32 { sigsize == 4 || sigsize == 8 } else { sigsize == 8 };
+        if !ok || !range_ok(sigmask, sigsize) {
             return EINVAL;
         }
         // SAFETY: validated user sigset under cur cr3.
-        t.sigmask = unsafe { (sigmask as *const u64).read_unaligned() } as u32 & !PEND_FORCE;
+        t.sigmask = (if sig32 {
+            read_task_u32(t.pml4, sigmask).unwrap_or(0)
+        } else {
+            (unsafe { (sigmask as *const u64).read_unaligned() }) as u32
+        }) & !PEND_FORCE;
     }
     let ready = epoll_scan(t, ei, events, maxevents);
     if ready > 0 {
@@ -37599,6 +37632,7 @@ pub fn fd_epoll_wait(
 /// -1; an invalid timespec EINVALs (sec < 0 or nsec outside
 /// 0..1e9) and a valid one rounds up to whole ms, matching
 /// poll_schedule_timeout's ceil-to-jiffy.
+#[allow(clippy::too_many_arguments)]
 pub fn fd_epoll_pwait2(
     ctx: &mut UCtx,
     epfd: u64,
@@ -37607,6 +37641,7 @@ pub fn fd_epoll_pwait2(
     timeout: u64,
     sigmask: u64,
     sigsize: u64,
+    sig32: bool,
 ) -> u64 {
     let ms = if timeout == 0 {
         -1
@@ -37626,7 +37661,21 @@ pub fn fd_epoll_pwait2(
         }
         sec.saturating_mul(1000).saturating_add((nsec + 999_999) / 1_000_000)
     };
-    fd_epoll_wait(ctx, epfd, events, maxevents, ms, sigmask, sigsize)
+    fd_epoll_wait(ctx, epfd, events, maxevents, ms, sigmask, sigsize, sig32)
+}
+
+/// epoll_pwait2 on i386: the timeout is still timespec64 (16B,
+/// same as native) but the sigset stays the 4-byte compat shape.
+pub fn fd_epoll_pwait2_32(
+    ctx: &mut UCtx,
+    epfd: u64,
+    events: u64,
+    maxevents: u64,
+    timeout: u64,
+    sigmask: u64,
+    sigsize: u64,
+) -> u64 {
+    fd_epoll_pwait2(ctx, epfd, events, maxevents, timeout, sigmask, sigsize, true)
 }
 
 // --- eventfd + timerfd -------------------------------------------
@@ -38077,7 +38126,13 @@ fn abstime_deadline(clockid: u64, sec: i64, nsec: i64) -> u64 {
 /// prior state. itimerspec is {it_interval, it_value} — two
 /// timespecs, 32 bytes. TFD_TIMER_ABSTIME(1) makes it_value an
 /// absolute ns-since-boot deadline.
-pub fn fd_timerfd_settime(fd: u64, flags: u64, new: u64, old: u64) -> u64 {
+pub fn fd_timerfd_settime(
+    fd: u64,
+    flags: u64,
+    new: u64,
+    old: u64,
+    compat: bool,
+) -> u64 {
     const TFD_ABSTIME: u64 = 1;
     // TFD_TIMER_ABSTIME(1) | TFD_TIMER_CANCEL_ON_SET(2); Linux
     // rejects CANCEL_ON_SET without ABSTIME.
@@ -38087,24 +38142,38 @@ pub fn fd_timerfd_settime(fd: u64, flags: u64, new: u64, old: u64) -> u64 {
     if new == 0 {
         return EFAULT;
     }
-    if !range_ok(new, 32) {
+    // itimerspec is 32B native, 16B on i386 ({i32,i32} timespecs).
+    let itsz = if compat { 16 } else { 32 };
+    if !range_ok(new, itsz) {
         return EFAULT;
     }
-    if old != 0 && !range_ok_w(old, 32) {
+    if old != 0 && !range_ok_w(old, itsz) {
         return EFAULT;
     }
     let i = match timerfd_idx(fd) {
         Ok(i) => i,
         Err(e) => return e,
     };
-    // SAFETY: validated itimerspec under cur cr3.
-    let (isec, insec, vsec, vnsec) = unsafe {
+    // SAFETY: validated itimerspec under cur cr3. Compat halves are
+    // i32s sign-extended like Linux's compat get_timespec64.
+    let t = cur_mut().map(|t| t.pml4).unwrap_or(0);
+    let (isec, insec, vsec, vnsec) = if compat {
         (
-            (new as *const i64).read_unaligned(),
-            ((new + 8) as *const i64).read_unaligned(),
-            ((new + 16) as *const i64).read_unaligned(),
-            ((new + 24) as *const i64).read_unaligned(),
+            read_task_u32(t, new).unwrap_or(0) as i32 as i64,
+            read_task_u32(t, new + 4).unwrap_or(0) as i32 as i64,
+            read_task_u32(t, new + 8).unwrap_or(0) as i32 as i64,
+            read_task_u32(t, new + 12).unwrap_or(0) as i32 as i64,
         )
+    } else {
+        // SAFETY: new validated readable for itsz bytes under cur cr3.
+        unsafe {
+            (
+                (new as *const i64).read_unaligned(),
+                ((new + 8) as *const i64).read_unaligned(),
+                ((new + 16) as *const i64).read_unaligned(),
+                ((new + 24) as *const i64).read_unaligned(),
+            )
+        }
     };
     if isec < 0 || vsec < 0 || !(0..1_000_000_000).contains(&insec)
         || !(0..1_000_000_000).contains(&vnsec)
@@ -38124,15 +38193,23 @@ pub fn fd_timerfd_settime(fd: u64, flags: u64, new: u64, old: u64) -> u64 {
     if old != 0 {
         // Prior interval + remaining time to the old deadline.
         let rem = if tf.armed { tf.deadline.saturating_sub(now) } else { 0 };
-        // SAFETY: old validated writable for 32 bytes under cur cr3.
-        unsafe {
-            (old as *mut i64).write_unaligned((tf.interval / 100) as i64);
-            ((old + 8) as *mut i64)
-                .write_unaligned(((tf.interval % 100) * 10_000_000) as i64);
-            ((old + 16) as *mut i64).write_unaligned((rem / 100) as i64);
-            ((old + 24) as *mut i64)
-                .write_unaligned(((rem % 100) * 10_000_000) as i64);
+        // SAFETY: old validated writable for itsz bytes under cur cr3.
+        if compat {
+            write_task_u32(t, old, (tf.interval / 100) as u32);
+            write_task_u32(t, old + 4, ((tf.interval % 100) * 10_000_000) as u32);
+            write_task_u32(t, old + 8, (rem / 100) as u32);
+            write_task_u32(t, old + 12, ((rem % 100) * 10_000_000) as u32);
+        } else {
+            unsafe {
+                (old as *mut i64).write_unaligned((tf.interval / 100) as i64);
+                ((old + 8) as *mut i64)
+                    .write_unaligned(((tf.interval % 100) * 10_000_000) as i64);
+                ((old + 16) as *mut i64).write_unaligned((rem / 100) as i64);
+                ((old + 24) as *mut i64)
+                    .write_unaligned(((rem % 100) * 10_000_000) as i64);
+            }
         }
+
     }
     tf.interval = ns_to_ticks(isec, insec);
     tf.cancel_on_set = flags & 2 != 0;
@@ -38154,8 +38231,10 @@ pub fn fd_timerfd_settime(fd: u64, flags: u64, new: u64, old: u64) -> u64 {
 
 /// timerfd_gettime(fd, cur): report {interval, remaining}. The
 /// same ticks->timespec shape settime writes for `old`.
-pub fn fd_timerfd_gettime(fd: u64, cur: u64) -> u64 {
-    if cur == 0 || !range_ok_w(cur, 32) {
+pub fn fd_timerfd_gettime(fd: u64, cur: u64, compat: bool) -> u64 {
+    // itimerspec is 32B native, 16B on i386.
+    let itsz = if compat { 16 } else { 32 };
+    if cur == 0 || !range_ok_w(cur, itsz) {
         return EFAULT;
     }
     let i = match timerfd_idx(fd) {
@@ -38169,14 +38248,22 @@ pub fn fd_timerfd_gettime(fd: u64, cur: u64) -> u64 {
         return EINVAL;
     };
     let rem = if tf.armed { tf.deadline.saturating_sub(now) } else { 0 };
-    // SAFETY: cur validated writable for 32 bytes under cur cr3.
-    unsafe {
-        (cur as *mut i64).write_unaligned((tf.interval / 100) as i64);
-        ((cur + 8) as *mut i64)
-            .write_unaligned(((tf.interval % 100) * 10_000_000) as i64);
-        ((cur + 16) as *mut i64).write_unaligned((rem / 100) as i64);
-        ((cur + 24) as *mut i64)
-            .write_unaligned(((rem % 100) * 10_000_000) as i64);
+    let t = cur_mut().map(|t| t.pml4).unwrap_or(0);
+    // SAFETY: cur validated writable for itsz bytes under cur cr3.
+    if compat {
+        write_task_u32(t, cur, (tf.interval / 100) as u32);
+        write_task_u32(t, cur + 4, ((tf.interval % 100) * 10_000_000) as u32);
+        write_task_u32(t, cur + 8, (rem / 100) as u32);
+        write_task_u32(t, cur + 12, ((rem % 100) * 10_000_000) as u32);
+    } else {
+        unsafe {
+            (cur as *mut i64).write_unaligned((tf.interval / 100) as i64);
+            ((cur + 8) as *mut i64)
+                .write_unaligned(((tf.interval % 100) * 10_000_000) as i64);
+            ((cur + 16) as *mut i64).write_unaligned((rem / 100) as i64);
+            ((cur + 24) as *mut i64)
+                .write_unaligned(((rem % 100) * 10_000_000) as i64);
+        }
     }
     0
 }
