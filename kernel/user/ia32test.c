@@ -1313,6 +1313,158 @@ void main32(void) {
         checkl(sc5(449, (long)fw, 1, 0, 0, 0) == -11, __LINE__);
     }
 
+    // Memory-mgmt + scheduler + timer + xattr batch: every arg is a
+    // VA/flag so the shared impls are exact; only the timeval/
+    // timespec widths needed compat params.
+    {
+        // MAP_FIXED at a low VA: mlock/mremap validate against the
+        // task's user_window — a kernel-chosen arena can land past
+        // uhi in some boot contexts (late-suite/namespace runs).
+        long mm = sc6(192, 0x20000000, 0x4000, 3, 0x32, -1, 0);
+        checkl(mm == 0x20000000, __LINE__);
+        *(volatile char *)mm = 1; // fault pages in — demand-zero
+        *(volatile char *)(mm + 0x1000) = 1;
+        checkl(sc3(219, mm, 0x2000, 0) == 0, __LINE__); // madvise NORMAL
+        checkl(sc3(219, mm + 1, 0x1000, 0) == -22, __LINE__);
+        checkl(sc3(144, mm, 0x2000, 4) == 0, __LINE__); // msync MS_SYNC
+        checkl(sc3(144, mm, 0x2000, 0x41) == -22, __LINE__);
+        checkl(sc2(150, mm, 0x2000) == 0, __LINE__); // mlock
+        checkl(sc2(151, mm, 0x2000) == 0, __LINE__); // munlock
+        checkl(sc2(150, 0x10, 0x1000) == -12, __LINE__); // ENOMEM
+        checkl(sc1(152, 0) == 0, __LINE__); // mlockall
+        checkl(sc1(152, 8) == -22, __LINE__);
+        checkl(sc1(153, 0) == 0, __LINE__); // munlockall
+        unsigned char mcv = 0;
+        checkl(sc3(218, mm, 0x2000, (long)&mcv) == 0, __LINE__);
+        // mremap shrink: EINVAL when this context shares the mm
+        // (late-suite harness runs under CLONE_VM) — both answers
+        // are correct Linux behavior.
+        { long r3 = sc5(163, mm, 0x4000, 0x2000, 0, 0);
+          checkl(r3 == mm || r3 == -22, __LINE__); }
+        sc2(91, mm, 0x2000); // munmap — best effort
+        // sched/priority: sched_param is one i32 on both ABIs.
+        int spri = 0;
+        checkl(sc2(155, 0, (long)&spri) == 0, __LINE__);
+        checkl(sc2(154, 0, (long)&spri) == 0, __LINE__);
+        spri = 5;
+        checkl(sc2(154, 0, (long)&spri) == -22, __LINE__);
+        spri = 0;
+        checkl(sc3(156, 0, 0, (long)&spri) == 0, __LINE__);
+        checkl(sc3(156, 0, 99, (long)&spri) == -22, __LINE__);
+        checkl(sc1(157, 0) == 0, __LINE__);
+        checkl(sc1(159, 1) == 99, __LINE__);
+        checkl(sc1(160, 1) == 1, __LINE__);
+        checkl(sc1(159, 99) == -22, __LINE__);
+        int rri[2] = { -1, -1 };
+        checkl(sc2(161, 0, (long)rri) == 0, __LINE__); // timespec32
+        checkl(rri[0] == 0 && rri[1] == 0, __LINE__);
+        checkl(sc2(161, 0, 0x10) == -14, __LINE__);
+        long long rri64[2] = { -1, -1 };
+        checkl(sc2(423, 0, (long)rri64) == 0, __LINE__); // _time64
+        checkl(rri64[0] == 0 && rri64[1] == 0, __LINE__);
+        checkl(sc3(289, 1, 0, (2 << 13) | 4) == 0, __LINE__); // ioprio_set
+        checkl(sc3(289, 9, 0, 0) == -22, __LINE__);
+        checkl(sc2(290, 1, 0) > 0, __LINE__); // ioprio_get
+        long mp = sc0(20); // getpid
+        checkl(sc3(270, mp, mp, 999) == -22, __LINE__); // tgkill
+        // itimer32: arm ITIMER_REAL ~500ms, read back, disarm —
+        // same exposure window as the posix-timer block above.
+        int itv[4] = { 0, 0, 0, 500000 };
+        int itg[4];
+        checkl(sc3(104, 0, (long)itv, 0) == 0, __LINE__);
+        for (int i = 0; i < 4; i++) itg[i] = -1;
+        checkl(sc2(105, 0, (long)itg) == 0, __LINE__);
+        checkl(itg[2] == 0 && itg[3] > 0 && itg[3] <= 500000,
+              __LINE__);
+        int itv0[4] = { 0, 0, 0, 0 };
+        checkl(sc3(104, 0, (long)itv0, 0) == 0, __LINE__);
+        // settimeofday(79): timeval32 round-trip off clock_gettime32.
+        int wts[2];
+        checkl(sc2(265, 0, (long)wts) == 0, __LINE__);
+        int tv32[2] = { wts[0], wts[1] / 1000 };
+        checkl(sc2(79, (long)tv32, 0) == 0, __LINE__);
+        checkl(sc2(79, 0x10, 0) == -14, __LINE__);
+        // fs/session classics.
+        // Unknown MS_* flag -> EINVAL before any mount-table or
+        // fstype state — deterministic in every namespace.
+        checkl(sc4(21, (long)"x", (long)"/", (long)"tmpfs",
+                   0x40000000) == -22, __LINE__);
+        checkl(sc2(52, (long)"/no-such-mnt", 0) == -22, __LINE__);
+        checkl(sc1(61, (long)"/no-such-dir") == -2, __LINE__); // chroot
+        checkl(sc1(51, 0) == 0, __LINE__); // acct(NULL): disable
+        checkl(sc1(147, 0) > 0, __LINE__); // getsid(0)
+        long dfd = sc3(5, (long)"/", 0x10000 | 0, 0); // O_RDONLY|O_DIRECTORY
+        checkl(dfd >= 0, __LINE__);
+        checkl(sc1(133, dfd) == 0, __LINE__); // fchdir
+        checkl(sc1(148, dfd) == 0, __LINE__); // fdatasync
+        sc1(6, dfd);
+        // futex_time64(422): 16B timespec — same as native futex.
+        unsigned int fwx2 = 777;
+        checkl(sc6(422, (long)&fwx2, 0, 12345, 0, 0, 0) == -11,
+              __LINE__);
+        // syncfs on a real fd.
+        long sf = sc3(5, (long)"/motd.txt", 0, 0);
+        if (sf >= 0) {
+            checkl(sc1(344, sf) == 0, __LINE__); // syncfs
+            // flock on a regular file fd — OFD tags are per open
+            // file description; LOCK_SH then LOCK_UN.
+            checkl(sc3(143, sf, 1, 0) == 0, __LINE__);
+            checkl(sc3(143, sf, 8, 0) == 0, __LINE__);
+            sc1(6, sf);
+        }
+        // xattrs on a fresh vfile.
+        long xf = sc3(5, (long)"/ia32xa", 01101, 0644);
+        checkl(xf >= 0, __LINE__);
+        checkl(sc5(226, (long)"/ia32xa", (long)"user.k",
+                   (long)"v", 1, 0) == 0, __LINE__);
+        char xvb[8];
+        for (int i = 0; i < 8; i++) xvb[i] = 0;
+        checkl(sc4(229, (long)"/ia32xa", (long)"user.k",
+                   (long)xvb, 8) == 1, __LINE__);
+        checkl(xvb[0] == 'v', __LINE__);
+        char xlb[32];
+        for (int i = 0; i < 32; i++) xlb[i] = 0;
+        checkl(sc3(232, (long)"/ia32xa", (long)xlb, 32) > 0, __LINE__);
+        checkl(sc4(231, xf, (long)"user.k", (long)xvb, 8) == 1,
+              __LINE__);
+        checkl(sc3(234, xf, (long)xlb, 32) > 0, __LINE__);
+        checkl(sc5(228, xf, (long)"user.k2", (long)"w", 1, 0) == 0,
+              __LINE__);
+        checkl(sc4(231, xf, (long)"user.k2", (long)xvb, 8) == 1,
+              __LINE__);
+        checkl(sc2(236, (long)"/ia32xa", (long)"user.k") == 0,
+              __LINE__);
+        checkl(sc2(237, xf, (long)"user.k2") == 0, __LINE__);
+        checkl(sc4(229, (long)"/ia32xa", (long)"user.k",
+                   (long)xvb, 8) == -61, __LINE__); // ENODATA
+        checkl(sc1(344, xf) == 0, __LINE__); // syncfs
+        sc1(6, xf);
+        sc1(10, (long)"/ia32xa"); // unlink — vfile data is frames
+        // set/get_thread_area in a forked child: installing a TLS
+        // slot rewrites this task's GS base, so isolate it.
+        int ff = fails;
+        long pid2 = sc0(2); // fork
+        if (pid2 == 0) {
+            static char tlsb[64];
+            unsigned int ud[4];
+            ud[0] = 0xffffffff; // entry_number: kernel picks
+            ud[1] = (unsigned)(unsigned long)tlsb;
+            ud[2] = 0xfffff;
+            ud[3] = 0x51; // seg_32bit|limit_in_pages|useable
+            checkl(sc1(243, (long)ud) == 0, __LINE__);
+            unsigned int ent = ud[0];
+            checkl(ent != 0xffffffff, __LINE__);
+            ud[1] = 0; ud[2] = 0; ud[3] = 0;
+            checkl(sc1(244, (long)ud) == 0, __LINE__);
+            checkl(ud[0] == ent, __LINE__);
+            sc1(1, fails - ff); // exit with this child's failures
+            for (;;) {}
+        }
+        unsigned int wst = 0;
+        sc3(114, pid2, (long)&wst, 0); // wait4
+        checkl((wst & 0xff00) == 0, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

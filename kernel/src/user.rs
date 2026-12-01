@@ -13675,7 +13675,7 @@ pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx) -> u64 {
 /// settimeofday(tv, tz): wall-clock write via rtc::set_wall —
 /// the timezone arg is validated readable but ignored like every
 /// post-2.6 kernel that keeps tz only for ABI (glibc passes NULL).
-pub fn sys_settimeofday(tv: u64, tz: u64) -> u64 {
+pub fn sys_settimeofday(tv: u64, tz: u64, compat: bool) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     if tz != 0 && !range_ok(tz, 8) {
         return EFAULT;
@@ -13687,15 +13687,29 @@ pub fn sys_settimeofday(tv: u64, tz: u64) -> u64 {
         // tv==NULL is the timezone-only form — accepted, inert.
         return 0;
     }
-    if !range_ok(tv, 16) {
-        return EFAULT;
-    }
-    // SAFETY: tv validated readable above.
-    let (sec, usec) = unsafe {
-        (
-            (tv as *const i64).read_unaligned(),
-            (tv as *const i64).add(1).read_unaligned(),
-        )
+    let (sec, usec) = if compat {
+        // i386 timeval32 {i32 sec, i32 usec} = 8 bytes.
+        if !range_ok(tv, 8) {
+            return EFAULT;
+        }
+        let Some(t) = cur_mut() else { return EINVAL };
+        let s = read_task_u32(t.pml4, tv);
+        let u = read_task_u32(t.pml4, tv + 4);
+        match (s, u) {
+            (Some(s), Some(u)) => (s as i32 as i64, u as i32 as i64),
+            _ => return EFAULT,
+        }
+    } else {
+        if !range_ok(tv, 16) {
+            return EFAULT;
+        }
+        // SAFETY: tv validated readable above.
+        unsafe {
+            (
+                (tv as *const i64).read_unaligned(),
+                (tv as *const i64).add(1).read_unaligned(),
+            )
+        }
     };
     if sec < 0 || !(0..1_000_000).contains(&usec) {
         return EINVAL;
@@ -14747,18 +14761,25 @@ pub fn sys_sched_get_priority_min(policy: i64) -> u64 {
 
 /// sched_rr_get_interval(pid, ts): there's no round-robin
 /// quantum — the honest interval is zero (a non-RR process).
-pub fn sys_sched_rr_get_interval(pid: u64, ts: u64) -> u64 {
+pub fn sys_sched_rr_get_interval(pid: u64, ts: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
-    if !range_ok_w(ts, 16) {
+    if !range_ok_w(ts, if compat { 8 } else { 16 }) {
         return EFAULT;
     }
     if pid != 0 && vpid_resolve(pid).is_none() {
         return ESRCH_;
     }
-    // SAFETY: validated writable user range.
-    unsafe {
-        (ts as *mut u64).write_unaligned(0);
-        ((ts + 8) as *mut u64).write_unaligned(0);
+    if compat {
+        // i386 timespec32 {i32 sec, i32 nsec} = 8 bytes.
+        let Some(t) = cur_mut() else { return ESRCH_ };
+        write_task_u32(t.pml4, ts, 0);
+        write_task_u32(t.pml4, ts + 4, 0);
+    } else {
+        // SAFETY: validated writable user range.
+        unsafe {
+            (ts as *mut u64).write_unaligned(0);
+            ((ts + 8) as *mut u64).write_unaligned(0);
+        }
     }
     0
 }
@@ -15426,8 +15447,7 @@ pub fn sys_mlock(addr: u64, len: u64) -> u64 {
     if len == 0 {
         return 0;
     }
-    let ulo = crate::elf::USER_VA_LO;
-    let uhi = crate::elf::USER_VA_HI;
+    let (ulo, uhi) = user_window(t);
     let lo = addr & !(PAGE - 1);
     let Some(end) = addr.checked_add(len) else {
         return ENOMEM_;
@@ -38700,6 +38720,46 @@ fn read_itimerval(va: u64) -> Result<[i64; 4], u64> {
     })
 }
 
+/// i386 itimerval: two timeval32 {i32 sec, i32 usec} = 16 bytes.
+/// Fields sign-extend like Linux's compat get_itimerval64.
+fn read_itimerval32(va: u64) -> Result<[i64; 4], u64> {
+    if va == 0 || !range_ok(va, 16) {
+        return Err(EFAULT);
+    }
+    let Some(t) = cur_mut() else { return Err(EINVAL) };
+    let mut v = [0i64; 4];
+    for (i, slot) in v.iter_mut().enumerate() {
+        let Some(w) = read_task_u32(t.pml4, va + (i * 4) as u64) else {
+            return Err(EFAULT);
+        };
+        *slot = w as i32 as i64;
+    }
+    Ok(v)
+}
+
+/// Write the task's `which` itimer as itimerval32 — u32 fields.
+fn write_itimerval32(va: u64, which: usize) -> u64 {
+    let Some(t) = cur_mut() else { return EINVAL };
+    let now = itimer_now(t, which);
+    let [deadline, interval] = t.itimers[which];
+    let rem = if deadline == 0 {
+        0
+    } else {
+        deadline.saturating_sub(now)
+    };
+    let v = [
+        (interval / 100) as u32,
+        ((interval % 100) * 10_000) as u32,
+        (rem / 100) as u32,
+        ((rem % 100) * 10_000) as u32,
+    ];
+    let pml4 = t.pml4;
+    for (i, w) in v.iter().enumerate() {
+        write_task_u32(pml4, va + (i * 4) as u64, *w);
+    }
+    0
+}
+
 /// Write the task's `which` itimer as itimerval: interval ticks and
 /// the remaining time to its deadline (0 when disarmed or expired).
 fn write_itimerval(va: u64, which: usize) -> u64 {
@@ -38722,31 +38782,53 @@ fn write_itimerval(va: u64, which: usize) -> u64 {
 }
 
 /// getitimer(which, cur): report the task's interval timer.
-pub fn sys_getitimer(which: u64, cur: u64) -> u64 {
+pub fn sys_getitimer(which: u64, cur: u64, compat: bool) -> u64 {
     if which > 2 {
         return EINVAL;
     }
-    if cur == 0 || !range_ok_w(cur, 32) {
+    if cur == 0 {
+        return EFAULT;
+    }
+    if compat {
+        if !range_ok_w(cur, 16) {
+            return EFAULT;
+        }
+    } else if !range_ok_w(cur, 32) {
         return EFAULT;
     }
     itimer_expire(); // the report must be as-of-now
-    write_itimerval(cur, which as usize)
+    if compat {
+        write_itimerval32(cur, which as usize)
+    } else {
+        write_itimerval(cur, which as usize)
+    }
 }
 
 /// setitimer(which, new, old): arm/disarm an interval timer, report
 /// the prior state. which: 0=REAL(SIGALRM) 1=VIRTUAL(SIGVTALRM)
 /// 2=PROF(SIGPROF). it_value {0,0} disarms; nonzero rounds up to a
 /// tick like timerfd.
-pub fn sys_setitimer(which: u64, new: u64, old: u64) -> u64 {
+pub fn sys_setitimer(which: u64, new: u64, old: u64, compat: bool) -> u64 {
     if which > 2 {
         return EINVAL;
     }
-    let nv = match read_itimerval(new) {
+    let nv = match if compat {
+        read_itimerval32(new)
+    } else {
+        read_itimerval(new)
+    } {
         Ok(v) => v,
         Err(e) => return e,
     };
-    if old != 0 && !range_ok_w(old, 32) {
-        return EFAULT;
+    if old != 0 {
+        let ok = if compat {
+            range_ok_w(old, 16)
+        } else {
+            range_ok_w(old, 32)
+        };
+        if !ok {
+            return EFAULT;
+        }
     }
     for &f in &nv {
         if f < 0 {
@@ -38758,7 +38840,11 @@ pub fn sys_setitimer(which: u64, new: u64, old: u64) -> u64 {
     }
     itimer_expire(); // fire overdue timers before re-reading state
     if old != 0 {
-        write_itimerval(old, which as usize);
+        if compat {
+            write_itimerval32(old, which as usize);
+        } else {
+            write_itimerval(old, which as usize);
+        }
     }
     let Some(t) = cur_mut() else { return EINVAL };
     let now = itimer_now(t, which as usize);

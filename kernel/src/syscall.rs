@@ -570,9 +570,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_RT_SIGPROCMASK => user::sys_rt_sigprocmask(a1, a2, a3, a4),
         NR_POLL => user::fd_poll(ctx, a1, a2, a3 as i64),
         34 => user::sys_pause(ctx),
-        36 => user::sys_getitimer(a1, a2),
+        36 => user::sys_getitimer(a1, a2, false),
         37 => user::sys_alarm(a1),
-        38 => user::sys_setitimer(a1, a2, a3),
+        38 => user::sys_setitimer(a1, a2, a3, false),
         127 => user::sys_sigpending(a1, a2),
         130 => user::sys_sigsuspend(ctx, a1, a2),
         // rt_sigtimedwait(set,info,ts,sigsize): glibc sigwaitinfo
@@ -771,7 +771,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // small classics III: alt stack + robust-list peer read +
         // wall clock write + inert fsync-all.
         131 => user::sys_sigaltstack(a1, a2, ctx),
-        164 => user::sys_settimeofday(a1, a2),
+        164 => user::sys_settimeofday(a1, a2, false),
         274 => user::sys_get_robust_list(a1, a2, a3),
         306 => user::sys_syncfs(a1),
         170 => user::sys_sethostname(a1, a2),
@@ -792,7 +792,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         145 => user::sys_sched_getscheduler(a1),
         146 => user::sys_sched_get_priority_max(a1 as i64),
         147 => user::sys_sched_get_priority_min(a1 as i64),
-        148 => user::sys_sched_rr_get_interval(a1, a2),
+        148 => user::sys_sched_rr_get_interval(a1, a2, false),
         101 => user::sys_ptrace(a1, a2, a3, a4),
         425 => user::sys_io_uring_setup(a1, a2),
         426 => user::sys_io_uring_enter(ctx, a1, a2, a3, a4, a5, a6),
@@ -1135,7 +1135,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // i386 TLS install — glibc's startup calls this before it
         // touches %gs-based errno/TCB.
         243 => user::sys_set_thread_area(a1),
-        211 => user::sys_get_thread_area(a1),
+        211 => user::sys_getresgid(a1, a2, a3), // i386: getresgid32
         // i386 robust-futex list head is 12 bytes (3 x u32).
         311 => user::sys_set_robust_list32(a1, a2),
         // i386 readlinkat — same dirfd/path/buf/len shape.
@@ -1339,6 +1339,70 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // futex_waitv(449): no compat_sys_futex_waitv upstream —
         // the 24B waiter layout and timespec64 timeout are shared.
         449 => user::sys_futex_waitv(ctx, a1, a2, a3, a4, a5),
+        // Memory-management classics: every arg is a VA or flag —
+        // compat VAs sit below 4GiB so the shared impls are exact.
+        // munlock shares sys_mlock's inert validate like x86_64.
+        144 => user::sys_msync(a1, a2, a3),
+        150 | 151 => user::sys_mlock(a1, a2),
+        152 => user::sys_mlockall(a1),
+        153 => 0, // munlockall: no args — rdi is user garbage
+        163 => user::sys_mremap(a1, a2, a3, a4, a5),
+        218 => user::sys_mincore(a1, a2, a3),
+        219 => user::sys_madvise(a1, a2, a3),
+        376 => user::sys_mlock2(a1, a2, a3),
+        // Scheduler/priority + ioprio + tgkill: sched_param is a
+        // lone i32 on both ABIs; pid args are plain u32s.
+        154 => user::sys_sched_setparam(a1, a2),
+        155 => user::sys_sched_getparam(a1, a2),
+        156 => user::sys_sched_setscheduler(a1, a2 as i64, a3),
+        157 => user::sys_sched_getscheduler(a1),
+        159 => user::sys_sched_get_priority_max(a1 as i64),
+        160 => user::sys_sched_get_priority_min(a1 as i64),
+        // sched_rr_get_interval: 161 carries timespec32 {i32,i32},
+        // the _time64 variant 423 keeps timespec64.
+        161 => user::sys_sched_rr_get_interval(a1, a2, true),
+        423 => user::sys_sched_rr_get_interval(a1, a2, false),
+        270 => user::sys_tgkill(a1, a2, a3),
+        289 => user::sys_ioprio_set(a1, a2, a3),
+        290 => user::sys_ioprio_get(a1, a2),
+        // Wall-clock + interval timers: i386 timeval/itimerval are
+        // {i32 sec, i32 frac} pairs — 8B and 16B vs the native 16B/32B.
+        79 => user::sys_settimeofday(a1, a2, true),
+        104 => user::sys_setitimer(a1, a2, a3, true),
+        105 => user::sys_getitimer(a1, a2, true),
+        // Filesystem/session classics — same arg shapes as x86_64.
+        21 => sys_mount(a1, a2, a3, a4),
+        52 => sys_umount2(a1, a2),
+        61 => sys_chroot(a1),
+        51 => sys_acct(a1),
+        66 => user::sys_setsid(),
+        133 => user::sys_fchdir(a1),
+        143 => user::sys_flock(ctx, a1, a2),
+        147 => user::sys_getsid(a1),
+        148 => user::fd_fsync(a1), // fdatasync: same inert fsync
+        123 => user::sys_modify_ldt(a1, a2, a3),
+        // i386 TLS: user_desc is 16B on both ABIs — set_thread_area
+        // was already wired at 243 above.
+        244 => user::sys_get_thread_area(a1),
+        // futex_time64(422): 16B timespec — identical to native.
+        422 => user::sys_futex(ctx, a1, a2, a3, a4, a5, a6),
+        341 => sys_name_to_handle_at(a1, a2, a3, a4, a5),
+        342 => user::sys_open_by_handle_at(a1, a2, a3),
+        344 => user::sys_syncfs(a1),
+        // Extended attributes: name/value are VAs, sizes are u64 —
+        // identical arg shapes on both ABIs.
+        226 => sys_setxattr(a1, a2, a3, a4, a5),
+        227 => sys_lsetxattr(a1, a2, a3, a4, a5),
+        228 => sys_fsetxattr(a1, a2, a3, a4, a5),
+        229 => sys_getxattr(a1, a2, a3, a4),
+        230 => sys_lgetxattr(a1, a2, a3, a4),
+        231 => sys_fgetxattr(a1, a2, a3, a4),
+        232 => sys_listxattr(a1, a2, a3),
+        233 => sys_llistxattr(a1, a2, a3),
+        234 => sys_flistxattr(a1, a2, a3),
+        235 => sys_removexattr(a1, a2),
+        236 => sys_lremovexattr(a1, a2),
+        237 => sys_fremovexattr(a1, a2),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
