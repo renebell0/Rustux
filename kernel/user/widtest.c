@@ -97,7 +97,12 @@ int main(void) {
 
     // ---- WNOHANG zero report -------------------------------------------
     pid_t c3 = fork();
-    if (c3 == 0) { msleep(200); die(3); }
+    /* 2000ms not 200ms: the WNOHANG below assumes the child is still
+       live — under preemption-era boot contention the parent's own
+       fork return can be delayed past a short child lifetime, and the
+       exit report then lands in the WNOHANG (consumed!) instead of
+       the blocked waitid — the run-464 flake pair. */
+    if (c3 == 0) { msleep(2000); die(3); }
     si.si_pid = c3; // sentinel — the kernel zeroes it
     check(waitid(P_PID, c3, &si, WEXITED | WNOHANG) == 0 && si.si_pid == 0,
           "WNOHANG live child zeroes si_pid");
