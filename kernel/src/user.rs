@@ -5574,12 +5574,20 @@ impl Task {
                             // identity fill — covers PROT_NONE pages
                             // (present, no USER bit) too.
                             if le & (PRESENT | IDENT) == PRESENT {
+                                // Clear BEFORE the free (run-465):
+                                // a concurrent walker following a
+                                // still-present PTE into a freed
+                                // frame is the UAF/double-free class
+                                // the teardown windows must not open.
+                                wr64(pt + 8 * l, 0);
                                 kalloc::free_frame(le & PHYS_MASK);
                             }
                             teardownwin!();
                         }
+                        wr64(pd + 8 * k, 0);
                         kalloc::free_frame(pt);
                     }
+                    wr64(pdpt + 8 * j, 0);
                     kalloc::free_frame(pd);
                 }
                 kalloc::free_frame(pdpt);
@@ -5608,6 +5616,13 @@ impl Task {
                         if leaf & PRESENT != 0 {
                             let va = (i << 39) | (j << 30)
                                 | (k << 21) | (l << 12);
+                            // Clear BEFORE any free (run-465): a
+                            // concurrent walker must never follow a
+                            // present PTE into a frame already back
+                            // in the buddy — the audit's UAF class.
+                            // Harmless for shm-owned frames too: the
+                            // whole table dies with the walk.
+                            wr64(pt + 8 * l, 0);
                             // Segment frames stay — SHMSEGS frees
                             // them on the last VMA ref (phys-verified:
                             // stale VMAs can't shield private frames).
@@ -5617,12 +5632,14 @@ impl Task {
                             teardownwin!();
                         }
                     }
+                    wr64(pd + 8 * k, 0);
                     kalloc::free_frame(pt);
                 }
+                wr64(pdpt + 8 * j, 0);
                 kalloc::free_frame(pd);
             }
-            kalloc::free_frame(pdpt);
             wr64(self.pml4 + 8 * i, 0);
+            kalloc::free_frame(pdpt);
         }
         shm_drop_all(self);
     }
