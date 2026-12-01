@@ -960,10 +960,10 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_FCHOWN => user::fd_chown(a1, a2, a3),
         NR_LCHOWN => sys_chown_path(u64::MAX, a1, a2, a3, true),
         NR_FCHOWNAT => sys_fchownat(a1, a2, a3, a4, a5),
-        NR_UTIME => sys_utime(a1, a2),
-        NR_UTIMES => sys_utimes_path(u64::MAX, a1, a2),
-        NR_FUTIMESAT => sys_utimes_path(a1, a2, a3),
-        NR_UTIMENSAT => sys_utimensat(a1, a2, a3, a4),
+        NR_UTIME => sys_utime(a1, a2, false),
+        NR_UTIMES => sys_utimes_path(u64::MAX, a1, a2, false),
+        NR_FUTIMESAT => sys_utimes_path(a1, a2, a3, false),
+        NR_UTIMENSAT => sys_utimensat(a1, a2, a3, a4, false),
         NR_MKDIR => sys_mkdirat(u64::MAX, a1, a2),
         NR_MKDIRAT => sys_mkdirat(a1, a2, a3),
         NR_MKNOD => sys_mknodat(u64::MAX, a1, a2, a3),
@@ -1146,6 +1146,17 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // futex(240): same op/val/uaddr shape; only the timeout
         // timespec is 32-bit ({i32 sec, i32 nsec}).
         240 => user::sys_futex32(ctx, a1, a2, a3, a4, a5, a6),
+        // i386 time family: utime(30) carries a two-i32 utimbuf,
+        // utimes(271)/futimesat(299) carry timeval32 pairs,
+        // utimensat(320) carries timespec32 pairs — all read via
+        // the compat flag. utimensat_time64(412) and fchmodat2(452)
+        // are layout-identical to their x86_64 forms.
+        30 => sys_utime(a1, a2, true),
+        271 => sys_utimes_path(u64::MAX, a1, a2, true),
+        299 => sys_utimes_path(a1, a2, a3, true),
+        320 => sys_utimensat(a1, a2, a3, a4, true),
+        412 => sys_utimensat(a1, a2, a3, a4, false),
+        452 => sys_fchmodat2(a1, a2, a3, a4),
         // rseq: the 32-byte struct rseq layout is ABI-identical.
         386 => user::sys_rseq(a1, a2, a3, a4),
         // lsm_* share the x86_64 numbers on i386; lsm_ctx's u64
@@ -2587,8 +2598,9 @@ fn sys_fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> u64 {
 }
 
 /// utime(path, times): utimbuf {actime,modtime} seconds pairs;
-/// NULL means "now" like utimensat's NULL times.
-fn sys_utime(path: u64, times: u64) -> u64 {
+/// NULL means "now" like utimensat's NULL times. i386's utimbuf is
+/// two i32 seconds (old_time_t) — compat halves the read width.
+fn sys_utime(path: u64, times: u64, compat: bool) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -2601,12 +2613,27 @@ fn sys_utime(path: u64, times: u64) -> u64 {
     let ts = if times == 0 {
         None
     } else {
-        if !user::range_ok(times, 16) {
+        let bad = if compat {
+            !user::range_ok(times, 8)
+        } else {
+            !user::range_ok(times, 16)
+        };
+        if bad {
             return EFAULT;
         }
-        // SAFETY: [times, times+16) validated readable user memory.
-        let a = unsafe { (times as *const u64).read_unaligned() };
-        let m = unsafe { (times as *const u64).add(1).read_unaligned() };
+        let (a, m) = if compat {
+            // SAFETY: [times, times+8) validated readable user memory.
+            (
+                unsafe { (times as *const i32).read_unaligned() } as i64 as u64,
+                unsafe { (times as *const i32).add(1).read_unaligned() } as i64 as u64,
+            )
+        } else {
+            // SAFETY: [times, times+16) validated readable user memory.
+            (
+                unsafe { (times as *const u64).read_unaligned() },
+                unsafe { (times as *const u64).add(1).read_unaligned() },
+            )
+        };
         Some([[a, 0], [m, 0]])
     };
     user::fs_utimens(&cb[..cn], ts, false)
@@ -2614,7 +2641,8 @@ fn sys_utime(path: u64, times: u64) -> u64 {
 
 /// utimes/futimesat(dirfd, path, timeval[2]): each spec is
 /// {sec, usec} — usec must be <1e6 like Linux, NULL means now.
-fn sys_utimes_path(dirfd: u64, path: u64, times: u64) -> u64 {
+/// compat reads timeval32 ({i32 sec, i32 usec} pairs, 16 bytes).
+fn sys_utimes_path(dirfd: u64, path: u64, times: u64, compat: bool) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -2627,19 +2655,40 @@ fn sys_utimes_path(dirfd: u64, path: u64, times: u64) -> u64 {
     let ts = if times == 0 {
         None
     } else {
-        if !user::range_ok(times, 32) {
+        let bad = if compat {
+            !user::range_ok(times, 16)
+        } else {
+            !user::range_ok(times, 32)
+        };
+        if bad {
             return EFAULT;
         }
         let mut t = [[0u64; 2]; 2];
-        for i in 0..2 {
-            // SAFETY: [times, times+32) validated readable.
-            let s = unsafe { (times as *const u64).add(i * 2).read_unaligned() };
-            let u =
-                unsafe { (times as *const u64).add(i * 2 + 1).read_unaligned() };
-            if u >= 1_000_000 {
-                return EINVAL;
+        if compat {
+            for (i, e) in t.iter_mut().enumerate() {
+                // SAFETY: [times, times+16) validated readable.
+                let s = unsafe {
+                    (times as *const i32).add(i * 2).read_unaligned()
+                } as i64 as u64;
+                let u = unsafe {
+                    (times as *const i32).add(i * 2 + 1).read_unaligned()
+                } as i64;
+                if !(0..1_000_000).contains(&u) {
+                    return EINVAL;
+                }
+                *e = [s, u as u64 * 1000];
             }
-            t[i] = [s, u * 1000];
+        } else {
+            for (i, e) in t.iter_mut().enumerate() {
+                // SAFETY: [times, times+32) validated readable.
+                let s = unsafe { (times as *const u64).add(i * 2).read_unaligned() };
+                let u =
+                    unsafe { (times as *const u64).add(i * 2 + 1).read_unaligned() };
+                if u >= 1_000_000 {
+                    return EINVAL;
+                }
+                *e = [s, u * 1000];
+            }
         }
         Some(t)
     };
@@ -2649,22 +2698,35 @@ fn sys_utimes_path(dirfd: u64, path: u64, times: u64) -> u64 {
 /// Copy a utimensat-style timespec[2] out of user memory — raw
 /// sec/nsec pairs; fs_utimens validates the NOW/OMIT sentinels.
 /// NULL means both-NOW.
-fn utimens_read(times: u64) -> Result<Option<[[u64; 2]; 2]>, u64> {
+fn utimens_read(times: u64, compat: bool) -> Result<Option<[[u64; 2]; 2]>, u64> {
     if times == 0 {
         return Ok(None);
     }
-    if !user::range_ok(times, 32) {
+    // timespec64 is 32 bytes on both ABIs; timespec32 is two
+    // {i32 sec, i32 nsec} pairs — sign-extended like Linux's
+    // compat get_timespec64, and fs_utimens validates the range.
+    if !user::range_ok(times, if compat { 16 } else { 32 }) {
         return Err(EFAULT);
     }
     let mut t = [[0u64; 2]; 2];
     for (i, e) in t.iter_mut().enumerate() {
-        // SAFETY: [times, times+32) validated readable.
-        *e = [
-            unsafe { (times as *const u64).add(i * 2).read_unaligned() },
-            unsafe {
-                (times as *const u64).add(i * 2 + 1).read_unaligned()
-            },
-        ];
+        if compat {
+            // SAFETY: [times, times+16) validated readable.
+            *e = [
+                unsafe { (times as *const i32).add(i * 2).read_unaligned() }
+                    as i64 as u64,
+                unsafe { (times as *const i32).add(i * 2 + 1).read_unaligned() }
+                    as i64 as u64,
+            ];
+        } else {
+            // SAFETY: [times, times+32) validated readable.
+            *e = [
+                unsafe { (times as *const u64).add(i * 2).read_unaligned() },
+                unsafe {
+                    (times as *const u64).add(i * 2 + 1).read_unaligned()
+                },
+            ];
+        }
     }
     Ok(Some(t))
 }
@@ -2674,7 +2736,7 @@ fn utimens_read(times: u64) -> Result<Option<[[u64; 2]; 2]>, u64> {
 /// the dirfd itself is the target (tar stamps extracted files it
 /// still holds open) — NOFOLLOW is EINVAL there like Linux since
 /// there's no link to not follow, and NULL at AT_FDCWD is EFAULT.
-fn sys_utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
+fn sys_utimensat(dirfd: u64, path: u64, times: u64, flags: u64, compat: bool) -> u64 {
     const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
     const AT_EMPTY_PATH: u64 = 0x1000;
     if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
@@ -2689,7 +2751,7 @@ fn sys_utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
         }
         return user::fd_utimens(
             dirfd,
-            match utimens_read(times) {
+            match utimens_read(times, compat) {
                 Ok(t) => t,
                 Err(e) => return e,
             },
@@ -2702,7 +2764,7 @@ fn sys_utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> u64 {
     };
     // Path copied before the times pointer is touched — a bad path
     // outranks a bad times pointer like Linux's getname ordering.
-    let ts = match utimens_read(times) {
+    let ts = match utimens_read(times, compat) {
         Ok(t) => t,
         Err(e) => return e,
     };

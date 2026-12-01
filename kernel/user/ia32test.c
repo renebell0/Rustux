@@ -534,8 +534,78 @@ void main32(void) {
         }
     }
 
+    // ia32 time family (run-469): utime(30) utimbuf is two i32
+    // seconds, utimes(271)/futimesat(299) carry timeval32
+    // {i32 sec, i32 usec}, utimensat(320) carries timespec32
+    // {i32 sec, i32 nsec} — all sign-extended/validated through
+    // the shared fs_utimens. utimensat_time64(412) and fchmodat2
+    // (452) share the x86_64 layouts. fstatat64(300) reads the
+    // stamps back — a u64-width misread can't fake sec+nsec.
+    {
+        static char tsname[] = "/ia32ts";
+        struct ub32 { int a, m; };
+        struct tv32 { int s, us; };
+        struct tsp32 { int s, ns; };
+        struct tsp64 { long long s, ns; };
+        checkl(sc6(297, -100, (long)tsname, 0100644, 0, 0, 0) == 0, __LINE__);
+        // utime(30): actime=900000000, modtime=1000000000, nsec 0.
+        static struct ub32 ub = { 900000000, 1000000000 };
+        checkl(sc3(30, (long)tsname, (long)&ub, 0) == 0, __LINE__);
+        struct stat64 ts;
+        checkl(sc6(300, -100, (long)tsname, (long)&ts, 0, 0, 0) == 0, __LINE__);
+        checkl(ts.st_atime == 900000000 && ts.st_atime_nsec == 0, __LINE__);
+        checkl(ts.st_mtime == 1000000000 && ts.st_mtime_nsec == 0, __LINE__);
+        // utimes(271): timeval32[2] — usec*1000 lands in nsec.
+        static struct tv32 tv[2] = {
+            { 1000000100, 111222 }, { 1000000200, 987654 },
+        };
+        checkl(sc3(271, (long)tsname, (long)tv, 0) == 0, __LINE__);
+        checkl(sc6(300, -100, (long)tsname, (long)&ts, 0, 0, 0) == 0, __LINE__);
+        checkl(ts.st_atime == 1000000100 && ts.st_atime_nsec == 111222000, __LINE__);
+        checkl(ts.st_mtime == 1000000200 && ts.st_mtime_nsec == 987654000, __LINE__);
+        // futimesat(299) — same timeval32 via dirfd.
+        static struct tv32 tv2[2] = {
+            { 1000000300, 1 }, { 1000000400, 999999 },
+        };
+        checkl(sc3(299, -100, (long)tsname, (long)tv2) == 0, __LINE__);
+        checkl(sc6(300, -100, (long)tsname, (long)&ts, 0, 0, 0) == 0, __LINE__);
+        checkl(ts.st_mtime == 1000000400 && ts.st_mtime_nsec == 999999000, __LINE__);
+        // utimensat(320): timespec32[2]; UTIME_OMIT on mtime keeps
+        // the futimesat stamp — the sentinel survives sign-extension.
+        static struct tsp32 t32[2] = {
+            { 1000000500, 123456789 }, { 1000000600, 0x3ffffffe },
+        };
+        checkl(sc6(320, -100, (long)tsname, (long)t32, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(300, -100, (long)tsname, (long)&ts, 0, 0, 0) == 0, __LINE__);
+        checkl(ts.st_atime == 1000000500 && ts.st_atime_nsec == 123456789, __LINE__);
+        checkl(ts.st_mtime == 1000000400 && ts.st_mtime_nsec == 999999000, __LINE__);
+        // utimensat_time64(412): i64 pairs, same layout as x86_64.
+        static struct tsp64 t64[2] = {
+            { 1000000700LL, 555 }, { 1000000800LL, 777 },
+        };
+        checkl(sc6(412, -100, (long)tsname, (long)t64, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(300, -100, (long)tsname, (long)&ts, 0, 0, 0) == 0, __LINE__);
+        checkl(ts.st_mtime == 1000000800LL && ts.st_mtime_nsec == 777, __LINE__);
+        // fchmodat2(452): mode write + bogus-flags EINVAL.
+        checkl(sc6(452, -100, (long)tsname, 0600, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(452, -100, (long)tsname, 0644, 0x9999, 0, 0) == -22, __LINE__);
+        // Error paths: bad times pointer EFAULTs, out-of-range
+        // usec/nsec EINVAL — compat widths must not smuggle a
+        // half-valid 32-byte read.
+        checkl(sc3(30, (long)tsname, 1, 0) == -14, __LINE__);
+        checkl(sc3(271, (long)tsname, 1, 0) == -14, __LINE__);
+        checkl(sc6(320, -100, (long)tsname, 1, 0, 0, 0) == -14, __LINE__);
+        static struct tv32 tvbad[2] = { { 1, 1000000 }, { 1, 0 } };
+        checkl(sc3(271, (long)tsname, (long)tvbad, 0) == -22, __LINE__);
+        static struct tsp32 t32bad[2] = {
+            { 1, 0 }, { 1, 2000000000 },
+        };
+        checkl(sc6(320, -100, (long)tsname, (long)t32bad, 0, 0, 0) == -22, __LINE__);
+        checkl(sc3(301, -100, (long)tsname, 0) == 0, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
-    check(sc0(999) == -38);
+    checkl(sc0(999) == -38, __LINE__);
 
     // exit — ia32 nr 1.
     sc1(1, fails);
