@@ -12302,3 +12302,10 @@ Implication for the preemption project: the windows are individually correct-by-
 - **Verification**: gate `make run` exit 33 + 3 parallel repro boots = **4/4 clean** (was ~40-50% wedge rate), `ptrtest: 0 failures`, `frames 207084 -> 207084` zero leak. cve-now `ptrace zombie resurrection` empty; ledger 622.
 - **Recorded errata (hunter, pre-existing, NOT this diff)**: `cont_report` is set on `!= Stopped` (includes Exited) in pend_one's SIGCONT branch, ptrace_resume's generic tail, and ptrace_release_tracer — a `waitid(WCONTINUED)`-without-WEXITED could observe a stale CLD_CONTINUED on a corpse. Follow-up rung candidate.
 - **Still open**: traced zombies keep `tracer!=0` until reap (Linux's exit_ptrace detaches at do_exit) — the resurrection guard makes it harmless, but the divergence remains; execwin re-enable still pending the half-built-mm observer.
+
+## run-463 — cont_report corpse guard: the run-462 errata folded
+
+- Three resume producers set `cont_report` on `state != Stopped` — but inline delivery (sigwait_end/maybe_deliver inside pend_one/ptrace_resume/ptrace_release_tracer) can leave the task Exited, so a corpse emitted CLD_CONTINUED to waitid(WCONTINUED)/wait4(WCONTINUED) parents. Same inline-death class as run-462.
+- Producers now `!matches!(Stopped | Exited)` (Runnable/Blocked still report — a Stopped→sigsuspend-resume that re-blocks DID continue, Linux-consistent); `contd` return gated too. Consumers hardened defense-in-depth: `state != Exited` in wait4_collect + waitid_collect WCONTINUED find-predicates (zombie arm already scans first so exit wins regardless).
+- Hunter APPROVE: all 4 cont_report writers + 3 readers accounted; Blocked correctly still reports; exit-supersedes-continue ordering confirmed Linux-consistent.
+- Gate: `make run` exit 33, 146 tasks, `frames 207084 -> 207084` zero leak, `ptrtest: 0 failures`; one unrelated `pkttest cooked strips l2` flake. cve-now n/a (correctness); ledger 622.
