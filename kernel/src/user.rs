@@ -2258,7 +2258,7 @@ pub const PREEMPT_WINDOWS: bool = true;
 
 /// Teardown-loop windows — gated OFF pending the mass-exit livelock
 /// analysis (run-454). Flip for a measurement boot.
-pub const TEARDOWN_WINDOWS: bool = false;
+pub const TEARDOWN_WINDOWS: bool = true;
 
 /// rdtsc of the last voluntary kernel-frame switch — paces yield
 /// decisions. The 64-page batch granularity otherwise round-robin
@@ -2305,8 +2305,16 @@ pub fn cond_resched() {
         }
     }
     // pick_next scans AFTER cur round-robin — returning cur means
-    // nothing else is runnable (cheap path, no suspension).
-    let Some(n) = pick_next() else { return };
+    // nothing else is runnable (cheap path, no suspension). IN_PICK
+    // covers the pick itself: pick_next reaps zombies INLINE, and a
+    // teardown window firing inside that reap would suspend mid-reap
+    // with the zombie still in the table — a second scan could reap
+    // it again, double-freeing frames into allocator corruption
+    // (the mass-exit freeze, run-457/458).
+    unsafe { *core::ptr::addr_of_mut!(IN_PICK) = true };
+    let pick = pick_next();
+    unsafe { *core::ptr::addr_of_mut!(IN_PICK) = false };
+    let Some(n) = pick else { return };
     if n == cur {
         return;
     }
