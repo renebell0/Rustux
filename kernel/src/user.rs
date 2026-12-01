@@ -2499,8 +2499,11 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
                 }
             }
             // WCONTINUED only on a real resume — a consumed delivery-
-            // stop or an inline death isn't a continue.
-            if t.state != TaskState::Stopped {
+            // stop or an inline death isn't a continue. Exited counts
+            // as not-continued: sigwait_end's maybe_deliver can take
+            // the task straight to Exited, and a corpse must not emit
+            // CLD_CONTINUED to a waitid(WCONTINUED) parent.
+            if !matches!(t.state, TaskState::Stopped | TaskState::Exited) {
                 t.cont_report = true;
                 contd = Some((t.pid, t.pgid, t.ppid));
             }
@@ -52317,12 +52320,14 @@ fn wait4_collect(
         }
     }
     // WCONTINUED: a child resumed by SIGCONT → 0xffff, once per
-    // continue (cont_report clears at report).
+    // continue (cont_report clears at report). Exited excluded — a
+    // corpse can't continue (defense-in-depth; producers now guard
+    // too, but a stale flag must never outrank the zombie report).
     if flags & WCONTINUED != 0 {
         if let Some(t) = tasks
             .iter_mut()
             .flatten()
-            .find(|t| relevant(t) && t.cont_report)
+            .find(|t| relevant(t) && t.cont_report && t.state != TaskState::Exited)
         {
             if status_va != 0 {
                 if !range_ok_w(status_va, 4) {
@@ -52506,7 +52511,7 @@ fn waitid_collect(
         if let Some(t) = tasks
             .iter_mut()
             .flatten()
-            .find(|t| relevant(t) && t.cont_report)
+            .find(|t| relevant(t) && t.cont_report && t.state != TaskState::Exited)
         {
             let r = waitid_report(t, CLD_CONTINUED, SIGCONT as i32, infop, pml4);
             if r != 0 {
@@ -54184,8 +54189,10 @@ fn ptrace_resume(t: &mut Task, sig: u64) -> u64 {
     // The inline delivery may have killed the task outright.
     pend_exit_sweep(t);
     // A task still stopped (fresh delivery-stop or a real stop)
-    // didn't continue — no WCONTINUED.
-    if t.state != TaskState::Stopped {
+    // didn't continue — no WCONTINUED. Exited doesn't either: the
+    // corpse must not emit CLD_CONTINUED (both collect arms exclude
+    // Exited too, but the flag itself must stay clean).
+    if !matches!(t.state, TaskState::Stopped | TaskState::Exited) {
         t.cont_report = true;
     }
     0
@@ -54302,7 +54309,10 @@ fn ptrace_release_tracer(pid: u64) {
             } else {
                 s.state = TaskState::Runnable;
             }
-            if s.state != TaskState::Stopped {
+            // sigwait_end's inline delivery can leave s Exited —
+            // a corpse gets no WCONTINUED (same guard as the other
+            // resume tails).
+            if !matches!(s.state, TaskState::Stopped | TaskState::Exited) {
                 s.cont_report = true;
             }
         }
