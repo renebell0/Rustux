@@ -12392,3 +12392,12 @@ Implication for the preemption project: the windows are individually correct-by-
 - Audit: scoped hunter APPROVE — nrs/arg-order vs unistd_32.h, both ABI axes, all width sites, wait_tv32 arm/clear coverage, wb_ticket math (rem=µs confirmed: TICKS=100Hz), memory safety; 2 nits folded (stale ENOSYS comment, flag-clear hygiene). cve-now `poll select timeout race signal sigset` empty.
 - Gate: `make run` exit 33 ×2, 146 tasks, `frames 207089 -> 207089` zero leak, literal-zero-FAIL, all ia32test exit(0).
 - Remaining compat gaps: select(82)/_newselect(142) legacy forms (timeval32 + direct sigset arg — different shape, low value for modern binaries), landlock still deferred.
+
+## run-471 — ia32 select(82)/_newselect(142): legacy pair + a real audit catch
+
+- fd_select refactored into select_impl(ctx,...,tv,sig,compat,raw_sig) with fd_select/fd_select32/fd_newselect32 wrappers. select(82) = timeval32 {i32,i32} 8B no sigmask; _newselect(142) adds a RAW sigset_t* — the compat sigset model is u32 (rt_sigprocmask32's low-32 rule), NOT the pselect6 {ss,ss_len} container. timeval rewritten in place to timespec (usec*1000→nsec) then pselect_impl does the rest; fd_set bit layout is endian-identical so u64-word eval is exact for i386.
+- **Audit HIGH finding, fixed pre-commit**: first cut pre-swapped t.sigmask in select_impl — but pselect_impl's block_switch diverges, so the post-call restore never ran on the blocked path; saved_mask/psel_mask captured the NEW mask → every blocked _newselect leaked its sigset as the permanent mask. Fix: raw_sig mode moved INSIDE pselect_impl (reads u32 sigset there, saved_mask is genuinely the original → psel_mask restores it on every wake). select_impl keeps only an early range_ok(sig,4) EFAULT (Linux get_sigset-before-timeout ordering).
+- Discriminating test added per auditor: rt_sigprocmask32(175) SETMASK bit9 → _newselect(142) blocks 20ms under bit10 mask → query mask — asserts bit9 restored, bit10 gone. Pre-fix this fails; the sset=0 tests alone couldn't see the leak.
+- Audit re-run: APPROVE — all wake/restore paths traced (wake_pollers/poll_expire/pend_one/psel_restore + 4 sync exits), mask correct during wait AND after, no arg-count regressions.
+- Gate: `make run` exit 33, 146 tasks, `frames 207089 -> 207089` zero leak, literal-zero-FAIL, all ia32test exit(0). cve-now n/a (syscall coverage); the sigmask-leak class would have been a real divergence had it shipped.
+- i386 poll family now COMPLETE: poll(168), ppoll(309/414), pselect6(308/413), select(82), _newselect(142).
