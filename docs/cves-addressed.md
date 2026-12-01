@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**623 unique CVEs recorded.**
+**625 unique CVEs recorded.**
 
 ## klib ports
 
@@ -471,6 +471,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-54119 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… | 1479 n/a (Rust, single commit point); 46040 defensive pattern followed (slot rollback on anon_fd failure, single-assignment watch commit); 54119/89595 n/a by construction (single-… |
 | CVE-2023-54125 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-54125 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
+| CVE-2023-54157 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
 | CVE-2023-54166 | `e1000`/IRQ | **design note** — no TX timeout/reset path yet; ordering rules apply when added |
 | CVE-2023-54226 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-54242 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -821,6 +822,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64398 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
+| CVE-2026-64418 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
 | CVE-2026-64560 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2026-64560 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… | audit run-107 scoped quick (security-audit skill): VERDICT FIX-BEFORE-COMMIT — all findings addressed in-run: slide end now calls wake_pollers (POLLERR must wake blocked pollers l… |
