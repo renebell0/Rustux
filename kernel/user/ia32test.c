@@ -656,6 +656,42 @@ void main32(void) {
         checkl(sc6(308, 0, 0, 0, 0, (long)&c32b, (long)&sigbadptr) == -22, __LINE__);
     }
 
+    // i386 legacy select pair (run-471): select(82) carries
+    // timeval32 {i32 sec, i32 usec} and NO sigmask; _newselect(142)
+    // adds a RAW sigset_t* (kernel sigset = 8 bytes, no {ss,len}
+    // container). Same nfds=0 20ms proof — post-expiry tv must
+    // read {0,0} usec.
+    {
+        struct tvl32 { int s, us; };
+        static struct tvl32 sva = { 0, 20000 };
+        static struct tvl32 svb = { 0, 0 };
+        static struct tvl32 svbad = { 0, 1000000 };
+        static unsigned long long sset = 0;
+        checkl(sc6(82, 0, 0, 0, 0, (long)&sva, 0) == 0, __LINE__);
+        checkl(sva.s == 0 && sva.us == 0, __LINE__);
+        checkl(sc6(82, 0, 0, 0, 0, (long)&svb, 0) == 0, __LINE__);
+        checkl(sc6(82, 0, 0, 0, 0, (long)&svbad, 0) == -22, __LINE__);
+        checkl(sc6(82, 0, 0, 0, 0, 1, 0) == -14, __LINE__);
+        static struct tvl32 snva = { 0, 20000 };
+        static struct tvl32 snvb = { 0, 0 };
+        checkl(sc6(142, 0, 0, 0, 0, (long)&snva, (long)&sset) == 0, __LINE__);
+        checkl(snva.s == 0 && snva.us == 0, __LINE__);
+        checkl(sc6(142, 0, 0, 0, 0, (long)&snvb, 0) == 0, __LINE__);
+        checkl(sc6(142, 0, 0, 0, 0, (long)&snvb, 1) == -14, __LINE__);
+        // Mask-restore proof: SETMASK bit9, _newselect with bit10
+        // for a real 20ms block, then query — the mask must be
+        // bit9 again. A sync-only restore (the run-471 bug) would
+        // leave bit10 installed after the blocked wake.
+        static unsigned int m1 = 1u << 9;
+        static unsigned int m2 = 1u << 10;
+        static unsigned int q1 = 0, q2 = 0;
+        static struct tvl32 smsk = { 0, 20000 };
+        checkl(sc6(175, 2, (long)&m1, (long)&q1, 8, 0, 0) == 0, __LINE__);
+        checkl(sc6(142, 0, 0, 0, 0, (long)&smsk, (long)&m2) == 0, __LINE__);
+        checkl(sc6(175, 0, 0, (long)&q2, 8, 0, 0) == 0, __LINE__);
+        checkl((q2 & m1) == m1 && (q2 & m2) == 0, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

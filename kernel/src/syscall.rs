@@ -1164,6 +1164,12 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         309 => user::fd_ppoll32(ctx, a1, a2, a3, a4, a5, false),
         413 => user::fd_pselect32(ctx, a1, a2, a3, a4, a5, a6, true),
         414 => user::fd_ppoll32(ctx, a1, a2, a3, a4, a5, true),
+        // Legacy select pair: select(82) is timeval32 with no
+        // sigmask; _newselect(142) adds a RAW sigset_t* (no
+        // {ss,ss_len} container). fd_set bits are endian-identical
+        // to the u64-word eval, so the shared path is exact.
+        82 => user::fd_select32(ctx, a1, a2, a3, a4, a5),
+        142 => user::fd_newselect32(ctx, a1, a2, a3, a4, a5, a6),
         // rseq: the 32-byte struct rseq layout is ABI-identical.
         386 => user::sys_rseq(a1, a2, a3, a4),
         // lsm_* share the x86_64 numbers on i386; lsm_ctx's u64

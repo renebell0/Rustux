@@ -39666,7 +39666,7 @@ pub fn fd_pselect(
     ts: u64,
     sig: u64,
 ) -> u64 {
-    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, false, false)
+    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, false, false, false)
 }
 
 /// i386 pselect6 family: every int80 call has 32-bit pointers —
@@ -39683,7 +39683,7 @@ pub fn fd_pselect32(
     sig: u64,
     time64: bool,
 ) -> u64 {
-    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, !time64, true)
+    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, !time64, true, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -39697,6 +39697,7 @@ fn pselect_impl(
     sig: u64,
     ts32: bool,
     ptr32: bool,
+    raw_sig: bool,
 ) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     if nfds > 1024 {
@@ -39753,7 +39754,17 @@ fn pselect_impl(
     // stays 8 bytes on both ABIs.
     let saved_mask = t.sigmask;
     if sig != 0 {
-        if ptr32 {
+        if raw_sig {
+            // _newselect's sig IS the sigset — the compat sigset
+            // model is u32 (rt_sigprocmask32's low-32-bits rule),
+            // no container. saved_mask above is the caller's real
+            // mask, so psel_mask restores it on every wake.
+            if !range_ok(sig, 4) {
+                return EFAULT;
+            }
+            // SAFETY: validated user sigset under cur cr3.
+            t.sigmask = unsafe { (sig as *const u32).read_unaligned() } & !PEND_FORCE;
+        } else if ptr32 {
             if !range_ok(sig, 8) {
                 return EFAULT;
             }
@@ -39866,29 +39877,98 @@ pub fn fd_select(
     efd: u64,
     tv: u64,
 ) -> u64 {
+    select_impl(ctx, nfds, rfd, wfd, efd, tv, 0, false, false)
+}
+
+/// i386 select(82): timeval32 timeout {i32 sec, i32 usec}, no
+/// sigmask argument.
+pub fn fd_select32(
+    ctx: &mut UCtx,
+    nfds: u64,
+    rfd: u64,
+    wfd: u64,
+    efd: u64,
+    tv: u64,
+) -> u64 {
+    select_impl(ctx, nfds, rfd, wfd, efd, tv, 0, true, false)
+}
+
+/// i386 _newselect(142): timeval32 timeout plus a RAW sigset_t*
+/// mask — no {ss, ss_len} container like pselect6's.
+pub fn fd_newselect32(
+    ctx: &mut UCtx,
+    nfds: u64,
+    rfd: u64,
+    wfd: u64,
+    efd: u64,
+    tv: u64,
+    sig: u64,
+) -> u64 {
+    select_impl(ctx, nfds, rfd, wfd, efd, tv, sig, true, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_impl(
+    ctx: &mut UCtx,
+    nfds: u64,
+    rfd: u64,
+    wfd: u64,
+    efd: u64,
+    tv: u64,
+    sig: u64,
+    compat: bool,
+    raw_sig: bool,
+) -> u64 {
+    // _newselect's sig is a raw sigset_t* — validate the pointer
+    // before touching tv like Linux's get_sigset-before-timeout
+    // ordering; the swap itself lives inside pselect_impl so the
+    // saved/restore mask bookkeeping covers the blocked path too.
+    if raw_sig && sig != 0 && !range_ok(sig, 4) {
+        return EFAULT;
+    }
     let mut deadline = 0u64;
     if tv != 0 {
-        if !range_ok_w(tv, 16) {
+        if !range_ok_w(tv, if compat { 8 } else { 16 }) {
             return EFAULT;
         }
         // SAFETY: validated user timeval under cur cr3.
-        let (sec, usec) = unsafe {
-            (
-                (tv as *const i64).read_unaligned(),
-                (tv as *const i64).add(1).read_unaligned(),
-            )
+        let (sec, usec): (i64, i64) = if compat {
+            // SAFETY: validated user timeval32 under cur cr3.
+            unsafe {
+                (
+                    (tv as *const i32).read_unaligned() as i64,
+                    (tv as *const i32).add(1).read_unaligned() as i64,
+                )
+            }
+        } else {
+            // SAFETY: validated user timeval under cur cr3.
+            unsafe {
+                (
+                    (tv as *const i64).read_unaligned(),
+                    (tv as *const i64).add(1).read_unaligned(),
+                )
+            }
         };
         if sec < 0 || !(0..1_000_000).contains(&usec) {
             return EINVAL;
         }
-        // Rewrite the same 16-byte window as a timespec — the
-        // {sec,nsec} layout is identical, usec*1000 stays <1e9.
+        // Rewrite the same window as a timespec — the {sec,nsec}
+        // layout is identical, usec*1000 stays <1e9.
         // SAFETY: same validated window.
-        unsafe {
-            (tv as *mut i64).write_unaligned(sec);
-            (tv as *mut i64).add(1).write_unaligned(usec * 1000);
+        if compat {
+            unsafe {
+                (tv as *mut i32).write_unaligned(sec as i32);
+                (tv as *mut i32)
+                    .add(1)
+                    .write_unaligned((usec * 1000) as i32);
+            }
+        } else {
+            unsafe {
+                (tv as *mut i64).write_unaligned(sec);
+                (tv as *mut i64).add(1).write_unaligned(usec * 1000);
+            }
         }
-        deadline = ts_deadline(tv, false).unwrap_or(0);
+        deadline = ts_deadline(tv, compat).unwrap_or(0);
     }
     // Arm the writeback ticket first: if pselect blocks, every
     // resume path services it through psel_restore.
@@ -39897,10 +39977,14 @@ pub fn fd_select(
             t.wait_tv = tv;
             t.wait_tv_dl = deadline;
             t.wait_tv_ns = false; // timeval wants usec, not nsec
-            t.wait_tv32 = false;
+            t.wait_tv32 = compat;
         }
     }
-    let r = fd_pselect(ctx, nfds, rfd, wfd, efd, tv, 0);
+    let r = if compat {
+        pselect_impl(ctx, nfds, rfd, wfd, efd, tv, sig, true, false, raw_sig)
+    } else {
+        fd_pselect(ctx, nfds, rfd, wfd, efd, tv, 0)
+    };
     // Synchronous return (never armed, or resolved before the
     // block): the ticket is still set — write remaining now.
     if tv != 0 {
@@ -39913,11 +39997,22 @@ pub fn fd_select(
                     .saturating_sub(now)
                     .saturating_mul(10_000);
                 // SAFETY: window still valid in this task context.
-                unsafe {
-                    (tv as *mut i64).write_unaligned((rem_us / 1_000_000) as i64);
-                    (tv as *mut i64)
-                        .add(1)
-                        .write_unaligned((rem_us % 1_000_000) as i64);
+                if compat {
+                    unsafe {
+                        (tv as *mut i32)
+                            .write_unaligned((rem_us / 1_000_000) as i32);
+                        (tv as *mut i32)
+                            .add(1)
+                            .write_unaligned((rem_us % 1_000_000) as i32);
+                    }
+                } else {
+                    unsafe {
+                        (tv as *mut i64)
+                            .write_unaligned((rem_us / 1_000_000) as i64);
+                        (tv as *mut i64)
+                            .add(1)
+                            .write_unaligned((rem_us % 1_000_000) as i64);
+                    }
                 }
                 t.wait_tv = 0;
                 t.wait_tv32 = false;
