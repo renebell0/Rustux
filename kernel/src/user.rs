@@ -2256,8 +2256,29 @@ fn deliver_for(n: usize) -> bool {
 /// effect entirely (cond_resched becomes an immediate return).
 pub const PREEMPT_WINDOWS: bool = true;
 
-/// Teardown-loop windows — gated OFF pending the mass-exit livelock
-/// analysis (run-454). Flip for a measurement boot.
+/// Teardown-loop windows — STILL gated OFF after run-464. The
+/// run-454 wedge reproduced with all windows off (sibling run-459)
+/// and its real causes are fixed (ptrace TF storm run-459/461,
+/// PT_KILL zombie resurrection run-462, cont_report corpse guards
+/// run-463) — three clean boots confirmed no wedge. But the scoped
+/// audit then proved the windows themselves unsafe: free_user_mappings
+/// walks mms that are observable or re-walkable by OTHER tasks, and
+/// every call site is reachable on a plain task frame where IN_PICK
+/// doesn't apply. Confirmed races: (1) fd_process_mrelease walks a
+/// zombie's pml4 on the caller's frame — a concurrent re-walk
+/// (second mrelease, wait4/pick_next reap) double-frees leaf frames
+/// whose PTEs stay PRESENT mid-walk, and reap+slot-reuse turns the
+/// walk onto an innocent task's mm; (2) exec's teardown leaves the
+/// still-Runnable task's old pml4 naming freed-but-PRESENT leaves —
+/// process_vm/proc-mem (state != Exited is their only gate) get a
+/// same-uid write into reallocated frames; (3) reap-driven walks
+/// (wait4_collect t.reap(), reap_dead_threads from fork/clone/
+/// nt_thread_create, pick_next) yield with the zombie slot still
+/// Some — sibling waiters/mrelease re-walk concurrently. Enablement
+/// needs: PRESENT cleared before free_frame, a per-mm
+/// teardown-in-progress flag honored by every reaper/observer
+/// (mrelease, process_vm, proc-mem, wait4 reap entries), and reap
+/// slot-clearing or re-walk exclusion for the duration.
 pub const TEARDOWN_WINDOWS: bool = false;
 
 /// rdtsc of the last voluntary kernel-frame switch — paces yield
@@ -5500,13 +5521,10 @@ impl Task {
         // (pick_ready's reap_dead_threads); these windows therefore
         // only fire in plain task frames, which is exactly where the
         // stretch lives. Shared-mm gated like every other site.
-        // GATED OFF (run-454): first boot wedged in the mass-exit
-        // phase — qemu spinning at 105% CPU, zero progress for 10min.
-        // The mass-exit teardown storm (100+ tasks yielding through
-        // their own walks) needs analysis before enablement — prime
-        // suspect: self-teardown yields interact with the exit
-        // path's final divergence in a way plain fork/mmap windows
-        // never exercise. Machinery + IN_PICK guard stay in-tree.
+        // GATED OFF (run-454 wedge; run-464 audit): the walk mutates
+        // mms observable/re-walkable by other tasks — see the
+        // TEARDOWN_WINDOWS const doc for the three confirmed races.
+        // Machinery + IN_PICK guard stay in-tree for the fix.
         let yield_ok = TEARDOWN_WINDOWS && !mm_is_shared(self.pml4);
         let mut since = 0u32;
         macro_rules! teardownwin {
