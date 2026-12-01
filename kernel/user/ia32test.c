@@ -1216,6 +1216,103 @@ void main32(void) {
         sc1(6, sv[1]);
     }
 
+    // iovec32 positioned-I/O + process_vm + posix-timer +
+    // timespec32 batch.
+    {
+        static char pv[64];
+        static char pvm[16];
+        static char pvbuf[32];
+        static unsigned int piv[4];  // 2 x iovec32 -> pv
+        static unsigned int piv2[4]; // 2 x iovec32 -> pvm
+        static int its[4];           // itimerspec32
+        static int gt[4];
+        static int ts32[2];          // timespec32
+        static unsigned int tid;
+        static long sigset8;
+        static unsigned long long fw[3]; // one futex_waitv waiter (24B)
+        static int fwx = 7;
+        long mypid, pfd;
+        for (int i = 0; i < 64; i++) pv[i] = 'a' + (i % 26);
+        for (int i = 0; i < 16; i++) pvm[i] = 0;
+        piv[0] = (unsigned)(long)pv; piv[1] = 8;
+        piv[2] = (unsigned)(long)pv + 8; piv[3] = 8;
+        piv2[0] = (unsigned)(long)pvm; piv2[1] = 8;
+        piv2[2] = (unsigned)(long)pvm + 8; piv2[3] = 8;
+        // pread64(180)/pwrite64(181): loff_t split across esi:edi.
+        pfd = sc3(5, (long)"/ia32pv", 01101, 0666); // W|CREAT|TRUNC
+        checkl(pfd >= 0, __LINE__);
+        checkl(sc5(181, pfd, (long)pv, 16, 0, 0) == 16, __LINE__);
+        checkl(sc5(181, pfd, (long)pv + 16, 16, 16, 0) == 16, __LINE__);
+        sc1(6, pfd);
+        pfd = sc3(5, (long)"/ia32pv", 0, 0);
+        checkl(pfd >= 0, __LINE__);
+        checkl(sc5(180, pfd, (long)pvbuf, 8, 8, 0) == 8, __LINE__);
+        checkl(pvbuf[0] == pv[8] && pvbuf[7] == pv[15], __LINE__);
+        sc1(6, pfd);
+        // pwritev(334)/preadv(333): iovec32 {u32,u32} = 8B stride.
+        pfd = sc3(5, (long)"/ia32pv", 01101, 0666);
+        checkl(pfd >= 0, __LINE__);
+        checkl(sc6(334, pfd, (long)piv, 2, 4, 0, 0) == 16, __LINE__);
+        sc1(6, pfd);
+        pfd = sc3(5, (long)"/ia32pv", 0, 0);
+        for (int i = 0; i < 32; i++) pvbuf[i] = 0;
+        piv[0] = (unsigned)(long)pvbuf; piv[1] = 8;
+        piv[2] = (unsigned)(long)pvbuf + 8; piv[3] = 8;
+        checkl(sc6(333, pfd, (long)piv, 2, 4, 0, 0) == 16, __LINE__);
+        checkl(pvbuf[0] == pv[0] && pvbuf[15] == pv[15], __LINE__);
+        sc1(6, pfd);
+        // preadv2(378) bad flags -> EINVAL before any fd work.
+        checkl(sc6(378, 0, (long)piv, 1, 0, 0, 0x40) == -22, __LINE__);
+        sc1(10, (long)"/ia32pv"); // unlink: vfile data is frame-backed
+        // process_vm_writev(348)/readv(347) on self: iovec32 both
+        // sides; writev local=src remote=dst.
+        mypid = sc0(20);
+        checkl(sc6(348, mypid, (long)piv, 2, (long)piv2, 2, 0) == 16,
+              __LINE__);
+        checkl(pvm[0] == pv[0] && pvm[15] == pv[15], __LINE__);
+        for (int i = 0; i < 16; i++) pvm[i] = 0;
+        checkl(sc6(347, mypid, (long)piv2, 2, (long)piv, 2, 0) == 16,
+              __LINE__);
+        checkl(pvm[0] == pv[0] && pvm[15] == pv[15], __LINE__);
+        checkl(sc6(347, mypid, 0x10, 1, (long)piv, 1, 0) == -14,
+              __LINE__);
+        // posix timers: create(NULL sevp) -> SIGALRM; itimerspec32
+        // is 16B {i32 sec,nsec}x2.
+        checkl(sc3(259, 0, 0, (long)&tid) == 0, __LINE__);
+        its[0] = 0; its[1] = 0; its[2] = 0; its[3] = 500000000;
+        checkl(sc4(260, tid, 0, (long)its, 0) == 0, __LINE__);
+        for (int i = 0; i < 4; i++) gt[i] = -1;
+        checkl(sc2(261, tid, (long)gt) == 0, __LINE__);
+        checkl(gt[0] == 0 && gt[1] == 0, __LINE__);
+        checkl(gt[2] == 0 && gt[3] > 0 && gt[3] <= 500000000,
+              __LINE__);
+        checkl(sc1(263, tid) == 0, __LINE__); // timer_delete
+        checkl(sc2(261, tid, (long)gt) == -22, __LINE__);
+        // clock_nanosleep(267): timespec32 relative 10ms.
+        ts32[0] = 0; ts32[1] = 10000000;
+        checkl(sc4(267, 1, 0, (long)ts32, 0) == 0, __LINE__);
+        ts32[1] = 1000000000;
+        checkl(sc4(267, 1, 0, (long)ts32, 0) == -22, __LINE__);
+        // rt_sigtimedwait(177): empty sigset + 1ms timeout -> EAGAIN.
+        sigset8 = 0; ts32[0] = 0; ts32[1] = 1000000;
+        checkl(sc4(177, (long)&sigset8, 0, (long)ts32, 8) == -11,
+              __LINE__);
+        // io_getevents(247)/io_pgetevents(385): bogus ctx -> EINVAL.
+        checkl(sc5(247, 9999, 0, 1, (long)pvbuf, (long)ts32) == -22,
+              __LINE__);
+        checkl(sc6(385, 9999, 0, 1, (long)pvbuf, (long)ts32, 0) == -22,
+              __LINE__);
+        // futex_waitv(449): nr=0 EINVAL; NULL array EFAULT; a
+        // val-mismatched 24B waiter EAGAINs without blocking —
+        // i386 shares the native futex_waitv layout (no compat
+        // variant upstream).
+        checkl(sc5(449, 0, 0, 0, 0, 0) == -22, __LINE__);
+        checkl(sc5(449, 0, 1, 0, 0, 0) == -14, __LINE__);
+        fw[0] = 12345; fw[1] = (unsigned long long)&fwx;
+        fw[2] = 2; // flags=FUTEX_32|0, reserved=0
+        checkl(sc5(449, (long)fw, 1, 0, 0, 0) == -11, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

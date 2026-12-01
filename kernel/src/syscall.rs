@@ -579,7 +579,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // reaches it with ts=NULL — there is no nr-129 sigwaitinfo.
         129 => user::rt_sigqueueinfo(a1 as i64, a2, a3),
         297 => user::rt_tgsigqueueinfo(a1, a2 as i64, a3, a4),
-        128 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4),
+        128 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4, false),
         270 => user::fd_pselect(ctx, a1, a2, a3, a4, a5, a6),
         271 => user::fd_ppoll(ctx, a1, a2, a3, a4, a5),
         // epoll: create(213) is legacy-size, create1(291) is flags.
@@ -690,7 +690,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_FUTEX => user::sys_futex(ctx, a1, a2, a3, a4, a5, a6),
         NR_SET_TID_ADDRESS => user::sys_set_tid_address(),
         NR_CLOCK_GETTIME => user::sys_clock_gettime(a1, a2),
-        NR_CLOCK_NANOSLEEP => user::sys_clock_nanosleep(ctx, a1, a2, a3, a4),
+        NR_CLOCK_NANOSLEEP => user::sys_clock_nanosleep(ctx, a1, a2, a3, a4, false),
         NR_EXIT_GROUP => {
             user::zap_group_threads();
             sys_exit(a1)
@@ -754,8 +754,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         67 => user::sys_shmdt(a1),
         // small classics II: cross-mm iovec copy, kernel-side file
         // copy, wall clock write, inert hints + affinity gate.
-        310 => user::sys_process_vm_readv(a1, a2, a3, a4, a5, a6),
-        311 => user::sys_process_vm_writev(a1, a2, a3, a4, a5, a6),
+        310 => user::sys_process_vm_readv(a1, a2, a3, a4, a5, a6, false),
+        311 => user::sys_process_vm_writev(a1, a2, a3, a4, a5, a6, false),
         326 => user::sys_copy_file_range(a1, a2, a3, a4, a5, a6),
         // Linux AIO — synchronous engine over the fd layer,
         // kernel-side completion rings (see user.rs AIOCTXS).
@@ -763,8 +763,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         207 => user::sys_io_destroy(a1),
         208 => user::sys_io_submit(a1, a2, a3),
         209 => user::sys_io_cancel(a1, a2, a3),
-        210 => user::sys_io_getevents(ctx, a1, a2, a3, a4, a5, 0),
-        333 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6),
+        210 => user::sys_io_getevents(ctx, a1, a2, a3, a4, a5, 0, false),
+        333 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6, false),
         227 => user::sys_clock_settime(a1, a2),
         221 => user::sys_fadvise64(a1, a2, a3, a4),
         203 => user::sys_sched_setaffinity(a1, a2, a3),
@@ -779,13 +779,13 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         172 => user::sys_iopl(ctx, a1),
         173 => user::sys_ioperm(a1, a2, a3),
         285 => user::sys_fallocate(a1, a2, a3 as i64, a4 as i64),
-        295 => user::fd_preadv(a1, a2, a3, a4 as i64),
-        296 => user::fd_pwritev(a1, a2, a3, a4 as i64),
+        295 => user::fd_preadv(a1, a2, a3, a4 as i64, false),
+        296 => user::fd_pwritev(a1, a2, a3, a4 as i64, false),
         275 => user::sys_splice(a1, a2, a3, a4, a5, a6),
         276 => user::sys_tee(a1, a2, a3, a4),
         278 => user::sys_vmsplice(a1, a2, a3, a4),
-        327 => user::fd_preadv2(a1, a2, a3, a4 as i64, a5),
-        328 => user::fd_pwritev2(a1, a2, a3, a4 as i64, a5),
+        327 => user::fd_preadv2(a1, a2, a3, a4 as i64, a5, false),
+        328 => user::fd_pwritev2(a1, a2, a3, a4 as i64, a5, false),
         142 => user::sys_sched_setparam(a1, a2),
         143 => user::sys_sched_getparam(a1, a2),
         144 => user::sys_sched_setscheduler(a1, a2 as i64, a3),
@@ -829,9 +829,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         66 => user::sys_semctl(a1, a2, a3, a4),
         220 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
         // POSIX per-process timers.
-        222 => user::sys_timer_create(a1, a2, a3),
-        223 => user::sys_timer_settime(a1, a2, a3, a4),
-        224 => user::sys_timer_gettime(a1, a2),
+        222 => user::sys_timer_create(a1, a2, a3, false),
+        223 => user::sys_timer_settime(a1, a2, a3, a4, false),
+        224 => user::sys_timer_gettime(a1, a2, false),
         225 => user::sys_timer_getoverrun(a1),
         226 => user::sys_timer_delete(a1),
         // POSIX message queues.
@@ -1001,9 +1001,17 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
 /// ebx/ecx/edx/esi/edi/ebp; -errno in eax like the 64-bit ABI.
 /// Every wired number shares its argument shapes with the 64-bit
 /// impl, or carries a compat shim where the ABI structs differ
-/// (timeval32, iovec32 pending, stat64, linux_dirent, old rlimit).
+/// (timeval32/timespec32, iovec32, stat64, linux_dirent, old
+/// rlimit, itimerspec32, compat_aio_sigset).
 /// fork/clone/exec and all signal calls are out of scope for compat
 /// tasks this rung.
+/// i386 passes 64-bit args as two consecutive 32-bit slots — the
+/// loff_t offset of pread64/pwrite64/preadv/pwritev arrives as
+/// (low in esi-slot, high in edi-slot); reassemble the i64.
+fn pos64(lo: u64, hi: u64) -> i64 {
+    ((lo as u32 as u64) | ((hi as u32 as u64) << 32)) as i64
+}
+
 #[no_mangle]
 extern "win64" fn handle_int80(c: *mut user::UCtx) {
     // SAFETY: int80_entry built this UCtx on the current kstack.
@@ -1292,6 +1300,45 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         370 => user::fd_sendmsg(ctx, a1, a2, a3),
         372 => user::fd_recvmsg(ctx, a1, a2, a3),
         417 => user::fd_recvmmsg(ctx, a1, a2, a3, a4, a5, true),
+        // iovec32 positioned-I/O + process_vm batch: iovec32 is
+        // {u32 base, u32 len} = 8B (native 16B). i386 splits the
+        // loff_t offset across two arg slots — pos = esi:edi low:hi
+        // for the *v forms, and pread64/pwrite64 likewise put
+        // pos_lo in esi, pos_hi in edi.
+        180 => user::fd_pread(a1, a2, a3, pos64(a4, a5)),
+        181 => user::fd_pwrite(a1, a2, a3, pos64(a4, a5)),
+        333 => user::fd_preadv(a1, a2, a3, pos64(a4, a5), true),
+        334 => user::fd_pwritev(a1, a2, a3, pos64(a4, a5), true),
+        378 => user::fd_preadv2(a1, a2, a3, pos64(a4, a5), a6, true),
+        379 => user::fd_pwritev2(a1, a2, a3, pos64(a4, a5), a6, true),
+        347 => user::sys_process_vm_readv(a1, a2, a3, a4, a5, a6, true),
+        348 => user::sys_process_vm_writev(a1, a2, a3, a4, a5, a6, true),
+        // POSIX timers: itimerspec32 is 16B {i32 sec,nsec}x2 and
+        // sigevent32 shifts the post-sigval fields one word down;
+        // the _time64 variants (408/409) keep the 64-bit layout.
+        259 => user::sys_timer_create(a1, a2, a3, true),
+        260 => user::sys_timer_settime(a1, a2, a3, a4, true),
+        261 => user::sys_timer_gettime(a1, a2, true),
+        408 => user::sys_timer_gettime(a1, a2, false),
+        409 => user::sys_timer_settime(a1, a2, a3, a4, false),
+        262 => user::sys_timer_getoverrun(a1),
+        263 => user::sys_timer_delete(a1),
+        // clock_nanosleep(267)/rt_sigtimedwait(177) carry
+        // timespec32 {i32,i32} = 8B; the _time64 variants
+        // (407/421) carry timespec64. sigset stays 8B on i386.
+        267 => user::sys_clock_nanosleep(ctx, a1, a2, a3, a4, true),
+        407 => user::sys_clock_nanosleep(ctx, a1, a2, a3, a4, false),
+        177 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4, true),
+        421 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4, false),
+        // io_getevents(247)/io_pgetevents(385) timeouts are
+        // timespec32; _time64(416) is timespec64. The aio_sigset
+        // container follows the task ABI (8B {u32,u32} on i386).
+        247 => user::sys_io_getevents(ctx, a1, a2, a3, a4, a5, 0, true),
+        385 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6, true),
+        416 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6, false),
+        // futex_waitv(449): no compat_sys_futex_waitv upstream —
+        // the 24B waiter layout and timespec64 timeout are shared.
+        449 => user::sys_futex_waitv(ctx, a1, a2, a3, a4, a5),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

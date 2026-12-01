@@ -2585,13 +2585,34 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
         // A nanosleep interrupted by this signal reports the unslept
         // remainder in rem (stored in wait_ptr) — Linux semantics.
         let rax: u64 = (-4i64) as u64; // -EINTR
-        if matches!(t.wait_on, WaitOn::Timer) {
-            if t.wait_ptr != 0 {
-                let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
-                let left = t.wait_deadline.saturating_sub(now);
-                let rem = t.wait_ptr;
+        if matches!(t.wait_on, WaitOn::Timer) && t.wait_ptr != 0 {
+            let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            let left = t.wait_deadline.saturating_sub(now);
+            let rem = t.wait_ptr;
+            // wait_ptr2 carries the armed rem width in bytes —
+            // 8 for timespec32 (nanosleep32, clock_nanosleep(267)),
+            // 16 for timespec64 — independent of the task ABI: a
+            // compat task's _time64 variant still gets 16B.
+            if t.wait_ptr2 == 8 {
+                // timespec32 rem: {i32 sec, i32 nsec}.
+                write_task_bytes(
+                    t.pml4,
+                    rem,
+                    &((left / 100) as i32).to_le_bytes(),
+                );
+                write_task_bytes(
+                    t.pml4,
+                    rem + 4,
+                    &(((left % 100) * 10_000_000) as i32)
+                        .to_le_bytes(),
+                );
+            } else {
                 write_task_bytes(t.pml4, rem, &(left / 100).to_le_bytes());
-                write_task_bytes(t.pml4, rem + 8, &((left % 100) * 10_000_000).to_le_bytes());
+                write_task_bytes(
+                    t.pml4,
+                    rem + 8,
+                    &((left % 100) * 10_000_000).to_le_bytes(),
+                );
             }
         }
         // SA_RESTART: a restartable wait interrupted by a signal
@@ -13218,6 +13239,7 @@ fn process_vm(
     rcnt: u64,
     flags: u64,
     write: bool,
+    compat: bool,
 ) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     if flags != 0
@@ -13228,8 +13250,10 @@ fn process_vm(
     {
         return EINVAL;
     }
-    if !range_ok(liov, lcnt.saturating_mul(16))
-        || !range_ok(riov, rcnt.saturating_mul(16))
+    // iovec32 is {u32 base, u32 len} = 8B; native is 16B.
+    let stride = if compat { 8 } else { 16 };
+    if !range_ok(liov, lcnt.saturating_mul(stride))
+        || !range_ok(riov, rcnt.saturating_mul(stride))
     {
         return EFAULT;
     }
@@ -13261,11 +13285,22 @@ fn process_vm(
         rt.pml4
     };
     let iov = |base: u64, i: u64| -> (u64, u64) {
-        unsafe {
-            (
-                ((base + i * 16) as *const u64).read_unaligned(),
-                ((base + i * 16 + 8) as *const u64).read_unaligned(),
-            )
+        if compat {
+            unsafe {
+                (
+                    ((base + i * 8) as *const u32).read_unaligned()
+                        as u64,
+                    ((base + i * 8 + 4) as *const u32)
+                        .read_unaligned() as u64,
+                )
+            }
+        } else {
+            unsafe {
+                (
+                    ((base + i * 16) as *const u64).read_unaligned(),
+                    ((base + i * 16 + 8) as *const u64).read_unaligned(),
+                )
+            }
         }
     };
     // Linux `rw_copy_check_uvector`: individual and cumulative iov_len must fit in `ssize_t` (`<= i64::MAX`).
@@ -13342,8 +13377,9 @@ pub fn sys_process_vm_readv(
     riov: u64,
     rcnt: u64,
     flags: u64,
+    compat: bool,
 ) -> u64 {
-    process_vm(pid, liov, lcnt, riov, rcnt, flags, false)
+    process_vm(pid, liov, lcnt, riov, rcnt, flags, false, compat)
 }
 
 /// process_vm_writev(pid, liov, lcnt, riov, rcnt, flags): write the
@@ -13355,8 +13391,9 @@ pub fn sys_process_vm_writev(
     riov: u64,
     rcnt: u64,
     flags: u64,
+    compat: bool,
 ) -> u64 {
-    process_vm(pid, liov, lcnt, riov, rcnt, flags, true)
+    process_vm(pid, liov, lcnt, riov, rcnt, flags, true, compat)
 }
 
 /// copy_file_range src tag: File data is stable initrd storage, Ram
@@ -13911,24 +13948,42 @@ pub fn sys_get_robust_list(pid: u64, head: u64, len: u64) -> u64 {
 /// iov_iter walk (pos<0 is EINVAL; it is not the "use file pos"
 /// sentinel — only pwritev2's -1 means that, and pwritev2 is
 /// unwired).
-fn fd_pxvec(fd: u64, iov: u64, cnt: u64, pos: i64, write: bool) -> u64 {
+fn fd_pxvec(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    write: bool,
+    compat: bool,
+) -> u64 {
     if pos < 0 {
         return EINVAL;
     }
     if cnt == 0 {
         return 0;
     }
-    if cnt > 32 || !range_ok(iov, cnt * 16) {
+    // iovec32 is {u32 base, u32 len} = 8B; native is 16B.
+    let stride = if compat { 8 } else { 16 };
+    if cnt > 32 || !range_ok(iov, cnt * stride) {
         return EINVAL;
     }
     let mut done = 0u64;
     for i in 0..cnt {
-        // SAFETY: range_ok proved the iovec array readable user memory.
-        let (base, len) = unsafe {
-            (
-                ((iov + i * 16) as *const u64).read_unaligned(),
-                ((iov + i * 16 + 8) as *const u64).read_unaligned(),
-            )
+        let (base, len) = if compat {
+            unsafe {
+                (
+                    ((iov + i * 8) as *const u32).read_unaligned() as u64,
+                    ((iov + i * 8 + 4) as *const u32)
+                        .read_unaligned() as u64,
+                )
+            }
+        } else {
+            unsafe {
+                (
+                    ((iov + i * 16) as *const u64).read_unaligned(),
+                    ((iov + i * 16 + 8) as *const u64).read_unaligned(),
+                )
+            }
         };
         if len == 0 {
             continue;
@@ -13953,8 +14008,14 @@ fn fd_pxvec(fd: u64, iov: u64, cnt: u64, pos: i64, write: bool) -> u64 {
 }
 
 /// preadv(295): positioned scatter-read.
-pub fn fd_preadv(fd: u64, iov: u64, cnt: u64, pos: i64) -> u64 {
-    fd_pxvec(fd, iov, cnt, pos, false)
+pub fn fd_preadv(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    compat: bool,
+) -> u64 {
+    fd_pxvec(fd, iov, cnt, pos, false, compat)
 }
 
 /// preadv2(327)/pwritev2(328): the flagged pair — pos==-1 means
@@ -13963,7 +14024,15 @@ pub fn fd_preadv(fd: u64, iov: u64, cnt: u64, pos: i64) -> u64 {
 /// inert on Ram vfiles (sync is a no-op without a page cache;
 /// NOWAIT never blocks a Ram read anyway; APPEND maps to writing
 /// at EOF like pwritev2 does).
-fn fd_pxvec2(fd: u64, iov: u64, cnt: u64, pos: i64, flags: u64, write: bool) -> u64 {
+fn fd_pxvec2(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    flags: u64,
+    write: bool,
+    compat: bool,
+) -> u64 {
     const RWF_: u64 = 0x1f; // SYNC|DSYNC|HIPRI|NOWAIT|APPEND
     if flags & !RWF_ != 0 {
         return EINVAL;
@@ -13972,7 +14041,7 @@ fn fd_pxvec2(fd: u64, iov: u64, cnt: u64, pos: i64, flags: u64, write: bool) -> 
         let Some(t) = cur_mut() else { return EBADF };
         let Some(o) = ofd(t, fd) else { return EBADF };
         let p = o.pos as i64;
-        let r = fd_pxvec(fd, iov, cnt, p, write);
+        let r = fd_pxvec(fd, iov, cnt, p, write, compat);
         if (r as i64) > 0 {
             if let Some(o) = ofd(t, fd) {
                 o.pos += r as usize;
@@ -13995,17 +14064,31 @@ fn fd_pxvec2(fd: u64, iov: u64, cnt: u64, pos: i64, flags: u64, write: bool) -> 
     } else {
         pos
     };
-    fd_pxvec(fd, iov, cnt, p, write)
+    fd_pxvec(fd, iov, cnt, p, write, compat)
 }
 
 /// preadv2(327): flagged positioned scatter-read.
-pub fn fd_preadv2(fd: u64, iov: u64, cnt: u64, pos: i64, flags: u64) -> u64 {
-    fd_pxvec2(fd, iov, cnt, pos, flags, false)
+pub fn fd_preadv2(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    flags: u64,
+    compat: bool,
+) -> u64 {
+    fd_pxvec2(fd, iov, cnt, pos, flags, false, compat)
 }
 
 /// pwritev2(328): flagged positioned gather-write.
-pub fn fd_pwritev2(fd: u64, iov: u64, cnt: u64, pos: i64, flags: u64) -> u64 {
-    fd_pxvec2(fd, iov, cnt, pos, flags, true)
+pub fn fd_pwritev2(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    flags: u64,
+    compat: bool,
+) -> u64 {
+    fd_pxvec2(fd, iov, cnt, pos, flags, true, compat)
 }
 
 /// One side of splice/tee: a pipe end with its direction, or a
@@ -14468,8 +14551,14 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
 }
 
 /// pwritev(296): positioned gather-write.
-pub fn fd_pwritev(fd: u64, iov: u64, cnt: u64, pos: i64) -> u64 {
-    fd_pxvec(fd, iov, cnt, pos, true)
+pub fn fd_pwritev(
+    fd: u64,
+    iov: u64,
+    cnt: u64,
+    pos: i64,
+    compat: bool,
+) -> u64 {
+    fd_pxvec(fd, iov, cnt, pos, true, compat)
 }
 
 /// fallocate(fd, mode, off, len): pre-allocate [off, off+len) of a
@@ -18554,9 +18643,7 @@ pub fn sys_gettimeofday32(tv: u64, _tz: u64) -> u64 {
 pub fn sys_nanosleep32(ctx: &mut UCtx, req: u64, rem: u64) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    // A stopped+continued compat nanosleep resumes the remainder
-    // too — rem32 stays unfilled (wait_ptr 0).
-    if let Some(r) = timer_restart(t, ctx, 0) {
+    if let Some(r) = timer_restart(t, ctx, rem, true) {
         return r;
     }
     if !range_ok(req, 8) {
@@ -18580,8 +18667,10 @@ pub fn sys_nanosleep32(ctx: &mut UCtx, req: u64, rem: u64) -> u64 {
         return EINTR;
     }
     t.wait_on = WaitOn::Timer;
-    t.wait_ptr = 0; // no 64-bit remainder buffer to fill
-    t.wait_ptr2 = 0;
+    // wait_ptr carries `rem` — the signal-wake path fills it with
+    // the unslept remainder as timespec32 (is_compat writeback).
+    t.wait_ptr = rem;
+    t.wait_ptr2 = 8; // timespec32 rem width
     t.wait_rt = false; // relative ticks — no clock_settime slide
     t.wait_deadline = crate::apic::TICKS
         .load(core::sync::atomic::Ordering::Relaxed)
@@ -23093,7 +23182,7 @@ pub fn sys_gettimeofday(tv: u64, _tz: u64) -> u64 {
 /// unmapped or rewritten). `rem_va` is this ABI's wait_ptr shape
 /// (rem, or 0 on i386 where no remainder is written). Returns the
 /// early return value, or None for a normal call.
-fn timer_restart(t: &mut Task, ctx: &mut UCtx, rem_va: u64) -> Option<u64> {
+fn timer_restart(t: &mut Task, ctx: &mut UCtx, rem_va: u64, rem32: bool) -> Option<u64> {
     // rip pins the replay insn, rax pins the nr — a same-insn
     // different-nr entry (shared libc syscall stub) can't steal a
     // stash meant for another wait kind.
@@ -23112,8 +23201,27 @@ fn timer_restart(t: &mut Task, ctx: &mut UCtx, rem_va: u64) -> Option<u64> {
     if deliverable(t) {
         if rem_va != 0 {
             let left = deadline.saturating_sub(now);
-            write_task_bytes(t.pml4, rem_va, &(left / 100).to_le_bytes());
-            write_task_bytes(t.pml4, rem_va + 8, &((left % 100) * 10_000_000).to_le_bytes());
+            if rem32 {
+                // timespec32 rem: {i32 sec, i32 nsec}.
+                write_task_bytes(
+                    t.pml4,
+                    rem_va,
+                    &((left / 100) as i32).to_le_bytes(),
+                );
+                write_task_bytes(
+                    t.pml4,
+                    rem_va + 4,
+                    &(((left % 100) * 10_000_000) as i32)
+                        .to_le_bytes(),
+                );
+            } else {
+                write_task_bytes(t.pml4, rem_va, &(left / 100).to_le_bytes());
+                write_task_bytes(
+                    t.pml4,
+                    rem_va + 8,
+                    &((left % 100) * 10_000_000).to_le_bytes(),
+                );
+            }
         }
         return Some((-4i64) as u64);
     }
@@ -23122,7 +23230,7 @@ fn timer_restart(t: &mut Task, ctx: &mut UCtx, rem_va: u64) -> Option<u64> {
     }
     t.wait_on = WaitOn::Timer;
     t.wait_ptr = rem_va;
-    t.wait_ptr2 = 0;
+    t.wait_ptr2 = if rem32 { 8 } else { 16 };
     t.wait_rt = rt;
     t.wait_deadline = deadline;
     t.ctx = *ctx;
@@ -23161,7 +23269,7 @@ fn restart_deadline(t: &mut Task, ctx: &UCtx) -> Option<u64> {
 pub fn sys_nanosleep(ctx: &mut UCtx, req: u64, rem: u64) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if let Some(r) = timer_restart(t, ctx, rem) {
+    if let Some(r) = timer_restart(t, ctx, rem, false) {
         return r;
     }
     if !range_ok(req, 16) {
@@ -23189,7 +23297,7 @@ pub fn sys_nanosleep(ctx: &mut UCtx, req: u64, rem: u64) -> u64 {
     // the unslept remainder on EINTR (Linux semantics); a normal
     // deadline wake leaves it untouched.
     t.wait_ptr = rem;
-    t.wait_ptr2 = 0; // kernel-style -errno returns
+    t.wait_ptr2 = 16; // timespec64 rem width
     t.wait_rt = false; // relative ticks — no clock_settime slide
     t.wait_deadline = crate::apic::TICKS
         .load(core::sync::atomic::Ordering::Relaxed)
@@ -23211,6 +23319,7 @@ pub fn sys_clock_nanosleep(
     flags: u64,
     req: u64,
     rem: u64,
+    ts32: bool,
 ) -> u64 {
     const EFAULT_P: u64 = (-14i64) as u64;
     const EINVAL_P: u64 = (-22i64) as u64;
@@ -23218,14 +23327,33 @@ pub fn sys_clock_nanosleep(
         return EINVAL_P; // REALTIME/MONOTONIC only
     }
     let Some(t) = cur_mut() else { return EINVAL_P };
-    if let Some(r) = timer_restart(t, ctx, rem) {
+    if let Some(r) = timer_restart(t, ctx, rem, ts32) {
         return r;
     }
-    if !range_ok(req, 16) {
+    // timespec32 is {i32 sec, i32 nsec} = 8B; time64/native 16B.
+    let tsz = if ts32 { 8 } else { 16 };
+    if !range_ok(req, tsz) {
         return EFAULT_P;
     }
-    let sec = unsafe { (req as *const u64).read_unaligned() };
-    let nsec = unsafe { (req as *const u64).add(1).read_unaligned() };
+    let (sec, nsec) = if ts32 {
+        let (s, n) = unsafe {
+            (
+                (req as *const i32).read_unaligned() as i64,
+                (req as *const i32).add(1).read_unaligned() as i64,
+            )
+        };
+        if s < 0 {
+            return EINVAL_P;
+        }
+        (s as u64, n as u64)
+    } else {
+        unsafe {
+            (
+                (req as *const u64).read_unaligned(),
+                (req as *const u64).add(1).read_unaligned(),
+            )
+        }
+    };
     if nsec >= 1_000_000_000 || flags & !1 != 0 {
         return EINVAL_P;
     }
@@ -23247,7 +23375,7 @@ pub fn sys_clock_nanosleep(
     if ticks == 0 {
         return 0;
     }
-    if rem != 0 && !range_ok_w(rem, 16) {
+    if rem != 0 && !range_ok_w(rem, tsz) {
         return EFAULT_P;
     }
     if deliverable(t) {
@@ -23255,7 +23383,7 @@ pub fn sys_clock_nanosleep(
     }
     t.wait_on = WaitOn::Timer;
     t.wait_ptr = rem;
-    t.wait_ptr2 = 0; // kernel-style -errno wake
+    t.wait_ptr2 = tsz; // timespec32/64 rem width
     // RT abstime slides on wall jumps; relative-RT doesn't — POSIX
     // requires relative RT waits unaffected by clock_settime (Linux
     // re-bases them onto MONOTONIC in common_hrtimer_arm, same as
@@ -26229,7 +26357,7 @@ pub fn nt_heap_realloc(ptr: u64, size: u64, zero: bool) -> Option<u64> {
 /// nanosleep family.
 pub fn sleep_ms(ctx: &mut UCtx, ms: u64) {
     let Some(t) = cur_mut() else { return };
-    if timer_restart(t, ctx, 0).is_some() {
+    if timer_restart(t, ctx, 0, false).is_some() {
         // Elapsed stash or a pending handler'd signal — the delay
         // ends; the signal still delivers on the syscall-exit path.
         return;
@@ -35789,6 +35917,9 @@ pub fn sys_futex_waitv(
     if flags != 0 || nr == 0 || nr > 128 || !matches!(clockid, 0 | 1) {
         return EINVAL;
     }
+    // futex_waitv has NO compat variant upstream — ia32 nr 449
+    // shares sys_futex_waitv and the 24B waiter layout on both ABIs
+    // (syscall_32.tbl has no compat_sys_futex_waitv).
     if !range_ok(waiters, nr.saturating_mul(24)) {
         return EFAULT;
     }
@@ -36402,7 +36533,14 @@ fn wb_ticket(t: &mut Task) {
 /// lowest pending in-set signal into a 128-byte siginfo_t
 /// (signo@0, rest zero — SI_USER kill() provenance is all zeros
 /// beyond signo). Blocks in SigTimed when the set is cold.
-fn sig_wait(ctx: &mut UCtx, set: u64, info: u64, ts: u64, timed: bool) -> u64 {
+fn sig_wait(
+    ctx: &mut UCtx,
+    set: u64,
+    info: u64,
+    ts: u64,
+    timed: bool,
+    ts32: bool,
+) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const EINTR: u64 = (-4i64) as u64;
     if !range_ok(set, 8) {
@@ -36418,15 +36556,30 @@ fn sig_wait(ctx: &mut UCtx, set: u64, info: u64, ts: u64, timed: bool) -> u64 {
     }
     let mut deadline = 0u64;
     if timed && ts != 0 {
-        if !range_ok(ts, 16) {
+        // timespec32 {i32,i32} = 8B; timespec64 16B.
+        let tsz = if ts32 { 8 } else { 16 };
+        if !range_ok(ts, tsz) {
             return EFAULT;
         }
-        // SAFETY: validated user timespec {sec,nsec} under cur cr3.
-        let (sec, nsec) = unsafe {
-            (
-                (ts as *const u64).read_unaligned(),
-                (ts as *const u64).add(1).read_unaligned(),
-            )
+        let (sec, nsec) = if ts32 {
+            let (s, n) = unsafe {
+                (
+                    (ts as *const i32).read_unaligned() as i64,
+                    (ts as *const i32).add(1).read_unaligned() as i64,
+                )
+            };
+            if s < 0 || n < 0 {
+                return EINVAL;
+            }
+            (s as u64, n as u64)
+        } else {
+            // SAFETY: validated user timespec {sec,nsec} under cur cr3.
+            unsafe {
+                (
+                    (ts as *const u64).read_unaligned(),
+                    (ts as *const u64).add(1).read_unaligned(),
+                )
+            }
         };
         if nsec >= 1_000_000_000 {
             return EINVAL;
@@ -36489,11 +36642,12 @@ pub fn sys_rt_sigtimedwait(
     info: u64,
     ts: u64,
     sigsize: u64,
+    ts32: bool,
 ) -> u64 {
     if sigsize != 8 {
         return EINVAL;
     }
-    sig_wait(ctx, set, info, ts, true)
+    sig_wait(ctx, set, info, ts, true, ts32)
 }
 
 /// signalfd4(fd, mask, sizemask, flags): fd<0 creates an instance,
@@ -38760,6 +38914,36 @@ fn read_timespec2(va: u64) -> Result<[i64; 4], u64> {
     })
 }
 
+/// itimerspec32: four i32 fields {sec,nsec}×2 = 16B — the i386
+/// pre-time64 posix-timer layout.
+fn read_timespec2_32(va: u64) -> Result<[i64; 4], u64> {
+    const EFAULT_: u64 = (-14i64) as u64;
+    if !range_ok(va, 16) {
+        return Err(EFAULT_);
+    }
+    Ok(unsafe {
+        [
+            (va as *const i32).read_unaligned() as i64,
+            ((va + 4) as *const i32).read_unaligned() as i64,
+            ((va + 8) as *const i32).read_unaligned() as i64,
+            ((va + 12) as *const i32).read_unaligned() as i64,
+        ]
+    })
+}
+
+/// Write {interval, remaining} as itimerspec32 — four i32s.
+fn write_timespec2_32(va: u64, interval: u64, deadline: u64, now: u64) {
+    let rem = deadline.saturating_sub(now);
+    unsafe {
+        (va as *mut i32).write_unaligned((interval / 100) as i32);
+        ((va + 4) as *mut i32)
+            .write_unaligned(((interval % 100) * 10_000_000) as i32);
+        ((va + 8) as *mut i32).write_unaligned((rem / 100) as i32);
+        ((va + 12) as *mut i32)
+            .write_unaligned(((rem % 100) * 10_000_000) as i32);
+    }
+}
+
 /// Write {interval, remaining} as itimerspec into va — validated
 /// writable by the caller. Disarmed reports {0,0}.
 fn write_timespec2(va: u64, interval: u64, deadline: u64, now: u64) {
@@ -38777,7 +38961,12 @@ fn write_timespec2(va: u64, interval: u64, deadline: u64, now: u64) {
 /// timer_create(clockid, sevp, timerid): mint a per-process timer.
 /// clockid collapses REALTIME+MONOTONIC onto the TICKS clock like
 /// every other deadline in the kernel; NULL sevp is SIGALRM.
-pub fn sys_timer_create(clk: u64, sevp: u64, timerid: u64) -> u64 {
+pub fn sys_timer_create(
+    clk: u64,
+    sevp: u64,
+    timerid: u64,
+    compat: bool,
+) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const EAGAIN_: u64 = (-11i64) as u64;
     if clk > 1 {
@@ -38790,15 +38979,20 @@ pub fn sys_timer_create(clk: u64, sevp: u64, timerid: u64) -> u64 {
     let (mut notify, mut signo, mut tid, mut val) =
         (SIGEV_SIGNAL, 14u32, t.pid, 0i32); // default: SIGALRM
     if sevp != 0 {
-        if !range_ok(sevp, 20) {
+        // sigevent64 reads {val@0, signo@8, notify@12, tid@16};
+        // compat sigevent32 is 16B with the 4-byte sigval union
+        // shifting every post-value field one word down: {4,8,12}.
+        let sz = if compat { 16 } else { 20 };
+        if !range_ok(sevp, sz) {
             return EFAULT_;
         }
         val = unsafe { (sevp as *const i32).read_unaligned() };
+        let (so, no, to) = if compat { (4u64, 8u64, 12u64) } else { (8, 12, 16) };
         signo = unsafe {
-            ((sevp + 8) as *const u32).read_unaligned()
+            ((sevp + so) as *const u32).read_unaligned()
         };
         notify = unsafe {
-            ((sevp + 12) as *const u32).read_unaligned() as u64
+            ((sevp + no) as *const u32).read_unaligned() as u64
         };
         if notify > SIGEV_THREAD_ID {
             return EINVAL;
@@ -38808,7 +39002,7 @@ pub fn sys_timer_create(clk: u64, sevp: u64, timerid: u64) -> u64 {
         }
         if notify == SIGEV_THREAD_ID {
             tid = unsafe {
-                ((sevp + 16) as *const u32).read_unaligned() as u64
+                ((sevp + to) as *const u32).read_unaligned() as u64
             };
             // The tid must be a live task in this process.
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -38850,12 +39044,17 @@ pub fn sys_timer_settime(
     flags: u64,
     new: u64,
     old: u64,
+    compat: bool,
 ) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     if flags & !TIMER_ABSTIME != 0 {
         return EINVAL;
     }
-    let nv = match read_timespec2(new) {
+    let nv = match if compat {
+        read_timespec2_32(new)
+    } else {
+        read_timespec2(new)
+    } {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -38877,16 +39076,25 @@ pub fn sys_timer_settime(
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(PTIMERS) };
     let p = ts[i].as_mut().unwrap();
     if old != 0 {
-        if !range_ok_w(old, 32) {
+        if !range_ok_w(old, if compat { 16 } else { 32 }) {
             return EFAULT_;
         }
         // Disarmed reports {0,0} remaining like Linux.
-        write_timespec2(
-            old,
-            p.interval,
-            if p.armed { p.deadline } else { 0 },
-            now,
-        );
+        if compat {
+            write_timespec2_32(
+                old,
+                p.interval,
+                if p.armed { p.deadline } else { 0 },
+                now,
+            );
+        } else {
+            write_timespec2(
+                old,
+                p.interval,
+                if p.armed { p.deadline } else { 0 },
+                now,
+            );
+        }
     }
     let interval = (nv[0] as u64)
         .saturating_mul(100)
@@ -38916,9 +39124,9 @@ pub fn sys_timer_settime(
 }
 
 /// timer_gettime(timerid, cur): report {interval, remaining}.
-pub fn sys_timer_gettime(id: u64, cur: u64) -> u64 {
+pub fn sys_timer_gettime(id: u64, cur: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
-    if !range_ok_w(cur, 32) {
+    if !range_ok_w(cur, if compat { 16 } else { 32 }) {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return EINVAL };
@@ -38928,12 +39136,21 @@ pub fn sys_timer_gettime(id: u64, cur: u64) -> u64 {
     let ts = unsafe { &*core::ptr::addr_of!(PTIMERS) };
     let p = ts[i].as_ref().unwrap();
     let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
-    write_timespec2(
-        cur,
-        p.interval,
-        if p.armed { p.deadline } else { 0 },
-        now,
-    );
+    if compat {
+        write_timespec2_32(
+            cur,
+            p.interval,
+            if p.armed { p.deadline } else { 0 },
+            now,
+        );
+    } else {
+        write_timespec2(
+            cur,
+            p.interval,
+            if p.armed { p.deadline } else { 0 },
+            now,
+        );
+    }
     0
 }
 
@@ -54841,8 +55058,8 @@ fn aio_run(t: &mut Task, op: u16, fd: u64, buf: u64, n: u64, off: i64, rwf: u32)
         2 | 3 => fd_fsync(fd) as i64,                    // FSYNC/FDSYNC
         5 => poll_revents(t, fd as i32, buf as u16) as i64, // POLL: buf is events
         6 => 0,                                          // NOOP
-        7 => fd_preadv2(fd, buf, n, off, rwf as u64) as i64,  // PREADV
-        8 => fd_pwritev2(fd, buf, n, off, rwf as u64) as i64, // PWRITEV
+        7 => fd_preadv2(fd, buf, n, off, rwf as u64, false) as i64,  // PREADV
+        8 => fd_pwritev2(fd, buf, n, off, rwf as u64, false) as i64, // PWRITEV
         _ => EINVAL as i64,
     }
 }
@@ -54983,6 +55200,7 @@ pub fn sys_io_getevents(
     events: u64,
     timeout: u64,
     usig: u64,
+    ts32: bool,
 ) -> u64 {
     const EINTR_: u64 = (-4i64) as u64;
     if min_nr > nr || nr > i32::MAX as u64 {
@@ -54998,15 +55216,27 @@ pub fn sys_io_getevents(
     // Relative deadline in ticks — same conversion as futex's.
     let mut deadline = 0u64;
     if timeout != 0 {
-        if !range_ok(timeout, 16) {
+        // timespec32 {i32,i32} = 8B; timespec64 16B.
+        let tsz = if ts32 { 8 } else { 16 };
+        if !range_ok(timeout, tsz) {
             return EFAULT;
         }
-        // SAFETY: validated user timespec under cur cr3.
-        let (sec, nsec) = unsafe {
-            (
-                (timeout as *const i64).read_unaligned(),
-                (timeout as *const i64).add(1).read_unaligned(),
-            )
+        let (sec, nsec) = if ts32 {
+            unsafe {
+                (
+                    (timeout as *const i32).read_unaligned() as i64,
+                    (timeout as *const i32).add(1).read_unaligned()
+                        as i64,
+                )
+            }
+        } else {
+            // SAFETY: validated user timespec under cur cr3.
+            unsafe {
+                (
+                    (timeout as *const i64).read_unaligned(),
+                    (timeout as *const i64).add(1).read_unaligned(),
+                )
+            }
         };
         if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
             return EINVAL;
@@ -55022,15 +55252,30 @@ pub fn sys_io_getevents(
     let mut newmask = 0u64;
     let mut have_mask = false;
     if usig != 0 {
-        if !range_ok(usig, 16) {
+        // aio_sigset is {mask*, size}: 16B native, 8B compat
+        // ({u32,u32}) — the pointed-to sigset stays 8 bytes. The
+        // width follows the task ABI (a compat task calling
+        // io_pgetevents_time64 still gets the 8B container).
+        let usz = if t.is_compat { 8 } else { 16 };
+        if !range_ok(usig, usz) {
             return EFAULT;
         }
-        // SAFETY: validated user pair under cur cr3.
-        let (mp, msz) = unsafe {
-            (
-                (usig as *const u64).read_unaligned(),
-                (usig as *const u64).add(1).read_unaligned(),
-            )
+        let (mp, msz) = if t.is_compat {
+            // SAFETY: validated compat user pair under cur cr3.
+            unsafe {
+                (
+                    (usig as *const u32).read_unaligned() as u64,
+                    ((usig + 4) as *const u32).read_unaligned() as u64,
+                )
+            }
+        } else {
+            // SAFETY: validated user pair under cur cr3.
+            unsafe {
+                (
+                    (usig as *const u64).read_unaligned(),
+                    (usig as *const u64).add(1).read_unaligned(),
+                )
+            }
         };
         if msz != 8 {
             return EINVAL;
@@ -55085,8 +55330,9 @@ pub fn sys_io_pgetevents(
     events: u64,
     timeout: u64,
     usig: u64,
+    ts32: bool,
 ) -> u64 {
-    sys_io_getevents(ctx, ctx_id, min_nr, nr, events, timeout, usig)
+    sys_io_getevents(ctx, ctx_id, min_nr, nr, events, timeout, usig, ts32)
 }
 
 /// ---------- ptrace(101): the classic tracer subset ----------
@@ -55746,8 +55992,8 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
     let _ = ud;
     match op {
         0 => 0,                                                  // NOP
-        1 => fd_preadv2(fd as u64, addr, len as u64, off, 0) as i64, // READV
-        2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0) as i64, // WRITEV
+        1 => fd_preadv2(fd as u64, addr, len as u64, off, 0, false) as i64, // READV
+        2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64, // WRITEV
         3 => fd_fsync(fd as u64) as i64,                         // FSYNC
         6 => poll_revents(t, fd, rwf as u16) as i64,             // POLL_ADD
         9 => fd_sendmsg(ctx, fd as u64, addr, rwf as u64) as i64, // SENDMSG
