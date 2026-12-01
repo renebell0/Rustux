@@ -54125,8 +54125,13 @@ fn ptrace_resume(t: &mut Task, sig: u64) -> u64 {
         // SIGKILL is not suppressible — CONT(0) re-pends it rather
         // than dropping the death sentence the stop was holding.
         pend_one(t, SIGKILL as u64, SIGSRC_NONE);
-        t.state = TaskState::Runnable;
-        t.cont_report = true;
+        // pend_one can deliver the kill INLINE (a SigWait-blocked
+        // tracee dies inside the wake's maybe_deliver + exit
+        // bookkeeping) — never resurrect the corpse it just made.
+        if t.state != TaskState::Exited {
+            t.state = TaskState::Runnable;
+            t.cont_report = true;
+        }
         return 0;
     }
     if sig != 0 {
@@ -54409,7 +54414,14 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         // delivery-stop (unsuppressible: CONT(0) re-pends it).
         t.inject = 0;
         pend_one(t, SIGKILL as u64, SIGSRC_NONE);
-        t.state = TaskState::Runnable;
+        // Same inline-death hazard as the CONT(0)/inject==SIGKILL
+        // arm: a SigWait-blocked tracee can be Exited by pend_one's
+        // own maybe_deliver — flipping it Runnable resurrects the
+        // corpse (fds already released) into a re-blocked pause
+        // while the tracer's wait4 sleeps forever. The ptrtest wedge.
+        if t.state != TaskState::Exited {
+            t.state = TaskState::Runnable;
+        }
         return 0;
     }
     if t.state != TaskState::Stopped {
