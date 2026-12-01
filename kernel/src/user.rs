@@ -39119,7 +39119,13 @@ fn mq_read_name(va: u64) -> Result<([u8; 255], usize), u64> {
 /// mq_open(name, oflag, mode, attr): find-or-create a named queue
 /// and mint an mqd fd. O_CREAT reads attr {flags,maxmsg,msgsize};
 /// defaults are Linux's (10 x 8192). mode is accepted, unused.
-pub fn sys_mq_open(name: u64, oflag: u64, _mode: u64, attr: u64) -> u64 {
+pub fn sys_mq_open(
+    name: u64,
+    oflag: u64,
+    _mode: u64,
+    attr: u64,
+    compat: bool,
+) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const EEXIST_: u64 = (-17i64) as u64;
     const EAGAIN_: u64 = (-11i64) as u64;
@@ -39156,13 +39162,20 @@ pub fn sys_mq_open(name: u64, oflag: u64, _mode: u64, attr: u64) -> u64 {
     let (mut maxmsg, mut msgsize) = (10u32, 8192u32);
     if attr != 0 {
         // mq_attr {mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs} —
-        // 4 i64s; only maxmsg/msgsize matter at create.
-        if !range_ok(attr, 32) {
+        // 4 longs: i64s native, i32s (16B) on i386. Only
+        // maxmsg/msgsize matter at create.
+        let asz = if compat { 16 } else { 32 };
+        if !range_ok(attr, asz) {
             return EFAULT_;
         }
         let t = cur_mut().map(|t| t.pml4).unwrap_or(0);
-        maxmsg = read_task_u64(t, attr + 8).unwrap_or(0) as u32;
-        msgsize = read_task_u64(t, attr + 16).unwrap_or(0) as u32;
+        if compat {
+            maxmsg = read_task_u32(t, attr + 4).unwrap_or(0);
+            msgsize = read_task_u32(t, attr + 8).unwrap_or(0);
+        } else {
+            maxmsg = read_task_u64(t, attr + 8).unwrap_or(0) as u32;
+            msgsize = read_task_u64(t, attr + 16).unwrap_or(0) as u32;
+        }
         if maxmsg == 0
             || maxmsg as usize > MAX_MQUEUESMSG
             || msgsize == 0
@@ -39268,6 +39281,31 @@ fn mq_abstime(va: u64) -> Result<u64, u64> {
     Ok(now.saturating_add((dns as u64).div_ceil(10_000_000)))
 }
 
+/// The i386 abstime: timespec32 {i32 sec, i32 nsec} — fields
+/// sign-extend like Linux's compat get_timespec64.
+fn mq_abstime32(va: u64) -> Result<u64, u64> {
+    const EFAULT_: u64 = (-14i64) as u64;
+    if va == 0 {
+        return Ok(0);
+    }
+    if !range_ok(va, 8) {
+        return Err(EFAULT_);
+    }
+    let t = cur_mut().map(|t| t.pml4).unwrap_or(0);
+    let sec = read_task_u32(t, va).unwrap_or(0) as i32 as i64;
+    let nsec = read_task_u32(t, va + 4).unwrap_or(0) as i32 as i64;
+    if !(0..1_000_000_000).contains(&nsec) {
+        return Err(EINVAL);
+    }
+    let (ws, wns) = crate::rtc::wall_now();
+    let dns = (sec - ws as i64) * 1_000_000_000 + (nsec - wns as i64);
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    if dns <= 0 {
+        return Ok(now);
+    }
+    Ok(now.saturating_add((dns as u64).div_ceil(10_000_000)))
+}
+
 /// mq_timedsend(mqd, msg, len, prio, abstime): stage the payload
 /// to kernel memory up front — a blocked send never re-reads the
 /// caller's VA (the msgsnd lesson).
@@ -39278,6 +39316,7 @@ pub fn sys_mq_timedsend(
     len: u64,
     prio: u64,
     abstime: u64,
+    compat: bool,
 ) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const EBADF_: u64 = (-9i64) as u64;
@@ -39292,7 +39331,11 @@ pub fn sys_mq_timedsend(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let deadline = match mq_abstime(abstime) {
+    let deadline = match if compat {
+        mq_abstime32(abstime)
+    } else {
+        mq_abstime(abstime)
+    } {
         Ok(d) => d,
         Err(e) => return e,
     };
@@ -39389,6 +39432,7 @@ pub fn sys_mq_timedreceive(
     len: u64,
     prio: u64,
     abstime: u64,
+    compat: bool,
 ) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const EBADF_: u64 = (-9i64) as u64;
@@ -39399,7 +39443,11 @@ pub fn sys_mq_timedreceive(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let deadline = match mq_abstime(abstime) {
+    let deadline = match if compat {
+        mq_abstime32(abstime)
+    } else {
+        mq_abstime(abstime)
+    } {
         Ok(d) => d,
         Err(e) => return e,
     };
@@ -39480,7 +39528,7 @@ pub fn sys_mq_timedreceive(
 /// mq_notify(mqd, sevp): one registration per queue, fires once on
 /// the empty->nonempty edge while nobody is blocked receiving.
 /// NULL sevp clears OUR registration like Linux.
-pub fn sys_mq_notify(fd: u64, sevp: u64) -> u64 {
+pub fn sys_mq_notify(fd: u64, sevp: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const EBUSY_: u64 = (-16i64) as u64;
     let (_oi, qi) = match mq_ofd(fd) {
@@ -39496,12 +39544,17 @@ pub fn sys_mq_notify(fd: u64, sevp: u64) -> u64 {
         }
         return 0;
     }
-    if !range_ok(sevp, 20) {
+    // sigevent: sigval union is 8B native / 4B on i386, so every
+    // field after it shifts down one word — signo/notify/tid at
+    // {8,12,16} native vs {4,8,12} compat.
+    let (so, no, to, need) =
+        if compat { (4u64, 8u64, 12u64, 16u64) } else { (8, 12, 16, 20) };
+    if !range_ok(sevp, need) {
         return EFAULT_;
     }
-    let signo = unsafe { ((sevp + 8) as *const u32).read_unaligned() };
+    let signo = unsafe { ((sevp + so) as *const u32).read_unaligned() };
     let notify =
-        unsafe { ((sevp + 12) as *const u32).read_unaligned() } as u64;
+        unsafe { ((sevp + no) as *const u32).read_unaligned() } as u64;
     let val = unsafe { (sevp as *const i32).read_unaligned() };
     // uapi: SIGNAL=0, NONE=1, THREAD=2 (glibc-emulated, EINVAL
     // kernel-side), THREAD_ID=4 — Linux's mq_notify accept-set.
@@ -39540,7 +39593,7 @@ pub fn sys_mq_notify(fd: u64, sevp: u64) -> u64 {
     // EINVALs a tid outside the caller's group (or a dead one).
     let target = if notify == SIGEV_THREAD_ID_ {
         let tid =
-            unsafe { ((sevp + 16) as *const u32).read_unaligned() } as u64;
+            unsafe { ((sevp + to) as *const u32).read_unaligned() } as u64;
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let ok = tasks.iter().flatten().any(|o| {
             o.pid == tid && o.tgid == t.tgid && o.state != TaskState::Exited
@@ -39559,9 +39612,10 @@ pub fn sys_mq_notify(fd: u64, sevp: u64) -> u64 {
 }
 
 /// mq_getsetattr(mqd, new, old): mq_attr {mq_flags, mq_maxmsg,
-/// mq_msgsize, mq_curmsgs} — 4 i64s. Only O_NONBLOCK moves (the
-/// descriptor's flag, like Linux — attr fields are create-time).
-pub fn sys_mq_getsetattr(fd: u64, new: u64, old: u64) -> u64 {
+/// mq_msgsize, mq_curmsgs} — 4 longs (i64 native, i32/16B on i386).
+/// Only O_NONBLOCK moves (the descriptor's flag, like Linux — attr
+/// fields are create-time).
+pub fn sys_mq_getsetattr(fd: u64, new: u64, old: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const O_NONBLOCK_: u64 = 0o4000;
     let (oi, qi) = match mq_ofd(fd) {
@@ -39571,25 +39625,37 @@ pub fn sys_mq_getsetattr(fd: u64, new: u64, old: u64) -> u64 {
     if old == 0 && new == 0 {
         return 0;
     }
+    let asz = if compat { 16 } else { 32 };
     let mqs = unsafe { &*core::ptr::addr_of!(MQUEUES) };
     let Some(q) = mqs[qi].as_ref() else { return EINVAL };
     let Some(t) = cur_mut() else { return EINVAL };
     if old != 0 {
-        if !range_ok_w(old, 32) {
+        if !range_ok_w(old, asz) {
             return EFAULT_;
         }
         let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
         let nb = ofds[oi].as_ref().map(|o| o.nonblock).unwrap_or(false);
-        write_task_u64(t.pml4, old, if nb { O_NONBLOCK_ } else { 0 });
-        write_task_u64(t.pml4, old + 8, q.maxmsg as u64);
-        write_task_u64(t.pml4, old + 16, q.msgsize as u64);
-        write_task_u64(t.pml4, old + 24, mq_nmsg(q) as u64);
+        if compat {
+            write_task_u32(t.pml4, old, if nb { O_NONBLOCK_ as u32 } else { 0 });
+            write_task_u32(t.pml4, old + 4, q.maxmsg);
+            write_task_u32(t.pml4, old + 8, q.msgsize);
+            write_task_u32(t.pml4, old + 12, mq_nmsg(q) as u32);
+        } else {
+            write_task_u64(t.pml4, old, if nb { O_NONBLOCK_ } else { 0 });
+            write_task_u64(t.pml4, old + 8, q.maxmsg as u64);
+            write_task_u64(t.pml4, old + 16, q.msgsize as u64);
+            write_task_u64(t.pml4, old + 24, mq_nmsg(q) as u64);
+        }
     }
     if new != 0 {
-        if !range_ok(new, 32) {
+        if !range_ok(new, asz) {
             return EFAULT_;
         }
-        let flags = read_task_u64(t.pml4, new).unwrap_or(0);
+        let flags = if compat {
+            read_task_u32(t.pml4, new).unwrap_or(0) as u64
+        } else {
+            read_task_u64(t.pml4, new).unwrap_or(0)
+        };
         let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
         if let Some(o) =
             ofds.get_mut(oi).and_then(|s| s.as_mut())

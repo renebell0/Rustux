@@ -835,12 +835,12 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         225 => user::sys_timer_getoverrun(a1),
         226 => user::sys_timer_delete(a1),
         // POSIX message queues.
-        240 => user::sys_mq_open(a1, a2, a3, a4),
+        240 => user::sys_mq_open(a1, a2, a3, a4, false),
         241 => user::sys_mq_unlink(a1),
-        242 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5),
-        243 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5),
-        244 => user::sys_mq_notify(a1, a2),
-        245 => user::sys_mq_getsetattr(a1, a2, a3),
+        242 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5, false),
+        243 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5, false),
+        244 => user::sys_mq_notify(a1, a2, false),
+        245 => user::sys_mq_getsetattr(a1, a2, a3, false),
         68 => user::sys_msgget(a1, a2),
         69 => user::sys_msgsnd(ctx, a1, a2, a3, a4),
         70 => user::sys_msgrcv(ctx, a1, a2, a3, a4, a5),
@@ -1260,13 +1260,17 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         293 => user::inotify_rm_watch(a1, a2),
         338 => user::fd_fanotify_init(a1, a2),
         339 => sys_fanotify_mark(a1, a2, a3, a4, a5),
-        // mq: unlink and the _time64 send/receive are layout-
-        // identical; open/getsetattr need the 16-byte mq_attr,
-        // notify the compat sigevent, and 279/280 the timespec32
-        // abstime — deferred with those shims.
+        // mq compat batch: mq_attr is 16B {i32 x4} on i386 (vs 32B
+        // i64s), the abstime is timespec32, and sigevent's post-value
+        // fields shift down one word (sigval union is 4B).
+        277 => user::sys_mq_open(a1, a2, a3, a4, true),
         278 => user::sys_mq_unlink(a1),
-        418 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5),
-        419 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5),
+        279 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5, true),
+        280 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5, true),
+        281 => user::sys_mq_notify(a1, a2, true),
+        282 => user::sys_mq_getsetattr(a1, a2, a3, true),
+        418 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5, false),
+        419 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5, false),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

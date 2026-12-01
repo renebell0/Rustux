@@ -938,6 +938,62 @@ void main32(void) {
         }
     }
 
+    // i386 mq compat batch (run-475): mq_attr is 16B {i32 x4},
+    // abstime is timespec32, sigevent's post-value fields sit one
+    // word lower (sigval union is 4B on i386).
+    {
+        // mq names arrive bare — glibc strips the leading '/' before
+        // the syscall, and an inner '/' EACCESes in the flat table.
+        static char mqname[] = "ia32mq";
+        static int mattr[4]; // mq_attr32 {flags,maxmsg,msgsize,cur}
+        mattr[0] = 0; mattr[1] = 4; mattr[2] = 64; mattr[3] = 0;
+        // mq_open(277): O_CREAT|O_RDWR, mode 0600, attr32.
+        long mqd = sc6(277, (long)mqname, 0102, 0600, (long)mattr, 0, 0);
+        checkl(mqd >= 0, __LINE__);
+        // bad attr on a NONEXISTENT name (an existing queue returns
+        // its fd before attr is read): msgsize 0 -> EINVAL; bad
+        // attr ptr -> EFAULT. Neither creates, so no cleanup.
+        static char mqname2[] = "ia32mqx";
+        mattr[2] = 0;
+        checkl(sc6(277, (long)mqname2, 0102, 0600, (long)mattr, 0, 0)
+               == -22, __LINE__);
+        mattr[2] = 64;
+        checkl(sc6(277, (long)mqname2, 0102, 0600, 0x10, 0, 0) == -14,
+              __LINE__);
+        // mq_timedsend(279): msg payload, abstime NULL = infinite.
+        static char mqbuf[64];
+        mqbuf[0] = 'm'; mqbuf[1] = 'q'; mqbuf[2] = '3'; mqbuf[3] = '2';
+        checkl(sc6(279, mqd, (long)mqbuf, 4, 0, 0, 0) == 0, __LINE__);
+        // mq_timedreceive(280): drains it; prio out is u32.
+        static char rbuf[64];
+        static int prio;
+        prio = -1;
+        checkl(sc6(280, mqd, (long)rbuf, 64, (long)&prio, 0, 0) == 4,
+              __LINE__);
+        checkl(rbuf[0] == 'm' && rbuf[3] == '2' && prio == 0, __LINE__);
+        // timespec32 abstime in the past -> ETIMEDOUT(-110), not a
+        // hang. (errno 62 is ETIME; mq reports ETIMEDOUT like Linux.)
+        static int pats[2];
+        pats[0] = 1; pats[1] = 0; // 1970 — long past
+        checkl(sc6(280, mqd, (long)rbuf, 64, (long)&prio, (long)pats, 0)
+               == -110, __LINE__);
+        // mq_getsetattr(282): old attr32 = {flags,maxmsg,msgsize,cur}.
+        mattr[0] = -1; mattr[1] = -1; mattr[2] = -1; mattr[3] = -1;
+        checkl(sc3(282, mqd, 0, (long)mattr) == 0, __LINE__);
+        checkl(mattr[0] == 0 && mattr[1] == 4 && mattr[2] == 64 &&
+               mattr[3] == 0, __LINE__);
+        // mq_notify(281): SIGEV_NONE at offset 8 with garbage at 12 —
+        // an impl reading the native offset 12 sees 99 -> EINVAL.
+        static int sevp[4];
+        sevp[0] = 0; sevp[1] = 10; sevp[2] = 1; sevp[3] = 99;
+        checkl(sc3(281, mqd, (long)sevp, 0) == 0, __LINE__);
+        // unlink then open-without-CREAT -> ENOENT (queue dead at
+        // last close; we still hold the fd so unlink only marks).
+        checkl(sc1(278, (long)mqname) == 0, __LINE__);
+        sc1(6, mqd);
+        checkl(sc6(277, (long)mqname, 0, 0, 0, 0, 0) == -2, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 
