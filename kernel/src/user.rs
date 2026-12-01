@@ -35345,8 +35345,36 @@ pub fn sys_futex(
     op: u64,
     val: u64,
     timeout: u64,
+    uaddr2: u64,
+    val3: u64,
+) -> u64 {
+    futex_impl(ctx, uaddr, op, val, timeout, uaddr2, val3, false)
+}
+
+/// i386 futex(240): identical to the x86_64 form except the timeout
+/// is a 32-bit timespec {i32 tv_sec, i32 tv_nsec} — 8 bytes, not 16.
+pub fn sys_futex32(
+    ctx: &mut UCtx,
+    uaddr: u64,
+    op: u64,
+    val: u64,
+    timeout: u64,
+    uaddr2: u64,
+    val3: u64,
+) -> u64 {
+    futex_impl(ctx, uaddr, op, val, timeout, uaddr2, val3, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn futex_impl(
+    ctx: &mut UCtx,
+    uaddr: u64,
+    op: u64,
+    val: u64,
+    timeout: u64,
     _uaddr2: u64,
     _val3: u64,
+    compat: bool,
 ) -> u64 {
     const ENOSYS_: u64 = (-38i64) as u64;
     const EAGAIN_: u64 = (-11i64) as u64;
@@ -35374,17 +35402,29 @@ pub fn sys_futex(
             }
             let mut deadline = replay_dl.unwrap_or(0);
             if timeout != 0 && deadline == 0 {
-                if !range_ok(timeout, 16) {
+                // i386 timespec is {i32 sec, i32 nsec} — half the
+                // x86_64 width; sign-extend into the shared i64 math.
+                let ts_len = if compat { 8 } else { 16 };
+                if !range_ok(timeout, ts_len) {
                     return EFAULT;
                 }
                 // SAFETY: validated user timespec under cur cr3.
                 let (sec, nsec) = unsafe {
-                    (
-                        (timeout as *const i64).read_unaligned(),
-                        (timeout as *const i64)
-                            .add(1)
-                            .read_unaligned(),
-                    )
+                    if compat {
+                        (
+                            (timeout as *const i32).read_unaligned() as i64,
+                            (timeout as *const i32)
+                                .add(1)
+                                .read_unaligned() as i64,
+                        )
+                    } else {
+                        (
+                            (timeout as *const i64).read_unaligned(),
+                            (timeout as *const i64)
+                                .add(1)
+                                .read_unaligned(),
+                        )
+                    }
                 };
                 if op & 0x7f == 9 {
                     // FUTEX_WAIT_BITSET's timeout is ABSOLUTE —

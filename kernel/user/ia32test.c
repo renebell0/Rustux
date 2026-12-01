@@ -37,6 +37,21 @@ static long sc6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     return r;
 }
 
+// checkl: same count, but names the failing line on serial — the
+// bare exit-code count couldn't discriminate which syscall skewed.
+static void checkl(int c, int line) {
+    if (c) return;
+    fails++;
+    char b[16];
+    int i = 0, n = 0, d = line;
+    char t[12];
+    b[i++] = 'F';
+    do { t[n++] = '0' + d % 10; d /= 10; } while (d);
+    while (n) b[i++] = t[--n];
+    b[i++] = '\n';
+    sc3(4, 1, (long)b, i);
+}
+
 static const char msg[] = "ia32: compat task alive\n";
 
 // Run `busybox sh -c <cmd>` as a compat child and return its wait
@@ -471,6 +486,53 @@ void main32(void) {
     // once pipe2 (331) and wait4 (114) are wired, but its exit status
     // is timing-sensitive in this harness (occasional non-zero), so
     // it is not asserted here — the plain and redirect cases are.
+
+    // ia32 *at family + futex(240) + legacy ids (run-468).
+    {
+        static char dname[] = "/ia32dir";
+        static char hname[] = "/ia32hard";
+        static char lname[] = "/ia32link";
+        static char lname2[] = "/ia32link2";
+        static char nname[] = "/ia32node";
+        static char tname[] = "/motd.txt";
+        static char lbuf[64];
+        // mkdirat/mknodat/symlinkat/linkat/fchmodat/faccessat/
+        // readlinkat/renameat/unlinkat/fchownat — all share the
+        // x86_64 arg shapes; dirfd arrives as zero-extended
+        // AT_FDCWD. linkat/chmod/chown need a VFile (initrd
+        // archive members answer EXDEV/EROFS), so /ia32node is
+        // minted first and /motd.txt only feeds symlinkat's
+        // stored-target string + faccessat's stat path.
+        checkl(sc3(296, -100, (long)dname, 0755) == 0, __LINE__);
+        checkl(sc6(297, -100, (long)nname, 0100644, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(304, (long)tname, -100, (long)lname, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(303, -100, (long)nname, -100, (long)hname, 0, 0) == 0, __LINE__);
+        checkl(sc3(306, -100, (long)nname, 0600) == 0, __LINE__);
+        checkl(sc3(307, -100, (long)tname, 4) == 0, __LINE__);
+        checkl(sc6(305, -100, (long)lname, (long)lbuf, 64, 0, 0) > 0, __LINE__);
+        checkl(sc6(302, -100, (long)lname, -100, (long)lname2, 0, 0) == 0, __LINE__);
+        checkl(sc3(301, -100, (long)lname2, 0) == 0, __LINE__);
+        checkl(sc6(298, -100, (long)nname, 0, 0, 0, 0) == 0, __LINE__);
+        checkl(sc3(301, -100, (long)hname, 0) == 0, __LINE__);
+        checkl(sc3(301, -100, (long)nname, 0) == 0, __LINE__);
+        checkl(sc1(40, (long)dname) == 0, __LINE__); // rmdir — dir is empty again
+        // Legacy ids — same single-uid answer as the 32-bit forms.
+        checkl(sc0(47) == 0 && sc0(49) == 0 && sc0(50) == 0, __LINE__);
+        // futex(240): the only compat divergence is the 8-byte
+        // timespec32 {i32 sec, i32 nsec}. WAKE with no waiters, WAIT
+        // val-mismatch EAGAIN, WAIT_BITSET epoch abstime ETIMEDOUT,
+        // and a real 20ms relative WAIT proving the timeout parse.
+        {
+            static volatile unsigned fw;
+            struct ts32 { int s, ns; };
+            static struct ts32 ts_epoch = { 0, 0 };
+            static struct ts32 ts_20ms = { 0, 20000000 };
+            checkl(sc6(240, (long)&fw, 1, 1, 0, 0, 0) == 0, __LINE__);
+            checkl(sc6(240, (long)&fw, 0, 1, 0, 0, 0) == -11, __LINE__);
+            checkl(sc6(240, (long)&fw, 9, 0, (long)&ts_epoch, 0, 0) == -110, __LINE__);
+            checkl(sc6(240, (long)&fw, 0, 0, (long)&ts_20ms, 0, 0) == -110, __LINE__);
+        }
+    }
 
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     check(sc0(999) == -38);

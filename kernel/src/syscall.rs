@@ -1042,7 +1042,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // lseek's off is i32 — sign-extend like the wait4 pid fix.
         19 => user::fd_lseek(a1, a2 as u32 as i32 as i64, a3),
         20 => user::getpid(),
-        24 | 199..=202 => 0,                  // {g,u,eu,eg}id{,32}
+        24 | 47 | 49 | 50 | 199..=202 => 0, // {g,u,eu,eg}id{,32} legacy+32
         33 => sys_access(u64::MAX, a1, a2),
         37 => user::kill(a1 as u32 as i32 as i64, a2),
         39 => sys_mkdirat(u64::MAX, a1, a2),
@@ -1130,6 +1130,22 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         311 => user::sys_set_robust_list32(a1, a2),
         // i386 readlinkat — same dirfd/path/buf/len shape.
         305 => sys_readlinkat(a1, a2, a3, a4),
+        // i386 *at family — same dirfd/path arg shapes as x86_64;
+        // dirfd arrives zero-extended and the shared impls already
+        // read it as i32. Only futimesat(299) diverges (timeval32
+        // pairs) and stays ENOSYS, like pselect6/ppoll's timespec32.
+        296 => sys_mkdirat(a1, a2, a3),
+        297 => sys_mknodat(a1, a2, a3, a4),
+        298 => sys_fchownat(a1, a2, a3, a4, a5),
+        301 => sys_unlinkat(a1, a2, a3),
+        302 => sys_renameat2(a1, a2, a3, a4, 0),
+        303 => sys_linkat(a1, a2, a3, a4, a5),
+        304 => sys_symlinkat(a1, a2, a3),
+        306 => sys_fchmodat(a1, a2, a3),
+        307 => sys_access(a1, a2, a3),
+        // futex(240): same op/val/uaddr shape; only the timeout
+        // timespec is 32-bit ({i32 sec, i32 nsec}).
+        240 => user::sys_futex32(ctx, a1, a2, a3, a4, a5, a6),
         // rseq: the 32-byte struct rseq layout is ABI-identical.
         386 => user::sys_rseq(a1, a2, a3, a4),
         // lsm_* share the x86_64 numbers on i386; lsm_ctx's u64
