@@ -698,6 +698,11 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_SET_ROBUST_LIST => user::sys_set_robust_list(a1, a2),
         NR_PRLIMIT64 => user::sys_prlimit64(a1, a2, a3, a4),
         NR_GETRANDOM => user::sys_getrandom(a1, a2, a3),
+        // lsm_*: the LSM userspace API — no LSM hooks registered, so
+        // the framework defaults answer after full arg validation.
+        459 => user::sys_lsm_get_self_attr(a1, a2, a3, a4),
+        460 => user::sys_lsm_set_self_attr(a1, a2, a3, a4),
+        461 => user::sys_lsm_list_modules(a1, a2, a3),
         NR_MEMFD_CREATE => user::fd_memfd_create(a1, a2),
         NR_PIDFD_OPEN => user::fd_pidfd_open(a1 as u32 as i32 as i64, a2),
         NR_PIDFD_SEND_SIGNAL => user::fd_pidfd_send_signal(a1, a2, a3, a4),
@@ -1127,6 +1132,11 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         305 => sys_readlinkat(a1, a2, a3, a4),
         // rseq: the 32-byte struct rseq layout is ABI-identical.
         386 => user::sys_rseq(a1, a2, a3, a4),
+        // lsm_* share the x86_64 numbers on i386; lsm_ctx's u64
+        // fields and zero-extended compat pointers need no variant.
+        459 => user::sys_lsm_get_self_attr(a1, a2, a3, a4),
+        460 => user::sys_lsm_set_self_attr(a1, a2, a3, a4),
+        461 => user::sys_lsm_list_modules(a1, a2, a3),
         258 => user::sys_set_tid_address(),
         340 => user::sys_prlimit64(a1, a2, a3, a4),
         355 => user::sys_getrandom(a1, a2, a3),

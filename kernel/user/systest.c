@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <sys/sysinfo.h>
+#include <stdint.h>
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -111,6 +112,89 @@ int main(void) {
     waitpid(c, &st, 0);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
           "reboot nonroot EPERM, EINVAL precedence");
+
+    // ---- lsm_* (459/460/461): the LSM userspace API. This kernel
+    // registers no LSM hooks, so every call validates its arguments
+    // like upstream and then answers the framework default
+    // (EOPNOTSUPP / 0 modules) — never ENOSYS.
+    {
+        uint64_t ids[8];
+        uint32_t sz;
+        errno = 0;
+        memset(ids, 0xa5, sizeof(ids));
+        sz = sizeof(ids);
+        check(syscall(461, ids, &sz, 0) == 0 && sz == 0,
+              "lsm_list_modules zero LSMs");
+        check(ids[0] == 0xa5a5a5a5a5a5a5a5ULL, "lsm_list_modules no ids written");
+        errno = 0;
+        check(syscall(461, ids, &sz, 1) == -1 && errno == EINVAL,
+              "lsm_list_modules flags EINVAL");
+        errno = 0;
+        check(syscall(461, ids, 0, 0) == -1 && errno == EFAULT,
+              "lsm_list_modules NULL size EFAULT");
+
+        // lsm_ctx: {u64 id, flags, len, ctx_len, ctx[]}
+        unsigned char lc[128];
+        uint32_t gsz;
+        errno = 0;
+        check(syscall(459, 0, 0, &gsz, 0) == -1 && errno == EINVAL,
+              "lsm_get_self_attr UNDEF EINVAL");
+        errno = 0;
+        check(syscall(459, 100, 0, 0, 0) == -1 && errno == EINVAL,
+              "lsm_get_self_attr NULL size EINVAL");
+        errno = 0;
+        gsz = 64;
+        check(syscall(459, 100, lc, &gsz, 0) == -1 && errno == EOPNOTSUPP
+              && gsz == 0, "lsm_get_self_attr CURRENT EOPNOTSUPP + size 0");
+        errno = 0;
+        check(syscall(459, 100, lc, &gsz, 2) == -1 && errno == EINVAL,
+              "lsm_get_self_attr bad flags EINVAL");
+        errno = 0;
+        check(syscall(459, 100, 0, &gsz, 1) == -1 && errno == EINVAL,
+              "lsm_get_self_attr SINGLE NULL ctx EINVAL");
+        memset(lc, 0, sizeof(lc)); // id=0 -> EINVAL under SINGLE
+        errno = 0;
+        check(syscall(459, 100, lc, &gsz, 1) == -1 && errno == EINVAL,
+              "lsm_get_self_attr SINGLE UNDEF id EINVAL");
+        *(uint64_t *)lc = 104; // LSM_ID_APPARMOR — valid id, no hook
+        errno = 0;
+        gsz = 64;
+        check(syscall(459, 100, lc, &gsz, 1) == -1 && errno == EOPNOTSUPP
+              && gsz == 0, "lsm_get_self_attr SINGLE EOPNOTSUPP");
+
+        errno = 0;
+        check(syscall(460, 100, lc, 16, 0) == -1 && errno == EINVAL,
+              "lsm_set_self_attr short size EINVAL");
+        errno = 0;
+        check(syscall(460, 100, lc, 8192, 0) == -1 && errno == E2BIG,
+              "lsm_set_self_attr oversize E2BIG");
+        errno = 0;
+        check(syscall(460, 100, lc, 32, 1) == -1 && errno == EINVAL,
+              "lsm_set_self_attr flags EINVAL");
+        errno = 0;
+        check(syscall(460, 100, (unsigned long)0xdead, 32, 0) == -1
+              && errno == EFAULT, "lsm_set_self_attr bad ctx EFAULT");
+        // well-formed lsm_ctx: id=104, len=40, ctx_len=8 -> passes
+        // validation, no hook claims it -> EOPNOTSUPP
+        memset(lc, 0, sizeof(lc));
+        *(uint64_t *)(lc + 0) = 104;
+        *(uint64_t *)(lc + 16) = 40;
+        *(uint64_t *)(lc + 24) = 8;
+        errno = 0;
+        check(syscall(460, 100, lc, 40, 0) == -1 && errno == EOPNOTSUPP,
+              "lsm_set_self_attr well-formed EOPNOTSUPP");
+        // len > size -> EINVAL
+        *(uint64_t *)(lc + 16) = 64;
+        errno = 0;
+        check(syscall(460, 100, lc, 40, 0) == -1 && errno == EINVAL,
+              "lsm_set_self_attr len>size EINVAL");
+        // ctx_len overflows 32+ctx_len -> EINVAL
+        *(uint64_t *)(lc + 16) = 40;
+        *(uint64_t *)(lc + 24) = ~0ULL;
+        errno = 0;
+        check(syscall(460, 100, lc, 40, 0) == -1 && errno == EINVAL,
+              "lsm_set_self_attr ctx_len overflow EINVAL");
+    }
 
     printf("systest: %d failures\n", fails);
     return fails;

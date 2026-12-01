@@ -15856,6 +15856,122 @@ pub fn sys_getrandom(buf: u64, len: u64, _flags: u64) -> u64 {
     len
 }
 
+// --- lsm_*: the LSM userspace API (security/lsm_syscalls.c) ---------
+//
+// This kernel registers no LSM hooks, so the hook walks in
+// security_getselfattr/security_setselfattr contribute nothing and
+// the answers are the framework defaults: get reports EOPNOTSUPP
+// after resetting *size to the (zero) total, set reports EOPNOTSUPP
+// after the shared argument validation, and list_modules returns 0
+// active modules. Every check below mirrors upstream ordering —
+// errno precedence is the ABI.
+
+/// lsm_get_self_attr(attr, uctx, size*, flags). u32 args arrive in
+/// the low half of the registers; pointers are full u64.
+pub fn sys_lsm_get_self_attr(attr: u64, uctx: u64, size: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    const LSM_ATTR_UNDEF: u64 = 0;
+    const LSM_FLAG_SINGLE: u64 = 1;
+    const LSM_ID_UNDEF: u64 = 0;
+    let attr = attr as u32 as u64;
+    let flags = flags as u32 as u64;
+    if attr == LSM_ATTR_UNDEF {
+        return EINVAL_;
+    }
+    if size == 0 {
+        return EINVAL_; // NULL size pointer
+    }
+    // get_user(left, size)
+    if !range_ok(size, 4) {
+        return EFAULT_;
+    }
+    let left = unsafe { (size as *const u32).read_unaligned() as u64 };
+    let _ = left; // no hooks -> total stays 0, left never consumed
+    if flags != 0 {
+        // Only LSM_FLAG_SINGLE exists, and it needs a ctx to read id from.
+        if flags != LSM_FLAG_SINGLE || uctx == 0 {
+            return EINVAL_;
+        }
+        // copy_from_user(&lctx, uctx, sizeof(lctx)) — only .id is
+        // consulted, at offset 0 of the 32-byte struct.
+        if !range_ok(uctx, 32) {
+            return EFAULT_;
+        }
+        let id = unsafe { (uctx as *const u64).read_unaligned() };
+        if id == LSM_ID_UNDEF {
+            return EINVAL_;
+        }
+    }
+    // put_user(total = 0, size) — runs before the count==0 default.
+    if !range_ok_w(size, 4) {
+        return EFAULT_;
+    }
+    unsafe { (size as *mut u32).write_unaligned(0) };
+    EOPNOTSUPP_
+}
+
+/// lsm_set_self_attr(attr, uctx, size, flags). `size` is the byte
+/// count (u32); attr/flags are u32.
+pub fn sys_lsm_set_self_attr(attr: u64, uctx: u64, size: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const E2BIG_: u64 = (-7i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    let _ = attr as u32; // forwarded to hooks; none exist
+    if (flags as u32) != 0 {
+        return EINVAL_;
+    }
+    let size = size as u32 as u64;
+    if size < 32 {
+        return EINVAL_; // sizeof(struct lsm_ctx)
+    }
+    if size > PAGE {
+        return E2BIG_;
+    }
+    // memdup_user(uctx, size): the whole range must be readable.
+    if !range_ok(uctx, size) {
+        return EFAULT_;
+    }
+    // lctx->len @16, lctx->ctx_len @24 (u64 each, little-endian).
+    let len = (uctx + 16) as *const u64;
+    let clen = (uctx + 24) as *const u64;
+    let (len, clen) = unsafe { (len.read_unaligned(), clen.read_unaligned()) };
+    // size < lctx->len || len < 32 + ctx_len (with overflow -> EINVAL)
+    let required = 32u64.checked_add(clen);
+    if size < len || required.map_or(true, |r| len < r) {
+        return EINVAL_;
+    }
+    // No LSM registered lsmid == lctx->id -> framework default.
+    EOPNOTSUPP_
+}
+
+/// lsm_list_modules(ids, size*, flags): u64 id array + u32 size
+/// in/out. Zero active LSMs -> *size becomes 0, returns 0.
+pub fn sys_lsm_list_modules(ids: u64, size: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    if (flags as u32) != 0 {
+        return EINVAL_;
+    }
+    // get_user(usize, size) — NULL faults here (unlike get_self_attr).
+    if !range_ok(size, 4) {
+        return EFAULT_;
+    }
+    let usize_ = unsafe { (size as *const u32).read_unaligned() as u64 };
+    let _ = usize_; // total_size = 0 -> usize < total impossible
+    // put_user(total_size = 0, size) — before the E2BIG check.
+    if !range_ok_w(size, 4) {
+        return EFAULT_;
+    }
+    unsafe { (size as *mut u32).write_unaligned(0) };
+    // usize < total_size(0) can never hold; zero ids to copy, so a
+    // NULL ids pointer is not faulted (upstream loop body never runs).
+    let _ = ids;
+    0
+}
+
 /// The console's termios — 36-byte kernel ABI (4 u32 c_*flag, c_line,
 /// c_cc[19]). Cooked-mode defaults like a fresh Linux tty: ICRNL|IXON,
 /// OPOST|ONLCR, B38400|CS8|CREAD|HUPCL, ISIG|ICANON|ECHO|ECHOE|ECHOK|
