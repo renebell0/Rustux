@@ -2256,30 +2256,18 @@ fn deliver_for(n: usize) -> bool {
 /// effect entirely (cond_resched becomes an immediate return).
 pub const PREEMPT_WINDOWS: bool = true;
 
-/// Teardown-loop windows — STILL gated OFF after run-464. The
-/// run-454 wedge reproduced with all windows off (sibling run-459)
-/// and its real causes are fixed (ptrace TF storm run-459/461,
-/// PT_KILL zombie resurrection run-462, cont_report corpse guards
-/// run-463) — three clean boots confirmed no wedge. But the scoped
-/// audit then proved the windows themselves unsafe: free_user_mappings
-/// walks mms that are observable or re-walkable by OTHER tasks, and
-/// every call site is reachable on a plain task frame where IN_PICK
-/// doesn't apply. Confirmed races: (1) fd_process_mrelease walks a
-/// zombie's pml4 on the caller's frame — a concurrent re-walk
-/// (second mrelease, wait4/pick_next reap) double-frees leaf frames
-/// whose PTEs stay PRESENT mid-walk, and reap+slot-reuse turns the
-/// walk onto an innocent task's mm; (2) exec's teardown leaves the
-/// still-Runnable task's old pml4 naming freed-but-PRESENT leaves —
-/// process_vm/proc-mem (state != Exited is their only gate) get a
-/// same-uid write into reallocated frames; (3) reap-driven walks
-/// (wait4_collect t.reap(), reap_dead_threads from fork/clone/
-/// nt_thread_create, pick_next) yield with the zombie slot still
-/// Some — sibling waiters/mrelease re-walk concurrently. Enablement
-/// needs: PRESENT cleared before free_frame, a per-mm
-/// teardown-in-progress flag honored by every reaper/observer
-/// (mrelease, process_vm, proc-mem, wait4 reap entries), and reap
-/// slot-clearing or re-walk exclusion for the duration.
-pub const TEARDOWN_WINDOWS: bool = false;
+/// Teardown-loop windows — re-enabled run-465 on the MM_BUSY
+/// ledger. The run-454 wedge reproduced with all windows off
+/// (sibling run-459) and its real causes are fixed (ptrace TF
+/// storm run-459/461, PT_KILL zombie resurrection run-462,
+/// cont_report corpse guards run-463). The run-464 audit then
+/// proved bare windows unsafe — free_user_mappings walks mms
+/// observable/re-walkable by other tasks — so the walk now marks
+/// its pml4 in MM_BUSY for the whole teardown and every observer
+/// (process_vm/proc-mem/madvise/mrelease) plus every reap entry
+/// fails closed on it. Keyed by pml4, not task, so CLONE_VM zombie
+/// siblings can't bypass.
+pub const TEARDOWN_WINDOWS: bool = true;
 
 /// rdtsc of the last voluntary kernel-frame switch — paces yield
 /// decisions. The 64-page batch granularity otherwise round-robin
@@ -5521,11 +5509,16 @@ impl Task {
         // (pick_ready's reap_dead_threads); these windows therefore
         // only fire in plain task frames, which is exactly where the
         // stretch lives. Shared-mm gated like every other site.
-        // GATED OFF (run-454 wedge; run-464 audit): the walk mutates
-        // mms observable/re-walkable by other tasks — see the
-        // TEARDOWN_WINDOWS const doc for the three confirmed races.
-        // Machinery + IN_PICK guard stay in-tree for the fix.
-        let yield_ok = TEARDOWN_WINDOWS && !mm_is_shared(self.pml4);
+        // run-464 audit: the walk frees leaf frames while their
+        // PTEs stay PRESENT until each pml4 slot zeroes — a
+        // concurrent observer or second walker reaches freed-
+        // then-reallocated frames. MM_BUSY marks the pml4 for the
+        // whole walk so process_vm/proc-mem/madvise/mrelease and
+        // every reap entry fail closed; keyed by pml4 so CLONE_VM
+        // zombie siblings can't bypass it. Mark failure disables
+        // windows (an atomic walk needs no protection).
+        let marked = mm_busy_mark(self.pml4);
+        let yield_ok = TEARDOWN_WINDOWS && marked && !mm_is_shared(self.pml4);
         let mut since = 0u32;
         macro_rules! teardownwin {
             () => {
@@ -5640,6 +5633,11 @@ impl Task {
             }
             wr64(self.pml4 + 8 * i, 0);
             kalloc::free_frame(pdpt);
+        }
+        // Unmark only a mark this walk owns — a failed mark (full
+        // ledger or duplicate) must not clear another walk's entry.
+        if marked {
+            mm_busy_unmark(self.pml4);
         }
         shm_drop_all(self);
     }
@@ -5802,9 +5800,14 @@ fn reap_dead_threads() {
         if i == cur {
             continue; // never self-reap — our own stack is in use
         }
+        // mm_busy: another reaper is mid-teardown on this pml4 —
+        // re-walking double-frees the PRESENT-stale leaves
+        // (run-464 audit). The in-flight reap finishes the job.
         let dead = matches!(
             s.as_ref(),
-            Some(t) if t.state == TaskState::Exited && t.tgid != t.pid
+            Some(t) if t.state == TaskState::Exited
+                && t.tgid != t.pid
+                && !mm_busy(t.pml4)
         );
         if dead {
             if let Some(t) = s.as_mut() {
@@ -5879,6 +5882,79 @@ fn mm_release(pml4: u64) -> bool {
         }
     }
     true
+}
+
+/// pml4s currently inside `free_user_mappings`' windowed walk.
+/// Cross-task mm observers (process_vm/proc-mem/madvise) and
+/// reapers must fail closed while a teardown is in flight: leaf
+/// frames are freed before their PTEs are cleared, so a concurrent
+/// walker or FOLL_FORCE-style observer reaches freed-then-
+/// reallocated frames (run-464 audit). Keyed by pml4, not task —
+/// CLONE_VM zombie siblings share the mm and a per-task flag would
+/// miss mrelease/reap walks initiated through a sibling's pid.
+/// Entries are (pml4, walker pid): the pid of the task whose frame
+/// runs the walk (the reaper for reap-driven walks, the caller for
+/// mrelease, the task itself for exec). exit_bookkeeping sweeps a
+/// dead walker's marks — a kernel fault mid-walk would otherwise
+/// leave the entry forever, making the target zombie permanently
+/// unreapable and poisoning whatever task later reuses the pml4
+/// frame (run-466 audit F3).
+static mut MM_BUSY: [(u64, u64); MAX_TASKS] = [(0, 0); MAX_TASKS];
+
+/// pid of the task currently executing kernel code — the "walker"
+/// for whatever mm walk it has in flight. 0 when no task context
+/// (end-of-run reap_all) — such marks balance normally anyway.
+fn mm_walker_pid() -> u64 {
+    let ci = unsafe { *core::ptr::addr_of!(CUR_I) };
+    unsafe { &*core::ptr::addr_of!(TASKS) }
+        .get(ci)
+        .and_then(|s| s.as_ref())
+        .map_or(0, |t| t.pid)
+}
+
+/// Register `pml4` as mid-teardown. False only if the ledger is
+/// full or the pml4 is already marked — the caller then disables
+/// windows for this walk (an atomic walk needs no protection) and
+/// must not unmark (the entry isn't ours).
+fn mm_busy_mark(pml4: u64) -> bool {
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(MM_BUSY) };
+    if t.iter().any(|e| e.0 == pml4) {
+        return false;
+    }
+    for e in t.iter_mut() {
+        if e.0 == 0 {
+            *e = (pml4, mm_walker_pid());
+            return true;
+        }
+    }
+    false
+}
+
+fn mm_busy_unmark(pml4: u64) {
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(MM_BUSY) };
+    for e in t.iter_mut() {
+        if e.0 == pml4 {
+            *e = (0, 0);
+            return;
+        }
+    }
+}
+
+/// A task died — drop every mark it was walking under. Its
+/// abandoned half-teardown is completed by the target's own later
+/// reap (run-465's clear-before-free makes the re-walk safe).
+fn mm_busy_sweep_dead(wpid: u64) {
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(MM_BUSY) };
+    for e in t.iter_mut() {
+        if e.1 == wpid {
+            *e = (0, 0);
+        }
+    }
+}
+
+fn mm_busy(pml4: u64) -> bool {
+    let t = unsafe { &*core::ptr::addr_of!(MM_BUSY) };
+    t.iter().any(|e| e.0 == pml4)
 }
 
 /// The initrd archive as a flat read-only filesystem — set once at
@@ -13158,7 +13234,13 @@ fn process_vm(
     let remote = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(i) = task_slot_by_pid(gpid as u64) else { return ESRCH_ };
-        let Some(rt) = tasks[i].as_ref().filter(|r| r.state != TaskState::Exited) else {
+        // mm_busy: a teardown-windowed free_user_mappings leaves
+        // freed-but-PRESENT leaves under this pml4 — fail closed
+        // like Linux's mmap_lock would (run-464/465).
+        let Some(rt) = tasks[i]
+            .as_ref()
+            .filter(|r| r.state != TaskState::Exited && !mm_busy(r.pml4))
+        else {
             return ESRCH_;
         };
         if my_uid != 0 && my_uid != rt.uid {
@@ -14761,7 +14843,12 @@ pub fn sys_move_pages(
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(g) = vpid_resolve(pid) else { return ESRCH_ };
         let Some(i) = task_slot_by_pid(g) else { return ESRCH_ };
-        let Some(r) = tasks[i].as_ref() else { return ESRCH_ };
+        let Some(r) = tasks[i]
+            .as_ref()
+            .filter(|r| r.state != TaskState::Exited && !mm_busy(r.pml4))
+        else {
+            return ESRCH_;
+        };
         // Linux gates page queries AND moves on
         // ptrace_may_access(CAP_SYS_NICE) — the uid-model stand-in
         // is uid==0 or uid-match like kcmp.
@@ -15152,7 +15239,9 @@ pub fn fd_process_madvise(
     let Some(tgt) = tasks
         .iter_mut()
         .flatten()
-        .find(|tt| tt.pid == pid && tt.state != TaskState::Exited)
+        .find(|tt| {
+            tt.pid == pid && tt.state != TaskState::Exited && !mm_busy(tt.pml4)
+        })
     else {
         return ESRCH;
     };
@@ -26252,7 +26341,7 @@ fn proc_mem_rw(write: bool, slot: usize, pos: &mut usize, buf: u64, len: u64) ->
     let Some(tt) = tasks.get(slot).and_then(|s| s.as_ref()) else {
         return ESRCH_;
     };
-    if tt.state == TaskState::Exited || len == 0 {
+    if tt.state == TaskState::Exited || len == 0 || mm_busy(tt.pml4) {
         return if len == 0 { 0 } else { EIO_ };
     }
     let cap = len.min(4096);
@@ -28804,6 +28893,12 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
 /// The page table is the allocation ledger, so this walk IS the
 /// honest count; user-space tables are identity-mapped for us.
 fn task_rss_pages(pml4: u64) -> u64 {
+    // mm_busy: a teardown-windowed walk has this pml4 mid-flight —
+    // walking it reads freed-then-reallocated table frames (run-466
+    // audit F2). Transient undercount beats a stale/garbage walk.
+    if mm_busy(pml4) {
+        return 0;
+    }
     let mut n = 0u64;
     for i in 0..256u64 {
         let e = rd64(pml4 + 8 * i);
@@ -37515,7 +37610,10 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     if my_uid != 0 && my_uid != tt.uid {
         return EPERM_;
     }
-    if tt.state != TaskState::Exited || mm_is_shared(tt.pml4) {
+    // mm_busy: another walker (reap/wait4/mrelease) is mid-teardown
+    // on this pml4 — a second walk double-frees the PRESENT-stale
+    // leaves (run-464 audit).
+    if tt.state != TaskState::Exited || mm_is_shared(tt.pml4) || mm_busy(tt.pml4) {
         return EINVAL;
     }
     tt.free_user_mappings();
@@ -50132,8 +50230,12 @@ fn pick_next() -> Option<usize> {
         }
     }
     for (i, s) in tasks.iter_mut().enumerate() {
+        // mm_busy: skip zombies whose mm teardown is mid-flight on
+        // another task's frame — the in-flight reap owns the slot.
         let reapable = s.as_ref().is_some_and(|t| {
-            t.state == TaskState::Exited && (t.ppid == 0 || !live.contains(&t.ppid))
+            t.state == TaskState::Exited
+                && (t.ppid == 0 || !live.contains(&t.ppid))
+                && !mm_busy(t.pml4)
         });
         if i != cur && reapable {
             s.as_mut().unwrap().reap();
@@ -50705,6 +50807,11 @@ fn exit_bookkeeping_body(n: usize) {
             t.rppid,
         );
     let (cpidni, cvpid1) = (t.pidni, t.vpid);
+    // If the dead task was mid-walk on some other mm's teardown
+    // (reaper/mrelease caller killed by a kernel fault), its mark
+    // is abandoned — sweep it so the target zombie stays reapable
+    // and a reused pml4 frame isn't poisoned (run-466 audit F3).
+    mm_busy_sweep_dead(cpid);
     if !tasks
         .iter()
         .flatten()
@@ -52328,6 +52435,15 @@ fn wait4_collect(
         // the child's fds/map/pml4 free immediately, so shared
         // endpoint counts (pipe writers/readers) drop before we
         // return — a poll right after wait4 sees the child gone.
+        // mm_busy: another walker is mid-teardown on this pml4 —
+        // re-walking double-frees PRESENT-stale leaves. Orphan the
+        // zombie (ppid=0 = collected marker) and let pick_next's
+        // sweep reap it once the walk finishes; fds already released
+        // at exit_bookkeeping so poll semantics are unchanged.
+        if mm_busy(t.pml4) {
+            t.ppid = 0;
+            return Some(r);
+        }
         t.reap();
         tasks[i] = None;
         return Some(r);
@@ -52518,7 +52634,15 @@ fn waitid_collect(
                 return Some(r);
             }
             if !nowait {
+                // mm_busy: a teardown walk is mid-flight on this
+                // pml4 — orphan the zombie like wait4_collect does
+                // and let pick_next reap it once the walk ends;
+                // the report already went out so nothing is lost.
                 let t = tasks[i].as_mut().unwrap();
+                if mm_busy(t.pml4) {
+                    t.ppid = 0;
+                    return Some(0);
+                }
                 t.reap();
                 tasks[i] = None;
             }
