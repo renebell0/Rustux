@@ -1132,8 +1132,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         305 => sys_readlinkat(a1, a2, a3, a4),
         // i386 *at family — same dirfd/path arg shapes as x86_64;
         // dirfd arrives zero-extended and the shared impls already
-        // read it as i32. Only futimesat(299) diverges (timeval32
-        // pairs) and stays ENOSYS, like pselect6/ppoll's timespec32.
+        // read it as i32.
         296 => sys_mkdirat(a1, a2, a3),
         297 => sys_mknodat(a1, a2, a3, a4),
         298 => sys_fchownat(a1, a2, a3, a4, a5),
@@ -1157,6 +1156,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         320 => sys_utimensat(a1, a2, a3, a4, true),
         412 => sys_utimensat(a1, a2, a3, a4, false),
         452 => sys_fchmodat2(a1, a2, a3, a4),
+        // i386 poll family: pselect6(308)/ppoll(309) carry
+        // timespec32 and pselect6's {ss,ss_len} container is two
+        // u32s; the _time64 variants (413/414) widen only the
+        // timespec — pointers stay 32-bit.
+        308 => user::fd_pselect32(ctx, a1, a2, a3, a4, a5, a6, false),
+        309 => user::fd_ppoll32(ctx, a1, a2, a3, a4, a5, false),
+        413 => user::fd_pselect32(ctx, a1, a2, a3, a4, a5, a6, true),
+        414 => user::fd_ppoll32(ctx, a1, a2, a3, a4, a5, true),
         // rseq: the 32-byte struct rseq layout is ABI-identical.
         386 => user::sys_rseq(a1, a2, a3, a4),
         // lsm_* share the x86_64 numbers on i386; lsm_ctx's u64

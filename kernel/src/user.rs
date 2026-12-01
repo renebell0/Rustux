@@ -3300,9 +3300,12 @@ pub struct Task {
     /// sub-second unit: false = timeval usec (select), true =
     /// timespec nsec (pselect6/ppoll — Linux writes remaining
     /// into tsp the same way via poll_select_copy_remaining).
+    /// wait_tv32 marks a compat writeback: the user struct is two
+    /// i32s (timespec32/timeval32, 8 bytes) not two i64s.
     wait_tv: u64,
     wait_tv_dl: u64,
     wait_tv_ns: bool,
+    wait_tv32: bool,
     /// Mask a delivered signal frame should restore on sigreturn
     /// when it differs from t.sigmask at push time — set for
     /// in-wake deliveries where a psel restore is owed (the
@@ -10758,6 +10761,7 @@ fn load(img: &[u8]) -> Option<Task> {
         wait_tv: 0,
         wait_tv_dl: 0,
         wait_tv_ns: false,
+        wait_tv32: false,
         uid: 0,
         ruid: 0,
         suid: 0,
@@ -24863,6 +24867,7 @@ pub fn nt_thread_create(
         wait_tv: 0,
         wait_tv_dl: 0,
         wait_tv_ns: false,
+        wait_tv32: false,
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
@@ -36090,7 +36095,18 @@ fn wb_ticket(t: &mut Task) {
     }
     let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
     let rem = t.wait_tv_dl.saturating_sub(now).saturating_mul(10_000);
-    if t.wait_tv_ns {
+    if t.wait_tv32 {
+        // timespec32/timeval32: two i32s — sec at +0, sub-second at
+        // +4. Same rem split as the 64-bit forms, narrowed.
+        let sec = (rem / 1_000_000).min(i32::MAX as u64) as i32;
+        let sub = if t.wait_tv_ns {
+            ((rem % 1_000_000) * 1000).min(i32::MAX as u64) as i32
+        } else {
+            (rem % 1_000_000).min(i32::MAX as u64) as i32
+        };
+        write_task_u32(t.pml4, t.wait_tv, sec as u32);
+        write_task_u32(t.pml4, t.wait_tv + 4, sub as u32);
+    } else if t.wait_tv_ns {
         write_task_u64(t.pml4, t.wait_tv, rem / 1_000_000);
         write_task_u64(t.pml4, t.wait_tv + 8, (rem % 1_000_000) * 1000);
     } else {
@@ -36098,6 +36114,7 @@ fn wb_ticket(t: &mut Task) {
         write_task_u64(t.pml4, t.wait_tv + 8, rem % 1_000_000);
     }
     t.wait_tv = 0;
+    t.wait_tv32 = false;
 }
 
 // --- synchronous signals: sigwait*, signalfd -------------------------
@@ -39649,6 +39666,38 @@ pub fn fd_pselect(
     ts: u64,
     sig: u64,
 ) -> u64 {
+    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, false, false)
+}
+
+/// i386 pselect6 family: every int80 call has 32-bit pointers —
+/// the {ss, ss_len} sig container is two u32s (ptr32) even on
+/// pselect6_time64; ts32 selects timespec32 vs timespec64.
+#[allow(clippy::too_many_arguments)]
+pub fn fd_pselect32(
+    ctx: &mut UCtx,
+    nfds: u64,
+    rfd: u64,
+    wfd: u64,
+    efd: u64,
+    ts: u64,
+    sig: u64,
+    time64: bool,
+) -> u64 {
+    pselect_impl(ctx, nfds, rfd, wfd, efd, ts, sig, !time64, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pselect_impl(
+    ctx: &mut UCtx,
+    nfds: u64,
+    rfd: u64,
+    wfd: u64,
+    efd: u64,
+    ts: u64,
+    sig: u64,
+    ts32: bool,
+    ptr32: bool,
+) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     if nfds > 1024 {
         return EINVAL;
@@ -39664,15 +39713,26 @@ pub fn fd_pselect(
     let mut deadline = 0u64;
     if ts != 0 {
         // Write-side: the remaining-time ticket writes tsp back.
-        if !range_ok_w(ts, 16) {
+        if !range_ok_w(ts, if ts32 { 8 } else { 16 }) {
             return EFAULT;
         }
         // SAFETY: validated user timespec under cur cr3.
-        let (sec, nsec) = unsafe {
-            (
-                (ts as *const i64).read_unaligned(),
-                (ts as *const i64).add(1).read_unaligned(),
-            )
+        let (sec, nsec): (i64, i64) = if ts32 {
+            // SAFETY: validated user timespec32 under cur cr3.
+            unsafe {
+                (
+                    (ts as *const i32).read_unaligned() as i64,
+                    (ts as *const i32).add(1).read_unaligned() as i64,
+                )
+            }
+        } else {
+            // SAFETY: validated user timespec under cur cr3.
+            unsafe {
+                (
+                    (ts as *const i64).read_unaligned(),
+                    (ts as *const i64).add(1).read_unaligned(),
+                )
+            }
         };
         if !(0..1_000_000_000).contains(&nsec) {
             return EINVAL;
@@ -39688,25 +39748,47 @@ pub fn fd_pselect(
         }
     }
     // sigmask arg is {const sigset_t *ss, size_t ss_len} — swap for
-    // the duration of the wait, restore on every way out.
+    // the duration of the wait, restore on every way out. On i386
+    // the container is two u32s (ptr32); the kernel sigset itself
+    // stays 8 bytes on both ABIs.
     let saved_mask = t.sigmask;
     if sig != 0 {
-        if !range_ok(sig, 16) {
-            return EFAULT;
-        }
-        // SAFETY: validated user {ptr,len} pair under cur cr3.
-        let (ss, ss_len) = unsafe {
-            (
-                (sig as *const u64).read_unaligned(),
-                (sig as *const u64).add(1).read_unaligned(),
-            )
-        };
-        if ss != 0 {
-            if ss_len != 8 || !range_ok(ss, 8) {
-                return EINVAL;
+        if ptr32 {
+            if !range_ok(sig, 8) {
+                return EFAULT;
             }
-            // SAFETY: validated user sigset under cur cr3.
-            t.sigmask = unsafe { (ss as *const u64).read_unaligned() } as u32 & !PEND_FORCE;
+            // SAFETY: validated user {u32 ptr, u32 len} pair.
+            let (ss, ss_len) = unsafe {
+                (
+                    (sig as *const u32).read_unaligned() as u64,
+                    (sig as *const u32).add(1).read_unaligned(),
+                )
+            };
+            if ss != 0 {
+                if ss_len != 8 || !range_ok(ss, 8) {
+                    return EINVAL;
+                }
+                // SAFETY: validated user sigset under cur cr3.
+                t.sigmask = unsafe { (ss as *const u64).read_unaligned() } as u32 & !PEND_FORCE;
+            }
+        } else {
+            if !range_ok(sig, 16) {
+                return EFAULT;
+            }
+            // SAFETY: validated user {ptr,len} pair under cur cr3.
+            let (ss, ss_len) = unsafe {
+                (
+                    (sig as *const u64).read_unaligned(),
+                    (sig as *const u64).add(1).read_unaligned(),
+                )
+            };
+            if ss != 0 {
+                if ss_len != 8 || !range_ok(ss, 8) {
+                    return EINVAL;
+                }
+                // SAFETY: validated user sigset under cur cr3.
+                t.sigmask = unsafe { (ss as *const u64).read_unaligned() } as u32 & !PEND_FORCE;
+            }
         }
     }
     // pselect6's tsp gets the remaining-time writeback like Linux's
@@ -39719,6 +39801,7 @@ pub fn fd_pselect(
         t.wait_tv = ts;
         t.wait_tv_dl = deadline;
         t.wait_tv_ns = true;
+        t.wait_tv32 = ts32;
     }
     let mut rout = [0u64; 16];
     let mut wout = [0u64; 16];
@@ -39805,7 +39888,7 @@ pub fn fd_select(
             (tv as *mut i64).write_unaligned(sec);
             (tv as *mut i64).add(1).write_unaligned(usec * 1000);
         }
-        deadline = ts_deadline(tv).unwrap_or(0);
+        deadline = ts_deadline(tv, false).unwrap_or(0);
     }
     // Arm the writeback ticket first: if pselect blocks, every
     // resume path services it through psel_restore.
@@ -39814,6 +39897,7 @@ pub fn fd_select(
             t.wait_tv = tv;
             t.wait_tv_dl = deadline;
             t.wait_tv_ns = false; // timeval wants usec, not nsec
+            t.wait_tv32 = false;
         }
     }
     let r = fd_pselect(ctx, nfds, rfd, wfd, efd, tv, 0);
@@ -39836,6 +39920,7 @@ pub fn fd_select(
                         .write_unaligned((rem_us % 1_000_000) as i64);
                 }
                 t.wait_tv = 0;
+                t.wait_tv32 = false;
             }
         }
     }
@@ -39972,19 +40057,31 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
 /// Parse a user timespec {sec, nsec} into a tick deadline — shared
 /// by ppoll and any future timespec wait. 0 means wait forever;
 /// any positive wait rounds up to at least one tick.
-fn ts_deadline(ts: u64) -> Option<u64> {
+fn ts_deadline(ts: u64, ts32: bool) -> Option<u64> {
     if ts == 0 {
         return Some(0);
     }
-    if !range_ok(ts, 16) {
+    // timespec64 is 16 bytes; timespec32 is two i32s (8 bytes) —
+    // sign-extended like Linux's compat get_timespec64.
+    if !range_ok(ts, if ts32 { 8 } else { 16 }) {
         return None;
     }
-    // SAFETY: validated user timespec under cur cr3.
-    let (sec, nsec) = unsafe {
-        (
-            (ts as *const i64).read_unaligned(),
-            (ts as *const i64).add(1).read_unaligned(),
-        )
+    let (sec, nsec) = if ts32 {
+        // SAFETY: validated user timespec32 under cur cr3.
+        unsafe {
+            (
+                (ts as *const i32).read_unaligned() as i64,
+                (ts as *const i32).add(1).read_unaligned() as i64,
+            )
+        }
+    } else {
+        // SAFETY: validated user timespec under cur cr3.
+        unsafe {
+            (
+                (ts as *const i64).read_unaligned(),
+                (ts as *const i64).add(1).read_unaligned(),
+            )
+        }
     };
     if !(0..1_000_000_000).contains(&nsec) {
         return None;
@@ -40011,6 +40108,33 @@ pub fn fd_ppoll(
     sigmask: u64,
     sigsize: u64,
 ) -> u64 {
+    ppoll_impl(ctx, fds, nfds, ts, sigmask, sigsize, false)
+}
+
+/// i386 ppoll family: sigmask/sigsetsize args are pointer-sized
+/// scalars (no container) — only the timespec width differs, and
+/// ppoll_time64(414) uses timespec64.
+pub fn fd_ppoll32(
+    ctx: &mut UCtx,
+    fds: u64,
+    nfds: u64,
+    ts: u64,
+    sigmask: u64,
+    sigsize: u64,
+    time64: bool,
+) -> u64 {
+    ppoll_impl(ctx, fds, nfds, ts, sigmask, sigsize, !time64)
+}
+
+fn ppoll_impl(
+    ctx: &mut UCtx,
+    fds: u64,
+    nfds: u64,
+    ts: u64,
+    sigmask: u64,
+    sigsize: u64,
+    ts32: bool,
+) -> u64 {
     const EINTR: u64 = (-4i64) as u64;
     if nfds > MAX_POLL {
         return EINVAL;
@@ -40024,12 +40148,16 @@ pub fn fd_ppoll(
     if nfds > 0 && !range_ok_w(fds, nfds * 8) {
         return EFAULT;
     }
-    let Some(parsed) = ts_deadline(ts) else {
-        return if ts != 0 && range_ok(ts, 16) { EINVAL } else { EFAULT };
+    let Some(parsed) = ts_deadline(ts, ts32) else {
+        return if ts != 0 && range_ok(ts, if ts32 { 8 } else { 16 }) {
+            EINVAL
+        } else {
+            EFAULT
+        };
     };
     // The remaining-time ticket writes tsp back — it must be
     // writable (Linux's copy_to_user EFAULTs).
-    if ts != 0 && !range_ok_w(ts, 16) {
+    if ts != 0 && !range_ok_w(ts, if ts32 { 8 } else { 16 }) {
         return EFAULT;
     }
     let deadline = replay_dl.unwrap_or(parsed);
@@ -40054,6 +40182,7 @@ pub fn fd_ppoll(
         t.wait_tv = ts;
         t.wait_tv_dl = deadline;
         t.wait_tv_ns = true;
+        t.wait_tv32 = ts32;
     }
     let ready = if nfds == 0 { 0 } else { poll_scan(t, fds, nfds) };
     if ready > 0 {
@@ -50063,6 +50192,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.wait_tv = 0;
     t.wait_tv_dl = 0;
     t.wait_tv_ns = false;
+    t.wait_tv32 = false;
     t.suid = t.uid; // exec snapshots the effective uid into the saved slot
     t.sgid = t.egid; // the gid half of the same snapshot
     t.did_exec = true; // pgid/sid persist; parent setpgid now EACCES
@@ -51931,6 +52061,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         wait_tv: 0,
         wait_tv_dl: 0,
         wait_tv_ns: false,
+        wait_tv32: false,
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
@@ -52315,6 +52446,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         wait_tv: 0,
         wait_tv_dl: 0,
         wait_tv_ns: false,
+        wait_tv32: false,
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,

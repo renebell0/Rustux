@@ -604,6 +604,58 @@ void main32(void) {
         checkl(sc3(301, -100, (long)tsname, 0) == 0, __LINE__);
     }
 
+    // ia32 poll family (run-470): pselect6(308)/ppoll(309) carry
+    // timespec32 {i32,i32}; pselect6_time64(413)/ppoll_time64(414)
+    // carry timespec64 — but pselect6's {ss,ss_len} container stays
+    // two u32s on BOTH (ptr32). nfds=0 + a 20ms timeout exercises
+    // parse→deadline→block→expiry→writeback; post-expiry tsp must
+    // read {0,0} — a u64-width writeback would leave garbage.
+    {
+        struct tsp32 { int s, ns; };
+        struct tsp64 { long long s, ns; };
+        struct sigpair32 { unsigned int ss, len; };
+        static struct tsp32 p32a = { 0, 20000000 };
+        static struct tsp32 p32b = { 0, 0 };
+        static struct tsp32 p32bad = { 0, 2000000000 };
+        static struct tsp32 p32neg = { 0, -1 };
+        static struct tsp64 p64a = { 0, 20000000LL };
+        static struct tsp64 p64b = { 0, 0LL };
+        // ppoll(309): (fds, nfds, tsp, sigmask, sigsetsize).
+        checkl(sc6(309, 0, 0, (long)&p32a, 0, 0, 0) == 0, __LINE__);
+        checkl(p32a.s == 0 && p32a.ns == 0, __LINE__);
+        checkl(sc6(309, 0, 0, (long)&p32b, 0, 0, 0) == 0, __LINE__);
+        checkl(sc6(309, 0, 0, (long)&p32bad, 0, 0, 0) == -22, __LINE__);
+        checkl(sc6(309, 0, 0, 1, 0, 0, 0) == -14, __LINE__);
+        // ppoll_time64(414): same through i64 pairs.
+        checkl(sc6(414, 0, 0, (long)&p64a, 0, 0, 0) == 0, __LINE__);
+        checkl(p64a.s == 0 && p64a.ns == 0, __LINE__);
+        checkl(sc6(414, 0, 0, (long)&p64b, 0, 0, 0) == 0, __LINE__);
+        // pselect6(308): (nfds, rfd, wfd, efd, tsp, sig).
+        static struct tsp32 c32a = { 0, 20000000 };
+        static struct tsp32 c32b = { 0, 0 };
+        checkl(sc6(308, 0, 0, 0, 0, (long)&c32a, 0) == 0, __LINE__);
+        checkl(c32a.s == 0 && c32a.ns == 0, __LINE__);
+        checkl(sc6(308, 0, 0, 0, 0, (long)&c32b, 0) == 0, __LINE__);
+        checkl(sc6(308, 0, 0, 0, 0, (long)&p32bad, 0) == -22, __LINE__);
+        checkl(sc6(308, 0, 0, 0, 0, (long)&p32neg, 0) == -22, __LINE__);
+        checkl(sc6(308, 0, 0, 0, 0, 1, 0) == -14, __LINE__);
+        // sig container is {u32 ss, u32 len} even on time64:
+        // ss=0 skips the mask entirely; a nonzero ss with a bad
+        // len EINVALs — the u32 read must not see a 16-byte window.
+        static struct sigpair32 sig0 = { 0, 0 };
+        static struct tsp64 c64a = { 0, 20000000LL };
+        checkl(sc6(413, 0, 0, 0, 0, (long)&c64a, (long)&sig0) == 0, __LINE__);
+        checkl(c64a.s == 0 && c64a.ns == 0, __LINE__);
+        static unsigned int sigset8[2] = { 0, 0 };
+        static struct sigpair32 sigbad = { (unsigned int)(long)sigset8, 4 };
+        checkl(sc6(308, 0, 0, 0, 0, (long)&c32b, (long)&sigbad) == -22, __LINE__);
+        // ss!=0 with ss_len==8 but an unmapped ss: the shared
+        // impl folds bad-len and bad-ss into EINVAL like the
+        // native path.
+        static struct sigpair32 sigbadptr = { 1, 8 };
+        checkl(sc6(308, 0, 0, 0, 0, (long)&c32b, (long)&sigbadptr) == -22, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 
