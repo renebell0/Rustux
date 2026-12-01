@@ -910,8 +910,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_TIMES => user::sys_times(a1),
         NR_TIME => user::sys_time(a1),
         NR_GETRUSAGE => user::sys_getrusage(a1, a2),
-        NR_STATFS => sys_statfs(a1, a2),
-        NR_FSTATFS => user::sys_fstatfs(a1, a2),
+        NR_STATFS => sys_statfs(a1, a2, false),
+        NR_FSTATFS => user::sys_fstatfs(a1, a2, false),
         NR_PRCTL => user::sys_prctl(a1, a2, a3),
         NR_GETGROUPS => user::sys_getgroups(a1, a2),
         NR_SCHED_GETAFFINITY => user::sys_sched_getaffinity(a1, a2, a3),
@@ -919,7 +919,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // the child execs or exits (sys_vfork in user.rs).
         NR_VFORK => user::sys_vfork(ctx),
         NR_RSEQ => user::sys_rseq(a1, a2, a3, a4),
-        NR_SENDFILE => user::sys_sendfile(a1, a2, a3, a4),
+        NR_SENDFILE => user::sys_sendfile(a1, a2, a3, a4, false),
         NR_SYNC => 0,
         NR_REBOOT => user::sys_reboot(a1, a2, a3),
         NR_CHDIR => sys_chdir(a1),
@@ -1224,7 +1224,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         193 => sys_truncate(a1, a2), // truncate64: same shape
         225 => user::sys_readahead(a1, a2 as i64, a3),
         238 => user::sys_tkill(a1, a2),
-        239 => user::sys_sendfile(a1, a2, a3, a4), // sendfile64: loff_t*
+        239 => user::sys_sendfile(a1, a2, a3, a4, false), // sendfile64: loff_t*
         250 | 272 => user::sys_fadvise64(a1, a2, a3, a4),
         184 => user::sys_capget(a1, a2),
         185 => user::sys_capset(a1, a2),
@@ -1271,6 +1271,19 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         282 => user::sys_mq_getsetattr(a1, a2, a3, true),
         418 => user::sys_mq_timedsend(ctx, a1, a2, a3, a4, a5, false),
         419 => user::sys_mq_timedreceive(ctx, a1, a2, a3, a4, a5, false),
+        // Old-ABI compat batch: narrower pointer/struct widths than
+        // the native layouts (off_t* is i32 on sendfile, statfs/
+        // sysinfo/rusage have 4-byte long fields).
+        22 => sys_umount2(a1, 0), // umount: flags-less umount2
+        77 => user::sys_getrusage32(a1, a2),
+        99 => sys_statfs(a1, a2, true),
+        100 => user::sys_fstatfs(a1, a2, true),
+        103 => user::sys_syslog(ctx, a1, a2, a3),
+        116 => user::sys_sysinfo32(a1),
+        187 => user::sys_sendfile(a1, a2, a3, a4, true), // off_t* i32
+        217 => sys_pivot_root(a1, a2),
+        241 => user::sys_sched_setaffinity32(a1 as u32 as i32 as i64 as u64, a2, a3),
+        242 => user::sys_sched_getaffinity32(a1, a2, a3),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
@@ -1771,7 +1784,7 @@ fn sys_stat_path(path: u64, statbuf: u64, nofollow: bool) -> u64 {
 
 /// statfs(path, buf): canon the path, ENOENT on a miss, then the
 /// per-fs fill — /proc reports procfs, everything else ramfs.
-fn sys_statfs(path: u64, buf: u64) -> u64 {
+fn sys_statfs(path: u64, buf: u64, compat: bool) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -1781,7 +1794,7 @@ fn sys_statfs(path: u64, buf: u64) -> u64 {
         Ok(x) => x,
         Err(e) => return e,
     };
-    user::statfs_path(&cb[..cn], buf)
+    user::statfs_path(&cb[..cn], buf, compat)
 }
 
 /// access/faccessat(path, mode): real-mode permission evaluation —

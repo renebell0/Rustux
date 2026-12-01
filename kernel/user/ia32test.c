@@ -24,6 +24,23 @@ static long sc3(long n, long a1, long a2, long a3) {
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a1), "c"(a2), "d"(a3) : "memory");
     return r;
 }
+static long sc2(long n, long a1, long a2) {
+    long r;
+    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a1), "c"(a2) : "memory");
+    return r;
+}
+static long sc4(long n, long a1, long a2, long a3, long a4) {
+    long r;
+    __asm__ volatile(
+        "push %%ebp\n\t"
+        "movl %5, %%ebp\n\t"
+        "int $0x80\n\t"
+        "pop %%ebp"
+        : "=a"(r)
+        : "a"(n), "b"(a1), "c"(a2), "d"(a3), "S"(a4)
+        : "memory");
+    return r;
+}
 static long sc6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     long r;
     __asm__ volatile(
@@ -992,6 +1009,66 @@ void main32(void) {
         checkl(sc1(278, (long)mqname) == 0, __LINE__);
         sc1(6, mqd);
         checkl(sc6(277, (long)mqname, 0, 0, 0, 0, 0) == -2, __LINE__);
+    }
+
+    // Old-ABI compat batch: narrower widths than the native layouts.
+    {
+        int off = 0;
+        long sfd = sc3(5, (long)"/motd.txt", 0, 0); // open O_RDONLY
+        checkl(sfd >= 0, __LINE__);
+        int pfds[2];
+        checkl(sc1(42, (long)pfds) == 0, __LINE__); // pipe
+        // sendfile(187): out must be a pipe write end; off_t* is i32,
+        // returns bytes sent, *off advances.
+        checkl(sc4(187, pfds[1], sfd, (long)&off, 16) == 16, __LINE__);
+        checkl(off == 16, __LINE__);
+        off = 0;
+        checkl(sc4(187, pfds[1], sfd, 0, 8) == 8, __LINE__); // NULL: pos
+        sc1(6, pfds[0]);
+        sc1(6, pfds[1]);
+        sc1(6, sfd);
+        // getrusage(77): rusage32 = 72B, utime {i32 sec, i32 usec}.
+        int ru[18];
+        for (int i = 0; i < 18; i++) ru[i] = -1;
+        checkl(sc2(77, 0, (long)ru) == 0, __LINE__);
+        checkl(ru[0] >= 0 && ru[1] >= 0, __LINE__);
+        for (int i = 0; i < 18; i++) ru[i] = -1;
+        checkl(sc2(77, -1, (long)ru) == 0, __LINE__); // CHILDREN: zeros
+        // sysinfo(116): 64B — uptime@0 u32, mem_unit@52 == 1.
+        int si[16];
+        for (int i = 0; i < 16; i++) si[i] = -1;
+        checkl(sc1(116, (long)si) == 0, __LINE__);
+        checkl(si[13] == 1 && si[4] > 0, __LINE__); // mem_unit, totalram
+        // statfs(99)/fstatfs(100): 64B struct, f_type@0, bsize@4.
+        int sf[16];
+        for (int i = 0; i < 16; i++) sf[i] = 0;
+        checkl(sc2(99, (long)"/", (long)sf) == 0, __LINE__);
+        checkl(sf[0] == 0x858458f6 && sf[1] == 4096, __LINE__);
+        long dfd = sc3(5, (long)"/", 0, 0); // O_RDONLY dir fd
+        checkl(dfd >= 0, __LINE__);
+        for (int i = 0; i < 16; i++) sf[i] = 0;
+        checkl(sc2(100, dfd, (long)sf) == 0, __LINE__);
+        checkl(sf[0] == 0x858458f6, __LINE__);
+        sc1(6, dfd);
+        // syslog(103): type 0 close -> 0.
+        checkl(sc3(103, 0, (long)sf, 16) == 0, __LINE__);
+        // sched affinity: i386 mask is u32; len is mask bytes.
+        unsigned int amask = 1;
+        checkl(sc3(241, 0, 4, (long)&amask) == 0, __LINE__);
+        amask = 0;
+        checkl(sc3(241, 0, 4, (long)&amask) == -22, __LINE__);
+        amask = 1;
+        checkl(sc3(241, 0, 2, (long)&amask) == -22, __LINE__);
+        checkl(sc3(241, 0, 4, 0x10) == -14, __LINE__);
+        checkl(sc3(241, 99999, 4, (long)&amask) == -3, __LINE__);
+        unsigned int gmask = 0;
+        checkl(sc3(242, 0, 4, (long)&gmask) == 4, __LINE__);
+        checkl(gmask == 1, __LINE__);
+        // umount(22)/pivot_root(217): root-mount probes — umount of
+        // "/" is EBUSY forever, pivot_root with root as new_root is
+        // EINVAL; neither may answer ENOSYS.
+        checkl(sc1(22, (long)"/") == -16, __LINE__);
+        checkl(sc2(217, (long)"/", (long)"/") == -22, __LINE__);
     }
 
     // Unknown ia32 number -> -ENOSYS (38), not a crash.

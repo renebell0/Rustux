@@ -13539,6 +13539,42 @@ pub fn sys_sched_setaffinity(pid: u64, size: u64, mask: u64) -> u64 {
     0
 }
 
+/// sched_setaffinity(241) for i386: len is bytes of an unsigned-long
+/// mask — 4B per CPU on i386, so a one-CPU mask arrives as 4 bytes.
+pub fn sys_sched_setaffinity32(pid: u64, size: u64, mask: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
+    if size < 4 {
+        return EINVAL;
+    }
+    if !range_ok(mask, 4) {
+        return EFAULT;
+    }
+    if pid != 0 && vpid_resolve(pid).is_none() {
+        return ESRCH_;
+    }
+    // SAFETY: mask validated readable above.
+    let m = unsafe { *(mask as *const u32) };
+    if m & 1 == 0 {
+        return EINVAL;
+    }
+    0
+}
+
+/// sched_getaffinity(242) for i386: writes the mask as u32s and
+/// returns the written byte count capped at the 32-bit mask width.
+pub fn sys_sched_getaffinity32(_pid: u64, size: u64, mask: u64) -> u64 {
+    if size == 0 || !range_ok_w(mask, size.min(128)) {
+        return EINVAL;
+    }
+    let n = size.min(4);
+    // SAFETY: mask validated writable for size bytes.
+    unsafe {
+        core::ptr::write_bytes(mask as *mut u8, 0, size.min(128) as usize);
+        *(mask as *mut u8) = 1;
+    }
+    n
+}
+
 /// sigaltstack(ss, oss): set/read the alternate signal stack.
 /// stack_t = {u64 ss_sp; i32 ss_flags; u64 pad; u64 ss_size} = 24B.
 /// Enabling: flags restricted to {0,SS_DISABLE,SS_AUTODISARM},
@@ -22169,6 +22205,29 @@ pub fn sys_sysinfo(buf: u64) -> u64 {
     0
 }
 
+/// sysinfo(116) for i386: struct sysinfo is 64B — all long/ulong
+/// fields are 4B, _f shrinks to 8B (`20 - 2*4 - 4`).
+pub fn sys_sysinfo32(buf: u64) -> u64 {
+    if !range_ok_w(buf, 64) {
+        return EFAULT;
+    }
+    let up = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) / 100;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let procs = tasks.iter().flatten().count() as u16;
+    // SAFETY: buf validated writable for 64 bytes.
+    unsafe {
+        core::ptr::write_bytes(buf as *mut u8, 0, 64);
+        (buf as *mut u32).write_unaligned(up as u32); // uptime@0
+        (buf as *mut u32).add(4)
+            .write_unaligned((kalloc::total_frames() * 4096) as u32); // totalram@16
+        (buf as *mut u32).add(5)
+            .write_unaligned((kalloc::free_frames() * 4096) as u32); // freeram@20
+        (buf as *mut u16).add(20).write_unaligned(procs); // procs@40
+        (buf as *mut u32).add(13).write_unaligned(1); // mem_unit@52
+    }
+    0
+}
+
 /// times(buf): per-task user/system tick accounting in {tms}.
 /// Cooperative single-CPU: a task's utime is its runnable ticks —
 /// tracked crudely as TICKS at syscall time (0 stime split, like a
@@ -22319,6 +22378,29 @@ pub fn sys_getrusage(who: u64, ru: u64) -> u64 {
     0
 }
 
+/// getrusage(77) for i386: struct rusage is 72B — two timeval32
+/// pairs {i32 sec, i32 usec} then fourteen i32 longs.
+pub fn sys_getrusage32(who: u64, ru: u64) -> u64 {
+    // who is a signed int on i386 — -1 arrives zero-extended as
+    // 0xffff_ffff, never u64::MAX.
+    let ticks = match who {
+        0 | 1 => crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
+        0xffff_ffff => 0, // CHILDREN — no accounting, honest zeros
+        _ => return EINVAL,
+    };
+    if !range_ok_w(ru, 72) {
+        return EFAULT;
+    }
+    // SAFETY: ru validated writable; zero the struct then fill the
+    // two timeval32 pairs we can honestly report.
+    unsafe {
+        core::ptr::write_bytes(ru as *mut u8, 0, 72);
+        (ru as *mut i32).write_unaligned((ticks / 100) as i32); // utime sec
+        (ru as *mut i32).add(1).write_unaligned(((ticks % 100) * 10_000) as i32);
+    }
+    0
+}
+
 /// Shared statfs body, driven by the mount table: honest numbers.
 /// The ramfs namespace is memory-backed — capacity IS the frame
 /// allocator (4KiB blocks, total/free frames) and the inode count
@@ -22362,9 +22444,48 @@ fn fill_statfs(buf: u64, mi: usize) {
     }
 }
 
+/// statfs(99)/fstatfs(100) for i386: struct statfs is 64B — every
+/// long field is 4B; f_fsid stays an 8B {int,int} pair. Field order
+/// matches asm-generic: type@0 bsize@4 blocks@8 bfree@12 bavail@16
+/// files@20 ffree@24 fsid@28 namelen@36 frsize@40 flags@44 spare@48.
+fn fill_statfs32(buf: u64, mi: usize) {
+    // SAFETY: buf validated writable for 64 bytes by the caller.
+    unsafe {
+        core::ptr::write_bytes(buf as *mut u8, 0, 64);
+        let w = |i: usize, v: u32| (buf as *mut u32).add(i).write_unaligned(v);
+        let Some(m) = mounts()[mi].as_ref() else { return };
+        let magic: u32 = match &m.fstype[..m.fnlen as usize] {
+            b"proc" => 0x9fa0,
+            b"tmpfs" => 0x1021994,
+            _ => 0x8584_58f6,
+        };
+        let st = (m.flags as u32)
+            & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
+        w(0, magic);
+        w(1, 4096);
+        w(9, 255); // namelen@36
+        w(10, 4096); // frsize@40
+        w(11, st); // flags@44
+        if magic == 0x9fa0 {
+            return;
+        }
+        let vfree = (*core::ptr::addr_of!(VFILES))
+            .iter()
+            .filter(|s| s.is_none())
+            .count() as u64;
+        let free = kalloc::free_frames();
+        w(2, kalloc::total_frames() as u32);
+        w(3, free as u32);
+        w(4, free as u32);
+        w(5, MAX_VFILES as u32);
+        w(6, vfree as u32);
+    }
+}
+
 /// statfs(path, buf): cpath is the canonical path — ENOENT on a
 /// miss like Linux, proc paths report the procfs superblock.
-pub fn statfs_path(cpath: &[u8], buf: u64) -> u64 {
+/// compat=true emits the i386 64-byte struct statfs.
+pub fn statfs_path(cpath: &[u8], buf: u64, compat: bool) -> u64 {
     // statfs follows links — the mount underneath is what reports.
     let (rb, rn, _) = match resolve_links(cpath, true) {
         Ok(x) => x,
@@ -22374,17 +22495,25 @@ pub fn statfs_path(cpath: &[u8], buf: u64) -> u64 {
     if !fs_exists(cpath) {
         return ENOENT;
     }
-    if !range_ok_w(buf, 120) {
+    let sz = if compat { 64 } else { 120 };
+    if !range_ok_w(buf, sz) {
         return EFAULT;
     }
-    fill_statfs(buf, mount_i(cpath).unwrap_or(0));
+    let mi = mount_i(cpath).unwrap_or(0);
+    if compat {
+        fill_statfs32(buf, mi);
+    } else {
+        fill_statfs(buf, mi);
+    }
     0
 }
 
 /// fstatfs(fd, buf): the fs backing the fd — Proc OFDs and Dir OFDs
 /// that name /proc report procfs, everything else the ramfs.
-pub fn sys_fstatfs(fd: u64, buf: u64) -> u64 {
-    if !range_ok_w(buf, 120) {
+/// compat=true emits the i386 64-byte struct statfs.
+pub fn sys_fstatfs(fd: u64, buf: u64, compat: bool) -> u64 {
+    let sz = if compat { 64 } else { 120 };
+    if !range_ok_w(buf, sz) {
         return EFAULT;
     }
     let Some(t) = cur_mut() else { return EBADF };
@@ -22394,7 +22523,11 @@ pub fn sys_fstatfs(fd: u64, buf: u64) -> u64 {
         FdKind::Dir(d) => mount_i(d.bytes()).unwrap_or(0),
         _ => 0,
     };
-    fill_statfs(buf, mi);
+    if compat {
+        fill_statfs32(buf, mi);
+    } else {
+        fill_statfs(buf, mi);
+    }
     0
 }
 
@@ -27236,7 +27369,13 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
 /// with input remaining, where Linux would block (documented
 /// divergence — a mid-copy block can't resume the copy loop).
 /// off=NULL consumes in's pos; non-NULL uses/updates *off only.
-pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
+pub fn sys_sendfile(
+    out_fd: u64,
+    in_fd: u64,
+    off_va: u64,
+    count: u64,
+    compat: bool,
+) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EBADF_: u64 = (-9i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
@@ -27266,12 +27405,19 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
             _ => return EINVAL_, // non-regular input, like Linux
         };
         if off_va != 0 {
-            if !range_ok(off_va, 8) {
+            // off_t* is i64 native, i32 on i386 — the compat width
+            // also halves the validated range.
+            let ow = if compat { 4 } else { 8 };
+            if !range_ok(off_va, ow) {
                 return EFAULT_;
             }
             // SAFETY: validated user range under current cr3; off_t
-            // is i64 so a negative offset EINVALs like Linux.
-            let v = unsafe { (off_va as *const i64).read_unaligned() };
+            // is signed so a negative offset EINVALs like Linux.
+            let v = if compat {
+                unsafe { (off_va as *const i32).read_unaligned() as i64 }
+            } else {
+                unsafe { (off_va as *const i64).read_unaligned() }
+            };
             if v < 0 {
                 return EINVAL_;
             }
@@ -27312,11 +27458,22 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64) -> u64 {
     p.tail += n;
     pipe_wake_dir(pi, true, false); // new data may unblock readers
     if off_va != 0 {
-        if !range_ok_w(off_va, 8) {
-            return EFAULT_;
+        if compat {
+            if !range_ok_w(off_va, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: same validated user range as the read above.
+            unsafe {
+                (off_va as *mut i32)
+                    .write_unaligned((spos + n) as i32)
+            };
+        } else {
+            if !range_ok_w(off_va, 8) {
+                return EFAULT_;
+            }
+            // SAFETY: same validated user range as the read above.
+            unsafe { (off_va as *mut i64).write_unaligned((spos + n) as i64) };
         }
-        // SAFETY: same validated user range as the read above.
-        unsafe { (off_va as *mut i64).write_unaligned((spos + n) as i64) };
     } else if let Some(o) = ofd(t, in_fd) {
         o.pos += n;
     }
