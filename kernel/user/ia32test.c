@@ -1465,6 +1465,63 @@ void main32(void) {
         checkl((wst & 0xff00) == 0, __LINE__);
     }
 
+    // uid/gid 32-variant tail: reads and gid stores are root-safe
+    // in-place; every uid-mutating call runs in a forked child —
+    // setuid is irreversible once t.uid leaves 0.
+    {
+        checkl(sc0(199) == 0 && sc0(200) == 0 && sc0(201) == 0 &&
+              sc0(202) == 0, __LINE__);
+        int ids[3];
+        checkl(sc3(209, (long)ids, (long)ids, (long)ids) == 0,
+              __LINE__); // getresuid32
+        checkl(sc3(211, (long)ids, (long)ids, (long)ids) == 0,
+              __LINE__); // getresgid32
+        // setgroups/getgroups: the gid list is u32 on both ABIs.
+        int gl[4] = { 1000, 2000, 0, 0 };
+        checkl(sc2(206, 2, (long)gl) == 0, __LINE__);
+        checkl(sc2(205, 0, 0) == 2, __LINE__);
+        checkl(sc2(205, 4, (long)gl) == 2, __LINE__);
+        checkl(gl[0] == 1000 && gl[1] == 2000, __LINE__);
+        checkl(sc2(206, 0, 0) == 0, __LINE__); // clear
+        // chown family on a fresh file; -1,-1 keep-sentinels.
+        long cf = sc3(5, (long)"/ia32gid", 01101, 0644);
+        checkl(cf >= 0, __LINE__);
+        checkl(sc3(212, (long)"/ia32gid", 0, 0) == 0, __LINE__);
+        checkl(sc3(95, cf, 0, 0) == 0, __LINE__);
+        checkl(sc3(198, (long)"/ia32gid", 0, 0) == 0, __LINE__);
+        checkl(sc3(182, (long)"/ia32gid", 0, 0) == 0, __LINE__);
+        checkl(sc3(212, (long)"/ia32gid", -1, -1) == 0, __LINE__);
+        sc1(6, cf);
+        sc1(10, (long)"/ia32gid");
+        // gid stores are reversible — the cap check is uid==0.
+        checkl(sc1(214, 4321) == 0, __LINE__); // setgid32
+        checkl(sc0(200) == 4321, __LINE__);
+        checkl(sc1(214, 0) == 0, __LINE__);
+        checkl(sc0(200) == 0, __LINE__);
+        checkl(sc2(204, -1, -1) == 0, __LINE__); // setregid32 keeps
+        checkl(sc3(210, -1, -1, -1) == 0, __LINE__); // setresgid32
+        checkl(sc2(203, -1, -1) == 0, __LINE__); // setreuid32 keeps
+        checkl(sc3(208, -1, -1, -1) == 0, __LINE__); // setresuid32
+        checkl(sc1(215, 0) == 0, __LINE__); // setfsuid32
+        checkl(sc1(216, 0) == 0, __LINE__); // setfsgid32
+        // uid-mutating calls in a forked child.
+        int ff2 = fails;
+        long cp = sc0(2);
+        if (cp == 0) {
+            int cg[4] = { 7, 0, 0, 0 };
+            checkl(sc1(213, 1234) == 0, __LINE__); // setuid32
+            checkl(sc0(199) == 1234, __LINE__);
+            checkl(sc1(213, 5678) == -1, __LINE__); // EPERM unreachable
+            checkl(sc2(206, 1, (long)cg) == -1, __LINE__); // EPERM
+            checkl(sc3(208, -1, -1, -1) == 0, __LINE__);
+            sc1(1, fails - ff2);
+            for (;;) {}
+        }
+        unsigned int wst2 = 0;
+        sc3(114, cp, (long)&wst2, 0);
+        checkl((wst2 & 0xff00) == 0, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

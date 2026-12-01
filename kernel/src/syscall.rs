@@ -1052,7 +1052,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // lseek's off is i32 — sign-extend like the wait4 pid fix.
         19 => user::fd_lseek(a1, a2 as u32 as i32 as i64, a3),
         20 => user::getpid(),
-        24 | 47 | 49 | 50 | 199..=202 => 0, // {g,u,eu,eg}id{,32} legacy+32
+        24 | 47 | 49 | 50 => 0, // {g,u,eu,eg}id16 legacy — 199..=202 are the real 32-bit getters wired below
         33 => sys_access(u64::MAX, a1, a2),
         37 => user::kill(a1 as u32 as i32 as i64, a2),
         39 => sys_mkdirat(u64::MAX, a1, a2),
@@ -1403,6 +1403,30 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         235 => sys_removexattr(a1, a2),
         236 => sys_lremovexattr(a1, a2),
         237 => sys_fremovexattr(a1, a2),
+        // uid/gid 32-variant tail: uid_t is u32 on both ABIs and
+        // every impl already uses u32::MAX keep-sentinels, so the
+        // zero-extended int80 args are exact. setfsuid/setfsgid
+        // collapse like x86_64 (fs creds stay 0 -> return 0).
+        95 => user::fd_chown(a1, a2, a3),       // fchown16 (uid16 -> u32 store)
+        182 => sys_chown_path(u64::MAX, a1, a2, a3, false), // chown16
+        198 => sys_chown_path(u64::MAX, a1, a2, a3, true), // lchown32
+        199 => user::sys_getuid(),
+        200 => user::sys_getgid(),
+        201 => user::sys_geteuid(),
+        202 => user::sys_getegid(),
+        203 => user::sys_setreuid(a1, a2),
+        204 => user::sys_setregid(a1, a2),
+        205 => user::sys_getgroups(a1, a2), // gid list is u32 both ABIs
+        206 => user::sys_setgroups(a1, a2),
+        207 => user::fd_chown(a1, a2, a3),       // fchown32
+        208 => user::sys_setresuid(a1, a2, a3),
+        209 => user::sys_getresuid(a1, a2, a3),
+        210 => user::sys_setresgid(a1, a2, a3),
+        212 => sys_chown_path(u64::MAX, a1, a2, a3, false), // chown32
+        213 => user::sys_setuid(a1),
+        214 => user::sys_setgid(a1),
+        215 => 0, // setfsuid32: fs creds stay 0
+        216 => 0, // setfsgid32
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
