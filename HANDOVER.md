@@ -12322,3 +12322,10 @@ Implication for the preemption project: the windows are individually correct-by-
 - Resolution: const stays `false`; comment + in-function note now record the three races and the enablement requirements (clear PRESENT before free_frame; per-mm teardown-in-progress flag honored by mrelease/process_vm/proc-mem/all reap entries; reap slot-clearing or re-walk exclusion). Machinery + IN_PICK guard stay in-tree.
 - cve-now: `kernel teardown race use-after-free task exit` → only CVE-2026-74441 (USB UCSI workqueue — n/a); `scheduler race task struct use-after-free preempt` → futex/drm/bpf classes, none map (no bpf/futex-PI/workqueues). Ledger 622.
 - Gate on the comment-only diff: see /tmp/run464b.log.
+
+## run-465 — teardown clear-before-free: run-464 audit prerequisite 1 landed
+
+- free_user_mappings freed frames at every level while parent entries stayed populated — the structural UAF/double-free class behind the audit's DO-NOT-SHIP. Hardened: leaf PTEs cleared before free_frame (both compat + main loops), PD/PDPT entries cleared before the table frees, PML4 slot cleared BEFORE the PDPT free (previously after — backwards). Ordering-only change; no behavior shift with windows off since teardown was already atomic.
+- cve-now mapped CVE-2023-53614 (mm/ksm VMA-iteration vs mm_struct teardown) to this exact class — Linux's answer is mmap_lock-write teardown + post-lock validity re-checks; rustux has no mmap_lock, so clear-before-free + the planned in-progress flag is the analogous barrier. Matrix row added; ledger regenerated.
+- Still needed before TEARDOWN_WINDOWS can flip: prereq 2 (per-mm teardown-in-progress flag honored by mrelease/process_vm/proc-mem/all reap entries) and prereq 3 (reap slot-clearing or re-walk exclusion) — note: even clear-before-free does NOT fully close race 1 (a walker that read the PTE before the clear still follows into the freed frame) — the flag remains the keystone, this is necessary-but-not-sufficient.
+- Verification: boot PASS exit 33, literal-zero-FAIL, 146 tasks, frames 207084 -> 207084 zero leak. Ledger 622 (no new carrier — hardening of an existing exclusion class).
