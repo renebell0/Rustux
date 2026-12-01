@@ -203,7 +203,13 @@ int main(void) {
         struct mbuf r3 = {0};
         errno = 0;
         long n = msgrcv(q5, &r3, sizeof(r3.text), 0, 0); /* blocks */
-        _exit(n == -1 && errno == EIDRM ? 9 : 8);
+        /* distinct exits diagnose the flake mode: 7 = EINVAL (RMID
+           beat the entry — margin race), 6 = other errno, 5 = a
+           message arrived (spurious), 9 = correct EIDRM */
+        if (n == -1 && errno == EIDRM) _exit(9);
+        if (n == -1 && errno == EINVAL) _exit(7);
+        if (n == -1) _exit(6);
+        _exit(5);
     }
     close(sp2[1]);
     char rb2 = 0;
