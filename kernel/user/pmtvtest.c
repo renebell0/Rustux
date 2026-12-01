@@ -128,9 +128,21 @@ int main(void) {
     usleep(200000); // let the child die
     int dead = syscall(SYS_pidfd_open, c, 0);
     check(dead > 0, "pidfd_open zombie child");
-    errno = 0;
-    check(syscall(SYS_process_madvise, dead, &iov, 1, MADV_COLD, 0)
-          < 0 && errno == ESRCH, "pmadv dead target ESRCH");
+    /* poll for the ESRCH: with teardown windows live the child's
+       first run can itself be delayed past the fixed sleep under
+       boot contention — pmadv then succeeds on a still-LIVE child
+       and the one-shot check flaked (run-467). The semantics only
+       need ESRCH once the child is dead; bounded ~3s. */
+    int esrch = 0;
+    for (int i = 0; i < 300 && !esrch; i++) {
+        errno = 0;
+        if (syscall(SYS_process_madvise, dead, &iov, 1, MADV_COLD, 0)
+            < 0 && errno == ESRCH)
+            esrch = 1;
+        else
+            usleep(10000);
+    }
+    check(esrch, "pmadv dead target ESRCH");
     close(dead);
     waitpid(c, 0, 0); // reap now
     close(self);
