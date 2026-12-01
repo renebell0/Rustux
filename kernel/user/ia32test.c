@@ -1522,6 +1522,61 @@ void main32(void) {
         checkl((wst2 & 0xff00) == 0, __LINE__);
     }
 
+    // --- run-482: signal tail (sigpending/sigsuspend/sigaltstack/sigqueueinfo) ---
+    {
+        long pid = sc0(20); // getpid
+        checkl(pid > 0, __LINE__);
+        // sigaltstack(186): i386 stack_t is 12B {u32 sp, u32 flags, u32 size}.
+        static char sstk[4096];
+        unsigned int sa12[3];
+        sa12[0] = (unsigned int)(unsigned long)sstk;
+        sa12[1] = 0;
+        sa12[2] = 4096;
+        checkl(sc2(186, (long)sa12, 0) == 0, __LINE__);
+        unsigned int oa[3];
+        oa[0] = oa[1] = oa[2] = 0;
+        checkl(sc2(186, 0, (long)oa) == 0, __LINE__);
+        checkl(oa[0] == sa12[0] && oa[1] == 0 && oa[2] == 4096, __LINE__);
+        sa12[1] = 2; // SS_DISABLE
+        sa12[2] = 0;
+        checkl(sc2(186, (long)sa12, 0) == 0, __LINE__);
+        oa[0] = oa[1] = oa[2] = 0;
+        checkl(sc2(186, 0, (long)oa) == 0 && oa[1] == 2, __LINE__);
+        sa12[1] = 0x8000; // invalid flag bits
+        checkl(sc2(186, (long)sa12, 0) == -22, __LINE__);
+        // ss is validated before oss is written (Linux order): a bad
+        // ss wins over an oss fault, so the EFAULT probe needs valid ss.
+        checkl(sc2(186, (long)sa12, 0x10) == -22, __LINE__); // ss EINVAL first
+        sa12[1] = 0; sa12[2] = 4096;
+        checkl(sc2(186, (long)sa12, 0x10) == -14, __LINE__); // oss EFAULT
+        // Block SIGUSR1(10)+SIGUSR2(12): kernel sigset bit = sig-1.
+        unsigned long long blk = 0xa00ULL, oldm = 0;
+        checkl(sc4(175, 0, (long)&blk, (long)&oldm, 8) == 0, __LINE__);
+        checkl(sc3(37, pid, 10, 0) == 0, __LINE__); // kill(self, SIGUSR1)
+        unsigned long long pd = 0;
+        checkl(sc2(176, (long)&pd, 8) == 0, __LINE__); // rt_sigpending
+        checkl((pd & 0x200ULL) != 0, __LINE__);
+        checkl(sc2(176, (long)&pd, 4) == -22, __LINE__); // sigsize!=8
+        checkl(sc2(179, (long)&blk, 4) == -22, __LINE__); // rt_sigsuspend EINVAL
+        // rt_sigqueueinfo(178): compat siginfo32 — signo@0 errno@4
+        // code@8, then _rt {pid@12, uid@16, sigval@20(8B)}.
+        unsigned int ui[8];
+        ui[0] = 12; ui[1] = 0; ui[2] = 0; ui[3] = 0; ui[4] = 0;
+        ui[5] = 0; ui[6] = 0; ui[7] = 0;
+        checkl(sc3(178, pid, 0, (long)ui) == -22, __LINE__); // sig 0
+        checkl(sc3(178, pid, 99, (long)ui) == -22, __LINE__); // sig >31
+        checkl(sc3(178, pid, 12, 0x10) == -14, __LINE__); // uinfo EFAULT
+        ui[2] = 0; // si_code 0 (SI_USER) is not user-queueable
+        checkl(sc3(178, pid, 12, (long)ui) == -1, __LINE__); // EPERM
+        ui[2] = 0xffffffff; // SI_QUEUE so the ESRCH path is reached
+        checkl(sc3(178, 999999, 12, (long)ui) == -3, __LINE__); // ESRCH
+        ui[3] = 4321; ui[4] = 77;
+        checkl(sc3(178, pid, 12, (long)ui) == 0, __LINE__);
+        pd = 0;
+        checkl(sc2(176, (long)&pd, 8) == 0, __LINE__);
+        checkl((pd & 0x800ULL) != 0, __LINE__); // SIGUSR2 pended
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

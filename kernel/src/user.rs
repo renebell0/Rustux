@@ -13619,12 +13619,51 @@ pub fn sys_sched_getaffinity32(_pid: u64, size: u64, mask: u64) -> u64 {
 /// on the stack (EPERM like Linux). Disabling clears the window.
 /// oss reports the current triple; SS_ONSTACK is computed from the
 /// live rsp like Linux's report path.
-pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx) -> u64 {
+pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx, compat: bool) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOMEM_: u64 = (-12i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
+    // i386 stack_t is 12B {u32 sp, i32 flags, u32 size} vs the
+    // native 24B {u64, u64, u64}.
+    let (wsz, ssz) = if compat { (12u64, 12u64) } else { (24, 24) };
+    // Linux snapshots+validates uss before producing uoss: a bad ss
+    // must not clobber oss, and ss==oss aliasing still applies the
+    // caller's new values (they were read before the old ones went
+    // out). Parse the new stack first, emit oss second, commit last.
+    let new = if ss != 0 {
+        if !range_ok(ss, ssz) {
+            return EFAULT;
+        }
+        let v = if compat {
+            match (
+                read_task_u32(t.pml4, ss),
+                read_task_u32(t.pml4, ss + 4),
+                read_task_u32(t.pml4, ss + 8),
+            ) {
+                (Some(a), Some(b), Some(c)) => {
+                    (a as u64, b as u64, c as u64)
+                }
+                _ => return EFAULT,
+            }
+        } else {
+            // SAFETY: ss validated readable above.
+            unsafe {
+                (
+                    (ss as *const u64).read_unaligned(),
+                    (ss as *const u64).add(1).read_unaligned(),
+                    (ss as *const u64).add(2).read_unaligned(),
+                )
+            }
+        };
+        if v.1 & !(SS_DISABLE | SS_AUTODISARM) != 0 {
+            return EINVAL;
+        }
+        Some(v)
+    } else {
+        None
+    };
     if oss != 0 {
-        if !range_ok_w(oss, 24) {
+        if !range_ok_w(oss, wsz) {
             return EFAULT;
         }
         let active = t.sig_size > 0 && t.sig_sflags & SS_DISABLE == 0;
@@ -13636,28 +13675,25 @@ pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx) -> u64 {
         } else {
             t.sig_sflags & SS_AUTODISARM
         };
-        // SAFETY: oss validated writable above.
-        unsafe {
-            (oss as *mut u64).write_unaligned(t.sig_sp);
-            (oss as *mut u64).add(1).write_unaligned(fl);
-            (oss as *mut u64).add(2).write_unaligned(t.sig_size);
+        if compat {
+            let pml4 = t.pml4;
+            let mut b = [0u8; 12];
+            b[0..4].copy_from_slice(&(t.sig_sp as u32).to_le_bytes());
+            b[4..8].copy_from_slice(&(fl as u32).to_le_bytes());
+            b[8..12].copy_from_slice(&(t.sig_size as u32).to_le_bytes());
+            if !write_task_bytes(pml4, oss, &b) {
+                return EFAULT;
+            }
+        } else {
+            // SAFETY: oss validated writable above.
+            unsafe {
+                (oss as *mut u64).write_unaligned(t.sig_sp);
+                (oss as *mut u64).add(1).write_unaligned(fl);
+                (oss as *mut u64).add(2).write_unaligned(t.sig_size);
+            }
         }
     }
-    if ss != 0 {
-        if !range_ok(ss, 24) {
-            return EFAULT;
-        }
-        // SAFETY: ss validated readable above.
-        let (sp, fl, sz) = unsafe {
-            (
-                (ss as *const u64).read_unaligned(),
-                (ss as *const u64).add(1).read_unaligned(),
-                (ss as *const u64).add(2).read_unaligned(),
-            )
-        };
-        if fl & !(SS_DISABLE | SS_AUTODISARM) != 0 {
-            return EINVAL;
-        }
+    if let Some((sp, fl, sz)) = new {
         let active = t.sig_size > 0 && t.sig_sflags & SS_DISABLE == 0;
         if active && ctx.rsp.wrapping_sub(t.sig_sp) < t.sig_size {
             return EPERM_; // no ss change while running on the stack
@@ -18510,7 +18546,7 @@ pub fn sys_tgkill(tgid: u64, tid: u64, sig: u64) -> u64 {
 /// send only negative si_codes (except SI_TKILL, which would fake a
 /// tkill's provenance) — anything else is EPERM, so a caller can't
 /// impersonate kernel-sourced or other-task-sourced siginfo.
-fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64) -> u64 {
+fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat: bool) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     if sig == 0 || sig > 31 {
@@ -18519,16 +18555,32 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64) -> u64 
     if !range_ok(uinfo, 128) {
         return EFAULT;
     }
-    // SAFETY: validated readable user range; the fields we need are
-    // si_code@8, si_pid@16, si_uid@20 and si_value@24 — Linux copies
-    // the queued si_pid/si_uid from the caller's struct verbatim.
-    let (code, si_pid, si_uid, val) = unsafe {
-        (
-            (uinfo as *const i32).add(2).read_unaligned(),
-            ((uinfo + 16) as *const u32).read_unaligned(),
-            ((uinfo + 20) as *const u32).read_unaligned(),
-            ((uinfo + 24) as *const u64).read_unaligned(),
-        )
+    // SAFETY: validated readable user range. i386 siginfo32 shifts
+    // the kill/rt fields one word earlier: si_code@8 same, si_pid@12,
+    // si_uid@16, sigval@20 — compat_sigval_t is a 4-byte union
+    // {i32 sival_int; u32 sival_ptr}, zero-extended into aux.
+    let (code, si_pid, si_uid, val) = if compat {
+        let Some(t) = cur_mut() else { return EINVAL };
+        match (
+            read_task_u32(t.pml4, uinfo + 8),
+            read_task_u32(t.pml4, uinfo + 12),
+            read_task_u32(t.pml4, uinfo + 16),
+            read_task_u32(t.pml4, uinfo + 20).map(|v| v as u64),
+        ) {
+            (Some(c), Some(p), Some(u), Some(v)) => {
+                (c as i32, p, u, v)
+            }
+            _ => return EFAULT,
+        }
+    } else {
+        unsafe {
+            (
+                (uinfo as *const i32).add(2).read_unaligned(),
+                ((uinfo + 16) as *const u32).read_unaligned(),
+                ((uinfo + 20) as *const u32).read_unaligned(),
+                ((uinfo + 24) as *const u64).read_unaligned(),
+            )
+        }
     };
     // Linux's do_rt_tgsigqueueinfo EINVALs pid<=0||tgid<=0 (on
     // pid_t-truncated args) before the si_code check; the plain
@@ -18592,10 +18644,10 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64) -> u64 
 
 /// rt_sigqueueinfo(pid, sig, uinfo): glibc's sigqueue() — a queued
 /// signal carrying a siginfo_t whose si_value rides to the handler.
-pub fn rt_sigqueueinfo(pid: i64, sig: u64, uinfo: u64) -> u64 {
+pub fn rt_sigqueueinfo(pid: i64, sig: u64, uinfo: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     let Some(g) = vpid_in(pid) else { return ESRCH_ };
-    sigqueue_one(g, 0, false, sig, uinfo)
+    sigqueue_one(g, 0, false, sig, uinfo, compat)
 }
 
 /// rt_tgsigqueueinfo(tgid, pid, sig, uinfo): the same but addressed
@@ -18604,7 +18656,7 @@ pub fn rt_tgsigqueueinfo(tgid: u64, pid: i64, sig: u64, uinfo: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     let Some(g) = vpid_in(pid) else { return ESRCH_ };
     let Some(gtg) = vpid_in(tgid as i64) else { return ESRCH_ };
-    sigqueue_one(g, gtg as u64, true, sig, uinfo)
+    sigqueue_one(g, gtg as u64, true, sig, uinfo, false)
 }
 
 /// rt_sigprocmask(how, set, oldset, sigsetsize): the per-task signal

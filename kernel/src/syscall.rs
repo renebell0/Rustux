@@ -577,7 +577,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         130 => user::sys_sigsuspend(ctx, a1, a2),
         // rt_sigtimedwait(set,info,ts,sigsize): glibc sigwaitinfo
         // reaches it with ts=NULL — there is no nr-129 sigwaitinfo.
-        129 => user::rt_sigqueueinfo(a1 as i64, a2, a3),
+        129 => user::rt_sigqueueinfo(a1 as i64, a2, a3, false),
         297 => user::rt_tgsigqueueinfo(a1, a2 as i64, a3, a4),
         128 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4, false),
         270 => user::fd_pselect(ctx, a1, a2, a3, a4, a5, a6),
@@ -770,7 +770,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         203 => user::sys_sched_setaffinity(a1, a2, a3),
         // small classics III: alt stack + robust-list peer read +
         // wall clock write + inert fsync-all.
-        131 => user::sys_sigaltstack(a1, a2, ctx),
+        131 => user::sys_sigaltstack(a1, a2, ctx, false),
         164 => user::sys_settimeofday(a1, a2, false),
         274 => user::sys_get_robust_list(a1, a2, a3),
         306 => user::sys_syncfs(a1),
@@ -1003,8 +1003,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
 /// impl, or carries a compat shim where the ABI structs differ
 /// (timeval32/timespec32, iovec32, stat64, linux_dirent, old
 /// rlimit, itimerspec32, compat_aio_sigset).
-/// fork/clone/exec and all signal calls are out of scope for compat
-/// tasks this rung.
+/// fork/clone/exec are out of scope for compat tasks this rung;
+/// the signal tail (rt_sigpending/sigsuspend/sigqueueinfo/
+/// sigaltstack) is wired with compat siginfo32/stack_t layouts.
 /// i386 passes 64-bit args as two consecutive 32-bit slots — the
 /// loff_t offset of pread64/pwrite64/preadv/pwritev arrives as
 /// (low in esi-slot, high in edi-slot); reassemble the i64.
@@ -1100,6 +1101,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         331 => user::fd_pipe(a1, a2),
         119 | 173 => user::rt_sigreturn32(ctx),
         126 | 175 => user::rt_sigprocmask32(a1, a2, a3, if nr == 175 { a4 } else { 4 }),
+        // Signal tail: sigpending/sigsuspend take the 8-byte kernel
+        // sigset on both ABIs (i386 sigset_t is wider in userspace
+        // but only the first word matters); sigaltstack is the 12B
+        // stack_t; sigqueueinfo reads the shifted siginfo32 fields.
+        176 => user::sys_sigpending(a1, a2),
+        178 => user::rt_sigqueueinfo(a1 as u32 as i32 as i64, a2, a3, true),
+        179 => user::sys_sigsuspend(ctx, a1, a2),
+        186 => user::sys_sigaltstack(a1, a2, ctx, true),
         // i386 process creation: fork(2), waitpid(7), execve(11).
         2 => user::sys_fork_entry(ctx),
         7 => user::wait4(ctx, a1 as u32 as i32 as i64, a2, a3),
