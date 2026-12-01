@@ -2261,8 +2261,20 @@ pub const PREEMPT_WINDOWS: bool = true;
 /// switches every ~100us, and the cr3+MSR+fx dance is not cheap.
 static mut KF_LAST_SWITCH: u64 = 0;
 
+/// True while the scheduler core (pick_ready) is itself running —
+/// reap_dead_threads reaps zombies there, and a window inside that
+/// reap would suspend the scheduler mid-pick: reentrant scheduler
+/// entry, the exact class fbcon's crash taught. Windows in teardown
+/// paths stay live in plain syscall frames and go inert here.
+static mut IN_PICK: bool = false;
+
 pub fn cond_resched() {
     if !PREEMPT_WINDOWS {
+        return;
+    }
+    // Never inside the scheduler's own pick — the reap inside
+    // pick_ready must not suspend the picker itself.
+    if unsafe { *core::ptr::addr_of!(IN_PICK) } {
         return;
     }
     // Never inside IRQ processing: the tick frame is not a task
@@ -2370,13 +2382,18 @@ fn kf_resume_into(n: usize) -> ! {
 /// before resume — a default-fatal signal marks it Exited and the
 /// loop picks again.
 fn pick_ready() -> Option<usize> {
+    unsafe { *core::ptr::addr_of_mut!(IN_PICK) = true };
     reap_dead_threads();
+    let mut out = None;
     loop {
-        let n = pick_next()?;
+        let Some(n) = pick_next() else { break };
         if deliver_for(n) {
-            return Some(n);
+            out = Some(n);
+            break;
         }
     }
+    unsafe { *core::ptr::addr_of_mut!(IN_PICK) = false };
+    out
 }
 
 /// At the end of a syscall, apply pending signals to the return ctx.
@@ -5462,6 +5479,25 @@ impl Task {
     /// reused (exec) or the table freed (reap). Shared kernel slots
     /// 0..127 are never touched.
     fn free_user_mappings(&mut self) {
+        // Window gate — reap/exec/exit teardown walks every user page
+        // (run-441 measured wait4-reap at 77ms). The IN_PICK guard in
+        // cond_resched itself covers the scheduler-context reach
+        // (pick_ready's reap_dead_threads); these windows therefore
+        // only fire in plain task frames, which is exactly where the
+        // stretch lives. Shared-mm gated like every other site.
+        let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(self.pml4);
+        let mut since = 0u32;
+        macro_rules! teardownwin {
+            () => {
+                if yield_ok {
+                    since += 1;
+                    if since == 512 {
+                        since = 0;
+                        cond_resched();
+                    }
+                }
+            };
+        }
         // A compat task's private PDPT under slot 0: free only what
         // map_page32 spliced in — USER-marked table pointers and
         // USER leaves. Shared supervisor PDs and IDENT fill entries
@@ -5500,6 +5536,7 @@ impl Task {
                             if le & (PRESENT | IDENT) == PRESENT {
                                 kalloc::free_frame(le & PHYS_MASK);
                             }
+                            teardownwin!();
                         }
                         kalloc::free_frame(pt);
                     }
@@ -5537,6 +5574,7 @@ impl Task {
                             if !shm_owns(self, va, leaf & PHYS_MASK) {
                                 kalloc::free_frame(leaf & PHYS_MASK);
                             }
+                            teardownwin!();
                         }
                     }
                     kalloc::free_frame(pt);
