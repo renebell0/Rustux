@@ -33292,7 +33292,19 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             o.own_pidni = t.pidni;
             0
         }
-        _ => EINVAL,
+        _ => {
+            // do_fcntl resolves the file before dispatching — a bad
+            // fd is EBADF, and O_PATH is EBADF even for commands we
+            // don't implement (host-verified on unknown cmds).
+            if fd as usize >= MAX_FDS
+                || fdt(t).fds[fd as usize].is_none()
+                || ofd(t, fd).is_some_and(|o| matches!(o.kind, FdKind::Path { .. }))
+            {
+                EBADF
+            } else {
+                EINVAL
+            }
+        }
     }
 }
 

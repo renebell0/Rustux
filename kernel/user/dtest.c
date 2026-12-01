@@ -269,6 +269,17 @@ int main(void) {
             errno = 0;
             check(fcntl(fp, F_ADD_SEALS, F_SEAL_WRITE) == -1 &&
                   errno == EBADF, "O_PATH F_ADD_SEALS -> EBADF");
+            /* unknown commands hit the same blanket gate — EBADF on
+               O_PATH even though the cmd isn't implemented at all;
+               a regular fd gets the honest EINVAL. */
+            errno = 0;
+            check(fcntl(fp, 0x1337) == -1 && errno == EBADF,
+                  "O_PATH unknown fcntl -> EBADF");
+            int rf3 = open("/vtmp/opath_tgt", O_RDONLY);
+            errno = 0;
+            check(rf3 >= 0 && fcntl(rf3, 0x1337) == -1 &&
+                  errno == EINVAL, "unknown fcntl -> EINVAL");
+            if (rf3 >= 0) close(rf3);
             /* fd-level commands still work; F_DUPFD keeps O_PATH. */
             int dp = fcntl(fp, F_DUPFD, 0);
             check(dp >= 0 && (fcntl(dp, F_GETFL) & O_PATH) != 0,
