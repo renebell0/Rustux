@@ -12216,3 +12216,11 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - Residual (accepted, matches Linux): a genuinely zero-arrival window still fails both checks — that IS a real kernel break and should stay red.
 - Scoped audit (`~/security-audit-skill/linux-rust/run-451`, quick): hunter clean — 2 LOW. Folded: unchecked `fcntl` could leave the drain on a blocking fd → guarded `fl3 >= 0 && F_SETFL(...) == 0`. Recorded errata: frames arriving between arm and drain completion can still fire SIGIO/poll-wake "vacuously" (inherent to ETH_P_ALL + deferred drain, pre-dates diff; poll still requires real queued data at return). cve-now `packet socket ring buffer drop SIGIO lost wakeup` sweep empty — test-only, no carrier.
 
+
+## run-452 — fork address-space copy windows + the insertion-time slot rescan
+
+The preemption project's priority-2 target after mmap/munmap: fork copies the parent's whole user address space eagerly (4-level page-table walk, verbatim frame copies) — run-441 measured clone/fork at 67ms continuous kernel hold. Windows inserted in both innermost frame-copy loops (compat section + main 128..256 band), 64-frame batches via a macro local to fork_address_space, same `!mm_is_shared` gate as mmap/munmap.
+
+**The window safety audit caught a REAL race pre-boot**: fork claimed its task-table slot with an early scan, then copied (now yieldable), then inserted. A concurrent fork during a mid-copy yield could claim the SAME still-free slot — the late insertion would silently overwrite its child. Fixed: the early scan is now only a fast-fail heuristic; insertion re-scans and uses the copy-failure cleanup shape (page tree + pml4 + namespace slots + kstack, each freed exactly once) on the EAGAIN path. Lesson reaffirmed: every new window site needs not just borrow analysis but a scan of what state was claimed BEFORE the loop that becomes stale across the yield.
+
+Context safety (the run-450 lesson applied): fork is a plain syscall frame, single reachability context — no drain_task-style multi-context surface. cond_resched's in_irq guard plus the shared-mm gate cover the rest.
