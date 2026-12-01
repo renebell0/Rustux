@@ -54262,6 +54262,11 @@ fn ptrace_release_tracer(pid: u64) {
         s.ptr_sys = 0;
         s.sys_ph = 0;
         s.inject = 0;
+        // Tracer death is a detach — disarm single-step TF too, or a
+        // mid-step tracee resumes into an untraced #DB storm/SIGTRAP
+        // death on its next instruction (same class as the
+        // PT_CONT leak; unconditional to cover Runnable mid-step).
+        s.ctx.rflags &= !0x100;
         // Re-key only when ppid still names the dead tracer — a
         // zombie already reparented (or collected to ppid=0) by
         // reparent_orphans must not be revived. rppid=0 lands the
@@ -54515,6 +54520,13 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             } else {
                 t.ptr_sys = (req == PTRACE_SYSCALL) as u8;
             }
+            // user_disable_single_step: every ptrace resume clears
+            // TF — Linux's ptrace_resume does it (modulo TIF_FORCED_TF,
+            // which this kernel doesn't track), then
+            // SINGLESTEP/BLOCK re-arm below. Without the clear a
+            // singlestep's TF stayed armed across CONT: every later
+            // insn #DB'd into a delivery-stop — the ptrtest storm.
+            t.ctx.rflags &= !0x100;
             if req == PTRACE_SINGLESTEP || req == PTRACE_SINGLEBLOCK {
                 t.ctx.rflags |= 0x100; // TF — the next insn #DBs into
                                        // the delivery-stop

@@ -191,9 +191,18 @@ int main(int argc, char **argv) {
         ptrace(PT_GETREGS, c, 0, &rg3);
         check(rg3.rip != rg2.rip, "singlestep: rip advanced");
 
-        // CONT with an injected signal — SIGUSR1 default kills? No:
-        // inject SIGCONT which is benign, task resumes; then KILL.
+        // run-461 regression: singlestep's TF must be cleared by
+        // CONT — with the bug it stayed armed and every later insn
+        // #DB-stopped (the storm/wedge). CONT, let it spin, expect
+        // silence: the child is spin_forever, so ANY reported stop
+        // is a leaked TF.
         ptrace(PT_CONT, c, 0, 0);
+        struct timespec quiet = {0, 200000000};
+        nanosleep(&quiet, 0);
+        int qst = 0;
+        pid_t qr = waitpid(c, &qst, WUNTRACED | WNOHANG);
+        check(qr == 0, "singlestep: CONT clears TF — no #DB storm");
+        // then KILL.
         check(ptrace(PT_KILL, c, 0, 0) == 0, "kill: ok");
         // first wait may be the SIGKILL delivery-stop
         int st2;
