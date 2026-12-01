@@ -2258,7 +2258,7 @@ pub const PREEMPT_WINDOWS: bool = true;
 
 /// Teardown-loop windows — gated OFF pending the mass-exit livelock
 /// analysis (run-454). Flip for a measurement boot.
-pub const TEARDOWN_WINDOWS: bool = true;
+pub const TEARDOWN_WINDOWS: bool = false;
 
 /// rdtsc of the last voluntary kernel-frame switch — paces yield
 /// decisions. The 64-page batch granularity otherwise round-robin
