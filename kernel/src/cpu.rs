@@ -521,6 +521,20 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     if v == 14 {
                         crate::user::note_pfault();
                     }
+                    // One-shot ptrace single-step: the CPU NEVER clears
+                    // TF — the trap frame and the saved ctx both carry
+                    // it out of the step. Without this clear, any later
+                    // PTRACE_CONT resumes with TF still armed and the
+                    // tracee single-steps FOREVER: one kernel trap
+                    // round-trip per user instruction, the CPU never in
+                    // user mode long enough for a tick — time frozen,
+                    // system grinding (the pre-existing wedge run-459
+                    // isolated: the #DB-storm-at-frozen-time boot).
+                    // Linux's single-step is one-shot the same way.
+                    if v == 1 && crate::user::cur_traced() {
+                        f.rflags &= !0x100;
+                        ctx.rflags &= !0x100;
+                    }
                     let (rip, rsp, rdi) = crate::user::fault_signal(
                         signo,
                         code,

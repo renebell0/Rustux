@@ -54107,6 +54107,15 @@ fn ptr_regs_apply(t: &mut Task, r: &[u64; 27]) -> bool {
 
 /// CONT/SYSCALL/SINGLESTEP/LISTEN/DETACH's shared tail: repend the
 /// injected signal (or suppress the stopped one), unstop.
+/// Is the current task ptraced? (cpu.rs's #DB path — the one-shot
+/// TF clear needs it without a full task-table walk there.)
+pub fn cur_traced() -> bool {
+    match cur_mut() {
+        Some(t) => t.tracer != 0,
+        None => false,
+    }
+}
+
 fn ptrace_resume(t: &mut Task, sig: u64) -> u64 {
     const EIO_: u64 = (-5i64) as u64;
     if sig > 31 {
