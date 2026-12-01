@@ -6055,6 +6055,24 @@ fn map_page32(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
 /// binary's break.
 fn map_loads(t: &mut Task, e: &elf::Elf, img: &[u8], track_brk: bool) -> bool {
     let (ulo, uhi) = user_window(t);
+    // Window gate — same shape as mmap/fork: exec populates every
+    // PT_LOAD page eagerly (run-441 measured execve at 66ms). Plain
+    // syscall frame, single reachability context. The shared-mm gate
+    // matters doubly here: a sibling thread could run on the mm
+    // being torn down/rebuilt.
+    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(t.pml4);
+    let mut since = 0u32;
+    macro_rules! execwin {
+        () => {
+            if yield_ok {
+                since += 1;
+                if since == 64 {
+                    since = 0;
+                    cond_resched();
+                }
+            }
+        };
+    }
     for p in e.phdrs(img) {
         if p.ty != elf::PT_LOAD {
             continue;
@@ -6107,6 +6125,7 @@ fn map_loads(t: &mut Task, e: &elf::Elf, img: &[u8], track_brk: bool) -> bool {
                 }
             }
             v += PAGE;
+            execwin!();
         }
         if t.nranges >= MAX_RANGES {
             return false;
