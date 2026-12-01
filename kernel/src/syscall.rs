@@ -1559,9 +1559,16 @@ fn sys_execveat(
     }
     // Copy argv/envp out of the OLD address space before exec tears
     // it down — collect_exec_args gate-checks every slot and string.
-    let args = user::exec_args_scratch();
+    // Heap-staged: exec() now yields mid-build (teardown/execwin
+    // windows) and a second execve must not clobber a shared slot.
+    let args_p = user::exec_args_alloc();
+    if args_p.is_null() {
+        return (-12i64) as u64; // ENOMEM
+    }
+    let args = unsafe { &mut *args_p };
     let r = user::collect_exec_args(argv, envp, args);
     if r != 0 {
+        unsafe { user::exec_args_free(args_p) };
         return r;
     }
     if args.argc == 0 {
@@ -1600,7 +1607,11 @@ fn sys_execveat(
         args.argv_len[1] = sn + 1;
         args.argc = max;
     }
-    if !user::exec(img, ctx, args, name) {
+    let ok = user::exec(img, ctx, args, name);
+    // exec() yields mid-build — the staged args must be private to
+    // this call before the buffer is released.
+    unsafe { user::exec_args_free(args_p) };
+    if !ok {
         // The address space is already torn down; the task cannot
         // safely resume. Kill it — the run() loop reaps as usual.
         sys_exit(127);

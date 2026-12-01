@@ -6222,9 +6222,11 @@ fn map_page32(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
 /// live task (exec-into-self's `t`) rather than spawn's stack-local
 /// `c` under construction. execwin gates on this: a window suspended
 /// mid-map_loads leaves the task's OWN mm half-built while visible
-/// in TASKS as Runnable — the run-453 regression (bisected: fork
-/// windows clean, execwin FAILs+wedge+2-frame leak; spawn-only gate
-/// gates green, zero leak, no wedge).
+/// in TASKS as Runnable. The run-453 regression turned out NOT to be
+/// mm observation — it was EXEC_BUF: exec's staged argv/envp lived in
+/// one global slot that a second execve zeroed across the window
+/// (fixed run-467 by heap-staging). Windows for exec-into-self are
+/// now safe behind MM_BUSY observer exclusion + private args.
 fn task_in_tasks(t: &Task) -> bool {
     let base = core::ptr::addr_of!(TASKS).cast::<u8>();
     let end = unsafe { base.add(core::mem::size_of_val(&*core::ptr::addr_of!(TASKS))) };
@@ -6245,8 +6247,14 @@ fn map_loads(t: &mut Task, e: &elf::Elf, img: &[u8], track_brk: bool) -> bool {
     // syscall frame, single reachability context. The shared-mm gate
     // matters doubly here: a sibling thread could run on the mm
     // being torn down/rebuilt. task_in_tasks keeps windows off
-    // exec-into-self until the half-built-mm observation is found.
-    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(t.pml4) && !task_in_tasks(t);
+    // exec-into-self UNLESS the new mm is MM_BUSY-marked — exec()
+    // marks t.pml4 for the whole image build so observers fail
+    // closed (run-467); a failed mark self-disables windows here.
+    // The run-453 blocker was not this exposure but EXEC_BUF argv
+    // staging — heap-staged per exec since run-467.
+    let yield_ok = PREEMPT_WINDOWS
+        && !mm_is_shared(t.pml4)
+        && (!task_in_tasks(t) || mm_busy(t.pml4));
     let mut since = 0u32;
     macro_rules! execwin {
         () => {
@@ -15452,21 +15460,38 @@ pub const MAX_EXEC_ARGS: usize = 64;
 pub const MAX_EXEC_ENVS: usize = 64;
 pub const EXEC_STR_CAP: usize = 256;
 
-/// Single kernel-side argv/envp staging buffer — ~34KiB in .bss
-/// instead of the caller's kernel stack. SAFETY: single-CPU,
-/// IF-masked syscall/boot context — only one exec collects args
-/// at a time, and the buffer outlives the exec that consumes it.
-static mut EXEC_BUF: ExecArgs = ExecArgs::empty();
+/// argv/envp live in a per-call kmalloc'd ExecArgs — ~34KiB too big
+/// for the kstack, and a single shared slot was clobbered across
+/// preemption windows (run-467). execve/spawn stage into kmalloc'd
+/// storage that outlives every window; the owner frees it when the
+/// build ends. The old EXEC_BUF was only safe while exec() contained
+/// no yield — a second collector zeroed it mid-build and the
+/// suspended exec launched on the WRONG argv/envp (the whole
+/// exec-cluster FAIL signature).
+pub fn exec_args_alloc() -> *mut ExecArgs {
+    let p = kalloc::kmalloc(core::mem::size_of::<ExecArgs>()) as *mut ExecArgs;
+    if p.is_null() {
+        return p;
+    }
+    // SAFETY: p is a live kmalloc slot of size_of::<ExecArgs>() bytes.
+    unsafe { core::ptr::write(p, ExecArgs::empty()) };
+    p
+}
 
-/// Borrow the shared exec-argument staging buffer.
-/// Borrow the shared exec-argument staging buffer — freshly cleared
-/// each call so callers see the same all-zero state the old
-/// stack-local `ExecArgs::empty()` gave them. Without this a spawn
-/// could inherit stale argv bytes/env count from the previous exec.
-pub fn exec_args_scratch() -> &'static mut ExecArgs {
-    let b = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_BUF) };
-    *b = ExecArgs::empty();
-    b
+/// Free an exec_args_alloc buffer. SAFETY: p came from exec_args_alloc
+/// and has not been freed; no live borrows remain.
+pub unsafe fn exec_args_free(p: *mut ExecArgs) {
+    kalloc::kfree(p as *mut u8);
+}
+
+/// RAII drop for exec_args_alloc — covers every early return in the
+/// staging caller without scattering frees.
+struct ExecArgsFree(*mut ExecArgs);
+impl Drop for ExecArgsFree {
+    fn drop(&mut self) {
+        // SAFETY: allocated by exec_args_alloc, freed exactly once.
+        unsafe { exec_args_free(self.0) };
+    }
 }
 
 pub struct ExecArgs {
@@ -49944,6 +49969,14 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
         // SAFETY: np carries the kernel slots copied above.
         unsafe { core::arch::asm!("mov cr3, {0}", in(reg) np) };
     }
+    // Mark the new mm mid-construction (run-467 execwin re-enable):
+    // map_loads/interp_load/setup_stack populate t.pml4 while the
+    // task stays Runnable — every cross-task observer must fail
+    // closed on MM_BUSY until *ctx launches the new image. Failure
+    // exits die via sys_exit(127) and exit_bookkeeping sweeps this
+    // mark (walker == self). A failed mark leaves the pml4 unmarked
+    // and map_loads' yield_ok self-disables for TASKS-resident t.
+    let exec_marked = mm_busy_mark(t.pml4);
     // vfork contract: the exec'ing task just left its parent's
     // address space — resume the suspended vfork parent (Linux's
     // vfork_done completes at exec_mmap, before the new image
@@ -50021,6 +50054,9 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
             }
         }
         t.fx = unsafe { *core::ptr::addr_of!(INIT_FX) };
+        if exec_marked {
+            mm_busy_unmark(t.pml4);
+        }
         *ctx = UCtx::launch(t.entry, t.stack_top - 0x28);
         return true;
     }
@@ -50089,6 +50125,9 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     }
     // SAFETY: read of the init-time capture -- exec resets FPU too.
     t.fx = unsafe { *core::ptr::addr_of!(INIT_FX) };
+    if exec_marked {
+        mm_busy_unmark(t.pml4);
+    }
     *ctx = if t.is_compat {
         UCtx::launch_compat(t.entry, rsp)
     } else {
@@ -50125,7 +50164,16 @@ fn spawn_idx(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     let Some(mut t) = load(img) else {
         return None;
     };
-    let args = exec_args_scratch();
+    // Heap-staged args: interp_load's map_loads windows can suspend
+    // this build while another task stages its own exec args — the
+    // shared EXEC_BUF slot made that a cross-task argv clobber.
+    let args_p = exec_args_alloc();
+    if args_p.is_null() {
+        t.reap();
+        return None;
+    }
+    let _args_free = ExecArgsFree(args_p);
+    let args = unsafe { &mut *args_p };
     let n = name.len().min(EXEC_STR_CAP - 1);
     args.argv[0][..n].copy_from_slice(&name.as_bytes()[..n]);
     args.argv_len[0] = n + 1;
