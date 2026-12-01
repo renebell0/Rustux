@@ -6104,6 +6104,20 @@ fn map_page32(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
     Some(f)
 }
 
+/// True when `t`'s storage lies inside the global TASKS table — a
+/// live task (exec-into-self's `t`) rather than spawn's stack-local
+/// `c` under construction. execwin gates on this: a window suspended
+/// mid-map_loads leaves the task's OWN mm half-built while visible
+/// in TASKS as Runnable — the run-453 regression (bisected: fork
+/// windows clean, execwin FAILs+wedge+2-frame leak; spawn-only gate
+/// gates green, zero leak, no wedge).
+fn task_in_tasks(t: &Task) -> bool {
+    let base = core::ptr::addr_of!(TASKS).cast::<u8>();
+    let end = unsafe { base.add(core::mem::size_of_val(&*core::ptr::addr_of!(TASKS))) };
+    let p = core::ptr::from_ref(t).cast::<u8>();
+    p >= base && p < end
+}
+
 /// Populate `t`'s address space from the ELF image's PT_LOAD
 /// segments and record their VMAs. All header fields are hostile —
 /// every extent is checked before use. `track_brk` extends the break
@@ -6116,8 +6130,9 @@ fn map_loads(t: &mut Task, e: &elf::Elf, img: &[u8], track_brk: bool) -> bool {
     // PT_LOAD page eagerly (run-441 measured execve at 66ms). Plain
     // syscall frame, single reachability context. The shared-mm gate
     // matters doubly here: a sibling thread could run on the mm
-    // being torn down/rebuilt.
-    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(t.pml4);
+    // being torn down/rebuilt. task_in_tasks keeps windows off
+    // exec-into-self until the half-built-mm observation is found.
+    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(t.pml4) && !task_in_tasks(t);
     let mut since = 0u32;
     macro_rules! execwin {
         () => {
