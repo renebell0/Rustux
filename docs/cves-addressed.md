@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**636 unique CVEs recorded.**
+**639 unique CVEs recorded.**
 
 ## klib ports
 
@@ -461,6 +461,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53035 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT |
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
+| CVE-2023-53055 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2023-53088 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-53133 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2023-53344 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… | audit run-91 scoped quick (security-audit skill): 0 confirmed; cve-now fs/aio.c class sweep — 14 hits all absent-subsystem or absent-construct. Verified: minimal image aiotest 0 f… |
@@ -543,6 +544,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-41932 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
+| CVE-2024-42318 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2024-45013 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… | audit run-27 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6238, CVE-2025-21927, CVE-2023-6535/6536/6356, CVE-2026-89972, CVE-2024-45013, CVE-2026-99… |
 | CVE-2024-45013 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… | audit run-28 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6536/6535/6356, CVE-2024-51566/51562, CVE-2024-45013, CVE-2025-68756, CVE-2023-6238 — n/a… |
 | CVE-2024-45013 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… | audit run-28 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2023-6536/6535/6356, CVE-2024-51566/51562, CVE-2024-45013, CVE-2025-68756, CVE-2023-6238 — n/a… |
@@ -1076,3 +1078,4 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-99725 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
+| CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
