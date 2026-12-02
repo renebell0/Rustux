@@ -16629,8 +16629,11 @@ pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
     r
 }
 
-pub fn sys_uname(buf: u64) -> u64 {
-    if !range_ok_w(buf, 390) {
+/// `old` selects struct old_utsname — the pre-domainname 5-field
+/// layout (325B) served by i386 olduname(109)/_uname(59); the
+/// modern 6-field utsname is 390B.
+pub fn sys_uname(buf: u64, old: bool) -> u64 {
+    if !range_ok_w(buf, if old { 325 } else { 390 }) {
         return EFAULT;
     }
     // machine reports the task's bitness like a real 32-bit
@@ -16642,8 +16645,8 @@ pub fn sys_uname(buf: u64) -> u64 {
     };
     let fields: [&[u8]; 4] = [b"Rustux", b"", b"0.1.0", b"rustux kernel"];
     for (i, f) in fields.iter().enumerate() {
-        // SAFETY: buf validated writable for 390 bytes; each field
-        // starts zeroed at its 65-byte slot.
+        // SAFETY: buf validated writable for the struct size; each
+        // field starts zeroed at its 65-byte slot.
         unsafe {
             core::ptr::write_bytes((buf + i as u64 * 65) as *mut u8, 0, 65);
             core::ptr::copy_nonoverlapping(
@@ -16675,12 +16678,14 @@ pub fn sys_uname(buf: u64) -> u64 {
             (buf + 4 * 65) as *mut u8,
             machine.len().min(64),
         );
-        core::ptr::write_bytes((buf + 5 * 65) as *mut u8, 0, 65);
-        core::ptr::copy_nonoverlapping(
-            domain.as_ptr(),
-            (buf + 5 * 65) as *mut u8,
-            dlen.min(64),
-        );
+        if !old {
+            core::ptr::write_bytes((buf + 5 * 65) as *mut u8, 0, 65);
+            core::ptr::copy_nonoverlapping(
+                domain.as_ptr(),
+                (buf + 5 * 65) as *mut u8,
+                dlen.min(64),
+            );
+        }
     }
     0
 }

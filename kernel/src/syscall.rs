@@ -674,7 +674,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_WRITEV => sys_writev(ctx, a1, a2, a3),
         NR_IOCTL => user::sys_ioctl(a1, a2, a3),
         NR_NANOSLEEP => user::sys_nanosleep(ctx, a1, a2),
-        NR_UNAME => user::sys_uname(a1),
+        NR_UNAME => user::sys_uname(a1, false),
         NR_GETTIMEOFDAY => user::sys_gettimeofday(a1, a2),
         NR_GETUID => user::sys_getuid(),
         // Ring 0 Surgeon fault-injection hook (test interface, no Linux
@@ -1070,7 +1070,11 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         91 => user::sys_munmap(a1, a2),
         93 => user::fd_ftruncate(a1, a2),
         118 => user::fd_fsync(a1),
-        122 => user::sys_uname(a1),
+        122 => user::sys_uname(a1, false),
+        // olduname(109)/_uname(59): struct old_utsname — 5 fields,
+        // no domainname (325B vs 390B).
+        109 => user::sys_uname(a1, true),
+        59 => user::sys_uname(a1, true),
         125 => user::sys_mprotect(a1, a2, a3),
         158 => user::sys_sched_yield(ctx),
         183 => user::sys_getcwd(a1, a2),

@@ -1936,6 +1936,38 @@ void main32(void) {
         checkl(sc6(117, 24, shid, 0, 0, (long)mq, 0) == 0, __LINE__); // RMID
     }
 
+    // --- run-490: olduname(109)/_uname(59) -> struct old_utsname ---
+    // 5 fields x 65B = 325B: sysname@0 nodename@65 release@130
+    // version@195 machine@260. NO domainname — byte 325+ must be
+    // untouched (modern uname(122) writes 390B incl. domainname).
+    {
+        static unsigned char ub[512];
+        for (int i = 0; i < 512; i++) ub[i] = 0xaa;
+        checkl(sc1(109, (long)ub) == 0, __LINE__);
+        checkl(ub[0] == 'R' && ub[5] == 'x', __LINE__);   // "Rustux"
+        checkl(ub[260] == 'i' && ub[261] == '6' && ub[262] == '8'
+              && ub[263] == '6', __LINE__); // "i686"
+        checkl(ub[325] == 0xaa && ub[389] == 0xaa && ub[400] == 0xaa,
+              __LINE__); // domainname slot never written
+        for (int i = 0; i < 512; i++) ub[i] = 0xaa;
+        checkl(sc1(59, (long)ub) == 0, __LINE__);
+        checkl(ub[0] == 'R' && ub[325] == 0xaa, __LINE__);
+        checkl(sc1(109, 0x10) == -14, __LINE__);          // EFAULT
+        // Modern uname(122) still writes all 390B — the domainname
+        // slot is zeroed then the live domain copied in. Late-suite
+        // runs share a uts namespace that may carry a non-empty
+        // domain, so assert the slot was WRITTEN (no 0xaa survives
+        // the zero-fill+copy), not that it reads zero.
+        for (int i = 0; i < 512; i++) ub[i] = 0xaa;
+        checkl(sc1(122, (long)ub) == 0, __LINE__);
+        {
+            int untouched = 0;
+            for (int k = 325; k < 390; k++)
+                if (ub[k] == 0xaa) untouched++;
+            checkl(untouched == 0, __LINE__);
+        }
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 
