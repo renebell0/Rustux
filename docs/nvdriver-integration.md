@@ -79,7 +79,30 @@ qemu-based. Options, in order of practicality:
 - **Userspace-first validation** — nvdriver's own oracle/unit tests are
   host-runnable; logic bugs can be caught before any hardware touch.
 
-No kernel work beyond M1 should start until this is answered.
+**ANSWERED (Dec 2025)**: the user has two dedicated test machines —
+an **RTX 2080 Super** (Turing, TU104) and an **RTX 3090 Ti** (Ampere, GA102).
+Both are GSP-RM family — no pre-GSP hardware is available, so the native
+pre-GSP HAL path (Volta/Pascal) is OUT of the initial plan and the GSP-RM
+transport becomes the mainline target. This is well-supported territory:
+nvdriver's Turing+ support is verified upstream on **RTX 3090** (plus
+3050 Ti Laptop and 4060), and GA10x has a dedicated split-RM path
+(`kernel/ga10x*.rs` + `gpu/gsp_*.rs`). **Primary target: the 3090 Ti**
+(same silicon generation as upstream's verified 3090); the 2080 Super is
+the secondary/cross-check target (Turing exercises the same GSP transport
+with an older firmware interface revision).
+
+Consequences vs the original ladder:
+- GSP firmware blobs are REQUIRED from the first hardware rung (~tens of MB
+  per generation, extracted from NVIDIA's driver package or shipped in
+  nvdriver's install flow) — the initrd/payload machinery must carry them.
+- M3 re-scopes from "Volta native bring-up" to "GSP-RM bring-up on GA102":
+  load GSP firmware, boot the GSP processor, establish the RPC channel,
+  first RM-API control call round-trip.
+- Iteration is bare-metal on the test machines (they are separate physical
+  boxes) — a slower loop than qemu; mitigate by keeping every qemu-verifiable
+  layer (build, PCI-probe logic, ioctl routing) in the standard pipeline and
+  batching hardware runs. Boot media: rustux already boots UEFI — USB or
+  disk install on the test box.
 
 ## Milestone ladder
 
@@ -96,10 +119,11 @@ No kernel work beyond M1 should start until this is answered.
   facility set — PCI/BAR access, DMA allocation, MSI registration, timers,
   firmware loading. Sized by the C shim's 7.5k lines but much of it is
   MODVERSIONS/ABI-bridge noise irrelevant to us; the real core is smaller.
-- **M3 — Volta/Pascal native bring-up** (needs hardware): the pre-GSP native
-  Rust HAL path — the most mature part of nvdriver — initialize the GPU,
-  prove the engine boots: register reads/writes, clock/telemetry queries.
-  Proof: hardware telemetry values in the boot log / a device node.
+- **M3 — GSP-RM bring-up on the 3090 Ti** (needs hardware): load the GA102
+  GSP firmware blob, boot the GSP, establish the RM-API RPC transport, first
+  control call round-trip, clock/telemetry query. Proof: hardware telemetry
+  in the boot log / a device node. (Original scope was Volta pre-GSP native —
+  re-scoped: no pre-GSP hardware available.)
 - **M4 — RM-API ioctl surface** (needs hardware): the `/dev/nvidia*` nodes
   wired through rustux's VFS+ioctl path to `nv_rs_core::rmapi`. First client:
   a minimal rustux userspace ioctl test (open/close/alloc/query), CUDA
@@ -112,9 +136,9 @@ scoped audit, docs. M2+ additionally gate on-hardware.
 
 ## Decision points for the user
 
-1. **Hardware**: is there a machine/GPU available for passthrough or bare-metal
-   testing? Which GPU generation? (Volta/Pascal = native Rust path, most
-   mature; anything Turing+ = GSP-RM.)
+1. **Hardware**: ANSWERED — RTX 3090 Ti primary (matches upstream-verified
+   RTX 3090 silicon), RTX 2080 Super secondary. Both GSP-RM; bare-metal
+   iteration on the dedicated boxes.
 2. **Scope ambition**: compute-only (M3/M4 — the CUDA/compute story) vs display
    (modesetting is nvidia-modeset territory, a separate large piece — out of
    initial scope; rustux keeps fbcon for display).
