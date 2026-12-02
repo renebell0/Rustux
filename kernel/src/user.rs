@@ -13622,27 +13622,38 @@ pub fn sys_ipc(
 /// clock_settime(clk, ts): REALTIME is the only settable clock —
 /// replace the epoch base so wall_now reports the requested second
 /// forward; the tick delta keeps it monotonic from there.
-pub fn sys_clock_settime(clk: u64, ts: u64) -> u64 {
+pub fn sys_clock_settime(clk: u64, ts: u64, ts32: bool) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const EFAULT_: u64 = EFAULT;
     if clk != 0 {
         return EINVAL;
     }
-    if !range_ok(ts, 16) {
+    // timespec32 is 8B {s32,s32}; timespec64 is 16B {i64,i64}.
+    let sz = if ts32 { 8 } else { 16 };
+    if !range_ok(ts, sz) {
         return EFAULT_;
-    }
-    if cur_mut().is_none_or(|t| t.uid != 0) {
-        return EPERM_; // CAP_SYS_TIME
     }
     // SAFETY: validated user timespec under cur cr3.
     let (sec, nsec) = unsafe {
-        (
-            (ts as *const i64).read_unaligned(),
-            (ts as *const i64).add(1).read_unaligned(),
-        )
+        if ts32 {
+            (
+                (ts as *const i32).read_unaligned() as i64,
+                (ts as *const i32).add(1).read_unaligned() as i64,
+            )
+        } else {
+            (
+                (ts as *const i64).read_unaligned(),
+                (ts as *const i64).add(1).read_unaligned(),
+            )
+        }
     };
+    // Timespec validity precedes the CAP_SYS_TIME gate (Linux
+    // validates in do_clock_settime before clock_set runs).
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return EINVAL;
+    }
+    if cur_mut().is_none_or(|t| t.uid != 0) {
+        return EPERM_; // CAP_SYS_TIME
     }
     wall_set(sec as u64);
     0
@@ -19291,17 +19302,23 @@ pub fn sys_getcwd(buf: u64, len: u64) -> u64 {
 }
 
 /// clock_getres(clk, res): the APIC ticks at 100Hz — 10ms.
-pub fn sys_clock_getres(_clk: u64, res: u64) -> u64 {
+pub fn sys_clock_getres(_clk: u64, res: u64, ts32: bool) -> u64 {
     if res == 0 {
         return 0;
     }
-    if !range_ok_w(res, 16) {
+    let sz = if ts32 { 8 } else { 16 };
+    if !range_ok_w(res, sz) {
         return EFAULT;
     }
-    // SAFETY: res validated writable for 16 bytes.
+    // SAFETY: res validated writable for sz bytes.
     unsafe {
-        (res as *mut u64).write_unaligned(0);
-        (res as *mut u64).add(1).write_unaligned(10_000_000);
+        if ts32 {
+            (res as *mut i32).write_unaligned(0);
+            (res as *mut i32).add(1).write_unaligned(10_000_000);
+        } else {
+            (res as *mut u64).write_unaligned(0);
+            (res as *mut u64).add(1).write_unaligned(10_000_000);
+        }
     }
     0
 }
@@ -22276,32 +22293,57 @@ pub fn sys_personality(p: u64) -> u64 {
 /// stored so a set->query round-trips like Linux; SETOFFSET and
 /// ADJTIME are accepted inert (no real clock-adjust loop exists).
 /// Unknown mode bits EINVAL. Returns the clock state — TIME_OK.
+/// adjtimex(159)/clock_adjtime(305) native: __kernel_timex layout.
 pub fn sys_adjtimex(buf: u64) -> u64 {
-    adjtimex_core(buf)
+    adjtimex_core(buf, false)
+}
+
+/// i386 adjtimex(124)/clock_adjtime(343): old_timex32 layout —
+/// every long field is s32, time is old_timeval32 {s32,s32}.
+pub fn sys_adjtimex32(buf: u64) -> u64 {
+    adjtimex_core(buf, true)
 }
 
 /// clock_adjtime(305): glibc's adjtimex() wrapper calls THIS with
 /// CLOCK_REALTIME(0) — the legacy 159 arm and the dynamic-clock
 /// path share one core. clk!=0 would be a posix-clock fd; none
 /// exist here, so EINVAL like an unknown clk id.
-pub fn sys_clock_adjtime(clk: u64, buf: u64) -> u64 {
+pub fn sys_clock_adjtime(clk: u64, buf: u64, t32: bool) -> u64 {
+    // Linux copies the timex before resolving the clockid, so a
+    // bad buffer reports EFAULT ahead of the clk EINVAL.
+    let sz = if t32 { TIMEX32_SZ } else { TIMEX_SZ };
+    if !range_ok(buf, sz as u64) {
+        return EFAULT;
+    }
     if clk != 0 {
         return EINVAL;
     }
-    adjtimex_core(buf)
+    adjtimex_core(buf, t32)
 }
 
-fn adjtimex_core(buf: u64) -> u64 {
+fn r32(b: u64, off: usize) -> i32 {
+    // SAFETY: caller validated the window.
+    unsafe { ((b as *const u8).add(off) as *const i32).read_unaligned() }
+}
+fn w32(b: u64, off: usize, v: i32) {
+    // SAFETY: caller validated the window.
+    unsafe { ((b as *const u8).add(off) as *mut i32).write_unaligned(v) }
+}
+
+const TIMEX_SZ: usize = 208; // sizeof(struct __kernel_timex)
+const TIMEX32_SZ: usize = 120; // sizeof(struct old_timex32)
+
+fn adjtimex_core(buf: u64, t32: bool) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
-    const TIMEX: usize = 232;
     // modes bits the kernel accepts (linux/timex.h ADJ_*)
     const KNOWN_MODES: u32 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20
         | 0x80 | 0x100 | 0x1000 | 0x2000 | 0x4000 | 0x8000;
-    if !range_ok(buf, 8) {
+    let sz = if t32 { TIMEX32_SZ } else { TIMEX_SZ };
+    if !range_ok(buf, sz as u64) {
         return EFAULT;
     }
     let Some(t) = cur_mut() else { return EINVAL };
-    // SAFETY: buf readable for 8 bytes (checked).
+    // SAFETY: buf readable for sz bytes (checked).
     let modes = unsafe { (buf as *const u32).read_unaligned() };
     if modes & !KNOWN_MODES != 0 {
         return EINVAL;
@@ -22309,9 +22351,90 @@ fn adjtimex_core(buf: u64) -> u64 {
     if modes != 0 && t.uid != 0 {
         return EPERM_;
     }
-    if !range_ok(buf, TIMEX as u64) || !range_ok_w(buf, TIMEX as u64) {
+    if !range_ok_w(buf, sz as u64) {
         return EFAULT;
     }
+    if !t32 {
+        // SAFETY: buf writable for TIMEX_SZ bytes (checked).
+        return unsafe { adjtimex_fields(buf as *mut u8, modes) };
+    }
+    // old_timex32 -> __kernel_timex staging (get_old_timex32):
+    // every s32 field sign-extends to the i64 slot; tai is
+    // output-only so it is not read on the way in.
+    let mut nb = [0u8; TIMEX_SZ];
+    unsafe {
+        let b = nb.as_mut_ptr();
+        let put = |off32: usize, off64: usize, sz64: usize| {
+            let v = r32(buf, off32) as i64;
+            match sz64 {
+                8 => (b.add(off64) as *mut i64).write_unaligned(v),
+                4 => (b.add(off64) as *mut i32)
+                    .write_unaligned(v as i32),
+                _ => unreachable!(),
+            }
+        };
+        put(4, 8, 8); // offset
+        put(8, 16, 8); // freq
+        put(12, 24, 8); // maxerror
+        put(16, 32, 8); // esterror
+        put(20, 40, 4); // status
+        put(24, 48, 8); // constant
+        put(28, 56, 8); // precision
+        put(32, 64, 8); // tolerance
+        put(36, 72, 8); // time.tv_sec
+        put(40, 80, 8); // time.tv_usec
+        put(44, 88, 8); // tick
+        put(48, 96, 8); // ppsfreq
+        put(52, 104, 8); // jitter
+        put(56, 112, 4); // shift
+        put(60, 120, 8); // stabil
+        put(64, 128, 8); // jitcnt
+        put(68, 136, 8); // calcnt
+        put(72, 144, 8); // errcnt
+        put(76, 152, 8); // stbcnt
+        let ret = adjtimex_fields(b, modes);
+        // put_old_timex32: full write-back, C-style i64->s32
+        // truncation; the pad tail @84..119 stays zeroed.
+        let get = |off64: usize| -> i64 {
+            (b.add(off64) as *const i64).read_unaligned()
+        };
+        let emit = |off32: usize, off64: usize| {
+            w32(buf, off32, get(off64) as i32);
+        };
+        emit(4, 8); // offset
+        emit(8, 16); // freq
+        emit(12, 24); // maxerror
+        emit(16, 32); // esterror
+        emit(20, 40); // status
+        emit(24, 48); // constant
+        emit(28, 56); // precision
+        emit(32, 64); // tolerance
+        emit(36, 72); // time.tv_sec
+        emit(40, 80); // time.tv_usec
+        emit(44, 88); // tick
+        emit(48, 96); // ppsfreq
+        emit(52, 104); // jitter
+        emit(56, 112); // shift
+        emit(60, 120); // stabil
+        emit(64, 128); // jitcnt
+        emit(68, 136); // calcnt
+        emit(72, 144); // errcnt
+        emit(76, 152); // stbcnt
+        w32(buf, 80, (b.add(160) as *const i32).read_unaligned()); // tai
+        // put_old_timex32 memsets the whole struct — the pad tail
+        // @84..119 is zeroed on the way out.
+        for i in 0..9 {
+            w32(buf, 84 + i * 4, 0);
+        }
+        ret
+    }
+}
+
+/// The shared timex body over a native __kernel_timex buffer —
+/// reads the mode-selected inputs into the statics and writes the
+/// full output image back, returning the clock-state code.
+/// SAFETY: b must point at TIMEX_SZ writable bytes.
+unsafe fn adjtimex_fields(b: *mut u8, modes: u32) -> u64 {
     // Stored adjustments — inert but they round-trip (offsets/
     // freq/tick/status live until the next set).
     static mut A_OFF: i64 = 0;
@@ -22323,7 +22446,6 @@ fn adjtimex_core(buf: u64) -> u64 {
     static mut A_TICK: i64 = 10_000; // 100Hz -> 10000us
     static mut A_TAI: i64 = 37;
     unsafe {
-        let b = buf as *mut u8;
         if modes & 0x01 != 0 {
             A_OFF = (b.add(8) as *const i64).read_unaligned();
         }
@@ -22343,11 +22465,23 @@ fn adjtimex_core(buf: u64) -> u64 {
                 (b.add(40) as *const u32).read_unaligned() & 0x3fff;
         }
         if modes & 0x20 != 0 {
-            A_CON = (b.add(48) as *const i64).read_unaligned();
+            // ADJ_TIMECONST: clamp 0..MAXTC(10), +4 while !STA_NANO
+            // (the 0x3fff status mask keeps NANO clear), re-clamp.
+            let mut tc = (b.add(48) as *const i64).read_unaligned()
+                .clamp(0, 10);
+            if A_STA & 0x4000 == 0 {
+                tc += 4;
+            }
+            A_CON = tc.clamp(0, 10);
         }
+        // ADJ_TAI reads the CONSTANT field (ntp.c: txc->constant is
+        // the TAI payload, bounded 0..=MAX_TAI_OFFSET) — tai@160 is
+        // output-only and stays zeroed on the compat32 input.
         if modes & 0x80 != 0 {
-            A_TAI =
-                (b.add(160) as *const i32).read_unaligned() as i64;
+            let c = (b.add(48) as *const i64).read_unaligned();
+            if (0..=100_000).contains(&c) {
+                A_TAI = c;
+            }
         }
         if modes & 0x4000 != 0 {
             A_TICK = (b.add(88) as *const i64).read_unaligned();
@@ -22362,10 +22496,20 @@ fn adjtimex_core(buf: u64) -> u64 {
         (b.add(40) as *mut u32).write_unaligned(A_STA);  // status
         (b.add(48) as *mut i64).write_unaligned(A_CON);  // constant
         (b.add(56) as *mut i64).write_unaligned(1);       // precision
-        // tolerance @64 left untouched
+        (b.add(64) as *mut i64)
+            .write_unaligned(32_768_000); // tolerance = MAXFREQ_SCALED/PPM_SCALE
         (b.add(72) as *mut i64).write_unaligned(ws as i64);   // tv_sec
         (b.add(80) as *mut i64).write_unaligned((wns / 1000) as i64);
         (b.add(88) as *mut i64).write_unaligned(A_TICK); // tick
+        // PPS is not implemented — Linux zeroes every PPS field.
+        (b.add(96) as *mut i64).write_unaligned(0);  // ppsfreq
+        (b.add(104) as *mut i64).write_unaligned(0); // jitter
+        (b.add(112) as *mut u32).write_unaligned(0); // shift
+        (b.add(120) as *mut i64).write_unaligned(0); // stabil
+        (b.add(128) as *mut i64).write_unaligned(0); // jitcnt
+        (b.add(136) as *mut i64).write_unaligned(0); // calcnt
+        (b.add(144) as *mut i64).write_unaligned(0); // errcnt
+        (b.add(152) as *mut i64).write_unaligned(0); // stbcnt
         (b.add(160) as *mut i32).write_unaligned(A_TAI as i32); // tai
         // clock state = the return: TIME_ERROR while unsynchronized
         if A_STA & 0x40 != 0 {

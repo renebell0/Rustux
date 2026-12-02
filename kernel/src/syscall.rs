@@ -765,7 +765,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         209 => user::sys_io_cancel(a1, a2, a3),
         210 => user::sys_io_getevents(ctx, a1, a2, a3, a4, a5, 0, false),
         333 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6, false),
-        227 => user::sys_clock_settime(a1, a2),
+        227 => user::sys_clock_settime(a1, a2, false),
         221 => user::sys_fadvise64(a1, a2, a3, a4),
         203 => user::sys_sched_setaffinity(a1, a2, a3),
         // small classics III: alt stack + robust-list peer read +
@@ -896,7 +896,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_UNLINK => sys_unlinkat(u64::MAX, a1, 0),
         NR_UNLINKAT => sys_unlinkat(a1, a2, a3),
         NR_GETRLIMIT => user::sys_prlimit64(0, a1, 0, a2),
-        NR_CLOCK_GETRES => user::sys_clock_getres(a1, a2),
+        NR_CLOCK_GETRES => user::sys_clock_getres(a1, a2, false),
         NR_SCHED_YIELD => user::sys_sched_yield(ctx),
         NR_GETPGRP => user::sys_getpgrp(),
         NR_GETPGID => user::sys_getpgid(a1),
@@ -951,7 +951,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         329..=331 => user::sys_pkey(a1, a2, a3),
         135 => user::sys_personality(a1),
         159 => user::sys_adjtimex(a1),
-        305 => user::sys_clock_adjtime(a1, a2),
+        305 => user::sys_clock_adjtime(a1, a2, false),
         303 => sys_name_to_handle_at(a1, a2, a3, a4, a5),
         304 => user::sys_open_by_handle_at(a1, a2, a3),
         312 => user::sys_kcmp(a1, a2, a3, a4, a5),
@@ -1559,6 +1559,17 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         432 => user::sys_fsmount(a1, a2, a3),
         433 => sys_fspick(a1, a2, a3),
         442 => sys_mount_setattr(a1, a2, a3, a4, a5),
+        // run-494: clock/timex family. adjtimex(124) and
+        // clock_adjtime(343) take old_timex32 (all s32 fields,
+        // 120B); the _time64 nrs share the fixed-width
+        // __kernel_timex/timespec64 layouts with the native ABI.
+        124 => user::sys_adjtimex32(a1),
+        264 => user::sys_clock_settime(a1, a2, true),
+        266 => user::sys_clock_getres(a1, a2, true),
+        343 => user::sys_clock_adjtime(a1, a2, true),
+        404 => user::sys_clock_settime(a1, a2, false),
+        405 => user::sys_clock_adjtime(a1, a2, false),
+        406 => user::sys_clock_getres(a1, a2, false),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

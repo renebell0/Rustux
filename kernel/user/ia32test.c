@@ -2230,6 +2230,103 @@ void main32(void) {
               __LINE__); // mount_setattr size<32
     }
 
+    // ---- clock/timex family: adjtimex(124)/clock_adjtime(343)
+    // take old_timex32 — 120B of s32 fields (time is a timeval32
+    // at @36); the _time64 nrs share the native layouts
+    // (__kernel_timex 208B / timespec64 16B); clock_settime(264)
+    // and clock_getres(266) take timespec32 {s32,s32}.
+    {
+        // clock_getres(266): timespec32 {sec=0, nsec=10ms}.
+        // The impl is clockid-agnostic like clock_gettime — any
+        // clk (REALTIME or MONOTONIC) returns the same resolution.
+        int gr[2];
+        checkl(sc2(266, 0, (long)gr) == 0, __LINE__);
+        checkl(gr[0] == 0 && gr[1] == 10000000, __LINE__);
+        checkl(sc2(266, 1, (long)gr) == 0, __LINE__); // MONOTONIC ok
+        checkl(sc2(266, 0, 0x10) == -14, __LINE__); // EFAULT
+        // clock_getres_time64(406): timespec64 {i64,i64}.
+        long long gr64[2];
+        checkl(sc2(406, 0, (long)gr64) == 0, __LINE__);
+        checkl(gr64[0] == 0 && gr64[1] == 10000000, __LINE__);
+
+        // adjtimex(124): SET then QUERY so the assertions do not
+        // depend on globals accttest leaves mutated (it clears
+        // STA_UNSYNC and sets tick=9999 earlier in the suite).
+        // u32 index == byte offset/4 in old_timex32:
+        // status@20->5, constant@24->6 (ADJ_TAI payload!),
+        // precision@28->7, tolerance@32->8, time.sec@36->9,
+        // time.usec@40->10, tick@44->11, ppsfreq@48->12,
+        // tai@80->20, pads@84..->21..29.
+        unsigned int tx32[30];
+        for (int i = 0; i < 30; i++) tx32[i] = 0;
+        // modes = ADJ_STATUS(0x10)|ADJ_TAI(0x80)|ADJ_TICK(0x4000)
+        tx32[0] = 0x4090;
+        tx32[5] = 0x40;   // status: STA_UNSYNC
+        tx32[6] = 40;     // constant: TAI offset payload (distinct from default 37)
+        tx32[11] = 10000; // tick: 100Hz usecs
+        long ats = sc1(124, (long)tx32);
+        checkl(ats == 5, __LINE__); // TIME_ERROR while UNSYNC
+        for (int i = 0; i < 30; i++) tx32[i] = 0;
+        long atx = sc1(124, (long)tx32);
+        checkl(atx == 5 || atx == 0, __LINE__); // clock state
+        checkl(tx32[5] == 0x40, __LINE__); // STA_UNSYNC
+        checkl(tx32[7] == 1, __LINE__); // precision
+        checkl(tx32[8] == 32768000, __LINE__); // tolerance ppm-scaled
+        checkl((long)tx32[9] > 0, __LINE__); // wall tv_sec
+        checkl(tx32[10] < 1000000, __LINE__); // wall tv_usec
+        checkl(tx32[11] == 10000, __LINE__); // tick round-trip
+        checkl(tx32[12] == 0 && tx32[16] == 0, __LINE__); // PPS zeroed
+        checkl(tx32[20] == 40, __LINE__); // tai via constant payload
+        checkl(tx32[21] == 0 && tx32[29] == 0, __LINE__); // pad tail
+        // Unknown ADJ_* mode bit -> EINVAL.
+        tx32[0] = 0x80000000;
+        checkl(sc1(124, (long)tx32) == -22, __LINE__);
+
+        // clock_adjtime(343): same old_timex32 layout, shared
+        // kernel state — the values set via 124 show up here.
+        for (int i = 0; i < 30; i++) tx32[i] = 0;
+        long caj = sc2(343, 0, (long)tx32);
+        checkl(caj == 5 || caj == 0, __LINE__);
+        checkl(tx32[5] == 0x40 && tx32[11] == 10000 &&
+              tx32[20] == 40, __LINE__);
+        // clk!=REALTIME -> EINVAL (no posix-clock fds exist).
+        checkl(sc2(343, 1, (long)tx32) == -22, __LINE__);
+
+        // clock_adjtime64(405): __kernel_timex, i64 fields.
+        // u32 index == byte/4: status u32@40->10, constant i64@48
+        // ->12/13, precision i64@56->14/15, tolerance i64@64->16/17,
+        // time.sec i64@72->18/19, tick i64@88->22/23,
+        // ppsfreq i64@96->24/25, tai i32@160->40.
+        unsigned int tx64[52]; // 208B
+        for (int i = 0; i < 52; i++) tx64[i] = 0;
+        long atx64 = sc2(405, 0, (long)tx64);
+        checkl(atx64 == 5 || atx64 == 0, __LINE__);
+        checkl(tx64[10] == 0x40, __LINE__); // status
+        checkl(tx64[14] == 1 && tx64[15] == 0, __LINE__); // precision
+        checkl(tx64[16] == 32768000 && tx64[17] == 0, __LINE__);
+        checkl(tx64[18] != 0, __LINE__); // wall tv_sec lo
+        checkl(tx64[22] == 10000 && tx64[23] == 0, __LINE__); // tick
+        checkl(tx64[24] == 0 && tx64[38] == 0, __LINE__); // PPS zeroed
+        checkl(tx64[40] == 40, __LINE__); // tai
+
+        // clock_settime(264): timespec32 — write back the time
+        // just read so the wall clock does not move.
+        int wts2[2];
+        checkl(sc2(265, 0, (long)wts2) == 0, __LINE__);
+        int sts[2] = { wts2[0], wts2[1] };
+        checkl(sc2(264, 0, (long)sts) == 0, __LINE__);
+        checkl(sc2(264, 1, (long)sts) == -22, __LINE__); // bad clk
+        int bnst[2] = { 0, 1000000000 };
+        checkl(sc2(264, 0, (long)bnst) == -22, __LINE__); // nsec range
+        checkl(sc2(264, 0, 0x10) == -14, __LINE__); // EFAULT
+
+        // clock_settime64(404): timespec64 — same round-trip.
+        long long wts64[2];
+        checkl(sc3(403, 0, (long)wts64, 0) == 0, __LINE__);
+        checkl(sc3(404, 0, (long)wts64, 0) == 0, __LINE__);
+        checkl(sc3(404, 1, (long)wts64, 0) == -22, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.
