@@ -12723,3 +12723,24 @@ Implication for the preemption project: the windows are individually correct-by-
 - cve-now `landlock LSM kernel CVE`: CVE-2024-42318 (cred_transfer loses restrictions — N/A: no cred struct, llayers live on Task; KEYCTL_SESSION_TO_PARENT cmd18 unimplemented→EINVAL), CVE-2023-53055 (fscrypt+landlock — no fscrypt), CVE-2026-99850 (fsverity ioctl-only fd — no fsverity).
 - Gate: `make run` exit 33, frames zero leak, lltest exit(0) parent + exit(100) sandboxed child (all probes: ABI validation ladder, add_rule EBUSY post-restrict, scoped create/write/read, EACCES outside, rename/link EXDEV, proc-fd/ftruncate/mmap EACCES, shebang interp EACCES).
 - Remaining landlock gaps (documented, future rungs): ABI v2+ (LANDLOCK_ACCESS_FS_REFER, truncate right split, IOCTL right), NET_PORT enforcement (currently EINVAL at create), LANDLOCK_RULE_PATH_BENEATH on non-dir handled, scoped signal/audit, per-net rules.
+
+## nvdriver M0 — vendored build integration (run-480, Dec 2)
+
+Milestone M0 of docs/nvdriver-integration.md landed: nv_rs_abi + nv_rs_core
+vendored into vendor/nv-rs/ (upstream pin db720ba, MIT, LICENSE included,
+refresh procedure in vendor/nv-rs/UPSTREAM); kernel links nv-rs-core as a
+cargo dependency; boot-time smoke proof calls the pure chip_arch::profile_for
+with GA102's PMC_BOOT_42 identity (arch 0x17 impl 2 — the RTX 3090 Ti) and
+logs resolution. Verified: "rustux: nvdriver: GA102 profile present,
+gsp=true mmu=Ver2"; boot test PASS exit 33; zero kernel-logic diff beyond
+the smoke. Key build facts: host rustc 1.100.0 == nvdriver's pinned
+toolchain; both crates compile clean for x86_64-unknown-none AND as cargo
+deps for x86_64-unknown-uefi; nested-workspace inheritance forced vendored
+copies with flattened Cargo.tomls over a git submodule (cargo resolves
+path deps inside the primary workspace tree against the outer root);
+vendor/** excluded in root workspace. Audit (quick, scoped): no new attack
+surface — crate is dead code except one pure constant-input call; nv_rs_core
+is forbid(unsafe), cannot express MMIO/unsafe; supply-chain mitigated by
+pin + vendored copy; cve-now: no entries for nvdriver, zero external crate
+deps. Next: M1 PCI probe (vendor 0x10de scan, PMC_BOOT read via BAR0) —
+qemu-verifiable structure, hardware-gated for real proof.

@@ -1,0 +1,342 @@
+//! Events: the OS event escapes `NV_ESC_ALLOC_OS_EVENT` (0xce) and `NV_ESC_FREE_OS_EVENT`
+//! (0xcf) and the event class `NV01_EVENT_OS_EVENT` (0x79; 0x05 names it through
+//! `hClass`).
+//!
+//! Original: `rm_ioctl` handles the two escapes in front of `RmIoctl`
+//! (`allocate_os_event`, `free_os_event`, `free_os_events` of the public `osapi.c`); the
+//! class is `_nv026867rm` `eventConstruct_IMPL` behind the parameter fixup
+//! `rmapiFixupAllocParams`. Requirements section 5 has the evidence per rule.
+//!
+//! All eleven events of the CUDA workload are dataless and none of them had to fire for
+//! the workload to finish. Events are registered and released here; nothing posts one, so
+//! `poll` on a file never reports readiness.
+//!
+//! Declared deviation: the original replaces the `data` field of the class parameters (the
+//! caller's descriptor number) by the kernel address of its event record and returns it to
+//! userspace. Here the reply is an opaque non-zero cookie (the serial number of the OS
+//! event record).
+use crate::rmapi::slab::{DefaultAlloc, RmAlloc, Slab};
+use crate::rmapi::status;
+use nv_rs_abi::NvStatus;
+
+pub const ESC_ALLOC_OS_EVENT: u32 = 0xce;
+pub const ESC_FREE_OS_EVENT: u32 = 0xcf;
+/// `nv_ioctl_alloc_os_event_t` and `nv_ioctl_free_os_event_t`: hClient, hDevice, fd,
+/// Status.
+pub const ESCAPE_BYTES: usize = 16;
+
+pub const CLASS_EVENT: u32 = 0x05;
+pub const CLASS_KERNEL_CALLBACK: u32 = 0x78;
+pub const CLASS_OS_EVENT: u32 = 0x79;
+pub const CLASS_KERNEL_CALLBACK_EX: u32 = 0x7e;
+/// NVOC class id of `Event`.
+pub const EVENT_CLASS_ID: u32 = 0xa4_ecfc;
+/// `NV0005_ALLOC_PARAMETERS`: hParentClient, hSrcResource, hClass, notifyIndex, data.
+pub const PARAMS: usize = 24;
+
+pub const NOTIFY_INDEX_MASK: u32 = 0xffff;
+pub const FLAG_CLIENT_RM: u32 = 0x0400_0000;
+pub const FLAG_NONSTALL_INTR: u32 = 0x0800_0000;
+pub const FLAG_WITHOUT_EVENT_DATA: u32 = 0x1000_0000;
+pub const FLAG_SUBDEVICE_SPECIFIC: u32 = 0x2000_0000;
+pub const FLAG_BROADCAST: u32 = 0x8000_0000;
+
+pub const OS_EVENTS: usize = 512;
+pub const EVENTS: usize = 512;
+
+/// One record of the open layer's event list (`nv_event_t`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OsEvent {
+    /// `hParent`: the client handle of the request (not validated by the original).
+    pub client: u32,
+    /// The descriptor number the caller named (not checked against the calling file).
+    pub fd: u32,
+    /// The file the escape came through (`nvfp`).
+    pub file: u64,
+    /// Identity of this record; what a class 0x79 allocation returns in `data`.
+    pub serial: u64,
+}
+
+/// What an event is registered on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Subdevice,
+    /// Another object that implements `INotifier` (a channel, an engine object).
+    Notifier,
+}
+
+/// One registered event (`EVENTNOTIFICATION` in the source object's list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub client: u32,
+    pub handle: u32,
+    /// `hSrcResource`.
+    pub source: u32,
+    pub notify_index: u32,
+    /// The OS event record the event posts to.
+    pub record: u64,
+    /// With `NONSTALL_INTR`: the event is also on the non-stall list of an engine.
+    pub nonstall: bool,
+}
+
+pub struct Table<A: RmAlloc = DefaultAlloc> {
+    pub os: Slab<OsEvent, 0, A>,
+    pub events: Slab<Event, 0, A>,
+    serial: u64,
+}
+
+impl<A: RmAlloc> Default for Table<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn word(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+fn put(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// `eventGetEngineTypeFromSubNotifyIndex`: whether a subdevice notifier index names an
+/// engine (the non-stall list of that engine receives the event). The indexes are those
+/// of `cl2080_notification.h`: FIFO method event, the copy engines, the graphics engines,
+/// and the video and security engines.
+pub fn nonstall_engine_exists(index: u32) -> bool {
+    matches!(
+        index,
+        // GR0, PPP, NVDEC0..7, PDEC, CE0..9
+        12..=32
+        // FIFO_EVENT_MTHD
+        | 35
+        // NVENC0..2
+        | 38..=40
+        // SEC2
+        | 115
+        // NVJPEG0..7
+        | 126..=133
+        // GR1..7, OFA0
+        | 146..=153
+        // CE10..19
+        | 166..=175
+        // OFA1
+        | 180
+        // NVENC3
+        | 183
+    )
+}
+
+/// The parameter fixup every Event-class allocation gets before the resource server
+/// looks at it (`rmapiFixupAllocParams`). `class` is the class of the request and
+/// `parent` its parent; both may change. `is_event` says whether a class resolves to the
+/// Event class.
+pub fn fixup(
+    root: u32,
+    parent: &mut u32,
+    class: &mut u32,
+    params: &mut [u8],
+    is_event: &dyn Fn(u32) -> bool,
+) -> NvStatus {
+    if params.len() < PARAMS {
+        return status::OK;
+    }
+    if *class == CLASS_EVENT {
+        *class = word(params, 8);
+    }
+    put(params, 4, *parent);
+    // No event under another client than its source: the object goes under the client.
+    if word(params, 0) != root {
+        *parent = root;
+    }
+    if is_event(*class) {
+        status::OK
+    } else {
+        status::INVALID_CLASS
+    }
+}
+
+pub struct Request<'a> {
+    pub client: u32,
+    pub handle: u32,
+    pub class: u32,
+    pub params: &'a mut [u8],
+}
+
+impl<A: RmAlloc> Table<A> {
+    pub const fn new() -> Self {
+        Self {
+            os: Slab::new(),
+            events: Slab::new(),
+            serial: 0,
+        }
+    }
+
+    fn record(&self, client: u32, fd: u32) -> Option<OsEvent> {
+        self.os
+            .iter()
+            .flatten()
+            .find(|record| record.client == client && record.fd == fd)
+            .copied()
+    }
+    pub fn os_event_count(&self) -> usize {
+        self.os.iter().flatten().count()
+    }
+    pub fn event_count(&self) -> usize {
+        self.events.iter().flatten().count()
+    }
+    pub fn event(&self, client: u32, handle: u32) -> Option<Event> {
+        self.events
+            .iter()
+            .flatten()
+            .find(|event| event.client == client && event.handle == handle)
+            .copied()
+    }
+
+    /// `NV_ESC_ALLOC_OS_EVENT`. `Err` is the escape's own failure (wrong size: the ioctl
+    /// fails and the block is not touched); otherwise the status field holds the result.
+    pub fn alloc_os_event(&mut self, file: u64, top: &mut [u8]) -> Result<(), NvStatus> {
+        if top.len() != ESCAPE_BYTES {
+            return Err(status::INVALID_ARGUMENT);
+        }
+        let (client, fd) = (word(top, 0), word(top, 8));
+        // Only one event per (client, descriptor); that and an allocation failure are
+        // both reported as INSUFFICIENT_RESOURCES.
+        let result = if self.record(client, fd).is_some() {
+            status::INSUFFICIENT_RESOURCES
+        } else {
+            match self.os.ensure_slot() {
+                Some(slot) => {
+                    self.serial += 1;
+                    *slot = Some(OsEvent {
+                        client,
+                        fd,
+                        file,
+                        serial: self.serial,
+                    });
+                    status::OK
+                }
+                None => status::INSUFFICIENT_RESOURCES,
+            }
+        };
+        put(top, 12, result.0);
+        Ok(())
+    }
+
+    /// `NV_ESC_FREE_OS_EVENT`: the record of (client, descriptor) leaves the list. Events
+    /// that reference it keep their registration (the original defers the release of the
+    /// record until they are gone).
+    pub fn free_os_event(&mut self, top: &mut [u8]) -> Result<(), NvStatus> {
+        if top.len() != ESCAPE_BYTES {
+            return Err(status::INVALID_ARGUMENT);
+        }
+        let (client, fd) = (word(top, 0), word(top, 8));
+        let result = match self
+            .os
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|record| record.client == client && record.fd == fd))
+        {
+            Some(slot) => {
+                *slot = None;
+                status::OK
+            }
+            None => status::INVALID_EVENT,
+        };
+        put(top, 12, result.0);
+        Ok(())
+    }
+
+    /// `rm_client_free_os_events`: a root client was freed.
+    pub fn purge_client(&mut self, client: u32) -> usize {
+        let mut purged = 0;
+        for slot in self.os.iter_mut() {
+            if slot.is_some_and(|record| record.client == client) {
+                *slot = None;
+                purged += 1;
+            }
+        }
+        purged
+    }
+
+    /// `free_os_events(nvfp, 0)` of `rm_cleanup_file_private`: a file was closed. The
+    /// original's test also matches records whose client handle is 0.
+    pub fn purge_file(&mut self, file: u64) -> usize {
+        let mut purged = 0;
+        for slot in self.os.iter_mut() {
+            if slot.is_some_and(|record| record.file == file || record.client == 0) {
+                *slot = None;
+                purged += 1;
+            }
+        }
+        purged
+    }
+
+    /// The Event constructor for a caller without kernel privilege, after
+    /// [`fixup`]. `source` says what `hSrcResource` of the client is: `None` when it does
+    /// not exist or does not implement `INotifier`.
+    pub fn construct(
+        &mut self,
+        request: &mut Request,
+        source: &dyn Fn(u32) -> Option<Source>,
+    ) -> NvStatus {
+        let params = &mut *request.params;
+        if params.len() < PARAMS {
+            return status::INVALID_ARGUMENT;
+        }
+        match request.class {
+            CLASS_OS_EVENT => {}
+            // Kernel callbacks need a kernel caller.
+            CLASS_KERNEL_CALLBACK | CLASS_KERNEL_CALLBACK_EX => return status::ILLEGAL_ACTION,
+            _ => return status::INVALID_CLASS,
+        }
+        let (notifier_client, source_handle, notify_index) =
+            (word(params, 0), word(params, 4), word(params, 12));
+        if notifier_client != 0 && notifier_client != request.client {
+            // A source under another client (serverGetClientUnderLock): not implemented.
+            return status::NOT_SUPPORTED;
+        }
+        // eventInit.
+        let Some(kind) = source(source_handle) else {
+            return status::INVALID_OBJECT;
+        };
+        // osUserHandleToKernelPtr: the descriptor names an OS event record of the client.
+        let fd = u64::from_le_bytes(params[16..24].try_into().unwrap());
+        let Some(record) = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| self.record(request.client, fd))
+        else {
+            return status::OBJECT_NOT_FOUND;
+        };
+        params[16..24].copy_from_slice(&record.serial.to_le_bytes());
+        // registerEventNotification.
+        let nonstall = notify_index & FLAG_NONSTALL_INTR != 0;
+        if nonstall {
+            if kind != Source::Subdevice {
+                return status::INVALID_ARGUMENT;
+            }
+            if !nonstall_engine_exists(notify_index & NOTIFY_INDEX_MASK) {
+                return status::NOT_SUPPORTED;
+            }
+        }
+        let Some(slot) = self.events.ensure_slot() else {
+            return status::INSUFFICIENT_RESOURCES;
+        };
+        *slot = Some(Event {
+            client: request.client,
+            handle: request.handle,
+            source: source_handle,
+            notify_index,
+            record: record.serial,
+            nonstall,
+        });
+        status::OK
+    }
+
+    /// `eventDestruct_IMPL`: the registration leaves the source's list.
+    pub fn destruct(&mut self, client: u32, handle: u32) {
+        for slot in self.events.iter_mut() {
+            if slot.is_some_and(|event| event.client == client && event.handle == handle) {
+                *slot = None;
+            }
+        }
+    }
+}
