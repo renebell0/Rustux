@@ -1813,6 +1813,49 @@ void main32(void) {
         checkl(sc4(284, 1, wpid, (long)wi, 4) == -10, __LINE__); // consumed
     }
 
+    // --- run-488: getdents(141) i386 dirent layout ---
+    // i386 dirent: ino u32@0, off u32@4, reclen u16@8, type u8@10,
+    // name@11 NUL-term, record aligned to 4 — NOT the x86-64
+    // dirent64 (u64 fields, name@19) or legacy dirent (name@18,
+    // type last byte).
+    {
+        static unsigned char db[4096];
+        long dfd = sc3(5, (long)"/", 0x10000, 0); // O_RDONLY|O_DIRECTORY
+        checkl(dfd >= 0, __LINE__);
+        checkl(sc3(141, dfd, (long)db, 0) == -22, __LINE__);      // EINVAL
+        checkl(sc3(141, dfd, 0x10, 64) == -14, __LINE__);        // EFAULT
+        long nfd = sc3(5, (long)"/motd.txt", 0, 0);              // regular file
+        checkl(nfd >= 0, __LINE__);
+        checkl(sc3(141, nfd, (long)db, 64) == -20, __LINE__);    // ENOTDIR
+        sc1(6, nfd);
+        long gn = sc3(141, dfd, (long)db, 4096);
+        checkl(gn > 0, __LINE__);
+        // First record is "." — ino=1, type DT_DIR(4), reclen 16.
+        checkl(*(unsigned int *)(db + 0) == 1, __LINE__);
+        checkl(*(unsigned int *)(db + 4) == 1, __LINE__);
+        checkl(*(unsigned short *)(db + 8) == 16, __LINE__);
+        checkl(db[10] == 4, __LINE__);
+        checkl(db[11] == '.' && db[12] == 0, __LINE__);
+        // Second record ".."; then walk the rest checking reclen
+        // sanity and NUL termination inside each record.
+        unsigned int rl = *(unsigned short *)(db + 8);
+        unsigned int rl2 = *(unsigned short *)(db + rl + 8);
+        checkl(rl2 == 16, __LINE__);
+        checkl(db[rl + 11] == '.' && db[rl + 12] == '.', __LINE__);
+        unsigned int walked = rl + rl2;
+        while (walked + 12 <= (unsigned int)gn) {
+            unsigned int r2 = *(unsigned short *)(db + walked + 8);
+            checkl(r2 >= 12 && walked + r2 <= (unsigned int)gn, __LINE__);
+            int nul = 0;
+            for (unsigned int k = walked + 11; k < walked + r2; k++)
+                if (db[k] == 0) { nul = 1; break; }
+            checkl(nul, __LINE__);
+            walked += r2;
+        }
+        checkl(walked == (unsigned int)gn, __LINE__);
+        sc1(6, dfd);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

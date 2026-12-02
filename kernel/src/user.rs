@@ -50979,7 +50979,11 @@ fn dir_add<'a>(
 /// only ever written inside it, and never partially (each record's
 /// reclen is checked against the remaining space before the write).
 /// EINVAL when count can't hold even the next record; 0 at the end.
-pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
+/// `fmt` selects the record layout: 0 = linux_dirent64 (getdents64
+/// on both ABIs), 1 = linux_dirent legacy (x86-64 getdents nr 78),
+/// 2 = i386 dirent (getdents nr 141 — u32 ino/off, d_type before
+/// the name, 4-byte record alignment).
+pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     const MAX: u64 = 1 << 20;
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -51193,10 +51197,12 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
         // linux_dirent (legacy getdents): same header but name@18
         // and d_type in the record's LAST byte — reclen = align8(
         // 18 + namelen + 1 NUL + 1 type).
-        let reclen = if legacy {
-            (18 + name.len() + 2 + 7) & !7
-        } else {
-            (19 + name.len() + 1 + 7) & !7
+        // i386 dirent: ino u32@0, off u32@4, reclen u16@8,
+        // type u8@10, name@11 NUL-terminated — padded to 4.
+        let reclen = match fmt {
+            1 => (18 + name.len() + 2 + 7) & !7,
+            2 => (11 + name.len() + 1 + 3) & !3,
+            _ => (19 + name.len() + 1 + 7) & !7,
         };
         if off + reclen > count as usize {
             if off == 0 {
@@ -51209,9 +51215,17 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
         // and off+reclen <= count. write_unaligned for the packed
         // fields; the name copy stays inside reclen by construction.
         unsafe {
-            ((base) as *mut u64).write_unaligned(idx as u64 + 1);
-            ((base + 8) as *mut u64).write_unaligned(idx as u64 + 1);
-            ((base + 16) as *mut u16).write_unaligned(reclen as u16);
+            if fmt == 2 {
+                // i386 dirent header: u32 ino@0, u32 off@4,
+                // u16 reclen@8 — d_type lands at @10 below.
+                ((base) as *mut u32).write_unaligned(idx as u32 + 1);
+                ((base + 4) as *mut u32).write_unaligned(idx as u32 + 1);
+                ((base + 8) as *mut u16).write_unaligned(reclen as u16);
+            } else {
+                ((base) as *mut u64).write_unaligned(idx as u64 + 1);
+                ((base + 8) as *mut u64).write_unaligned(idx as u64 + 1);
+                ((base + 16) as *mut u16).write_unaligned(reclen as u16);
+            }
             // DT_DIR(4) when the component is itself a dir — the
             // . / .. entries (stream positions 0/1) always are.
             let mut full = [0u8; 256];
@@ -51237,15 +51251,30 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
                     _ => 8u8,                        // DT_REG
                 }
             };
-            let (name_at, nul_at) = if legacy {
-                // d_type lands in the record's last byte instead of
-                // its own header field.
-                ((base + reclen as u64 - 1) as *mut u8).write(ty);
-                (18u64, 18 + name.len() as u64)
-            } else {
-                ((base + 18) as *mut u8).write(ty);
-                (19u64, 19 + name.len() as u64)
+            // d_type placement differs per format: legacy keeps it
+            // in the record's LAST byte, i386 dirent at header @10,
+            // dirent64 at @18 — name starts right after each.
+            let (type_at, name_at, nul_at, pad_end) = match fmt {
+                1 => (
+                    base + reclen as u64 - 1,
+                    18u64,
+                    18 + name.len() as u64,
+                    off + reclen - 1,
+                ),
+                2 => (
+                    base + 10,
+                    11u64,
+                    11 + name.len() as u64,
+                    off + reclen,
+                ),
+                _ => (
+                    base + 18,
+                    19u64,
+                    19 + name.len() as u64,
+                    off + reclen,
+                ),
             };
+            (type_at as *mut u8).write(ty);
             core::ptr::copy_nonoverlapping(
                 name.as_ptr(),
                 (base + name_at) as *mut u8,
@@ -51255,7 +51284,6 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, legacy: bool) -> u64 {
             // Zero the pad tail so kernel stack garbage can't leak.
             // Legacy keeps the record's last byte for d_type — stop
             // the wipe one short so the type survives.
-            let pad_end = off + reclen - legacy as usize;
             let mut z = off + nul_at as usize + 1;
             while z < pad_end {
                 ((buf + z as u64) as *mut u8).write(0);

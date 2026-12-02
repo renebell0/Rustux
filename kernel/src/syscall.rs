@@ -657,10 +657,10 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         247 => user::waitid(ctx, a1 as u32 as u64, a2 as u32 as u64, a3, a4, false),
         NR_KILL => user::kill(a1 as i32 as i64, a2),
         NR_GETPPID => user::getppid(),
-        NR_GETDENTS => user::fd_getdents(a1, a2, a3, false),
+        NR_GETDENTS => user::fd_getdents(a1, a2, a3, 0),
         // getdents (legacy 78): linux_dirent — same header but the
         // name starts at 18 and d_type rides the record's last byte.
-        78 => user::fd_getdents(a1, a2, a3, true),
+        78 => user::fd_getdents(a1, a2, a3, 1),
         // syslog/klogctl: the kernel-log-ring reader.
         103 => user::sys_syslog(ctx, a1, a2, a3),
         // setrlimit is prlimit64's pid-0/no-old subset.
@@ -1080,7 +1080,10 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
             None => (-12i64) as u64, // ENOMEM
         },
         // getdents64: linux_dirent64 keeps u64 fields on both ABIs.
-        220 => user::fd_getdents(a1, a2, a3, false),
+        220 => user::fd_getdents(a1, a2, a3, 0),
+        // getdents(141): the third layout — i386 dirent with u32
+        // ino/off, d_type@10 before the name, 4-byte alignment.
+        141 => user::fd_getdents(a1, a2, a3, 2),
         // i386 signal surface: sigaction(67), sigprocmask(126),
         // sigreturn(119), rt_sigaction(174), rt_sigprocmask(175),
         // rt_sigreturn(173). Struct sigaction is 16 bytes and the
