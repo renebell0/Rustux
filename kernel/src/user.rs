@@ -40173,9 +40173,16 @@ static mut MQUEUES: [Option<MQueue>; MAX_MQUEUES] =
 /// Name lookup — unlinked queues already answer ENOENT.
 fn mq_named(name: &[u8]) -> Option<usize> {
     let mqs = unsafe { &*core::ptr::addr_of!(MQUEUES) };
-    mqs.iter()
-        .flatten()
-        .position(|q| !q.dead && q.ns == ipc_cur() && &q.name[..q.nlen] == name)
+    // Slot-index form — flatten().position() counts only live
+    // entries, so a hole in MQUEUES would hand back a different
+    // slot: unlink would mark an innocent queue dead (or nothing)
+    // while the target stayed live, and open would mint a fd on
+    // the wrong queue or EINVAL on an empty slot.
+    mqs.iter().position(|s| {
+        s.as_ref().is_some_and(|q| {
+            !q.dead && q.ns == ipc_cur() && &q.name[..q.nlen] == name
+        })
+    })
 }
 
 /// fd -> (ofd index, queue slot). EBADF for bad fds and every

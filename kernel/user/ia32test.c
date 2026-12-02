@@ -876,8 +876,13 @@ void main32(void) {
                __LINE__);
         static int cur32[4];
         checkl(sc3(326, tf, (long)cur32, 0) == 0, __LINE__);
+        // remaining is tick-quantized (10ms): {1,0} only if no tick
+        // boundary passed since the arm, else {0, nsec>0} down to
+        // {0, 10M}. Accept the whole (0, 1s] range.
         checkl(cur32[0] == 0 && cur32[1] == 100000000 &&
-               cur32[2] == 1 && cur32[3] == 0, __LINE__);
+               ((cur32[2] == 1 && cur32[3] == 0) ||
+                (cur32[2] == 0 && cur32[3] > 0 && cur32[3] < 1000000000)),
+               __LINE__);
         // disarm via compat settime value {0,0} -> all-zero report.
         its32[0] = 0; its32[1] = 0; its32[2] = 0; its32[3] = 0;
         checkl(sc6(325, tf, 0, (long)its32, 0, 0, 0) == 0, __LINE__);
@@ -1022,6 +1027,27 @@ void main32(void) {
         checkl(sc1(278, (long)mqname) == 0, __LINE__);
         sc1(6, mqd);
         checkl(sc6(277, (long)mqname, 0, 0, 0, 0, 0) == -2, __LINE__);
+        // mq_named slot-index regression: freeing a middle queue
+        // leaves a hole — name lookup must still resolve the real
+        // slot (a flattened-position bug opened the wrong queue or
+        // EINVAL'd). qc carries a message so its identity is
+        // observable through mq_getsetattr's curmsgs.
+        static char qn1[] = "ia32qa", qn2[] = "ia32qb", qn3[] = "ia32qc";
+        long qa = sc6(277, (long)qn1, 0102, 0600, (long)mattr, 0, 0);
+        long qb = sc6(277, (long)qn2, 0102, 0600, (long)mattr, 0, 0);
+        long qc = sc6(277, (long)qn3, 0102, 0600, (long)mattr, 0, 0);
+        checkl(qa >= 0 && qb >= 0 && qc >= 0, __LINE__);
+        mqbuf[0] = 'q'; mqbuf[1] = '3'; mqbuf[2] = '2'; mqbuf[3] = '1';
+        checkl(sc6(279, qc, (long)mqbuf, 4, 0, 0, 0) == 0, __LINE__);
+        sc1(278, (long)qn2); // unlink the middle queue
+        sc1(6, qb);          // close -> frees its slot (the hole)
+        long qf = sc6(277, (long)qn3, 0, 0, 0, 0, 0);
+        checkl(qf >= 0, __LINE__);
+        mattr[0] = mattr[1] = mattr[2] = mattr[3] = -1;
+        checkl(sc3(282, qf, 0, (long)mattr) == 0, __LINE__);
+        checkl(mattr[3] == 1, __LINE__); // qc's one queued message
+        sc1(278, (long)qn1); sc1(278, (long)qn3);
+        sc1(6, qa); sc1(6, qc); sc1(6, qf);
     }
 
     // Old-ABI compat batch: narrower widths than the native layouts.
