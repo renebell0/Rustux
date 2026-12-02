@@ -12575,3 +12575,15 @@ Implication for the preemption project: the windows are individually correct-by-
 - ia32test: ~10 checkl — io_setup nr=0 EINVAL / bad-ctxp EFAULT / mint, IOCB_CMD_NOOP submit via 4B iocbpp, io_getevents drain with obj/res field checks at native offsets, io_cancel drained-EINVAL + bad-ctx EINVAL, submit bad-ctx EINVAL, io_destroy + double-destroy EINVAL.
 - Gate: `make run` exit 33, `frames 207082 -> 207082` zero leak, ia32test 8x exit(0), clippy clean on hunks (pre-existing warnings only), cve-now `io_submit aio kernel` sweep — unrelated driver CVEs only.
 - Remaining ia32 gaps: waitid(284) siginfo32 record, getdents(141) third dirent layout, ipc(117) multiplexor, oldstat/olduname/adjtimex, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
+
+## run-487 — ia32 waitid(284): compat siginfo32 report, 1 int80 arm
+
+- The deferred signal-record rung: waitid was the last siginfo_t writer still native-only. i386 nr 284 wired; x86-64 nr 247 gains `compat=false`.
+- Layout: i386 siginfo_t packs `_sifields` at offset 12 (si_signo@0, si_errno@4, si_code@8, then _sigchld pid@12/uid@16/status@20/utime@24/stime@28 as u32 clock_t) vs the native 64-bit-aligned offset-16 layout fill_sig_rec emits. Record stays 128B on both ABIs (compat_siginfo_t == siginfo_t size).
+- New `waitid_sig_rec(code,pid,uid,st,compat)` helper — native delegates to fill_sig_rec unchanged; compat writes the packed layout with utime/stime zero (rusage untracked both ABIs). `compat` threaded waitid→waitid_collect→waitid_report for the synchronous paths; the two blocked-wake sites (child_change stop/cont, wake_waiter_for_child exit — also covers reparent_orphans) derive `p.is_compat` from the WAITING task, same pattern as the umsg family.
+- int80 args: `a1/a2 as u32 as u64` (idtype/id are int-width); infop arrives zero-extended u32 — compat VA width by construction.
+- Audit APPROVE, zero findings — verified all three report sites, param threading, arg widths, 128B bounds at arm+report, and cross-ABI leakage unreachable (native task via int80 can't hold a writable sub-4GiB infop → range_ok_w EFAULT). Informational: compat keyed to entry not t.is_compat — harmless today.
+- cve-now: `waitid siginfo kernel` → CVE-2026-49424 (FreeBSD Linuxulator uninit-stack leak — N/A: zeroed record, not Linuxulator) + CVE-2026-46315 (io_uring WAITID uninit info — N/A: no IORING_OP_WAITID in the synchronous subset).
+- ia32test: ~10 checkl — flags=0 EINVAL, ECHILD on unmatched pid, fork+200ms-nanosleep child, WNOHANG zeroed record, blocking WEXITED compat field checks (signo@0=17, code@8=CLD_EXITED, pid@12, status@20=42), post-consume ECHILD. Child exits 42 BY DESIGN (shows as `ia32test exit(42)` — the parent asserts si_status==42).
+- Gate: `make run` exit 33, frames 207082->207082 zero leak, ia32test exit(0) x8 + one exit(1) with zero F-lines (documented run-472-class flake) + the exit(42) child. clippy clean on hunks.
+- Remaining ia32 gaps: getdents(141) third dirent layout, ipc(117) multiplexor, oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
