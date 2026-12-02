@@ -2327,6 +2327,112 @@ void main32(void) {
         checkl(sc3(404, 1, (long)wts64, 0) == -22, __LINE__);
     }
 
+    // ---- run-495: pointer-array/struct-width compat batch ----
+    {
+        // get_robust_list(312): head(void**) + len(size_t*) are
+        // 4B each on i386; the list is always empty here.
+        unsigned int rh = 0xdead, rl = 0xdead;
+        checkl(sc3(312, 0, (long)&rh, (long)&rl) == 0, __LINE__);
+        checkl(rh == 0 && rl == 0, __LINE__);
+        checkl(sc3(312, 999999, (long)&rh, (long)&rl) == -3,
+              __LINE__); // ESRCH
+        checkl(sc3(312, 0, 0x10, (long)&rl) == -14, __LINE__); // EFAULT
+
+        // move_pages(317): pages is void** — 4B entries on i386;
+        // nodes=NULL is query mode (status: 0 mapped, -2 not).
+        static char mp_buf[8192];
+        unsigned int mpp[2];
+        int mps[2];
+        mpp[0] = (unsigned int)mp_buf;
+        // A VA we know is unmapped: MAP_FIXED below the compat mmap
+        // arena (which bumps up from 0x4000_0000), then munmap.
+        long mv = sc6(192, 0x28000000, 4096, 3, 0x32, -1, 0);
+        checkl(mv == 0x28000000, __LINE__);
+        sc2(91, mv, 4096); // munmap
+        mpp[1] = 0x28000000;
+        mps[0] = mps[1] = 0;
+        checkl(sc6(317, 0, 2, (long)mpp, 0, (long)mps, 0) == 0,
+              __LINE__);
+        checkl(mps[0] == 0 && mps[1] == -2, __LINE__);
+        checkl(sc6(317, 0, 1, 0x10, 0, (long)mps, 0) == -14,
+              __LINE__); // EFAULT pages ptr
+
+        // vmsplice(316): iovec32 {u32 base, u32 len} = 8B.
+        int vp[2];
+        checkl(sc1(42, (long)vp) == 0, __LINE__); // pipe
+        static char vsrc[8];
+        vsrc[0] = 'V'; vsrc[1] = 'S'; vsrc[2] = '3'; vsrc[3] = '2';
+        unsigned int vio[2];
+        vio[0] = (unsigned int)vsrc;
+        vio[1] = 4;
+        checkl(sc4(316, vp[1], (long)vio, 1, 0) == 4, __LINE__);
+        char vr[8];
+        checkl(sc3(3, vp[0], (long)vr, 4) == 4, __LINE__);
+        checkl(vr[0] == 'V' && vr[3] == '2', __LINE__);
+        sc1(6, vp[0]); sc1(6, vp[1]);
+
+        // rt_tgsigqueueinfo(335): (tgid, pid, sig, siginfo32) —
+        // pid is i32 (sign-extended), record is the compat layout.
+        long mypid = sc0(20); // getpid
+        unsigned int tui[8];
+        for (int i = 0; i < 8; i++) tui[i] = 0;
+        tui[2] = 0xffffffff; // si_code SI_QUEUE
+        checkl(sc4(335, mypid, mypid, 0, (long)tui) == -22,
+              __LINE__); // sig 0
+        checkl(sc4(335, 999999, mypid, 12, (long)tui) == -3,
+              __LINE__); // bad tgid ESRCH
+        checkl(sc4(335, mypid, 999999, 12, (long)tui) == -3,
+              __LINE__); // bad pid ESRCH
+        checkl(sc4(335, mypid, mypid, 12, 0x10) == -14,
+              __LINE__); // uinfo EFAULT
+        checkl(sc4(335, mypid, mypid, 12, (long)tui) == 0,
+              __LINE__); // queued — SIGUSR2 stays blocked (run-482 mask)
+
+        // arch_prctl(384): GET writes unsigned long — 4B on i386;
+        // SET_* validates against the compat VA window.
+        unsigned int afs = 0;
+        checkl(sc2(384, 0x1003, (long)&afs) == 0, __LINE__); // GET_FS
+        unsigned int ofs = afs;
+        checkl(sc2(384, 0x1002, (long)&afs) == 0, __LINE__); // SET_FS
+        afs = 0;
+        checkl(sc2(384, 0x1003, (long)&afs) == 0, __LINE__);
+        checkl(afs == (unsigned int)&afs, __LINE__); // round-trip
+        sc2(384, 0x1002, ofs); // restore
+        unsigned int ags = 0;
+        checkl(sc2(384, 0x1004, (long)&ags) == 0, __LINE__); // GET_GS
+        checkl(sc2(384, 0x9999, 0) == -22, __LINE__); // bad code
+        // Every nonzero u32 is < COMPAT_HI, so the out-of-window
+        // probe has to go below COMPAT_LO (0x1000) instead.
+        checkl(sc2(384, 0x1002, 0x800) == -1, __LINE__); // EPERM
+
+        // seccomp(354): compat_sock_fprog {u16 len@0, u32 fptr@4}.
+        // Probes first, then an allow-all RET K filter install.
+        checkl(sc3(354, 99, 0, 0) == -22, __LINE__); // bad op
+        unsigned int fp[2];
+        fp[0] = 0; fp[1] = (unsigned int)vio;
+        checkl(sc3(354, 1, 0, (long)fp) == -22, __LINE__); // len 0
+        fp[0] = 1; // len=1, pad=0
+        checkl(sc3(354, 1, 0, 0x10) == -14, __LINE__); // EFAULT fprog
+        // sock_filter {u16 code=RET|K(6), u8 jt=0, u8 jf=0, u32 k}:
+        // word0 = code|jt<<16|jf<<24 = 6, word1 = SECCOMP_RET_ALLOW.
+        unsigned int filt[2];
+        filt[0] = 6; filt[1] = 0x7fff0000;
+        fp[1] = (unsigned int)filt;
+        checkl(sc3(354, 1, 0, (long)fp) == 0, __LINE__); // install
+        checkl(sc0(20) == mypid, __LINE__); // filter allows all
+
+        // prctl(172) PR_SET_SECCOMP parses the same fprog32 through
+        // the task's ABI — not the native layout.
+        checkl(sc3(172, 22, 99, 0) == -22, __LINE__); // bad mode
+        checkl(sc3(172, 22, 2, 0x10) == -14, __LINE__); // EFAULT fprog
+        checkl(sc3(172, 22, 2, (long)fp) == 0, __LINE__); // install
+
+        // pkey family: the EINVAL stub on both ABIs (no PKU).
+        checkl(sc2(381, 0, 0) == -22, __LINE__); // pkey_alloc
+        checkl(sc1(382, 0) == -22, __LINE__); // pkey_free
+        checkl(sc4(380, 0, 0, 0, 0) == -22, __LINE__); // pkey_mprotect
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

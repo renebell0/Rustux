@@ -578,7 +578,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // rt_sigtimedwait(set,info,ts,sigsize): glibc sigwaitinfo
         // reaches it with ts=NULL — there is no nr-129 sigwaitinfo.
         129 => user::rt_sigqueueinfo(a1 as i64, a2, a3, false),
-        297 => user::rt_tgsigqueueinfo(a1, a2 as i64, a3, a4),
+        297 => user::rt_tgsigqueueinfo(a1, a2 as i64, a3, a4, false),
         128 => user::sys_rt_sigtimedwait(ctx, a1, a2, a3, a4, false),
         270 => user::fd_pselect(ctx, a1, a2, a3, a4, a5, a6),
         271 => user::fd_ppoll(ctx, a1, a2, a3, a4, a5),
@@ -685,7 +685,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_GETGID => user::sys_getgid(),
         NR_GETEUID => user::sys_geteuid(),
         NR_GETEGID => user::sys_getegid(),
-        NR_ARCH_PRCTL => user::sys_arch_prctl(a1, a2),
+        NR_ARCH_PRCTL => user::sys_arch_prctl(a1, a2, false),
         NR_GETTID => user::sys_gettid(),
         NR_FUTEX => user::sys_futex(ctx, a1, a2, a3, a4, a5, a6),
         NR_SET_TID_ADDRESS => user::sys_set_tid_address(),
@@ -772,7 +772,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // wall clock write + inert fsync-all.
         131 => user::sys_sigaltstack(a1, a2, ctx, false),
         164 => user::sys_settimeofday(a1, a2, false),
-        274 => user::sys_get_robust_list(a1, a2, a3),
+        274 => user::sys_get_robust_list(a1, a2, a3, false),
         306 => user::sys_syncfs(a1),
         170 => user::sys_sethostname(a1, a2),
         171 => user::sys_setdomainname(a1, a2),
@@ -783,7 +783,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         296 => user::fd_pwritev(a1, a2, a3, a4 as i64, false),
         275 => user::sys_splice(a1, a2, a3, a4, a5, a6),
         276 => user::sys_tee(a1, a2, a3, a4),
-        278 => user::sys_vmsplice(a1, a2, a3, a4),
+        278 => user::sys_vmsplice(a1, a2, a3, a4, false),
         327 => user::fd_preadv2(a1, a2, a3, a4 as i64, a5, false),
         328 => user::fd_pwritev2(a1, a2, a3, a4 as i64, a5, false),
         142 => user::sys_sched_setparam(a1, a2),
@@ -805,7 +805,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         238 => user::sys_set_mempolicy(a1, a2, a3),
         239 => user::sys_get_mempolicy(a1, a2, a3, a4, a5),
         256 => user::sys_migrate_pages(a1, a2, a3, a4),
-        279 => user::sys_move_pages(a1, a2, a3, a4, a5, a6),
+        279 => user::sys_move_pages(a1, a2, a3, a4, a5, a6, false),
         251 => user::sys_ioprio_set(a1, a2, a3),
         252 => user::sys_ioprio_get(a1, a2),
         // The credentials block — uid stores to t.uid, gid and
@@ -931,7 +931,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         248 => sys_add_key(a1, a2, a3, a4, a5),
         249 => sys_request_key(a1, a2, a3, a4),
         250 => sys_keyctl(a1, a2, a3, a4, a5),
-        317 => user::sys_seccomp(a1, a2, a3),
+        317 => user::sys_seccomp(a1, a2, a3, false),
         165 => sys_mount(a1, a2, a3, a4),
         430 => sys_fsopen(a1, a2),
         431 => sys_fsconfig(a1, a2, a3, a4, a5),
@@ -948,7 +948,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         272 => user::sys_unshare(a1),
         154 => user::sys_modify_ldt(a1, a2, a3),
         153 => user::sys_vhangup(),
-        329..=331 => user::sys_pkey(a1, a2, a3),
+        329..=331 => user::sys_pkey(a1, a2, a3, a4),
         135 => user::sys_personality(a1),
         159 => user::sys_adjtimex(a1),
         305 => user::sys_clock_adjtime(a1, a2, false),
@@ -1570,6 +1570,25 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         404 => user::sys_clock_settime(a1, a2, false),
         405 => user::sys_clock_adjtime(a1, a2, false),
         406 => user::sys_clock_getres(a1, a2, false),
+        // run-495: pointer-array/struct-width compat batch.
+        // vmsplice(316) iovec stride 8B; move_pages(317) pages is
+        // void** (4B ptrs; nodes/status are int* — 4B both ABIs);
+        // get_robust_list(312) head/len are 4B pointer/size_t;
+        // rt_tgsigqueueinfo(335) pid is i32 (sign-extend) and the
+        // siginfo record is the 32-bit layout; arch_prctl(384)
+        // GET_* writes unsigned long (4B) and SET_* validates
+        // against the compat VA window; seccomp(354) sock_fprog
+        // is {u16,u32*} 8B; pkey family is the EINVAL stub on
+        // both ABIs (no PKU).
+        316 => user::sys_vmsplice(a1, a2, a3, a4, true),
+        317 => user::sys_move_pages(a1, a2, a3, a4, a5, a6, true),
+        312 => user::sys_get_robust_list(a1, a2, a3, true),
+        335 => user::rt_tgsigqueueinfo(a1 as u32 as i32 as i64 as u64, a2 as u32 as i32 as i64, a3, a4, true),
+        384 => user::sys_arch_prctl(a1, a2, true),
+        354 => user::sys_seccomp(a1, a2, a3, true),
+        380 => user::sys_pkey(a1, a2, a3, a4),
+        381 => user::sys_pkey(a1, a2, a3, a4),
+        382 => user::sys_pkey(a1, a2, a3, a4),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

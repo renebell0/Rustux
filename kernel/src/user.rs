@@ -14424,7 +14424,7 @@ pub fn sys_modify_ldt(func: u64, ptr: u64, bytecount: u64) -> u64 {
 /// protection key can ever be allocated, so every call EINVALs
 /// (flags/rights validation in pkey_alloc is also EINVAL-only:
 /// even a clean request can't be satisfied). Wired together.
-pub fn sys_pkey(_a1: u64, _a2: u64, _a3: u64) -> u64 {
+pub fn sys_pkey(_a1: u64, _a2: u64, _a3: u64, _a4: u64) -> u64 {
     EINVAL
 }
 
@@ -14432,9 +14432,11 @@ pub fn sys_pkey(_a1: u64, _a2: u64, _a3: u64) -> u64 {
 /// robust-futex list — the kernel records nothing (see
 /// sys_set_robust_list), so the honest answer is an empty list at
 /// NULL/0. pid==0 is self like Linux.
-pub fn sys_get_robust_list(pid: u64, head: u64, len: u64) -> u64 {
+pub fn sys_get_robust_list(pid: u64, head: u64, len: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
-    if !range_ok_w(head, 8) || !range_ok_w(len, 8) {
+    // head is void** and len is size_t* — 4B each on i386.
+    let w = if compat { 4 } else { 8 };
+    if !range_ok_w(head, w) || !range_ok_w(len, w) {
         return EFAULT;
     }
     if pid != 0 && vpid_resolve(pid).is_none() {
@@ -14442,8 +14444,13 @@ pub fn sys_get_robust_list(pid: u64, head: u64, len: u64) -> u64 {
     }
     // SAFETY: both pointers validated writable above.
     unsafe {
-        (head as *mut u64).write_unaligned(0);
-        (len as *mut u64).write_unaligned(0);
+        if compat {
+            (head as *mut u32).write_unaligned(0);
+            (len as *mut u32).write_unaligned(0);
+        } else {
+            (head as *mut u64).write_unaligned(0);
+            (len as *mut u64).write_unaligned(0);
+        }
     }
     0
 }
@@ -14971,7 +14978,7 @@ pub fn sys_tee(fd_in: u64, fd_out: u64, len: u64, flags: u64) -> u64 {
 /// ring (same byte-copy discipline as splice; GIFT is inert since
 /// our rings own their frames outright, so it behaves as a copy
 /// anyway — Linux allows that).
-pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
+pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64, compat: bool) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     if flags & !0xf != 0 {
@@ -14980,7 +14987,9 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
     if cnt == 0 {
         return 0;
     }
-    if cnt > 32 || !range_ok(iov, cnt * 16) {
+    // iovec32 is {u32 base, u32 len} = 8B; native is 16B.
+    let stride = if compat { 8 } else { 16 };
+    if cnt > 32 || !range_ok(iov, cnt * stride) {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
@@ -15000,7 +15009,12 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
     for i in 0..cnt {
         // SAFETY: iov range gate-checked above.
         let l = unsafe {
-            ((iov + i * 16 + 8) as *const u64).read_unaligned()
+            if compat {
+                ((iov + i * 8 + 4) as *const u32).read_unaligned()
+                    as u64
+            } else {
+                ((iov + i * 16 + 8) as *const u64).read_unaligned()
+            }
         };
         total = total.saturating_add(l);
         if total > 0 {
@@ -15016,10 +15030,19 @@ pub fn sys_vmsplice(fd: u64, iov: u64, cnt: u64, flags: u64) -> u64 {
     let mut done = 0u64;
     for i in 0..cnt {
         let (base, l) = unsafe {
-            (
-                ((iov + i * 16) as *const u64).read_unaligned(),
-                ((iov + i * 16 + 8) as *const u64).read_unaligned(),
-            )
+            if compat {
+                (
+                    ((iov + i * 8) as *const u32).read_unaligned()
+                        as u64,
+                    ((iov + i * 8 + 4) as *const u32)
+                        .read_unaligned() as u64,
+                )
+            } else {
+                (
+                    ((iov + i * 16) as *const u64).read_unaligned(),
+                    ((iov + i * 16 + 8) as *const u64).read_unaligned(),
+                )
+            }
         };
         if l == 0 {
             continue;
@@ -15459,6 +15482,7 @@ pub fn sys_move_pages(
     nodes: u64,
     status: u64,
     flags: u64,
+    compat: bool,
 ) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
@@ -15476,7 +15500,10 @@ pub fn sys_move_pages(
     if count == 0 {
         return 0;
     }
-    if !range_ok(pages, count.saturating_mul(8))
+    // pages is void** — 8B pointers natively, 4B on i386; nodes
+    // and status are int* (4B on both ABIs).
+    let pstride = if compat { 4 } else { 8 };
+    if !range_ok(pages, count.saturating_mul(pstride))
         || !range_ok_w(status, count.saturating_mul(4))
         || (nodes != 0 && !range_ok(nodes, count.saturating_mul(4)))
     {
@@ -15511,7 +15538,14 @@ pub fn sys_move_pages(
     let mut unmoved = 0u64;
     for i in 0..count {
         // SAFETY: array windows validated above (caller's space).
-        let va = unsafe { ((pages + i * 8) as *const u64).read_unaligned() };
+        let va = unsafe {
+            if compat {
+                ((pages + i * 4) as *const u32).read_unaligned()
+                    as u64
+            } else {
+                ((pages + i * 8) as *const u64).read_unaligned()
+            }
+        };
         if nodes == 0 {
             // Query: node 0 for a present page, -ENOENT unmapped.
             let st = if translate_r(tgt, va).is_some() { 0i32 } else { -2 };
@@ -16412,16 +16446,21 @@ fn setup_stack32(
 /// task's FS base (validated inside the user window or zero); GET_FS
 /// writes it through a validated pointer. GS ops are EINVAL — no user
 /// GS protocol exists in this ABI.
-pub fn sys_arch_prctl(code: u64, addr: u64) -> u64 {
+pub fn sys_arch_prctl(code: u64, addr: u64, compat: bool) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EPERM };
+    // The SET_* addr window follows the task's ABI — elf::USER_VA_*
+    // is the native window and would EPERM every compat address.
+    let (ulo, uhi) = user_window(t);
+    // GET_* writes an unsigned long — 4B on i386, 8B native.
+    let gw = if compat { 4 } else { 8 };
     match code {
         0x1001 => {
             // ARCH_SET_GS — non-canonical or outside the user window
             // must fail EPERM (never reach CPL0 wrmsr -> #GP). Load the
             // null selector first like Linux `load_gs_index(0)` so a
             // prior selector can't clobber IA32_GS_BASE on switch.
-            if addr != 0 && !(elf::USER_VA_LO..elf::USER_VA_HI).contains(&addr) {
+            if addr != 0 && !(ulo..uhi).contains(&addr) {
                 return EPERM;
             }
             t.gs_sel = 0;
@@ -16434,7 +16473,7 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> u64 {
         0x1002 => {
             // ARCH_SET_FS — non-canonical or outside the user window
             // can't be a TLS block.
-            if addr != 0 && !(elf::USER_VA_LO..elf::USER_VA_HI).contains(&addr) {
+            if addr != 0 && !(ulo..uhi).contains(&addr) {
                 return EPERM;
             }
             t.fs_base = addr;
@@ -16444,20 +16483,32 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> u64 {
         }
         0x1003 => {
             // ARCH_GET_FS
-            if !range_ok_w(addr, 8) {
+            if !range_ok_w(addr, gw) {
                 return EFAULT;
             }
             // SAFETY: validated writable user range, current task.
-            unsafe { (addr as *mut u64).write_unaligned(t.fs_base) };
+            unsafe {
+                if compat {
+                    (addr as *mut u32).write_unaligned(t.fs_base as u32);
+                } else {
+                    (addr as *mut u64).write_unaligned(t.fs_base);
+                }
+            }
             0
         }
         0x1004 => {
             // ARCH_GET_GS
-            if !range_ok_w(addr, 8) {
+            if !range_ok_w(addr, gw) {
                 return EFAULT;
             }
             // SAFETY: validated writable user range, current task.
-            unsafe { (addr as *mut u64).write_unaligned(t.gs_base) };
+            unsafe {
+                if compat {
+                    (addr as *mut u32).write_unaligned(t.gs_base as u32);
+                } else {
+                    (addr as *mut u64).write_unaligned(t.gs_base);
+                }
+            }
             0
         }
         _ => EINVAL,
@@ -19114,11 +19165,11 @@ pub fn rt_sigqueueinfo(pid: i64, sig: u64, uinfo: u64, compat: bool) -> u64 {
 
 /// rt_tgsigqueueinfo(tgid, pid, sig, uinfo): the same but addressed
 /// to a thread inside a group — target must match both ids.
-pub fn rt_tgsigqueueinfo(tgid: u64, pid: i64, sig: u64, uinfo: u64) -> u64 {
+pub fn rt_tgsigqueueinfo(tgid: u64, pid: i64, sig: u64, uinfo: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     let Some(g) = vpid_in(pid) else { return ESRCH_ };
     let Some(gtg) = vpid_in(tgid as i64) else { return ESRCH_ };
-    sigqueue_one(g, gtg as u64, true, sig, uinfo, false)
+    sigqueue_one(g, gtg as u64, true, sig, uinfo, compat)
 }
 
 /// rt_sigprocmask(how, set, oldset, sigsetsize): the per-task signal
@@ -23793,8 +23844,8 @@ pub fn sys_prctl(op: u64, a2: u64, a3: u64) -> u64 {
             // PR_SET_SECCOMP: mode 1 = strict, 2 = filter — the
             // seccomp(2) ops are shifted down by one.
             match a2 {
-                1 => sys_seccomp(0, 0, 0),
-                2 => sys_seccomp(1, 0, a3),
+                1 => sys_seccomp(0, 0, 0, t.is_compat),
+                2 => sys_seccomp(1, 0, a3, t.is_compat),
                 _ => EINVAL,
             }
         }
@@ -55459,7 +55510,7 @@ fn cbpf_run(insns: &[[u8; 8]], n: usize, d: &[u8; 64]) -> u32 {
 /// 2 GET_ACTION_AVAIL, 3 GET_NOTIF_SIZES. Install needs
 /// no_new_privs or uid==0 unless a mode is already set (a filter
 /// can stack under itself); strict is terminal.
-pub fn sys_seccomp(op: u64, flags: u64, uargs: u64) -> u64 {
+pub fn sys_seccomp(op: u64, flags: u64, uargs: u64, compat: bool) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     const EACCES_: u64 = (-13i64) as u64;
@@ -55497,14 +55548,25 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64) -> u64 {
             if t.seccomp == 0 && !t.nnp && t.uid != 0 {
                 return EACCES_;
             }
-            if !range_ok(uargs, 16) {
+            // sock_fprog: {u16 len, pad, filter*} — 16B native,
+            // {u16 len, u32 filter*} = 8B on i386 (compat_sock_fprog).
+            let fsz = if compat { 8 } else { 16 };
+            if !range_ok(uargs, fsz) {
                 return EFAULT_;
             }
             let (flen, fptr) = unsafe {
-                (
-                    (uargs as *const u16).read_unaligned() as usize,
-                    (uargs as *const u64).add(1).read_unaligned(),
-                )
+                if compat {
+                    (
+                        (uargs as *const u16).read_unaligned() as usize,
+                        (uargs as *const u32).add(1).read_unaligned()
+                            as u64,
+                    )
+                } else {
+                    (
+                        (uargs as *const u16).read_unaligned() as usize,
+                        (uargs as *const u64).add(1).read_unaligned(),
+                    )
+                }
             };
             if flen == 0 || flen > SC_MAX_INSNS {
                 return EINVAL_;
