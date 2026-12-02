@@ -759,9 +759,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         326 => user::sys_copy_file_range(a1, a2, a3, a4, a5, a6),
         // Linux AIO — synchronous engine over the fd layer,
         // kernel-side completion rings (see user.rs AIOCTXS).
-        206 => user::sys_io_setup(a1, a2),
+        206 => user::sys_io_setup(a1, a2, false),
         207 => user::sys_io_destroy(a1),
-        208 => user::sys_io_submit(a1, a2, a3),
+        208 => user::sys_io_submit(a1, a2, a3, false),
         209 => user::sys_io_cancel(a1, a2, a3),
         210 => user::sys_io_getevents(ctx, a1, a2, a3, a4, a5, 0, false),
         333 => user::sys_io_pgetevents(ctx, a1, a2, a3, a4, a5, a6, false),
@@ -1458,6 +1458,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         401 => user::sys_msgrcv(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4 as u32 as i32 as i64 as u64, a5),
         402 => user::sys_msgctl(a1, a2, a3, true),
         420 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
+        // AIO family: aio_context_t is u32 on i386 (io_setup
+        // ctxp), iocbpp elements are 4B (io_submit); the iocb
+        // struct itself is fixed-width on both ABIs. io_getevents
+        // (247) already wired above with the compat timespec.
+        245 => user::sys_io_setup(a1, a2, true),
+        246 => user::sys_io_destroy(a1),
+        248 => user::sys_io_submit(a1, a2, a3, true),
+        249 => user::sys_io_cancel(a1, a2, a3),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

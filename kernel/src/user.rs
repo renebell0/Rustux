@@ -55464,15 +55464,24 @@ fn aio_wake(slot: usize) {
 /// answers EAGAIN past aio_max_nr; the cap is a fixed-table bound,
 /// ENOMEM vs EINVAL is the honest-fixed-table convention used
 /// elsewhere — callers see EINVAL for an out-of-range request).
-pub fn sys_io_setup(nr_events: u64, ctxp: u64) -> u64 {
+pub fn sys_io_setup(nr_events: u64, ctxp: u64, compat: bool) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     if nr_events == 0 || nr_events > AIO_RING as u64 {
         return EINVAL;
     }
-    if !range_ok_w(ctxp, 8) {
+    // aio_context_t is u64 natively, compat_ulong_t (u32) on i386.
+    let wsz = if compat { 4 } else { 8 };
+    if !range_ok_w(ctxp, wsz) {
         return EFAULT;
     }
-    if unsafe { (ctxp as *const u64).read_unaligned() } != 0 {
+    let nonzero = if compat {
+        // SAFETY: validated compat u32 under cur cr3.
+        unsafe { (ctxp as *const u32).read_unaligned() != 0 }
+    } else {
+        // SAFETY: validated user u64 under cur cr3.
+        unsafe { (ctxp as *const u64).read_unaligned() != 0 }
+    };
+    if nonzero {
         return EINVAL; // Linux fs/aio.c: *ctxp must be 0 on entry
     }
     let Some(t) = cur_mut() else { return EINVAL };
@@ -55490,8 +55499,16 @@ pub fn sys_io_setup(nr_events: u64, ctxp: u64) -> u64 {
         cap: nr_events as usize,
         evs: [AioEv::default(); AIO_RING],
     });
-    // SAFETY: validated user u64 under cur cr3.
-    unsafe { (ctxp as *mut u64).write_unaligned(id) };
+    // SAFETY: validated user word under cur cr3. compat sees a
+    // u32 — ids past 2^32 would truncate (AIOSEQ is a boot-lifetime
+    // counter; ~4G io_setups is the unreachable bound).
+    unsafe {
+        if compat {
+            (ctxp as *mut u32).write_unaligned(id as u32);
+        } else {
+            (ctxp as *mut u64).write_unaligned(id);
+        }
+    }
     0
 }
 
@@ -55543,7 +55560,7 @@ fn aio_run(t: &mut Task, op: u16, fd: u64, buf: u64, n: u64, off: i64, rwf: u32)
 /// (Linux's iocb_must_load checks); a bad iocb after some submitted
 /// returns the count so far — Linux's "errors only fail the first"
 /// contract. Ring-full blocks on the ctx like the kiocb-pool wait.
-pub fn sys_io_submit(ctx_id: u64, nr: u64, iocbpp: u64) -> u64 {
+pub fn sys_io_submit(ctx_id: u64, nr: u64, iocbpp: u64, compat: bool) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const EOPNOTSUPP_: u64 = (-95i64) as u64;
     if nr > i32::MAX as u64 {
@@ -55556,7 +55573,10 @@ pub fn sys_io_submit(ctx_id: u64, nr: u64, iocbpp: u64) -> u64 {
     if nr == 0 {
         return 0;
     }
-    if !range_ok(iocbpp, nr * 8) {
+    // iocbpp is an array of pointers — 8B natively, compat_uptr_t
+    // (4B) on i386; struct iocb itself is fixed-width on both.
+    let esz = if compat { 4 } else { 8 };
+    if !range_ok(iocbpp, nr * esz) {
         return EFAULT;
     }
     let mut done = 0u64;
@@ -55570,8 +55590,14 @@ pub fn sys_io_submit(ctx_id: u64, nr: u64, iocbpp: u64) -> u64 {
         {
             return if done == 0 { EAGAIN_ } else { done };
         }
-        // SAFETY: iocbpp+i*8 inside the range_ok'd array.
-        let ip = unsafe { ((iocbpp + i * 8) as *const u64).read_unaligned() };
+        // SAFETY: iocbpp+i*esz inside the range_ok'd array.
+        let ip = unsafe {
+            if compat {
+                ((iocbpp + i * esz) as *const u32).read_unaligned() as u64
+            } else {
+                ((iocbpp + i * esz) as *const u64).read_unaligned()
+            }
+        };
         if !range_ok(ip, 64) {
             return if done == 0 { EFAULT } else { done };
         }

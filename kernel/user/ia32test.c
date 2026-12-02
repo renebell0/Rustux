@@ -1748,6 +1748,41 @@ void main32(void) {
         checkl(sc4(394, sem, 0, 0, 0) == 0, __LINE__); // semctl RMID
     }
 
+    // --- run-486: AIO io_setup/destroy/submit/cancel ---
+    // aio_context_t is u32 on i386 (io_setup ctxp), iocbpp array
+    // elements are 4B (io_submit); struct iocb is fixed-width on
+    // both ABIs. io_event {u64 data,u32 obj,s32 res,s32 res2} is
+    // 24B on both.
+    {
+        unsigned int actx = 0;
+        checkl(sc2(245, 0, (long)&actx) == -22, __LINE__); // nr=0 EINVAL
+        checkl(sc2(245, 8, 16) == -14, __LINE__);         // bad ctxp EFAULT
+        checkl(sc2(245, 8, (long)&actx) == 0, __LINE__);
+        checkl(actx != 0, __LINE__);
+        // iocb 64B: aio_lio_opcode u16@16, aio_fildes u32@20,
+        // aio_nbytes u64@32. IOCB_CMD_NOOP=6 -> res 0.
+        static unsigned char iocb[64];
+        for (int i = 0; i < 64; i++) iocb[i] = 0;
+        *(unsigned short *)(iocb + 16) = 6;
+        unsigned int ipp[1];
+        ipp[0] = (unsigned int)(long)iocb;
+        checkl(sc3(248, actx, 1, (long)ipp) == 1, __LINE__); // submit
+        // getevents(247): drains the NOOP completion. io_event is
+        // 32B {u64 data@0, u64 obj@8, s64 res@16, s64 res2@24}.
+        static unsigned char evs[64];
+        for (int i = 0; i < 64; i++) evs[i] = 0;
+        checkl(sc5(247, actx, 1, 1, (long)evs, 0) == 1, __LINE__);
+        checkl(*(unsigned long long *)(evs + 8) == (unsigned long long)(long)iocb,
+              __LINE__); // obj == iocb pointer
+        checkl(*(long long *)(evs + 16) == 0, __LINE__);  // res == 0
+        // cancel on the drained iocb -> EINVAL; bad ctx -> EINVAL.
+        checkl(sc3(249, actx, (long)iocb, 0) == -22, __LINE__);
+        checkl(sc3(249, actx + 99, (long)iocb, 0) == -22, __LINE__);
+        checkl(sc3(248, actx + 99, 1, (long)ipp) == -22, __LINE__);
+        checkl(sc1(246, actx) == 0, __LINE__);      // io_destroy
+        checkl(sc1(246, actx) == -22, __LINE__);    // double destroy EINVAL
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 
