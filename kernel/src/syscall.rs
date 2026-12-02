@@ -827,7 +827,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         64 => user::sys_semget(a1, a2, a3),
         65 => user::sys_semop(ctx, a1, a2, a3),
         66 => user::sys_semctl(a1, a2, a3, a4, false),
-        220 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
+        220 => user::sys_semtimedop(ctx, a1, a2, a3, a4, false),
         // POSIX per-process timers.
         222 => user::sys_timer_create(a1, a2, a3, false),
         223 => user::sys_timer_settime(a1, a2, a3, a4, false),
@@ -1084,6 +1084,9 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // getdents(141): the third layout — i386 dirent with u32
         // ino/off, d_type@10 before the name, 4-byte alignment.
         141 => user::fd_getdents(a1, a2, a3, 2),
+        // ipc(117): the SysV de-multiplexer — call's high 16 bits
+        // are the version tag, low 16 the op (SEMOP..SHMCTL).
+        117 => user::sys_ipc(ctx, a1, a2, a3, a4, a5, a6),
         // i386 signal surface: sigaction(67), sigprocmask(126),
         // sigreturn(119), rt_sigaction(174), rt_sigprocmask(175),
         // rt_sigreturn(173). Struct sigaction is 16 bytes and the
@@ -1460,7 +1463,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         400 => user::sys_msgsnd(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4),
         401 => user::sys_msgrcv(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4 as u32 as i32 as i64 as u64, a5),
         402 => user::sys_msgctl(a1, a2, a3, true),
-        420 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
+        420 => user::sys_semtimedop(ctx, a1, a2, a3, a4, false),
         // AIO family: aio_context_t is u32 on i386 (io_setup
         // ctxp), iocbpp elements are 4B (io_submit); the iocb
         // struct itself is fixed-width on both ABIs. io_getevents

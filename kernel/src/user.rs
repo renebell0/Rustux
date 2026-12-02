@@ -13279,6 +13279,7 @@ pub fn sys_semtimedop(
     sops: u64,
     nsops: u64,
     timeout: u64,
+    ts32: bool,
 ) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     // SysV sem waits are in Linux's never-restart set (signal(7)):
@@ -13286,14 +13287,29 @@ pub fn sys_semtimedop(
     let deadline = if timeout == 0 {
         0
     } else {
-        if !range_ok(timeout, 16) {
-            return EFAULT_;
-        }
-        let (sec, nsec) = unsafe {
-            (
-                (timeout as *const i64).read_unaligned(),
-                (timeout as *const i64).add(1).read_unaligned(),
-            )
+        // timespec64 {i64 sec, i64 nsec} on x86-64 and the i386
+        // *_time64 nrs; old_timespec32 {i32, i32} arrives via the
+        // ipc(117) SEMTIMEDOP multiplexor slot.
+        let (sec, nsec) = if ts32 {
+            if !range_ok(timeout, 8) {
+                return EFAULT_;
+            }
+            unsafe {
+                (
+                    (timeout as *const i32).read_unaligned() as i64,
+                    (timeout as *const i32).add(1).read_unaligned() as i64,
+                )
+            }
+        } else {
+            if !range_ok(timeout, 16) {
+                return EFAULT_;
+            }
+            unsafe {
+                (
+                    (timeout as *const i64).read_unaligned(),
+                    (timeout as *const i64).add(1).read_unaligned(),
+                )
+            }
         };
         if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
             return EINVAL;
@@ -13488,6 +13504,117 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
             0
         }
         _ => EINVAL,
+    }
+}
+
+/// ipc(117): the i386 SysV de-multiplexer — Linux's ipc/syscall.c.
+/// `call`'s high 16 bits are a backward-compat version tag
+/// (IPCCALL(version,op)); the low 16 select the operation. All
+/// ctl/stat buffers take the compat layouts. Divergences from the
+/// direct nrs that matter: SEMCTL's arg is read THROUGH ptr (a
+/// pointer to the semun value, NULL -> EINVAL); MSGRCV version==0
+/// reads an ipc_kludge {msgp u32, msgtyp i32} pair from ptr; SHMAT
+/// writes the attached address back through `third` as a u32 and
+/// returns put_user's status, not the address; unknown calls get
+/// -ENOSYS like Linux, not EINVAL.
+pub fn sys_ipc(
+    ctx: &mut UCtx,
+    call: u64,
+    first: u64,
+    second: u64,
+    third: u64,
+    ptr: u64,
+    fifth: u64,
+) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const ENOSYS_: u64 = (-38i64) as u64;
+    let version = call >> 16;
+    let op = call & 0xffff;
+    match op {
+        1 => sys_semtimedop(ctx, first, ptr, second, 0, true), // SEMOP
+        2 => sys_semget(first, second, third),                 // SEMGET
+        3 => {
+            // SEMCTL: arg arrives as a POINTER to the semun value.
+            if ptr == 0 {
+                return EINVAL_;
+            }
+            let Some(t) = cur_mut() else { return EINVAL_ };
+            let Some(arg) = read_task_u32(t.pml4, ptr) else {
+                return EFAULT_;
+            };
+            sys_semctl(first, second, third, arg as u64, true)
+        }
+        4 => {
+            // SEMTIMEDOP: timeout is the fifth arg — a 32-bit
+            // old_timespec32 {i32 sec, i32 nsec} pointer (8B),
+            // NOT the timespec64 nr 420 parses.
+            sys_semtimedop(ctx, first, ptr, second, fifth, true)
+        }
+        11 => sys_msgsnd(
+            ctx,
+            first,
+            ptr,
+            second as u32 as i32 as i64 as u64,
+            third,
+        ), // MSGSND: msgsz is compat_ssize_t
+        12 => {
+            // MSGRCV: version==0 reads ipc_kludge {msgp u32@0,
+            // msgtyp i32@4} from ptr; other versions take mtype
+            // from fifth and msgflg from third directly.
+            let (msgp, mtype) = if version == 0 {
+                if ptr == 0 {
+                    return EINVAL_;
+                }
+                let Some(t) = cur_mut() else { return EINVAL_ };
+                let Some(mp) = read_task_u32(t.pml4, ptr) else {
+                    return EFAULT_;
+                };
+                let Some(mt) = read_task_u32(t.pml4, ptr + 4) else {
+                    return EFAULT_;
+                };
+                (mp as u64, mt as i32 as i64 as u64)
+            } else {
+                (
+                    ptr,
+                    fifth as u32 as i32 as i64 as u64,
+                )
+            };
+            sys_msgrcv(ctx, first, msgp, second as u32 as i32 as i64 as u64, mtype, third)
+        }
+        13 => sys_msgget(first, second), // MSGGET
+        14 => sys_msgctl(first, second, ptr, true), // MSGCTL: buf=ptr
+        21 => {
+            // SHMAT: version==1 is the dead iBCS2 entry — EINVAL.
+            // Otherwise attach at ptr with flags=second, then write
+            // the address back through third as a compat u32 and
+            // return the write's status (0), like do_shmat+put_user.
+            if version == 1 {
+                return EINVAL_;
+            }
+            let r = sys_shmat(first, ptr, second);
+            if (r as i64) < 0 {
+                return r;
+            }
+            let pml4 = cur_mut().map(|t| t.pml4).unwrap_or(0);
+            if !range_ok_w(third, 4) {
+                return EFAULT_;
+            }
+            // put_user is all-or-EFAULT: verify every byte
+            // translates before writing any (the segment stays
+            // attached either way — Linux doesn't roll back).
+            for i in 0..4u64 {
+                if translate(pml4, third + i).is_none() {
+                    return EFAULT_;
+                }
+            }
+            write_task_u32(pml4, third, r as u32);
+            0
+        }
+        22 => sys_shmdt(ptr),                    // SHMDT: addr=ptr
+        23 => sys_shmget(first, second, third),  // SHMGET
+        24 => sys_shmctl(first, second, ptr, true), // SHMCTL: buf=ptr
+        _ => ENOSYS_,
     }
 }
 

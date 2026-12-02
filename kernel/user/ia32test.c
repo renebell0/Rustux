@@ -1856,6 +1856,86 @@ void main32(void) {
         sc1(6, dfd);
     }
 
+    // --- run-489: ipc(117) SysV de-multiplexer ---
+    // call = version<<16 | op; ops: SEMOP 1, SEMGET 2, SEMCTL 3,
+    // SEMTIMEDOP 4, MSGSND 11, MSGRCV 12, MSGGET 13, MSGCTL 14,
+    // SHMAT 21, SHMDT 22, SHMGET 23, SHMCTL 24. Divergent bits:
+    // SEMCTL arg is a POINTER to the semun value; MSGRCV version 0
+    // reads ipc_kludge {msgp u32, msgtyp i32}; SHMAT writes the
+    // address back through `third` and returns 0.
+    {
+        checkl(sc6(117, 999, 0, 0, 0, 0, 0) == -38, __LINE__); // ENOSYS
+        // SEM family: GET(2) -> SETVAL/GETVAL via SEMCTL(3,
+        // arg-through-ptr) -> SEMOP(1) -> RMID. ipc arg order is
+        // (call, first, second, third, ptr, fifth) — the ptr slot
+        // is a5, NOT a3.
+        long sid = sc6(117, 2, 0, 1, 01000 | 0600, 0, 0); // IPC_PRIVATE
+        checkl(sid >= 0, __LINE__);
+        unsigned int sarg = 0;
+        checkl(sc6(117, 3, sid, 0, 16, 0, 0) == -22,
+              __LINE__); // ptr=0 -> EINVAL before arg read
+        sarg = 5;
+        checkl(sc6(117, 3, sid, 0, 16, (long)&sarg, 0) == 0, __LINE__); // SETVAL
+        checkl(sc6(117, 3, sid, 0, 12, (long)&sarg, 0) == 5, __LINE__); // GETVAL
+        // sembuf32 {u16 num, i16 op, u16 flg} = 6B; P(-1) on val 5.
+        // SEMOP: id=first, nsops=second, sops=ptr.
+        static unsigned char sb[6];
+        sb[0] = 0; sb[1] = 0; sb[2] = 0xff; sb[3] = 0xff;
+        sb[4] = 0; sb[5] = 0;
+        checkl(sc6(117, 1, sid, 1, 0, (long)sb, 0) == 0, __LINE__); // SEMOP
+        checkl(sc6(117, 3, sid, 0, 12, (long)&sarg, 0) == 4, __LINE__);
+        // SEMTIMEDOP(4): timeout is old_timespec32 {i32 sec@0,
+        // i32 nsec@4} — 8B, NOT the timespec64 nr 420 parses. op=-1
+        // on a drained sem blocks; a 50ms timeout answers EAGAIN.
+        // (A timespec64 misparse would read nsec<<32 as seconds —
+        // a ~680-year deadline that hangs the gate.)
+        sarg = 0;
+        checkl(sc6(117, 3, sid, 0, 16, (long)&sarg, 0) == 0, __LINE__); // SETVAL 0
+        {
+            unsigned int tmo[2];
+            tmo[0] = 0; tmo[1] = 50000000; // 50ms timespec32
+            checkl(sc6(117, 4, sid, 1, 0, (long)sb, (long)tmo) == -11,
+                  __LINE__); // SEMTIMEDOP -> EAGAIN
+        }
+        checkl(sc6(117, 3, sid, 0, 0, (long)&sarg, 0) == 0, __LINE__); // RMID
+        // MSG family: GET(13) -> SEND(11) -> RCV(12 v1) -> RCV(12
+        // v0 kludge) -> RMID(14). msgsnd: id=first, msgsz=second,
+        // msgflg=third, msgp=ptr. msgrcv v!=0: msgsz=second,
+        // msgflg=third, mtype=fifth, msgp=ptr.
+        long mid = sc6(117, 13, 0, 01000 | 0600, 0, 0, 0);
+        checkl(mid >= 0, __LINE__);
+        static unsigned char mq[64];
+        for (int i = 0; i < 64; i++) mq[i] = 0;
+        *(int *)mq = 7; // mtype i32
+        mq[4] = 'h'; mq[5] = 'i';
+        checkl(sc6(117, 11, mid, 2, 0, (long)mq, 0) == 0, __LINE__); // SEND
+        for (int i = 0; i < 64; i++) mq[i] = 0;
+        checkl(sc6(117, (1 << 16) | 12, mid, 2, 0, (long)mq, 0) == 2,
+              __LINE__); // RCV v1: mtype=fifth=0
+        checkl(*(int *)mq == 7 && mq[4] == 'h', __LINE__);
+        *(int *)mq = 9; mq[4] = 'j';
+        checkl(sc6(117, 11, mid, 1, 0, (long)mq, 0) == 0, __LINE__);
+        // version=0: ptr -> ipc_kludge {msgp u32@0, msgtyp i32@4}.
+        static unsigned int kl[2];
+        for (int i = 0; i < 64; i++) mq[i] = 0;
+        kl[0] = (unsigned int)(long)mq; kl[1] = 0; // any mtype
+        checkl(sc6(117, 12, mid, 1, 0, (long)kl, 0) == 1, __LINE__); // RCV v0
+        checkl(*(int *)mq == 9 && mq[4] == 'j', __LINE__);
+        // MSGCTL: msqid=first, cmd=second, buf=ptr.
+        checkl(sc6(117, 14, mid, 0, 0, (long)mq, 0) == 0, __LINE__); // RMID
+        // SHM family: GET(23) -> AT(21: shmaddr=ptr, shmflg=
+        // second, raddr written through third) -> DT(22: addr=
+        // ptr) -> RMID(24: id=first, cmd=second, buf=ptr).
+        long shid = sc6(117, 23, 0, 4096, 01000 | 0600, 0, 0);
+        checkl(shid >= 0, __LINE__);
+        unsigned int ra = 0;
+        checkl(sc6(117, 21, shid, 0, (long)&ra, 0, 0) == 0, __LINE__); // AT
+        checkl(ra >= 0x40000000 && ra < 0xf0000000, __LINE__);
+        *(volatile char *)ra = 'z';
+        checkl(sc6(117, 22, 0, 0, 0, ra, 0) == 0, __LINE__); // DT addr=ptr
+        checkl(sc6(117, 24, shid, 0, 0, (long)mq, 0) == 0, __LINE__); // RMID
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 
