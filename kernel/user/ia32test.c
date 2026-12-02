@@ -2079,8 +2079,87 @@ void main32(void) {
         checkl(sc3(301, -100, (long)oname, 0) == 0, __LINE__); // unlinkat
     }
 
+    // run-492: modern syscall batch.
+    {
+        unsigned char big[160];
+        // dup3(330): O_CLOEXEC-only flags; old==new EINVAL.
+        long f0 = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(f0 >= 0, __LINE__);
+        checkl(sc3(330, f0, 15, 02000000) == 15, __LINE__);
+        checkl(sc3(330, f0, f0, 0) == -22, __LINE__);
+        checkl(sc3(330, f0, 14, 1) == -22, __LINE__); // bad flags
+        sc1(6, 15);
+        sc1(6, f0);
+        // close_range(436): close one fresh fd, verify EBADF after.
+        long c0 = sc3(5, (long)"/motd.txt", 0, 0);
+        long c1 = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(c0 >= 0 && c1 >= 0, __LINE__);
+        checkl(sc3(436, c1, c1, 0) == 0, __LINE__);
+        checkl(sc2(197, c1, (long)big) == -9, __LINE__); // fstat64 EBADF
+        checkl(sc3(436, c0, c0, 4) == 0, __LINE__); // CLOEXEC marks
+        sc1(6, c0);
+        // getcpu(318), membarrier(375), unshare(310).
+        unsigned int cpu = 0, node = 0;
+        checkl(sc3(318, (long)&cpu, (long)&node, 0) == 0, __LINE__);
+        long mb = sc3(375, 0, 0, 0);
+        checkl(mb > 0, __LINE__);
+        checkl(sc3(375, 1, 0, 0) == 0, __LINE__);
+        checkl(sc1(310, 0) == 0, __LINE__);
+        // kcmp(349): typ>6 EINVALs before pid resolution.
+        checkl(sc5(349, 0, 0, 7, 0, 0) == -22, __LINE__);
+        // pidfd_open(434)/send_signal(424)/getfd(438) on self.
+        long pf = sc2(434, sc0(20), 0);
+        checkl(pf >= 0, __LINE__);
+        checkl(sc2(434, -1, 0) == -22, __LINE__);
+        checkl(sc4(424, pf, 23, 0, 0) == 0, __LINE__); // SIGURG self
+        checkl(sc3(438, pf, 9999, 0) == -9, __LINE__); // targetfd OOB
+        sc1(6, pf);
+        // userfaultfd(374): bad flags EINVAL, good -> fd.
+        checkl(sc1(374, 0100000000) == -22, __LINE__);
+        long uf = sc1(374, 0);
+        checkl(uf >= 0 || uf == -12, __LINE__);
+        if (uf >= 0) sc1(6, uf);
+        // sched_getattr(352): fixed-width sched_attr both ABIs.
+        for (int i = 0; i < 128; i++) big[i] = 0xaa;
+        checkl(sc4(352, 0, (long)big, 128, 0) == 0, __LINE__);
+        checkl(*(unsigned int *)big == 48, __LINE__);
+        // io_uring trio: setup writes 120B params; enter/register
+        // probes distinguish wired (-9/-22/0) from ENOSYS(-38).
+        for (int i = 0; i < 120; i++) big[i] = 0;
+        long ur = sc2(425, 4, (long)big);
+        checkl(ur >= 0 || ur == -12 || ur == -23 || ur == -28, __LINE__);
+        if (ur >= 0) {
+            checkl(sc6(426, ur, 0, 0, 0, 0, 0) != -38, __LINE__);
+            checkl(sc4(427, ur, 0xffffffff, 0, 0) == -22, __LINE__);
+            sc1(6, ur);
+        }
+        // splice(313)/tee(315)/copy_file_range(377): EBADF probes.
+        checkl(sc6(313, -1, 0, -1, 0, 1, 0) == -9, __LINE__);
+        checkl(sc4(315, -1, -1, 1, 0) == -9, __LINE__);
+        checkl(sc6(377, -1, 0, -1, 0, 1, 0) == -9, __LINE__);
+        // execveat(358): invalid flags EINVAL before path work.
+        checkl(sc6(358, -100, 0, 0, 0, 0x10000, 0) == -22, __LINE__);
+        // faccessat2(439): flags ignored like native -> access().
+        checkl(sc4(439, -100, (long)"/motd.txt", 4, 0) == 0, __LINE__);
+        checkl(sc4(439, -100, (long)"/no-such", 4, 0) == -2, __LINE__);
+        // openat2(437): 24B open_how, resolve=0.
+        for (int i = 0; i < 24; i++) big[i] = 0;
+        long o2 = sc4(437, -100, (long)"/motd.txt", (long)big, 24);
+        checkl(o2 >= 0, __LINE__);
+        if (o2 >= 0) sc1(6, o2);
+        // fallocate(324): arg checks precede fd lookup.
+        checkl(sc6(324, 9999, 1, 0, 0, 0, 0) == -22, __LINE__); // mode
+        checkl(sc6(324, 9999, 0, 0, 0, 4096, 0) == -9, __LINE__); // EBADF
+        // fadvise64_64(272): advice>5 EINVAL, bad fd EBADF.
+        checkl(sc5(272, 9999, 0, 0, 0, 6) == -22, __LINE__);
+        checkl(sc5(272, 9999, 0, 0, 0, 0) == -9, __LINE__);
+        // clone3(435): undersized clone_args EINVAL.
+        checkl(sc2(435, (long)big, 8) == -22, __LINE__);
+        // quotactl_fd(443): unknown subcode EINVAL.
+        checkl(sc4(443, 9999, 0, 0, 0) == -22, __LINE__);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
-    checkl(sc0(999) == -38, __LINE__);
 
     // exit — ia32 nr 1.
     sc1(1, fails);

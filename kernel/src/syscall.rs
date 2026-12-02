@@ -1266,7 +1266,11 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         225 => user::sys_readahead(a1, a2 as i64, a3),
         238 => user::sys_tkill(a1, a2),
         239 => user::sys_sendfile(a1, a2, a3, a4, false), // sendfile64: loff_t*
-        250 | 272 => user::sys_fadvise64(a1, a2, a3, a4),
+        // fadvise64(250): off_t is 32-bit on i386 — (fd,off,len,advice)
+        // in a1..a4. fadvise64_64(272) packs loff_t offset across
+        // ecx:edx and len in esi, advice in edi — pos64 reassembly.
+        250 => user::sys_fadvise64(a1, a2, a3, a4),
+        272 => user::sys_fadvise64(a1, pos64(a2, a3) as u64, a4, a5),
         184 => user::sys_capget(a1, a2),
         185 => user::sys_capset(a1, a2),
         // Compat-width time/offset shims.
@@ -1493,6 +1497,47 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // waitid(284): idtype/id are int-width on i386; the report
         // record is the 32-bit siginfo_t layout (compat flag).
         284 => user::waitid(ctx, a1 as u32 as u64, a2 as u32 as u64, a3, a4, true),
+        // Modern syscall batch (run-492): all scalar/64-bit-width
+        // args only; compat-sensitive impls take an explicit flag.
+        // clone3(435)/open_how(437) use fixed-width structs shared
+        // by both ABIs (clone_args u64 fields, open_how u64 fields).
+        435 => user::sys_clone3(ctx, a1, a2),
+        437 => sys_openat2(a1, a2, a3, a4),
+        436 => user::fd_close_range(a1, a2, a3),
+        330 => user::fd_dup3(a1, a2, a3),
+        318 => user::sys_getcpu(a1, a2, a3),
+        375 => user::sys_membarrier(a1, a2, a3),
+        310 => user::sys_unshare(a1),
+        349 => user::sys_kcmp(a1, a2, a3, a4, a5),
+        374 => user::sys_userfaultfd(a1),
+        443 => user::sys_quotactl_fd(a1, a2, a3, a4),
+        351 => user::sys_sched_setattr(a1, a2, a3, a4),
+        352 => user::sys_sched_getattr(a1, a2, a3, a4),
+        // io_uring: fixed-width params/registers structs on both
+        // ABIs; enter needs ctx for the sq_va/cq_va pml4 check.
+        425 => user::sys_io_uring_setup(a1, a2),
+        426 => user::sys_io_uring_enter(ctx, a1, a2, a3, a4, a5, a6),
+        427 => user::sys_io_uring_register(a1, a2, a3, a4),
+        // pidfd family: pid is int-width (sign-extend); all other
+        // args are fd/int scalars.
+        434 => user::fd_pidfd_open(a1 as u32 as i32 as i64, a2),
+        438 => user::fd_pidfd_getfd(a1, a2, a3),
+        424 => user::fd_pidfd_send_signal(a1, a2, a3, a4),
+        // splice(313)/tee(315)/copy_file_range(377): loff_t offsets
+        // are kernel-managed 8B pointers — same width both ABIs.
+        313 => user::sys_splice(a1, a2, a3, a4, a5, a6),
+        315 => user::sys_tee(a1, a2, a3, a4),
+        377 => user::sys_copy_file_range(a1, a2, a3, a4, a5, a6),
+        358 => sys_execveat(ctx, a1, a2, a3, a4, a5),
+        // faccessat2(439): flags ignored — same documented
+        // divergence as the native arm (AT_* flags inert here).
+        439 => sys_access(a1, a2, a3),
+        // fallocate(324): i386 packs loff_t offset/len across
+        // register pairs — (edx:esi) and (edi:ebp) — same
+        // lo/hi-first order as pos64().
+        324 => user::sys_fallocate(a1, a2, pos64(a3, a4), pos64(a5, a6)),
+        // fadvise64_64(272) is wired above with the split-loff_t
+        // packing; 250 keeps its 32-bit off_t layout.
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
