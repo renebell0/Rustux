@@ -12619,3 +12619,13 @@ Implication for the preemption project: the windows are individually correct-by-
 - Audit: scoped quick APPROVE, zero findings — 325/390 sizes vs asm-generic old_utsname, nr table (59=_uname, 109=olduname, 122=uname), all 4 call sites, unsafe-write bounds, test consistency verified; stale 390B comment fixed.
 - Gate2 (post-fix): `make run` exit 33, frames 207081->207081 zero leak, ia32test exit(0) x9 + exit(42) child, zero F-lines from this block; msgtest 'blocked rcv sees EIDRM' FAIL = documented chronic flake (no msg path in diff). clippy clean on hunks, cve-now `utsname uname syscall` empty.
 - Remaining ia32 gaps: oldstat 106-108, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
+
+## run-491 — ia32 stat family: compat_stat(106-108) + __old_kernel_stat(18/28/84)
+
+- The full i386 stat surface: stat(106)/lstat(107)/fstat(108) emit the 64-byte compat_stat (cp_compat_stat layout); oldstat(18)/oldlstat(84)/oldfstat(28) emit the 32-byte __old_kernel_stat (u16 ids, seconds-only times, no nsec/blksize/blocks). stat64 family was already wired (195-197/300).
+- **Audit CHANGES_REQUESTED → all fixed pre-commit**: (1) MED uid/gid were truncated mod 2^16 — uid 65536 would alias to root; Linux's SET_UID/high2lowuid maps >0xffff to overflowuid/gid 65534 — fixed in both emitters; (2) LOW naming — 106-108 are stat/lstat/fstat not "oldstat" (real oldstat = 18/28/84, now also wired); (3) LOW EOVERFLOW — cp_compat_stat/cp_old_stat return -EOVERFLOW when ino/nlink/size don't fit the narrow fields BEFORE any user write — added (ino>u32::MAX / >u16::MAX, nlink>u16::MAX, size>i32::MAX MAX_NON_LFS).
+- emit_stat32/emit_oldstat32 share the [u64;18] kstat array; st[3]=mode|uid<<32, st[4]=gid packing verified vs emit_stat64.
+- **Test-side traps the gates caught**: (a) hardcoded motd mode 0100600 wrong — late runs see different stored mode, now compares against stat64-derived omode; (b) pad bytes INSIDE the 32B struct are kernel-zeroed (expect 0, not sentinel); (c) unlinkat is nr 301 not 298 — 298 is fchownat, garbage a4/a5 made it nondeterministic.
+- ia32test: ~35 checkl — stat64 cross-checks (mode/ino/nlink/uid/gid/size/nsec/unused-tail), oldlstat==oldstat on non-link, fstat==fstatat fields, EFAULT/ENOENT/EBADF probes, __old_kernel_stat field+pad+untouched-tail checks, and the high2lowuid proof: mknodat+fchown32(65536,65537) → compat u16 fields report 65534 while stat64 keeps true u32 ids.
+- Gate: `make run` exit 33, frames 207081->207081 zero leak, ia32test exit(0) x9 + exit(42) child, msgtest exit(9) = documented chronic flake. clippy clean, cve-now `oldstat stat syscall kernel` empty.
+- Remaining ia32 gaps: adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
