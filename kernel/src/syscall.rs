@@ -1442,8 +1442,9 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // mtype is an i386 long — sign-extend the zero-extended arg.
         // semtimedop_time64's timeout is timespec64 on both ABIs.
         // The ctl trio shares the native impls — compat=true makes
-        // them speak the old ipc_perm/*_ds layouts (IPC_64 bit →
-        // ENOSYS, _64 layouts still deferred).
+        // them speak the ipc_perm/*_ds layouts: IPC_64 (0x100)
+        // selects the compat_*64_perm variants, cleared selects
+        // the old ipc_perm ones.
         393 => user::sys_semget(a1, a2, a3),
         394 => user::sys_semctl(a1, a2, a3, a4, true),
         395 => user::sys_shmget(a1, a2, a3),

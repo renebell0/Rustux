@@ -1668,7 +1668,7 @@ void main32(void) {
         // --- run-484: ctl *_ds compat layouts (IPC_OLD) ---
         // compat_ipc_perm: key i32@0, uid/gid/cuid/cgid u16@4-10,
         // mode u16@12, seq u16@14.
-        static unsigned char ds[64];
+        static unsigned char ds[128];
         // semctl IPC_STAT: compat_semid_ds 44B — key@0, mode@12,
         // nsems u16@40.
         checkl(sc4(394, sem, 0, 2, (long)ds) == 0, __LINE__);
@@ -1710,10 +1710,33 @@ void main32(void) {
         *(unsigned short *)(ds + 12) = 0;
         checkl(sc3(402, mq, 2, (long)ds) == 0, __LINE__);
         checkl(*(unsigned short *)(ds + 12) == 0640, __LINE__);
-        // IPC_64 (0x100) selects the deferred *_64 layouts -> ENOSYS.
-        checkl(sc4(394, sem, 0, 2 | 0x100, (long)ds) == -38, __LINE__);
-        checkl(sc3(396, shm, 2 | 0x100, (long)ds) == -38, __LINE__);
-        checkl(sc3(402, mq, 2 | 0x100, (long)ds) == -38, __LINE__);
+        // IPC_64 (0x100) selects the compat_*64_perm layouts:
+        // perm is 36B {key i32@0, uid/gid/cuid/cgid u32@4-16,
+        // mode u16@20, seq u16@24}.
+        // semid64_ds 64B: nsems u32@52.
+        checkl(sc4(394, sem, 0, 2 | 0x100, (long)ds) == 0, __LINE__);
+        checkl(*(int *)ds == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 20) == 0644, __LINE__);
+        checkl(*(unsigned int *)(ds + 52) == 1, __LINE__); // nsems
+        *(unsigned short *)(ds + 20) = 0600;
+        checkl(sc4(394, sem, 0, 1 | 0x100, (long)ds) == 0, __LINE__);
+        *(unsigned short *)(ds + 20) = 0;
+        checkl(sc4(394, sem, 0, 2 | 0x100, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 20) == 0600, __LINE__);
+        // shmid64_ds 84B: segsz u32@36, nattch u32@72.
+        checkl(sc3(396, shm, 2 | 0x100, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 20) == 0666, __LINE__);
+        checkl(*(unsigned int *)(ds + 36) == 4096, __LINE__);
+        checkl(*(unsigned int *)(ds + 72) == 0, __LINE__);
+        *(unsigned short *)(ds + 20) = 0600;
+        checkl(sc3(396, shm, 1 | 0x100, (long)ds) == 0, __LINE__);
+        // msqid64_ds 88B: qnum u32@64, qbytes u32@68.
+        checkl(sc3(402, mq, 2 | 0x100, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 20) == 0640, __LINE__);
+        checkl(*(unsigned int *)(ds + 64) == 1, __LINE__); // qnum
+        checkl(*(unsigned int *)(ds + 68) == 16384, __LINE__); // qbytes
+        *(unsigned short *)(ds + 20) = 0600;
+        checkl(sc3(402, mq, 1 | 0x100, (long)ds) == 0, __LINE__);
         // Bad buffer -> EFAULT on the STAT paths.
         checkl(sc4(394, sem, 0, 2, 16) == -14, __LINE__);
         checkl(sc3(396, shm, 2, 16) == -14, __LINE__);

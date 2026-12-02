@@ -12047,9 +12047,8 @@ pub fn sys_shmdt(addr: u64) -> u64 {
 /// SHM_LOCK/UNLOCK are inert success — nothing evicts anyway.
 pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = EFAULT;
-    const ENOSYS_: u64 = (-38i64) as u64;
     // compat_ipc_parse_version: IPC_64 (0x100) selects the _64_perm
-    // layouts — deferred; the old ipc_perm/*_ds layouts are live.
+    // layouts; the cmd is stripped for every compat command.
     let compat64 = compat && cmd & 0x100 != 0;
     let cmd = if compat { cmd & !0x100 } else { cmd };
     let Some(slot) = shm_id_resolve(id) else { return EINVAL };
@@ -12069,15 +12068,16 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
             0
         }
         IPC_STAT => {
-            if compat64 {
-                return ENOSYS_;
-            }
-            // compat_shmid_ds is 48B: ipc_perm{key i32@0, uid/gid/
-            // cuid/cgid u16@4-10, mode u16@12, seq u16@14}, segsz
-            // i32@16, atime/dtime/ctime i32@20-28, cpid/lpid u16
-            // @32/34, nattch u16@36 — times/pids we don't track
-            // stay zero like the native write.
-            let sz = if compat { 48 } else { 112 };
+            // compat_ipc64_perm (36B): key i32@0, uid/gid/cuid/cgid
+            // u32@4-16, mode u16@20, seq u16@24; compat_shmid64_ds
+            // 84B: segsz u32@36, atime/dtime/ctime u32 pairs
+            // @40-63, cpid/lpid i32@64/68, nattch u32@72.
+            // compat_shmid_ds (IPC_OLD) is 48B as below.
+            let (sz, c64) = if compat {
+                if compat64 { (84u64, true) } else { (48, false) }
+            } else {
+                (112, false)
+            };
             if !range_ok_w(buf, sz) {
                 return EFAULT_;
             }
@@ -12090,10 +12090,17 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
                 core::ptr::write_bytes(buf as *mut u8, 0, sz as usize);
                 *(buf as *mut i32) = s.key;
                 if compat {
-                    *((buf + 12) as *mut u16) = s.mode as u16;
-                    *((buf + 14) as *mut u16) = s.gen;
-                    *((buf + 16) as *mut i32) = s.size as u32 as i32;
-                    *((buf + 36) as *mut u16) = s.refs as u16;
+                    if c64 {
+                        *((buf + 20) as *mut u16) = s.mode as u16;
+                        *((buf + 24) as *mut u16) = s.gen;
+                        *((buf + 36) as *mut u32) = s.size as u32;
+                        *((buf + 72) as *mut u32) = s.refs;
+                    } else {
+                        *((buf + 12) as *mut u16) = s.mode as u16;
+                        *((buf + 14) as *mut u16) = s.gen;
+                        *((buf + 16) as *mut i32) = s.size as u32 as i32;
+                        *((buf + 36) as *mut u16) = s.refs as u16;
+                    }
                 } else {
                     *((buf + 20) as *mut u32) = s.mode;
                     *((buf + 24) as *mut u16) = s.gen;
@@ -12104,24 +12111,24 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
             0
         }
         IPC_SET => {
-            if compat64 {
-                return ENOSYS_;
-            }
-            // compat_ipc_perm mode is u16@12 (uid/gid@4-10 ignored —
-            // creds collapse kernel-side like the native SET).
-            let mode = if compat {
-                if !range_ok(buf, 16) {
-                    return EFAULT_;
-                }
-                // SAFETY: validated window under cur cr3.
-                unsafe { *((buf + 12) as *const u16) as u32 & 0o777 }
+            // compat_ipc64_perm mode u16@20 vs compat_ipc_perm
+            // mode u16@12 (uid/gid ignored — creds collapse
+            // kernel-side like the native SET).
+            // get_compat_ipc64_perm copies only the 36B perm —
+            // the rest of the ds is untouched on SET.
+            let (sz, moff) = if compat {
+                if compat64 { (36u64, 20u64) } else { (16, 12) }
             } else {
-                if !range_ok(buf, 112) {
-                    return EFAULT_;
-                }
-                // SAFETY: validated window under cur cr3.
-                unsafe { *((buf + 20) as *const u32) & 0o777 }
+                (112, 20)
             };
+            if !range_ok(buf, sz) {
+                return EFAULT_;
+            }
+            // SAFETY: validated window under cur cr3.
+            let mode = unsafe {
+                if compat { *((buf + moff) as *const u16) as u32 }
+                else { *((buf + moff) as *const u32) }
+            } & 0o777;
             let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
             if let Some(s) = &mut segs[slot] {
                 s.mode = mode;
@@ -12709,7 +12716,6 @@ pub fn sys_msgrcv(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, mtype: u64, ms
 /// waiters wake with EIDRM, queued text frees, the slot dies.
 pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
-    const ENOSYS_: u64 = (-38i64) as u64;
     // compat_ipc_parse_version — IPC_64 layouts deferred.
     let compat64 = compat && cmd & 0x100 != 0;
     let cmd = if compat { cmd & !0x100 } else { cmd };
@@ -12717,16 +12723,20 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
         // IPC_STAT
         2 => {
             let Some(slot) = msg_id_resolve(id) else { return EINVAL };
-            if compat64 {
-                return ENOSYS_;
-            }
-            // compat_msqid_ds is 56B: ipc_perm{key i32@0, uid/gid/
-            // cuid/cgid u16@4-10, mode u16@12, seq u16@14},
-            // msg_first/last u32@16/20, times i32@24-32,
-            // lcbytes/lqbytes u32@36/40, then cbytes/qnum/qbytes/
-            // lspid/lrpid u16@44-52. We don't track times, pids,
-            // or the list pointers — they stay zero.
-            let sz = if compat { 56 } else { 120 };
+            // compat_ipc64_perm is 36B {key i32@0, uid/gid/cuid/cgid
+            // u32@4-16, mode u16@20, seq u16@24}; compat_msqid64_ds
+            // 88B adds stime/rtime/ctime u32 lo+hi pairs @36-59,
+            // cbytes/qnum/qbytes u32 @60/64/68, lspid/lrpid i32
+            // @72/76. compat_msqid_ds (IPC_OLD) is 56B with u16
+            // tails; times/pids/list pointers we don't track stay
+            // zero either way.
+            let sz = if !compat {
+                120
+            } else if compat64 {
+                88
+            } else {
+                56
+            };
             if !range_ok_w(buf, sz) {
                 return EFAULT_;
             }
@@ -12740,7 +12750,25 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
                 write_task_u32(t.pml4, buf + off, 0);
             }
             write_task_u32(t.pml4, buf, q.key as u32);
-            if compat {
+            if compat64 {
+                write_task_u16(t.pml4, buf + 20, q.mode);
+                write_task_u16(t.pml4, buf + 24, q.gen);
+                write_task_u32(
+                    t.pml4,
+                    buf + 60,
+                    q.used.min(u32::MAX as usize) as u32,
+                );
+                write_task_u32(
+                    t.pml4,
+                    buf + 64,
+                    q.msgs
+                        .iter()
+                        .filter(|m| m.is_some())
+                        .count()
+                        .min(u32::MAX as usize) as u32,
+                );
+                write_task_u32(t.pml4, buf + 68, MSG_QBYTES as u32);
+            } else if compat {
                 write_task_u16(t.pml4, buf + 12, q.mode);
                 write_task_u16(t.pml4, buf + 14, q.gen);
                 write_task_u16(
@@ -12775,25 +12803,43 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
         // and drop the request like an inert resource limit.
         1 => {
             let Some(slot) = msg_id_resolve(id) else { return EINVAL };
-            if compat64 {
-                return ENOSYS_;
+            // compat_ipc64_perm mode u16@20 vs compat_ipc_perm
+            // mode u16@12 vs native ipc_perm mode u32@20
+            // (uid/gid/qbytes ignored — creds collapse and the
+            // qbytes ceiling is a compile-time bound here).
+            let (sz, moff, mw) = if !compat {
+                (120u64, 20u64, 4u64)
+            } else if compat64 {
+                // perm 36B + msg_qbytes u32@68 is also read.
+                (72, 20, 2)
+            } else {
+                // perm 16B + msg_qbytes u16@48 is also read.
+                (50, 12, 2)
+            };
+            if !range_ok(buf, sz) {
+                return EFAULT_;
             }
-            // compat_ipc_perm mode u16@12 (uid/gid@4-10 ignored).
-            let mode = if compat {
-                if !range_ok(buf, 16) {
-                    return EFAULT_;
-                }
-                let Some(t) = cur_mut() else { return EINVAL };
-                read_task_u32(t.pml4, buf + 12)
-                    .map(|v| v as u16 as u32 & 0o777)
+            let Some(t) = cur_mut() else { return EINVAL };
+            // Compat SETs also read msg_qbytes (u32@68 for _64,
+            // u16@48 for OLD) — dropped like the value, kept for
+            // the EFAULT parity. Native's 120B range check already
+            // covers its whole msqid64_ds.
+            if compat
+                && read_task_u32(
+                    t.pml4,
+                    if compat64 { buf + 68 } else { buf + 46 },
+                )
+                .is_none()
+            {
+                return EFAULT_;
+            }
+            let mode = if mw == 4 {
+                read_task_u32(t.pml4, buf + moff)
+                    .map(|v| v & 0o777)
                     .unwrap_or(0)
             } else {
-                if !range_ok(buf, 120) {
-                    return EFAULT_;
-                }
-                let Some(t) = cur_mut() else { return EINVAL };
-                read_task_u32(t.pml4, buf + 20)
-                    .map(|v| v & 0o777)
+                read_task_u32(t.pml4, buf + moff)
+                    .map(|v| v as u16 as u32 & 0o777)
                     .unwrap_or(0)
             };
             let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
@@ -13300,7 +13346,6 @@ fn sem_wait_count(slot: usize, num: usize, zero: bool) -> u64 {
 pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const ERANGE_: u64 = (-34i64) as u64;
-    const ENOSYS_: u64 = (-38i64) as u64;
     const IPC_RMID_: u64 = 0;
     const IPC_SET_: u64 = 1;
     const IPC_STAT_: u64 = 2;
@@ -13338,14 +13383,17 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
             0
         }
         IPC_STAT_ => {
-            if compat64 {
-                return ENOSYS_;
-            }
-            // compat_semid_ds is 44B: ipc_perm{key i32@0, uid/gid/
-            // cuid/cgid u16@4-10, mode u16@12, seq u16@14},
-            // sem_otime/ctime i32@16/20, base/pending/pending_last/
-            // undo u32@24-36, sem_nsems u16@40.
-            let sz = if compat { 44 } else { 120 };
+            // compat_ipc64_perm 36B + sem_otime/ctime u32 lo+hi
+            // pairs @36-51 + sem_nsems u32@52 -> compat_semid64_ds
+            // 64B; compat_semid_ds (IPC_OLD) is 44B; native
+            // semid64_ds 120B.
+            let sz = if !compat {
+                120
+            } else if compat64 {
+                64
+            } else {
+                44
+            };
             if !range_ok_w(arg, sz) {
                 return EFAULT_;
             }
@@ -13358,7 +13406,11 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
                 write_task_u32(t.pml4, arg + off, 0);
             }
             write_task_u32(t.pml4, arg, s.key as u32);
-            if compat {
+            if compat64 {
+                write_task_u16(t.pml4, arg + 20, s.mode);
+                write_task_u16(t.pml4, arg + 24, s.gen);
+                write_task_u32(t.pml4, arg + 52, s.nsems as u32);
+            } else if compat {
                 write_task_u16(t.pml4, arg + 12, s.mode);
                 write_task_u16(t.pml4, arg + 14, s.gen);
                 write_task_u16(t.pml4, arg + 40, s.nsems as u16);
@@ -13369,17 +13421,22 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
             0
         }
         IPC_SET_ => {
-            if compat64 {
-                return ENOSYS_;
-            }
-            // compat_ipc_perm mode u16@12 (uid/gid@4-10 ignored).
-            let (sz, moff) = if compat { (16u64, 12u64) } else { (120, 20) };
+            // compat_ipc64_perm mode u16@20 vs compat_ipc_perm
+            // mode u16@12 vs native mode u32@20.
+            // get_compat_ipc64_perm copies only the 36B perm.
+            let (sz, moff) = if !compat {
+                (120u64, 20u64)
+            } else if compat64 {
+                (36, 20)
+            } else {
+                (16, 12)
+            };
             if !range_ok(arg, sz) {
                 return EFAULT_;
             }
             let Some(t) = cur_mut() else { return EINVAL };
             let mode = read_task_u32(t.pml4, arg + moff)
-                .map(|v| v as u32 & 0o777)
+                .map(|v| (if compat { v as u16 as u32 } else { v }) & 0o777)
                 .unwrap_or(0);
             let ss = unsafe { &mut *core::ptr::addr_of_mut!(SEMSETS) };
             ss[slot].as_mut().unwrap().mode = mode as u16;
