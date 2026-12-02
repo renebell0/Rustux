@@ -1436,6 +1436,37 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         214 => user::sys_setgid(a1),
         215 => 0, // setfsuid32: fs creds stay 0
         216 => 0, // setfsgid32
+        // SysV IPC direct nrs: scalar-arg calls share the impls
+        // exactly; msgsnd/msgrcv derive the 4B-mtype msgbuf layout
+        // from t.is_compat inside (wake re-delivers too); msgrcv's
+        // mtype is an i386 long — sign-extend the zero-extended arg.
+        // semtimedop_time64's timeout is timespec64 on both ABIs.
+        // The ctl trio passes through except IPC_STAT/IPC_SET —
+        // those *_ds buffers still need the old ipc_perm layout
+        // conversion (deferred); RMID and the scalar cmds take no
+        // ds buffer, so they share the native impls exactly.
+        393 => user::sys_semget(a1, a2, a3),
+        394 => match a3 {
+            1 | 2 => ENOSYS,
+            _ => user::sys_semctl(a1, a2, a3, a4),
+        },
+        395 => user::sys_shmget(a1, a2, a3),
+        396 => match a2 {
+            1 | 2 => ENOSYS,
+            _ => user::sys_shmctl(a1, a2, a3),
+        },
+        397 => user::sys_shmat(a1, a2, a3),
+        398 => user::sys_shmdt(a1),
+        399 => user::sys_msgget(a1, a2),
+        // msgsz is compat_ssize_t (signed i32) — sign-extend like
+        // mtype; Linux's do_msgsnd/do_msgrcv reject (long)<0.
+        400 => user::sys_msgsnd(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4),
+        401 => user::sys_msgrcv(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4 as u32 as i32 as i64 as u64, a5),
+        402 => match a2 {
+            1 | 2 => ENOSYS,
+            _ => user::sys_msgctl(a1, a2, a3),
+        },
+        420 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

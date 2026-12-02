@@ -1577,6 +1577,103 @@ void main32(void) {
         checkl((pd & 0x800ULL) != 0, __LINE__); // SIGUSR2 pended
     }
 
+    // --- run-483: SysV IPC direct nrs (scalar args + msgbuf32) ---
+    {
+        // IPC_PRIVATE=0, IPC_CREAT=01000, perms 0600.
+        long sem = sc3(393, 0, 1, 01000 | 0600); // semget
+        checkl(sem >= 0, __LINE__);
+        long mq = sc2(399, 0, 01000 | 0600); // msgget
+        checkl(mq >= 0, __LINE__);
+        long shm = sc3(395, 0, 4096, 01000 | 0600); // shmget
+        checkl(shm >= 0, __LINE__);
+        // msgsnd/msgrcv: i386 msgbuf is {i32 mtype@0, text@4}.
+        struct { int mt; char txt[8]; } mb;
+        mb.mt = 7;
+        mb.txt[0] = 'S'; mb.txt[1] = 'V'; mb.txt[2] = 0;
+        checkl(sc4(400, mq, (long)&mb, 3, 0) == 0, __LINE__); // msgsnd
+        mb.mt = 0; // mtype<=0 -> EINVAL
+        checkl(sc4(400, mq, (long)&mb, 3, 0) == -22, __LINE__);
+        mb.mt = 9;
+        checkl(sc4(400, mq, (long)&mb, 3, 0) == 0, __LINE__);
+        // msgrcv mtype=0 takes the first queued (mtype 7).
+        struct { int mt; char txt[8]; } rb;
+        rb.mt = 0; rb.txt[0] = rb.txt[1] = rb.txt[2] = 0;
+        checkl(sc5(401, mq, (long)&rb, 8, 0, 0) == 3, __LINE__);
+        checkl(rb.mt == 7 && rb.txt[0] == 'S' && rb.txt[1] == 'V',
+              __LINE__);
+        // mtype=9 selects the second message.
+        rb.mt = 0; rb.txt[0] = 0;
+        checkl(sc5(401, mq, (long)&rb, 8, 9, 0) == 3, __LINE__);
+        checkl(rb.mt == 9, __LINE__);
+        // Empty queue + IPC_NOWAIT(04000) -> ENOMSG(-42).
+        checkl(sc5(401, mq, (long)&rb, 8, 0, 04000) == -42, __LINE__);
+        // E2BIG leaves the message queued: send "BIG", rcv with
+        // msgsz=2 (no MSG_NOERROR) -> -7, then rcv again gets it.
+        mb.mt = 3; mb.txt[0] = 'B'; mb.txt[1] = 'I'; mb.txt[2] = 'G';
+        checkl(sc4(400, mq, (long)&mb, 3, 0) == 0, __LINE__);
+        rb.mt = 0; rb.txt[0] = 0;
+        checkl(sc5(401, mq, (long)&rb, 2, 0, 0) == -7, __LINE__);
+        rb.mt = 0; rb.txt[0] = 0;
+        checkl(sc5(401, mq, (long)&rb, 8, 0, 0) == 3, __LINE__);
+        checkl(rb.mt == 3 && rb.txt[0] == 'B' && rb.txt[2] == 'G',
+              __LINE__);
+        // bufsz is an unsigned cap, not a limit: >8KiB still
+        // delivers the whole (small) message.
+        mb.mt = 4; mb.txt[0] = 'Z'; mb.txt[1] = 0;
+        checkl(sc4(400, mq, (long)&mb, 2, 0) == 0, __LINE__);
+        rb.mt = 0; rb.txt[0] = 0;
+        checkl(sc5(401, mq, (long)&rb, 9000, 0, 0) == 2, __LINE__);
+        checkl(rb.mt == 4 && rb.txt[0] == 'Z', __LINE__);
+        // shmat/shmdt round-trip. addr=0 lets the kernel pick inside
+        // the compat window [0x4000_0000, 0xf000_0000) — above 2GiB
+        // the i386 long goes negative, so compare unsigned. The late
+        // shared-mm runs can hit MAX_RANGES/MAX_SHM_VMAS -> ENOMEM;
+        // accept that like the mremap shared-mm precedent, but never
+        // dereference a failed return.
+        long sa = sc3(397, shm, 0, 0); // shmat(id, NULL, 0)
+        unsigned int ua = (unsigned int)sa;
+        if (ua >= 0x40000000u && ua < 0xf0000000u) {
+            *(volatile int *)sa = 0x13579;
+            // fork must alias the SAME shm frame, not COW it —
+            // the child reads back the parent's write at the same VA.
+            int ff = fails;
+            long pid3 = sc0(2); // fork
+            if (pid3 == 0) {
+                checkl(*(volatile int *)sa == 0x13579, __LINE__);
+                *(volatile int *)sa = 0x2468ace;
+                sc1(1, fails - ff);
+                for (;;) {}
+            }
+            unsigned int wst = 0;
+            sc3(114, pid3, (long)&wst, 0); // wait4
+            checkl((wst & 0xff00) == 0, __LINE__);
+            checkl(*(volatile int *)sa == 0x2468ace, __LINE__);
+            checkl(sc1(398, sa) == 0, __LINE__); // shmdt
+        } else {
+            checkl(sa == -12, __LINE__); // ENOMEM only
+        }
+        // semtimedop_time64(420): sembuf is 6B {u16 num,i16 op,i16 flg}
+        // on both ABIs; timeout NULL -> plain semop.
+        struct { unsigned short num; short op; short flg; } sop;
+        sop.num = 0; sop.op = 1; sop.flg = 0;
+        checkl(sc4(420, sem, (long)&sop, 1, 0) == 0, __LINE__);
+        sop.op = -1;
+        checkl(sc4(420, sem, (long)&sop, 1, 0) == 0, __LINE__);
+        // op -1 on sem=0 with a zero timespec64 -> EAGAIN(-11).
+        static unsigned long long zts[2];
+        zts[0] = 0; zts[1] = 0;
+        checkl(sc4(420, sem, (long)&sop, 1, (long)zts) == -11, __LINE__);
+        sop.op = 1;
+        checkl(sc4(420, sem, (long)&sop, 1, 0) == 0, __LINE__);
+        // IPC_RMID cleanup so the objects don't pin frames past
+        // exit (the suite's frames-equal gate counts them). The
+        // *_ds cmds stay deferred -> ENOSYS.
+        checkl(sc3(402, mq, 2, 0) == -38, __LINE__); // msgctl STAT
+        checkl(sc3(402, mq, 0, 0) == 0, __LINE__);   // msgctl RMID
+        checkl(sc3(396, shm, 0, 0) == 0, __LINE__);  // shmctl RMID
+        checkl(sc4(394, sem, 0, 0, 0) == 0, __LINE__); // semctl RMID
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

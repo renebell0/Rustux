@@ -5597,7 +5597,14 @@ impl Task {
                                 // frame is the UAF/double-free class
                                 // the teardown windows must not open.
                                 wr64(pt + 8 * l, 0);
-                                kalloc::free_frame(le & PHYS_MASK);
+                                // Segment frames stay — SHMSEGS
+                                // frees them on the last VMA ref,
+                                // same as the native walk below.
+                                // Compat slot 0 => pml4 index 0.
+                                let va = (j << 30) | (k << 21) | (l << 12);
+                                if !shm_owns(self, va, le & PHYS_MASK) {
+                                    kalloc::free_frame(le & PHYS_MASK);
+                                }
                             }
                             teardownwin!();
                         }
@@ -6240,6 +6247,67 @@ fn map_page32(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
     let f = kalloc::alloc_frame()?;
     wr64(ent, f | flags | PRESENT);
     Some(f)
+}
+
+/// map_frame's compat twin: map a caller-supplied `phys` frame at
+/// `va` through the private-PDPT compat walk (map_page32's splices —
+/// kernel PDs clone, 2M identity leaves split into IDENT-marked PTs).
+/// Same hole guarantee as map_frame: an occupied user PTE fails.
+fn map_frame32(t: &mut Task, va: u64, phys: u64, flags: u64) -> bool {
+    if !(COMPAT_LO..COMPAT_HI).contains(&va) || kreserved(va) || kresv_2m(va) {
+        return false;
+    }
+    let e0 = rd64(t.pml4);
+    let pdpt = if e0 & USER == 0 {
+        if e0 & PRESENT == 0 {
+            return false;
+        }
+        let Some(f) = kalloc::alloc_frame() else { return false };
+        for i in 0..512u64 {
+            wr64(f + 8 * i, rd64((e0 & PHYS_MASK) + 8 * i));
+        }
+        wr64(t.pml4, f | PRESENT | WRITE | USER);
+        f
+    } else {
+        e0 & PHYS_MASK
+    };
+    let ent = pdpt + 8 * ((va >> 30) & 0x1ff);
+    let e = rd64(ent);
+    let pd = if e & USER == 0 {
+        if e & PRESENT == 0 || e & (1 << 7) != 0 {
+            return false;
+        }
+        let Some(f) = kalloc::alloc_frame() else { return false };
+        for i in 0..512u64 {
+            wr64(f + 8 * i, rd64((e & PHYS_MASK) + 8 * i));
+        }
+        wr64(ent, f | PRESENT | WRITE | USER);
+        f
+    } else {
+        e & PHYS_MASK
+    };
+    let ent = pd + 8 * ((va >> 21) & 0x1ff);
+    let e = rd64(ent);
+    let pt = if e & (1 << 7) != 0 {
+        let Some(f) = kalloc::alloc_frame() else { return false };
+        let base = e & PHYS_MASK;
+        for i in 0..512u64 {
+            wr64(f + 8 * i, (base + i * PAGE) | (e & (PRESENT | WRITE)) | IDENT);
+        }
+        wr64(ent, f | PRESENT | WRITE | USER);
+        f
+    } else if e & (PRESENT | USER) == (PRESENT | USER) {
+        e & PHYS_MASK
+    } else {
+        return false;
+    };
+    let ent = pt + 8 * ((va >> 12) & 0x1ff);
+    let e = rd64(ent);
+    if e & PRESENT != 0 && e & IDENT == 0 {
+        return false; // caller guarantees a hole
+    }
+    wr64(ent, phys | flags | PRESENT);
+    true
 }
 
 /// True when `t`'s storage lies inside the global TASKS table — a
@@ -11904,7 +11972,13 @@ pub fn sys_shmat(id: u64, addr: u64, shmflg: u64) -> u64 {
         };
         let mut m = 0usize;
         for (i, f) in s.frames.iter().take(s.nframes as usize).enumerate() {
-            if !map_frame(t, va + (i as u64) * PAGE, *f, leaf) {
+            let va = va + (i as u64) * PAGE;
+            let ok = if t.is_compat {
+                map_frame32(t, va, *f, leaf)
+            } else {
+                map_frame(t, va, *f, leaf)
+            };
+            if !ok {
                 break;
             }
             m = i + 1;
@@ -12132,7 +12206,7 @@ fn msg_pick_idx(q: &MsgQ, mtype: i64, flags: u64) -> Option<usize> {
             })
         });
     }
-    let lim = -mtype;
+    let lim = mtype.saturating_neg(); // i64::MIN -> i64::MAX
     let mut best: Option<usize> = None;
     for (i, m) in q.msgs.iter().enumerate() {
         if let Some(m) = m {
@@ -12150,19 +12224,30 @@ fn msg_pick_idx(q: &MsgQ, mtype: i64, flags: u64) -> Option<usize> {
 fn msg_deliver(t: &mut Task, q: &mut MsgQ, idx: usize, msgp: u64, msgsz: u64, flags: u64) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const E2BIG_: u64 = (-7i64) as u64;
+    // Linux checks the size BEFORE unlinking: E2BIG leaves the
+    // message queued (only MSG_NOERROR truncation dequeues).
+    if q.msgs[idx].as_ref().is_some_and(|m| {
+        m.len as u64 > msgsz && flags & MSG_NOERROR == 0
+    }) {
+        return E2BIG_;
+    }
     let m = q.msgs[idx].take().unwrap();
     q.used -= m.len;
     let n = m.len;
-    if n as u64 > msgsz && flags & MSG_NOERROR == 0 {
-        unsafe { stage_free(m.len, m.data) };
-        return E2BIG_;
-    }
     let n = n.min(msgsz as usize);
+    // i386 msgbuf: i32 mtype @0, text @4 (mtype truncates like
+    // Linux's compat_long_t store).
+    let c = t.is_compat;
     let mut mt = [0u8; 8];
-    mt[..8].copy_from_slice(&m.mtype.to_le_bytes());
-    let ok = write_task_bytes(t.pml4, msgp, &mt)
+    if c {
+        mt[..4].copy_from_slice(&(m.mtype as i32).to_le_bytes());
+    } else {
+        mt[..8].copy_from_slice(&m.mtype.to_le_bytes());
+    }
+    let (toff, mtlen) = if c { (4u64, 4usize) } else { (8u64, 8usize) };
+    let ok = write_task_bytes(t.pml4, msgp, &mt[..mtlen])
         && (n == 0
-            || write_task_bytes(t.pml4, msgp + 8, unsafe {
+            || write_task_bytes(t.pml4, msgp + toff, unsafe {
                 core::slice::from_raw_parts(m.data, n)
             }));
     unsafe { stage_free(m.len, m.data) };
@@ -12183,11 +12268,17 @@ fn msg_copy_deliver(t: &Task, q: &MsgQ, idx: usize, msgp: u64, msgsz: u64, flags
         return E2BIG_;
     }
     let n = m.len.min(msgsz as usize);
+    let c = t.is_compat;
     let mut mt = [0u8; 8];
-    mt[..8].copy_from_slice(&m.mtype.to_le_bytes());
-    let ok = write_task_bytes(t.pml4, msgp, &mt)
+    if c {
+        mt[..4].copy_from_slice(&(m.mtype as i32).to_le_bytes());
+    } else {
+        mt[..8].copy_from_slice(&m.mtype.to_le_bytes());
+    }
+    let (toff, mtlen) = if c { (4u64, 4usize) } else { (8u64, 8usize) };
+    let ok = write_task_bytes(t.pml4, msgp, &mt[..mtlen])
         && (n == 0
-            || write_task_bytes(t.pml4, msgp + 8, unsafe {
+            || write_task_bytes(t.pml4, msgp + toff, unsafe {
                 core::slice::from_raw_parts(m.data, n)
             }));
     if !ok {
@@ -12196,64 +12287,121 @@ fn msg_copy_deliver(t: &Task, q: &MsgQ, idx: usize, msgp: u64, msgsz: u64, flags
     n as u64
 }
 
-/// Wake MsgRcv waiters on queue `slot` — each re-runs its pick
-/// against the live queue and takes the first match it gets.
-fn msg_wake_rcv(slot: usize) {
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
-    for s in tasks.iter_mut() {
-        let Some(t) = s.as_mut() else { continue };
-        if t.state != TaskState::Blocked || t.wait_on != WaitOn::MsgRcv(slot) {
-            continue;
+/// Receiver pass of the msg wake pump: wake MsgRcv waiters on
+/// queue `slot` — each re-runs its pick against the live queue and
+/// takes the first match it gets. Returns true when anything
+/// dequeued (room freed for blocked senders).
+fn msg_wake_rcv_pass(slot: usize) -> bool {
+    let mut dequeued = false;
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
+        for s in tasks.iter_mut() {
+            let Some(t) = s.as_mut() else { continue };
+            if t.state != TaskState::Blocked || t.wait_on != WaitOn::MsgRcv(slot) {
+                continue;
+            }
+            let Some(q) = qs.get_mut(slot).and_then(|x| x.as_mut()) else {
+                break;
+            };
+            let mtype = t.wait_ptr2 as i64;
+            let Some(idx) = msg_pick_idx(q, mtype, t.wait_ptr3) else {
+                continue;
+            };
+            let msgp = t.wait_ptr;
+            let msgsz = t.wait_len;
+            let flags = t.wait_ptr3;
+            let r = msg_deliver(t, q, idx, msgp, msgsz, flags);
+            t.ctx.rax = r;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            // Everything but E2BIG dequeues (EFAULT consumes like
+            // Linux's free_msg on a failed store).
+            if r != (-7i64) as u64 {
+                dequeued = true;
+            }
         }
-        let Some(q) = qs.get_mut(slot).and_then(|x| x.as_mut()) else {
-            break;
-        };
-        let mtype = t.wait_ptr2 as i64;
-        let Some(idx) = msg_pick_idx(q, mtype, t.wait_ptr3) else {
-            continue;
-        };
-        let msgp = t.wait_ptr;
-        let msgsz = t.wait_len;
-        let flags = t.wait_ptr3;
-        let r = msg_deliver(t, q, idx, msgp, msgsz, flags);
-        t.ctx.rax = r;
-        t.wait_on = WaitOn::None;
-        t.wait_deadline = 0;
-        t.state = TaskState::Runnable;
+    }
+    dequeued
+}
+
+/// Sender pass of the msg wake pump: wake MsgSnd waiters on queue
+/// `slot` — each staged kernel buffer links if room freed. Returns
+/// true when anything linked (a message a receiver may want).
+fn msg_wake_snd_pass(slot: usize) -> bool {
+    let mut linked = false;
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
+        for s in tasks.iter_mut() {
+            let Some(t) = s.as_mut() else { continue };
+            if t.state != TaskState::Blocked || t.wait_on != WaitOn::MsgSnd(slot) {
+                continue;
+            }
+            let Some(q) = qs.get_mut(slot).and_then(|x| x.as_mut()) else {
+                break;
+            };
+            let len = t.wait_len as usize;
+            if q.used + len > MSG_QBYTES || q.msgs.iter().all(|m| m.is_some()) {
+                continue; // still no room for this waiter
+            }
+            let slot_i = q.msgs.iter().position(|m| m.is_none()).unwrap();
+            q.msgs[slot_i] = Some(MsgQMsg {
+                mtype: t.wait_ptr2 as i64,
+                len,
+                data: t.wait_ptr as *mut u8,
+            });
+            q.used += len;
+            t.ctx.rax = 0;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            linked = true;
+        }
+    }
+    linked
+}
+
+/// Wake pump: a dequeue frees room for senders, a linked message
+/// feeds receivers — alternate the two passes until neither makes
+/// progress. Iterative on purpose: mutual recursion between the
+/// passes could nest once per blocked waiter against the 48 KiB
+/// kernel stack.
+fn msg_wake_pump(slot: usize, rcv_first: bool) {
+    let (mut do_rcv, mut do_snd) = (rcv_first, !rcv_first);
+    loop {
+        let mut progress = false;
+        if do_rcv {
+            do_rcv = false;
+            if msg_wake_rcv_pass(slot) {
+                do_snd = true;
+                progress = true;
+            }
+        }
+        if do_snd {
+            do_snd = false;
+            if msg_wake_snd_pass(slot) {
+                do_rcv = true;
+                progress = true;
+            }
+        }
+        if !progress {
+            return;
+        }
     }
 }
 
-/// Wake MsgSnd waiters on queue `slot` — each staged kernel
-/// buffer links if room freed; a dequeued queue feeds as many
-/// waiters as it has room for.
+/// Wake MsgRcv waiters on queue `slot` (and the senders their
+/// dequeues unblock) — the msgsnd-link entry point.
+fn msg_wake_rcv(slot: usize) {
+    msg_wake_pump(slot, true);
+}
+
+/// Wake MsgSnd waiters on queue `slot` (and the receivers their
+/// links feed) — the dequeue entry point.
 fn msg_wake_snd(slot: usize) {
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let qs = unsafe { &mut *core::ptr::addr_of_mut!(MSGQS) };
-    for s in tasks.iter_mut() {
-        let Some(t) = s.as_mut() else { continue };
-        if t.state != TaskState::Blocked || t.wait_on != WaitOn::MsgSnd(slot) {
-            continue;
-        }
-        let Some(q) = qs.get_mut(slot).and_then(|x| x.as_mut()) else {
-            break;
-        };
-        let len = t.wait_len as usize;
-        if q.used + len > MSG_QBYTES || q.msgs.iter().all(|m| m.is_some()) {
-            continue; // still no room for this waiter
-        }
-        let slot_i = q.msgs.iter().position(|m| m.is_none()).unwrap();
-        q.msgs[slot_i] = Some(MsgQMsg {
-            mtype: t.wait_ptr2 as i64,
-            len,
-            data: t.wait_ptr as *mut u8,
-        });
-        q.used += len;
-        t.ctx.rax = 0;
-        t.wait_on = WaitOn::None;
-        t.wait_deadline = 0;
-        t.state = TaskState::Runnable;
-    }
+    msg_wake_pump(slot, false);
 }
 
 /// IPC_RMID's wake — every waiter on the dead queue reports
@@ -12333,21 +12481,32 @@ pub fn sys_msgsnd(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, msgflg: u64) -
     if msgflg & !IPC_NOWAIT != 0 {
         return EINVAL;
     }
-    if msgsz > MSG_SZ_MAX as u64 {
+    // do_msgsnd: msgsz > ctlmax || (long)msgsz < 0 -> EINVAL.
+    if msgsz > MSG_SZ_MAX as u64 || (msgsz as i64) < 0 {
         return EINVAL;
     }
-    if !range_ok(msgp, msgsz + 8) {
+    let Some(t) = cur_mut() else { return EINVAL };
+    // i386 msgbuf is {i32 mtype, text} = 4B header vs the native
+    // 8B — the payload range and read offsets shift one word down.
+    let m32 = t.is_compat;
+    if !range_ok(msgp, msgsz + if m32 { 4 } else { 8 }) {
         return EFAULT_;
     }
     let Some(slot) = msg_id_resolve(id) else {
         return EINVAL;
     };
-    let Some(t) = cur_mut() else { return EINVAL };
-    let mut hb = [0u8; 8];
-    if !read_task_bytes(t.pml4, msgp, &mut hb) {
-        return EFAULT_;
-    }
-    let mtype = i64::from_le_bytes(hb);
+    let mtype = if m32 {
+        match read_task_u32(t.pml4, msgp) {
+            Some(v) => v as i32 as i64,
+            None => return EFAULT_,
+        }
+    } else {
+        let mut hb = [0u8; 8];
+        if !read_task_bytes(t.pml4, msgp, &mut hb) {
+            return EFAULT_;
+        }
+        i64::from_le_bytes(hb)
+    };
     if mtype <= 0 {
         return EINVAL;
     }
@@ -12357,9 +12516,11 @@ pub fn sys_msgsnd(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, msgflg: u64) -
         return (-12i64) as u64; // ENOMEM
     }
     let len = msgsz as usize;
-    if msgsz > 0 && !read_task_bytes(t.pml4, msgp + 8, unsafe {
-        core::slice::from_raw_parts_mut(data, msgsz as usize)
-    }) {
+    if msgsz > 0
+        && !read_task_bytes(t.pml4, msgp + if m32 { 4 } else { 8 }, unsafe {
+            core::slice::from_raw_parts_mut(data, msgsz as usize)
+        })
+    {
         unsafe { stage_free(len, data) };
         return EFAULT_;
     }
@@ -12416,10 +12577,14 @@ pub fn sys_msgsnd(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, msgflg: u64) -
 /// message matching mtype's convert_mode, write mtype+text to
 /// the user buffer — or block on MsgRcv for a send to deliver.
 pub fn sys_msgrcv(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, mtype: u64, msgflg: u64) -> u64 {
-    const EFAULT_: u64 = (-14i64) as u64;
     const ENOMSG_: u64 = (-42i64) as u64;
     const EINTR_: u64 = (-4i64) as u64;
     const EIDRM_: u64 = (-43i64) as u64;
+    // do_msgrcv's first gate: (long)bufsz < 0 -> EINVAL — a sign-
+    // extended compat msgsz of -1 must not become a huge cap.
+    if (msgsz as i64) < 0 {
+        return EINVAL;
+    }
     if msgflg & !(IPC_NOWAIT | MSG_NOERROR | MSG_EXCEPT | MSG_COPY) != 0 {
         return EINVAL;
     }
@@ -12433,14 +12598,15 @@ pub fn sys_msgrcv(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, mtype: u64, ms
     {
         return EINVAL;
     }
-    if msgsz > MSG_SZ_MAX as u64 || !range_ok_w(msgp, msgsz + 8) {
-        return EFAULT_;
-    }
+    let Some(t) = cur_mut() else { return EINVAL };
+    // No upfront msgsz/range gate: Linux resolves the queue and
+    // selects/blocks first — the buffer is only touched at delivery,
+    // where write_task_bytes answers EFAULT. bufsz is a cap on the
+    // delivered size, so oversized just means "copy it all".
     let mtype = mtype as i64;
     let Some(slot) = msg_id_resolve(id) else {
         return EINVAL;
     };
-    let Some(t) = cur_mut() else { return EINVAL };
     if msgflg & MSG_COPY != 0 {
         // mtype is the ORDINAL index over present messages, not a
         // type selector — and nothing is dequeued, so the queue (and
@@ -52826,6 +52992,14 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
                         continue;
                     }
                     if le & PRESENT == 0 {
+                        continue;
+                    }
+                    let va = (i << 39) | (j << 30) | (k << 21) | (l << 12);
+                    if shm_owns(p, va, le & PHYS_MASK) {
+                        // Shared-anon leaf: alias the SAME frame —
+                        // SysV shm must stay shared across fork, same
+                        // as the native window branch below.
+                        wr64(cpt + 8 * l, le);
                         continue;
                     }
                     let Some(nf) = kalloc::alloc_frame() else { return false };
