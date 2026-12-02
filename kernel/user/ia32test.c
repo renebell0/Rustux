@@ -2159,6 +2159,77 @@ void main32(void) {
         checkl(sc4(443, 9999, 0, 0, 0) == -22, __LINE__);
     }
 
+    // run-493: direct-wire batch — statfs64 family, keyctl,
+    // migrate_pages, perf_event_open, renameat2, memfd trio,
+    // mount API.
+    {
+        unsigned char big[160];
+        // statfs64(268): packed 84B compat_statfs64 on "/".
+        for (int i = 0; i < 100; i++) big[i] = 0xaa;
+        checkl(sc2(268, (long)"/", (long)big) == 0, __LINE__);
+        checkl(*(unsigned int *)big == 0x858458f6, __LINE__); // ramfs magic
+        checkl(*(unsigned int *)(big + 4) == 4096, __LINE__); // bsize
+        checkl(*(unsigned long long *)(big + 8) > 0, __LINE__); // blocks
+        checkl(*(unsigned int *)(big + 56) == 255, __LINE__); // namelen
+        checkl(big[84] == 0xaa, __LINE__); // byte 84+ untouched
+        // fstatfs64(269) on a real fd reports the same fs.
+        long sf = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(sf >= 0, __LINE__);
+        for (int i = 0; i < 100; i++) big[i] = 0xaa;
+        checkl(sc2(269, sf, (long)big) == 0, __LINE__);
+        checkl(*(unsigned int *)big == 0x858458f6, __LINE__);
+        checkl(big[84] == 0xaa, __LINE__);
+        sc1(6, sf);
+        // keyctl(288): unknown cmd -> EINVAL; JOIN_SESSION works;
+        // KEY_SPEC_SESSION_KEYRING=-3 must resolve (zero-extended
+        // int80 args would read it as serial 4294967293 -> ENOKEY).
+        checkl(sc5(288, 0xffff, 0, 0, 0, 0) == -22, __LINE__);
+        long ks = sc5(288, 1, (long)"ia32sess", 0, 0, 0);
+        checkl(ks > 0, __LINE__);
+        long kr = sc5(288, 0, 0xfffffffd, 1, 0, 0);
+        checkl(kr > 0, __LINE__);
+        // migrate_pages(294): self, node-0 masks -> 0.
+        big[0] = 1; big[8] = 1;
+        checkl(sc4(294, 0, 8, (long)big, (long)(big + 8)) == 0, __LINE__);
+        checkl(sc4(294, 0, 0, 0, 0) == -22, __LINE__); // empty old mask
+        // perf_event_open(336): attr.size must be 64..4096.
+        for (int i = 0; i < 64; i++) big[i] = 0;
+        checkl(sc5(336, (long)big, -1, -1, -1, 0) == -22, __LINE__);
+        // renameat2(353): bad flags EINVAL, missing src ENOENT.
+        checkl(sc5(353, -100, (long)"/motd.txt", -100,
+                  (long)"/motd2.txt", 2) == -22, __LINE__);
+        checkl(sc5(353, -100, (long)"/no-such-x", -100,
+                  (long)"/y", 0) == -2, __LINE__);
+        // memfd_create(356)/memfd_secret(447): fds; bad flags EINVAL.
+        long mf = sc2(356, (long)"ia32mf", 0);
+        checkl(mf >= 0, __LINE__);
+        if (mf >= 0) sc1(6, mf);
+        checkl(sc2(356, (long)"x", 0100000000) == -22, __LINE__);
+        long ms = sc1(447, 0);
+        checkl(ms >= 0 || ms == -12, __LINE__);
+        if (ms >= 0) sc1(6, ms);
+        checkl(sc1(447, 1) == -22, __LINE__);
+        // process_mrelease(448): bad fd EBADF.
+        checkl(sc2(448, 9999, 0) == -9, __LINE__);
+        // mount API: flag/size validation fires before fd work.
+        checkl(sc2(430, (long)"tmpfs", 2) == -22, __LINE__); // fsopen flags
+        checkl(sc2(430, (long)"no-such-fs", 0) == -19, __LINE__); // ENODEV
+        long fsc = sc2(430, (long)"tmpfs", 0);
+        checkl(fsc >= 0, __LINE__);
+        if (fsc >= 0) {
+            checkl(sc5(431, fsc, 9, 0, 0, 0) == -22, __LINE__); // fsconfig cmd
+            checkl(sc3(432, fsc, 2, 0) == -22, __LINE__); // fsmount flags
+            sc1(6, fsc);
+        }
+        checkl(sc5(429, -100, (long)"/", -100, (long)"/", 0xdead) == -22,
+              __LINE__); // move_mount flags
+        checkl(sc3(428, -100, (long)"/", 0xdead) == -22, __LINE__); // open_tree
+        checkl(sc3(433, -100, (long)"/no-such", 0) == -2 ||
+              sc3(433, -100, (long)"/no-such", 0) == -22, __LINE__);
+        checkl(sc5(442, -100, (long)"/", 0, (long)big, 16) == -22,
+              __LINE__); // mount_setattr size<32
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

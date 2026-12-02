@@ -21679,10 +21679,18 @@ pub fn sys_keyctl(
     const EPERM_: u64 = (-1i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL_ };
+    // int80 args arrive zero-extended: KEY_SPEC_* constants (-2..)
+    // and CHOWN's -1 keep-sentinel need their low-32 signed value.
+    // Pointer args (name/buffer) are NOT sign-extended — compat
+    // VAs can have bit31 set.
+    let compat = t.is_compat;
+    let sx = |v: u64| -> i64 {
+        if compat { v as u32 as i32 as i64 } else { v as i64 }
+    };
     match cmd {
         0 => {
             // GET_KEYRING_ID(spec_or_serial, create)
-            match ring_resolve(t, a2 as i64, a3 != 0) {
+            match ring_resolve(t, sx(a2), a3 != 0) {
                 Ok(i) => keyrings()[i].as_ref().unwrap().serial as u64,
                 Err(e) => e,
             }
@@ -21792,7 +21800,14 @@ pub fn sys_keyctl(
             if t.uid != 0 && k.owner != t.uid {
                 return EPERM_;
             }
-            if a3 != u64::MAX {
+            // Keep-uid sentinel: -1 natively, 0xffffffff zero-
+            // extended on int80 — compare the ABI-appropriate width.
+            let keep = if compat {
+                a3 as u32 == u32::MAX
+            } else {
+                a3 == u64::MAX
+            };
+            if !keep {
                 k.owner = a3 as u32;
             }
             0
@@ -21857,7 +21872,7 @@ pub fn sys_keyctl(
         }
         7 => {
             // CLEAR(ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE!
-            let ri = match ring_resolve(t, a2 as i64, false) {
+            let ri = match ring_resolve(t, sx(a2), false) {
                 Ok(i) => i,
                 Err(e) => return e,
             };
@@ -21880,7 +21895,7 @@ pub fn sys_keyctl(
         8 => {
             // LINK(key, ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE + key LINK (0x10)!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
-            let ri = match ring_resolve(t, a3 as i64, true) {
+            let ri = match ring_resolve(t, sx(a3), true) {
                 Ok(i) => i,
                 Err(e) => return e,
             };
@@ -21905,7 +21920,7 @@ pub fn sys_keyctl(
         9 => {
             // UNLINK(key, ring) — accepts KEY_SPEC_* or positive ring serial, requires ring WRITE!
             let Some(ki) = key_i(a2 as u32) else { return ENOKEY_ };
-            let ri = match ring_resolve(t, a3 as i64, false) {
+            let ri = match ring_resolve(t, sx(a3), false) {
                 Ok(i) => i,
                 Err(e) => return e,
             };
@@ -21934,7 +21949,7 @@ pub fn sys_keyctl(
             // SEARCH(ring, type, desc, dest_ring)
             let typ = name3.unwrap_or(&[]);
             let desc = name4.unwrap_or(&[]);
-            let ri = match ring_resolve(t, a2 as i64, false) {
+            let ri = match ring_resolve(t, sx(a2), false) {
                 Ok(i) => i,
                 Err(e) => return e,
             };
@@ -21952,7 +21967,7 @@ pub fn sys_keyctl(
                 return ENOKEY_;
             };
             if a5 != 0 {
-                let dri = match ring_resolve(t, a5 as i64, true) {
+                let dri = match ring_resolve(t, sx(a5), true) {
                     Ok(i) => i,
                     Err(e) => return e,
                 };
@@ -23094,10 +23109,51 @@ fn fill_statfs32(buf: u64, mi: usize) {
     }
 }
 
+/// statfs64(268)/fstatfs64(269) for i386: compat_statfs64 is
+/// packed+aligned(4) — 84B, u64 count fields at 8-byte offsets.
+/// Field order matches asm-generic: type@0 bsize@4 blocks@8
+/// bfree@16 bavail@24 files@32 ffree@40 fsid@48 namelen@56
+/// frsize@60 flags@64 spare@68..83.
+fn fill_statfs64(buf: u64, mi: usize) {
+    // SAFETY: buf validated writable for 84 bytes by the caller.
+    unsafe {
+        core::ptr::write_bytes(buf as *mut u8, 0, 84);
+        let w32 = |i: usize, v: u32| (buf as *mut u32).add(i).write_unaligned(v);
+        let w64 = |i: usize, v: u64| (buf as *mut u64).add(i).write_unaligned(v);
+        let Some(m) = mounts()[mi].as_ref() else { return };
+        let magic: u32 = match &m.fstype[..m.fnlen as usize] {
+            b"proc" => 0x9fa0,
+            b"tmpfs" => 0x1021994,
+            _ => 0x8584_58f6,
+        };
+        let st = (m.flags as u32)
+            & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
+        w32(0, magic);
+        w32(1, 4096);
+        w32(14, 255); // namelen@56
+        w32(15, 4096); // frsize@60
+        w32(16, st); // flags@64
+        if magic == 0x9fa0 {
+            return;
+        }
+        let vfree = (*core::ptr::addr_of!(VFILES))
+            .iter()
+            .filter(|s| s.is_none())
+            .count() as u64;
+        let free = kalloc::free_frames();
+        w64(1, kalloc::total_frames() as u64); // blocks@8
+        w64(2, free as u64); // bfree@16
+        w64(3, free as u64); // bavail@24
+        w64(4, MAX_VFILES as u64); // files@32
+        w64(5, vfree as u64); // ffree@40
+    }
+}
+
 /// statfs(path, buf): cpath is the canonical path — ENOENT on a
 /// miss like Linux, proc paths report the procfs superblock.
-/// compat=true emits the i386 64-byte struct statfs.
-pub fn statfs_path(cpath: &[u8], buf: u64, compat: bool) -> u64 {
+/// fmt: 0=native statfs, 1=i386 statfs(99) 64B, 2=i386 statfs64
+/// (268) packed 84B.
+pub fn statfs_path(cpath: &[u8], buf: u64, fmt: u8) -> u64 {
     // statfs follows links — the mount underneath is what reports.
     let (rb, rn, _) = match resolve_links(cpath, true) {
         Ok(x) => x,
@@ -23107,24 +23163,33 @@ pub fn statfs_path(cpath: &[u8], buf: u64, compat: bool) -> u64 {
     if !fs_exists(cpath) {
         return ENOENT;
     }
-    let sz = if compat { 64 } else { 120 };
+    let sz = match fmt {
+        0 => 120,
+        1 => 64,
+        _ => 84,
+    };
     if !range_ok_w(buf, sz) {
         return EFAULT;
     }
     let mi = mount_i(cpath).unwrap_or(0);
-    if compat {
-        fill_statfs32(buf, mi);
-    } else {
-        fill_statfs(buf, mi);
+    match fmt {
+        1 => fill_statfs32(buf, mi),
+        2 => fill_statfs64(buf, mi),
+        _ => fill_statfs(buf, mi),
     }
     0
 }
 
 /// fstatfs(fd, buf): the fs backing the fd — Proc OFDs and Dir OFDs
 /// that name /proc report procfs, everything else the ramfs.
-/// compat=true emits the i386 64-byte struct statfs.
-pub fn sys_fstatfs(fd: u64, buf: u64, compat: bool) -> u64 {
-    let sz = if compat { 64 } else { 120 };
+/// fmt: 0=native statfs, 1=i386 statfs(100) 64B, 2=i386 fstatfs64
+/// (269) packed 84B.
+pub fn sys_fstatfs(fd: u64, buf: u64, fmt: u8) -> u64 {
+    let sz = match fmt {
+        0 => 120,
+        1 => 64,
+        _ => 84,
+    };
     if !range_ok_w(buf, sz) {
         return EFAULT;
     }
@@ -23135,10 +23200,10 @@ pub fn sys_fstatfs(fd: u64, buf: u64, compat: bool) -> u64 {
         FdKind::Dir(d) => mount_i(d.bytes()).unwrap_or(0),
         _ => 0,
     };
-    if compat {
-        fill_statfs32(buf, mi);
-    } else {
-        fill_statfs(buf, mi);
+    match fmt {
+        1 => fill_statfs32(buf, mi),
+        2 => fill_statfs64(buf, mi),
+        _ => fill_statfs(buf, mi),
     }
     0
 }

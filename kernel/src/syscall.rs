@@ -910,8 +910,8 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_TIMES => user::sys_times(a1),
         NR_TIME => user::sys_time(a1),
         NR_GETRUSAGE => user::sys_getrusage(a1, a2),
-        NR_STATFS => sys_statfs(a1, a2, false),
-        NR_FSTATFS => user::sys_fstatfs(a1, a2, false),
+        NR_STATFS => sys_statfs(a1, a2, 0),
+        NR_FSTATFS => user::sys_fstatfs(a1, a2, 0),
         NR_PRCTL => user::sys_prctl(a1, a2, a3),
         NR_GETGROUPS => user::sys_getgroups(a1, a2),
         NR_SCHED_GETAFFINITY => user::sys_sched_getaffinity(a1, a2, a3),
@@ -1321,8 +1321,8 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // sysinfo/rusage have 4-byte long fields).
         22 => sys_umount2(a1, 0), // umount: flags-less umount2
         77 => user::sys_getrusage32(a1, a2),
-        99 => sys_statfs(a1, a2, true),
-        100 => user::sys_fstatfs(a1, a2, true),
+        99 => sys_statfs(a1, a2, 1),
+        100 => user::sys_fstatfs(a1, a2, 1),
         103 => user::sys_syslog(ctx, a1, a2, a3),
         116 => user::sys_sysinfo32(a1),
         187 => user::sys_sendfile(a1, a2, a3, a4, true), // off_t* i32
@@ -1538,6 +1538,27 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         324 => user::sys_fallocate(a1, a2, pos64(a3, a4), pos64(a5, a6)),
         // fadvise64_64(272) is wired above with the split-loff_t
         // packing; 250 keeps its 32-bit off_t layout.
+        // run-493: remaining direct wires — every arg is a scalar,
+        // pointer, or fixed-width struct identical on both ABIs.
+        // statfs64(268)/fstatfs64(269) emit the packed 84B
+        // compat_statfs64 (fmt=2); the mount-API nrs are unified
+        // across ABIs and reuse the same path-copying wrappers.
+        268 => sys_statfs(a1, a2, 2),
+        269 => user::sys_fstatfs(a1, a2, 2),
+        288 => sys_keyctl(a1, a2, a3, a4, a5),
+        294 => user::sys_migrate_pages(a1, a2, a3, a4),
+        336 => user::sys_perf_event_open(a1, a2, a3, a4, a5),
+        353 => sys_renameat2(a1, a2, a3, a4, a5),
+        356 => user::fd_memfd_create(a1, a2),
+        447 => user::fd_memfd_secret(a1),
+        448 => user::fd_process_mrelease(a1, a2),
+        428 => sys_open_tree(a1, a2, a3),
+        429 => sys_move_mount(a1, a2, a3, a4, a5),
+        430 => sys_fsopen(a1, a2),
+        431 => sys_fsconfig(a1, a2, a3, a4, a5),
+        432 => user::sys_fsmount(a1, a2, a3),
+        433 => sys_fspick(a1, a2, a3),
+        442 => sys_mount_setattr(a1, a2, a3, a4, a5),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
@@ -2074,7 +2095,7 @@ fn sys_oldstat32_path(path: u64, statbuf: u64, nofollow: bool) -> u64 {
 
 /// statfs(path, buf): canon the path, ENOENT on a miss, then the
 /// per-fs fill — /proc reports procfs, everything else ramfs.
-fn sys_statfs(path: u64, buf: u64, compat: bool) -> u64 {
+fn sys_statfs(path: u64, buf: u64, fmt: u8) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -2084,7 +2105,7 @@ fn sys_statfs(path: u64, buf: u64, compat: bool) -> u64 {
         Ok(x) => x,
         Err(e) => return e,
     };
-    user::statfs_path(&cb[..cn], buf, compat)
+    user::statfs_path(&cb[..cn], buf, fmt)
 }
 
 /// access/faccessat(path, mode): real-mode permission evaluation —
