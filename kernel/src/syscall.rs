@@ -804,6 +804,9 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         237 => user::sys_mbind(a1, a2, a3, a4, a5, a6),
         238 => user::sys_set_mempolicy(a1, a2, a3),
         239 => user::sys_get_mempolicy(a1, a2, a3, a4, a5),
+        // set_mempolicy_home_node: args are page-aligned VAs and a
+        // node number — identical widths on both ABIs, direct wire.
+        450 => user::sys_set_mempolicy_home_node(a1, a2, a3, a4),
         256 => user::sys_migrate_pages(a1, a2, a3, a4),
         279 => user::sys_move_pages(a1, a2, a3, a4, a5, a6, false),
         251 => user::sys_ioprio_set(a1, a2, a3),
@@ -1595,6 +1598,9 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         274 => user::sys_mbind(a1, a2, a3, a4, a5, a6),
         275 => user::sys_get_mempolicy(a1, a2, a3, a4, a5),
         276 => user::sys_set_mempolicy(a1, a2, a3),
+        // set_mempolicy_home_node(450): page-aligned VA + node
+        // scalar args — same widths on i386, direct wire.
+        450 => user::sys_set_mempolicy_home_node(a1, a2, a3, a4),
         // keyctl's siblings: type/desc strings + payload buffer —
         // copy_user_path reads via range_ok, ABI-agnostic. The ring
         // args are KEY_SPEC serials, not pointers — sign-extend like

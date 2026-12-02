@@ -15409,6 +15409,31 @@ pub fn sys_get_mempolicy(pol: u64, nmask: u64, maxnode: u64, _a: u64, flags: u64
     0
 }
 
+/// set_mempolicy_home_node(start, len, home_node, flags): stamps a
+/// NUMA home node onto the MPOL_BIND / MPOL_PREFERRED_MANY policies
+/// covering [start, start+len). Linux walks the range's VMAs and
+/// answers ENOENT when none carry an eligible policy — our mbind /
+/// set_mempolicy are inert stubs, so no VMA ever has a policy and
+/// every non-empty range honestly reports ENOENT. The argument gates
+/// still run in Linux's order: page-aligned start, flags == 0,
+/// home_node online (node 0 is the only node), then the
+/// PAGE_ALIGN/wrap and empty-range early-out.
+pub fn sys_set_mempolicy_home_node(start: u64, len: u64, home_node: u64, flags: u64) -> u64 {
+    const ENOENT_: u64 = (-2i64) as u64;
+    if start & 0xfff != 0 || flags != 0 || home_node != 0 {
+        return EINVAL;
+    }
+    let len = len.wrapping_add(0xfff) & !0xfff;
+    let end = start.wrapping_add(len);
+    if end < start {
+        return EINVAL;
+    }
+    if end == start {
+        return 0;
+    }
+    ENOENT_
+}
+
 /// migrate_pages(pid, maxnode, old_nodes, new_nodes): move a task's
 /// pages between NUMA nodes. Single-node topology — node 0 is the
 /// only possible node, so after Linux's own argument gates there is

@@ -2484,6 +2484,14 @@ void main32(void) {
         checkl(sc5(275, (long)gp, 0, 64, 0, 1) == 0, __LINE__);
         checkl(gp[0] == 0, __LINE__); // MPOL_DEFAULT
 
+        // set_mempolicy_home_node(450): same gates — aligned start,
+        // flags==0, node 0 only, empty range ok, non-empty ENOENT.
+        checkl(sc4(450, 0x1001, 0x1000, 0, 0) == -22, __LINE__);
+        checkl(sc4(450, 0x1000, 0x1000, 0, 1) == -22, __LINE__);
+        checkl(sc4(450, 0x1000, 0x1000, 1, 0) == -22, __LINE__);
+        checkl(sc4(450, 0x1000, 0, 0, 0) == 0, __LINE__);
+        checkl(sc4(450, 0x1000, 0x1000, 0, 0) == -2, __LINE__);
+
         // add_key(286)/request_key(287): "user" type gate, desc
         // rules, payload range — error paths only (a live add
         // would need a resolvable KEY_SPEC ring serial).

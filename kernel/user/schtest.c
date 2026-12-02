@@ -32,6 +32,7 @@ static int fails;
 #define SYS_mbind                 237
 #define SYS_set_mempolicy         238
 #define SYS_get_mempolicy         239
+#define SYS_set_mempolicy_home_node 450
 #define SYS_ioprio_set            251
 #define SYS_ioprio_get            252
 #define SYS_migrate_pages         256
@@ -189,6 +190,34 @@ int main(void) {
     errno = 0;
     r = syscall(SYS_get_mempolicy, (void *)0x100, 0, 0, 0, 0);
     check(r == -1 && errno == EFAULT, "get_mempolicy bad ptr EFAULT");
+
+    // --- set_mempolicy_home_node(450): Linux's gates — page-aligned
+    // start, flags==0, home_node online (node 0 only here), then
+    // PAGE_ALIGN/overflow; non-empty ranges answer ENOENT because no
+    // VMA ever carries an MPOL_BIND/PREFERRED_MANY policy.
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node, 0x1001UL, 0x1000UL, 0UL, 0UL);
+    check(r == -1 && errno == EINVAL, "home_node misaligned EINVAL");
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node, 0x1000UL, 0x1000UL, 0UL, 1UL);
+    check(r == -1 && errno == EINVAL, "home_node flags EINVAL");
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node, 0x1000UL, 0x1000UL, 1UL, 0UL);
+    check(r == -1 && errno == EINVAL, "home_node offline EINVAL");
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node, 0x1000UL, 0x1000UL, 1024UL, 0UL);
+    check(r == -1 && errno == EINVAL, "home_node >=MAX_NUMNODES EINVAL");
+    errno = 0;
+    check(syscall(SYS_set_mempolicy_home_node, 0x1000UL, 0UL, 0UL, 0UL) == 0,
+          "home_node empty range ok");
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node,
+                (unsigned long)&pol & ~0xfffUL, 0x1000UL, 0UL, 0UL);
+    check(r == -1 && errno == ENOENT, "home_node no-policy ENOENT");
+    errno = 0;
+    r = syscall(SYS_set_mempolicy_home_node,
+                0xfffffffffffff000UL, 0x2000UL, 0UL, 0UL);
+    check(r == -1 && errno == EINVAL, "home_node range overflow EINVAL");
 
     // --- NUMA tail: migrate_pages(256)/move_pages(279) — single
     // node: query reports node 0 / -ENOENT, moves to node 0 no-op.
