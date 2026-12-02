@@ -1665,10 +1665,61 @@ void main32(void) {
         checkl(sc4(420, sem, (long)&sop, 1, (long)zts) == -11, __LINE__);
         sop.op = 1;
         checkl(sc4(420, sem, (long)&sop, 1, 0) == 0, __LINE__);
+        // --- run-484: ctl *_ds compat layouts (IPC_OLD) ---
+        // compat_ipc_perm: key i32@0, uid/gid/cuid/cgid u16@4-10,
+        // mode u16@12, seq u16@14.
+        static unsigned char ds[64];
+        // semctl IPC_STAT: compat_semid_ds 44B — key@0, mode@12,
+        // nsems u16@40.
+        checkl(sc4(394, sem, 0, 2, (long)ds) == 0, __LINE__);
+        checkl(*(int *)ds == 0, __LINE__); // IPC_PRIVATE key
+        checkl(*(unsigned short *)(ds + 12) == 0600, __LINE__);
+        checkl(*(unsigned short *)(ds + 40) == 1, __LINE__); // nsems
+        // semctl IPC_SET: mode u16@12 -> 0644, re-STAT confirms.
+        *(unsigned short *)(ds + 12) = 0644;
+        checkl(sc4(394, sem, 0, 1, (long)ds) == 0, __LINE__);
+        *(unsigned short *)(ds + 12) = 0;
+        checkl(sc4(394, sem, 0, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 12) == 0644, __LINE__);
+        // shmctl IPC_STAT: compat_shmid_ds 48B — key@0, mode@12,
+        // segsz i32@16=4096, nattch u16@36 (0 after shmdt/ENOMEM).
+        checkl(sc3(396, shm, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 12) == 0600, __LINE__);
+        checkl(*(int *)(ds + 16) == 4096, __LINE__);
+        checkl(*(unsigned short *)(ds + 36) == 0, __LINE__);
+        *(unsigned short *)(ds + 12) = 0666;
+        checkl(sc3(396, shm, 1, (long)ds) == 0, __LINE__);
+        *(unsigned short *)(ds + 12) = 0;
+        checkl(sc3(396, shm, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 12) == 0666, __LINE__);
+        // msgctl IPC_STAT: compat_msqid_ds 56B — mode@12,
+        // qnum u16@46, qbytes u16@48=16384. Queue drained above
+        // -> qnum 0; send one then re-check.
+        checkl(sc3(402, mq, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 12) == 0600, __LINE__);
+        checkl(*(unsigned short *)(ds + 48) == 16384, __LINE__);
+        checkl(*(unsigned short *)(ds + 46) == 0, __LINE__);
+        mb.mt = 5; mb.txt[0] = 'Q'; mb.txt[1] = 0;
+        checkl(sc4(400, mq, (long)&mb, 2, 0) == 0, __LINE__);
+        *(unsigned short *)(ds + 46) = 0;
+        checkl(sc3(402, mq, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 46) == 1, __LINE__);
+        checkl(*(unsigned short *)(ds + 44) == 2, __LINE__); // cbytes
+        *(unsigned short *)(ds + 12) = 0640;
+        checkl(sc3(402, mq, 1, (long)ds) == 0, __LINE__);
+        *(unsigned short *)(ds + 12) = 0;
+        checkl(sc3(402, mq, 2, (long)ds) == 0, __LINE__);
+        checkl(*(unsigned short *)(ds + 12) == 0640, __LINE__);
+        // IPC_64 (0x100) selects the deferred *_64 layouts -> ENOSYS.
+        checkl(sc4(394, sem, 0, 2 | 0x100, (long)ds) == -38, __LINE__);
+        checkl(sc3(396, shm, 2 | 0x100, (long)ds) == -38, __LINE__);
+        checkl(sc3(402, mq, 2 | 0x100, (long)ds) == -38, __LINE__);
+        // Bad buffer -> EFAULT on the STAT paths.
+        checkl(sc4(394, sem, 0, 2, 16) == -14, __LINE__);
+        checkl(sc3(396, shm, 2, 16) == -14, __LINE__);
+        checkl(sc3(402, mq, 2, 16) == -14, __LINE__);
         // IPC_RMID cleanup so the objects don't pin frames past
-        // exit (the suite's frames-equal gate counts them). The
-        // *_ds cmds stay deferred -> ENOSYS.
-        checkl(sc3(402, mq, 2, 0) == -38, __LINE__); // msgctl STAT
+        // exit (the suite's frames-equal gate counts them).
         checkl(sc3(402, mq, 0, 0) == 0, __LINE__);   // msgctl RMID
         checkl(sc3(396, shm, 0, 0) == 0, __LINE__);  // shmctl RMID
         checkl(sc4(394, sem, 0, 0, 0) == 0, __LINE__); // semctl RMID

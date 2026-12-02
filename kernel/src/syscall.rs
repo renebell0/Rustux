@@ -750,7 +750,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // (gen << 16) | slot so stale ids EINVAL.
         29 => user::sys_shmget(a1, a2, a3),
         30 => user::sys_shmat(a1, a2, a3),
-        31 => user::sys_shmctl(a1, a2, a3),
+        31 => user::sys_shmctl(a1, a2, a3, false),
         67 => user::sys_shmdt(a1),
         // small classics II: cross-mm iovec copy, kernel-side file
         // copy, wall clock write, inert hints + affinity gate.
@@ -826,7 +826,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // SysV semaphore family — the third sibling of 29-31/68-71.
         64 => user::sys_semget(a1, a2, a3),
         65 => user::sys_semop(ctx, a1, a2, a3),
-        66 => user::sys_semctl(a1, a2, a3, a4),
+        66 => user::sys_semctl(a1, a2, a3, a4, false),
         220 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
         // POSIX per-process timers.
         222 => user::sys_timer_create(a1, a2, a3, false),
@@ -844,7 +844,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         68 => user::sys_msgget(a1, a2),
         69 => user::sys_msgsnd(ctx, a1, a2, a3, a4),
         70 => user::sys_msgrcv(ctx, a1, a2, a3, a4, a5),
-        71 => user::sys_msgctl(a1, a2, a3),
+        71 => user::sys_msgctl(a1, a2, a3, false),
 
         NR_FUTEX_WAKE => user::sys_futex_wake(a1, a2, a3, a4),
         NR_FUTEX_WAIT => user::sys_futex_wait(ctx, a1, a2, a3, a4, a5, a6),
@@ -1441,20 +1441,13 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // from t.is_compat inside (wake re-delivers too); msgrcv's
         // mtype is an i386 long — sign-extend the zero-extended arg.
         // semtimedop_time64's timeout is timespec64 on both ABIs.
-        // The ctl trio passes through except IPC_STAT/IPC_SET —
-        // those *_ds buffers still need the old ipc_perm layout
-        // conversion (deferred); RMID and the scalar cmds take no
-        // ds buffer, so they share the native impls exactly.
+        // The ctl trio shares the native impls — compat=true makes
+        // them speak the old ipc_perm/*_ds layouts (IPC_64 bit →
+        // ENOSYS, _64 layouts still deferred).
         393 => user::sys_semget(a1, a2, a3),
-        394 => match a3 {
-            1 | 2 => ENOSYS,
-            _ => user::sys_semctl(a1, a2, a3, a4),
-        },
+        394 => user::sys_semctl(a1, a2, a3, a4, true),
         395 => user::sys_shmget(a1, a2, a3),
-        396 => match a2 {
-            1 | 2 => ENOSYS,
-            _ => user::sys_shmctl(a1, a2, a3),
-        },
+        396 => user::sys_shmctl(a1, a2, a3, true),
         397 => user::sys_shmat(a1, a2, a3),
         398 => user::sys_shmdt(a1),
         399 => user::sys_msgget(a1, a2),
@@ -1462,10 +1455,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // mtype; Linux's do_msgsnd/do_msgrcv reject (long)<0.
         400 => user::sys_msgsnd(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4),
         401 => user::sys_msgrcv(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4 as u32 as i32 as i64 as u64, a5),
-        402 => match a2 {
-            1 | 2 => ENOSYS,
-            _ => user::sys_msgctl(a1, a2, a3),
-        },
+        402 => user::sys_msgctl(a1, a2, a3, true),
         420 => user::sys_semtimedop(ctx, a1, a2, a3, a4),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
