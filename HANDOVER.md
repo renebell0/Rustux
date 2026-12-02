@@ -12597,3 +12597,14 @@ Implication for the preemption project: the windows are individually correct-by-
 - ia32test: ~15 checkl — O_DIRECTORY open, count=0 EINVAL, bad-ptr EFAULT, regular-file ENOTDIR, first record "." field-exact (ino=1,off=1,reclen=16,type=4,name), ".." second, full-record walk verifying reclen sanity + NUL-in-record + walked==returned.
 - Gate: `make run` exit 33, frames 207082->207082 zero leak, ia32test exit(0) x9 + exit(42) waitid child by design, no F-lines. clippy clean.
 - Remaining ia32 gaps: ipc(117) multiplexor, oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
+
+## run-489 — ia32 ipc(117): the SysV de-multiplexer, 1 int80 arm
+
+- The last SysV surface: i386 ipc(117) routes 12 ops by `call & 0xffff` with `call >> 16` as a backward-compat version tag — verified against real ipc/syscall.c, NOT the man-page-simplified numbering (MSGSND=11/RCV=12/GET=13/CTL=14, not 4-7).
+- Divergent semantics vs the direct nrs, all preserved: SEMCTL's arg is read THROUGH ptr as u32 (NULL->EINVAL, EFAULT on bad read — semun arrives by pointer not value); MSGRCV version==0 reads an 8B ipc_kludge {msgp u32@0, msgtyp i32@4} from ptr while version!=0 takes mtype=fifth/msgflg=third; SHMAT attaches at ptr with flags=second then writes the address back through third-as-u32 and returns put_user's status — segment stays attached on EFAULT (no rollback, Linux-faithful); SHMDT/SHMGET/SHMCTL/MSGCTL route buf through ptr; unknown ops -> -ENOSYS not EINVAL.
+- **Audit F1 MED fixed pre-commit**: SEMTIMEDOP's timeout is old_timespec32 {i32,i32} 8B — sys_semtimedop parsed timespec64 unconditionally (sec would read nsec<<32 → ~680-year deadline). Added ts32 param: i386 nr420 time64 + x86-64 stay 16B, ipc SEMTIMEDOP passes true. Test proves it: op=-1 on drained sem + 50ms timeout -> EAGAIN (a misparse would hang the gate).
+- **Audit F2 LOW fixed**: SHMAT's u32 raddr write now pre-verifies all 4 bytes translate (put_user all-or-EFAULT) instead of write_task_u32's skip-on-fault.
+- int80 arg order verified: call/first/second/third/ptr/fifth = ebx/ecx/edx/esi/edi/ebp.
+- ia32test: ~20 checkl — ENOSYS probe, SEM GET/SETVAL-via-ptr/GETVAL/SEMOP-P/SEMTIMEDOP-EAGAIN/RMID, MSG GET/SEND/RCV-v1/RCV-v0-kludge/RMID, SHM GET/AT(raddr writeback+window check)/DT/RMID. All objects RMID'd — zero leak.
+- Gate: `make run` exit 33, frames 207081->207081 zero leak, ia32test exit(0) x9 + exit(42) child, clippy clean on hunks, cve-now sweeps empty.
+- Remaining ia32 gaps: oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
