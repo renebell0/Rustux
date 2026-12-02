@@ -2835,16 +2835,7 @@ fn child_change(cpid: u64, cpgid: u64, cppid: u64, status: u64, flag: u64) {
                     } else {
                         (CLD_CONTINUED, SIGCONT as i32)
                     };
-                    let rec = fill_sig_rec(
-                        SIGCHLD as u64,
-                        SigSrc {
-                            code,
-                            pid: cpid as u32,
-                            uid: cuid,
-                            aux: st as u64,
-                        },
-                        false,
-                    );
+                    let rec = waitid_sig_rec(code, cpid as u32, cuid, st, p.is_compat);
                     write_task_bytes(p.pml4, p.wait_ptr, &rec);
                 }
                 p.ctx.rax = 0;
@@ -52107,15 +52098,12 @@ fn wake_waiter_for_child(
                 // stays consumable for a later wait.
                 if p.wait_ptr != 0 {
                     let (code, st) = cld_code(wstatus);
-                    let rec = fill_sig_rec(
-                        SIGCHLD as u64,
-                        SigSrc {
-                            code,
-                            pid: (if p.pidni == 0 { cpid } else { cvpid }) as u32,
-                            uid: cuid,
-                            aux: st as u64,
-                        },
-                        false,
+                    let rec = waitid_sig_rec(
+                        code,
+                        (if p.pidni == 0 { cpid } else { cvpid }) as u32,
+                        cuid,
+                        st,
+                        p.is_compat,
                     );
                     write_task_bytes(p.pml4, p.wait_ptr, &rec);
                 }
@@ -54178,25 +54166,50 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
     block_switch()
 }
 
+/// The waitid report record: the native 128-byte siginfo_t for
+/// x86-64 callers, or the i386 siginfo_t layout for compat tasks —
+/// same 128-byte size and signo/errno/code header, but _sifields
+/// packs at offset 12 (pid@12, uid@16, status@20, utime/stime u32
+/// @24/28) instead of the 64-bit-aligned 16. si_utime/si_stime stay
+/// zero — rusage times are untracked on both ABIs.
+fn waitid_sig_rec(code: i32, pid: u32, uid: u32, st: i32, compat: bool) -> [u8; 128] {
+    if !compat {
+        return fill_sig_rec(
+            SIGCHLD as u64,
+            SigSrc {
+                code,
+                pid,
+                uid,
+                aux: st as u64,
+            },
+            false,
+        );
+    }
+    let mut rec = [0u8; 128];
+    rec[0..4].copy_from_slice(&(SIGCHLD as u32).to_le_bytes());
+    rec[8..12].copy_from_slice(&code.to_le_bytes());
+    rec[12..16].copy_from_slice(&pid.to_le_bytes());
+    rec[16..20].copy_from_slice(&uid.to_le_bytes());
+    rec[20..24].copy_from_slice(&st.to_le_bytes());
+    rec
+}
+
 /// Write a waitid report: the 128-byte siginfo_t for SIGCHLD to
 /// infop (already range-checked callers pass 0 for a NULL infop —
 /// report-only, no copy). Returns 0 or -EFAULT.
-fn waitid_report(t: &Task, code: i32, st: i32, infop: u64, pml4: u64) -> u64 {
+fn waitid_report(t: &Task, code: i32, st: i32, infop: u64, pml4: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     if infop != 0 {
         if !range_ok_w(infop, 128) {
             return EFAULT_;
         }
         let rpidni = cur_mut().map(|c| c.pidni).unwrap_or(0);
-        let rec = fill_sig_rec(
-            SIGCHLD as u64,
-            SigSrc {
-                code,
-                pid: vpid_out(t, rpidni) as u32,
-                uid: t.uid,
-                aux: st as u64,
-            },
-            false,
+        let rec = waitid_sig_rec(
+            code,
+            vpid_out(t, rpidni) as u32,
+            t.uid,
+            st,
+            compat,
         );
         write_task_bytes(pml4, infop, &rec);
     }
@@ -54214,6 +54227,7 @@ fn waitid_collect(
     infop: u64,
     pml4: u64,
     flags: u64,
+    compat: bool,
 ) -> Option<u64> {
     let mut gset = [0u64; MAX_TASKS];
     let ng = wait_group_set(tasks, mytgid, &mut gset);
@@ -54228,7 +54242,7 @@ fn waitid_collect(
         }) {
             let t = tasks[i].as_ref().unwrap();
             let (code, st) = cld_code(t.exit_status);
-            let r = waitid_report(t, code, st, infop, pml4);
+            let r = waitid_report(t, code, st, infop, pml4, compat);
             if r != 0 {
                 return Some(r);
             }
@@ -54255,7 +54269,7 @@ fn waitid_collect(
             .flatten()
             .find(|t| relevant(t) && t.state == TaskState::Stopped && t.stop_sig != 0)
         {
-            let r = waitid_report(t, CLD_STOPPED, t.stop_sig as i32, infop, pml4);
+            let r = waitid_report(t, CLD_STOPPED, t.stop_sig as i32, infop, pml4, compat);
             if r != 0 {
                 return Some(r);
             }
@@ -54271,7 +54285,7 @@ fn waitid_collect(
             .flatten()
             .find(|t| relevant(t) && t.cont_report && t.state != TaskState::Exited)
         {
-            let r = waitid_report(t, CLD_CONTINUED, SIGCONT as i32, infop, pml4);
+            let r = waitid_report(t, CLD_CONTINUED, SIGCONT as i32, infop, pml4, compat);
             if r != 0 {
                 return Some(r);
             }
@@ -54289,7 +54303,7 @@ fn waitid_collect(
 /// name an event class (WEXITED|WSTOPPED|WCONTINUED) — EINVAL
 /// without one. WNOHANG answers now (a zeroed si_pid marks "no
 /// state change"); WNOWAIT reports but leaves the event consumable.
-pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64) -> u64 {
+pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64, compat: bool) -> u64 {
     const ECHILD: u64 = (-10i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     if flags
@@ -54333,7 +54347,7 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64) -> u
             .unwrap_or((0, 0))
     };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags) {
+    if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags, compat) {
         return r;
     }
     let mut gset = [0u64; MAX_TASKS];
@@ -54379,7 +54393,7 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64) -> u
     // arming ran the wake loop with nobody home; with wait_on set
     // the exit path now sees us and leaves the pid in ctx.rax.
     if tasks[cur].as_ref().unwrap().state == TaskState::Blocked {
-        if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags) {
+        if let Some(r) = waitid_collect(tasks, mytgid, sel, infop, pml4, flags, compat) {
             let t = tasks[cur].as_mut().unwrap();
             t.wait_on = WaitOn::None;
             t.wait_ptr = 0;

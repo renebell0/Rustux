@@ -1783,6 +1783,36 @@ void main32(void) {
         checkl(sc1(246, actx) == -22, __LINE__);    // double destroy EINVAL
     }
 
+    // --- run-487: waitid(284) siginfo32 report ---
+    // i386 siginfo_t packs _sifields at offset 12: pid@12, uid@16,
+    // status@20, utime/stime u32 @24/28 — the native record puts
+    // them at 16/20/24. Record stays 128B on both ABIs.
+    {
+        static unsigned char wi[128];
+        checkl(sc4(284, 0, 0, (long)wi, 0) == -22, __LINE__); // no class EINVAL
+        checkl(sc4(284, 1, 999999, (long)wi, 4) == -10, __LINE__); // ECHILD
+        long wpid = sc0(2); // fork — child sleeps, then exits 42
+        if (wpid == 0) {
+            unsigned int ts[2];
+            ts[0] = 0; ts[1] = 200000000; // 200ms timespec32
+            sc2(162, (long)ts, 0);        // nanosleep
+            sc1(1, 42);
+            for (;;) {}
+        }
+        // WNOHANG on a live child: zeroed record (si_pid 0).
+        for (int i = 0; i < 128; i++) wi[i] = 0;
+        checkl(sc4(284, 1, wpid, (long)wi, 4 | 1) == 0, __LINE__);
+        checkl(*(int *)(wi + 12) == 0, __LINE__);
+        // Blocking WEXITED: the compat siginfo32 field offsets.
+        for (int i = 0; i < 128; i++) wi[i] = 0;
+        checkl(sc4(284, 1, wpid, (long)wi, 4) == 0, __LINE__);
+        checkl(*(int *)(wi + 0) == 17, __LINE__);    // SIGCHLD
+        checkl(*(int *)(wi + 8) == 1, __LINE__);     // CLD_EXITED
+        checkl(*(int *)(wi + 12) == (int)wpid, __LINE__);
+        checkl(*(int *)(wi + 20) == 42, __LINE__);   // si_status
+        checkl(sc4(284, 1, wpid, (long)wi, 4) == -10, __LINE__); // consumed
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

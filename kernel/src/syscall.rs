@@ -654,7 +654,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // waitid(idtype, id, infop, options): id is uid_t/fd-sized —
         // truncate to u32 like the pid args so a stray high bit can't
         // fabricate a selector the caller didn't pass.
-        247 => user::waitid(ctx, a1 as u32 as u64, a2 as u32 as u64, a3, a4),
+        247 => user::waitid(ctx, a1 as u32 as u64, a2 as u32 as u64, a3, a4, false),
         NR_KILL => user::kill(a1 as i32 as i64, a2),
         NR_GETPPID => user::getppid(),
         NR_GETDENTS => user::fd_getdents(a1, a2, a3, false),
@@ -1466,6 +1466,9 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         246 => user::sys_io_destroy(a1),
         248 => user::sys_io_submit(a1, a2, a3, true),
         249 => user::sys_io_cancel(a1, a2, a3),
+        // waitid(284): idtype/id are int-width on i386; the report
+        // record is the 32-bit siginfo_t layout (compat flag).
+        284 => user::waitid(ctx, a1 as u32 as u64, a2 as u32 as u64, a3, a4, true),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
