@@ -12565,3 +12565,13 @@ Implication for the preemption project: the windows are individually correct-by-
 - ia32test: _64 STAT field checks (mode@20, nsems@52, segsz@36, nattch@72, qnum@64, qbytes@68) + SET round-trips; ds buffer widened to 128B.
 - Gate: `make run` exit 33 x2, frames 207082->207082 zero leak, ia32test 8x exit(0) both runs. Audit `fd8d22c3` APPROVE.
 - **SysV IPC on ia32 is now COMPLETE** — every nr 393-402 + 420 wired, all three buffer layouts (native 64-bit, compat old, compat _64) verified. Remaining ia32: AIO io_setup family (245/246/248/249 — 247 io_getevents already wired), waitid(284) siginfo32, getdents(141), ipc(117) multiplexor, oldstat/olduname/adjtimex, landlock, ~200 obsolete nrs.
+
+## run-486 — ia32 AIO family: io_setup/io_destroy/io_submit/io_cancel, 4 int80 arms + 2 compat params
+
+- The last realistic syscall batch: i386 nrs 245/246/248/249 wired (247 io_getevents landed run-478 with ts32 + is_compat aio_sigset). struct iocb is ABI-identical (64B, no compat_iocb) — only the iocbpp pointer-array stride differs (4B compat_uptr_t vs 8B).
+- sys_io_setup gained `compat`: aio_context_t is u64 natively, compat_ulong_t (u32) on i386 — ctxp read/write width follows; nonzero-entry EINVAL preserved. sys_io_submit gained `compat`: iocbpp stride 4 vs 8, each element zero-extended to u64. io_destroy/io_cancel take the ctx id as u64 — int80 zero-extension makes the u32 id land correctly, no shim needed. sys_io_getevents(247)/io_pgetevents(385/416) were already wired.
+- io_event verified 32B {u64 data@0, u64 obj@8, s64 res@16, s64 res2@24} on BOTH ABIs (aio_abi.h) — aio_drain_into's 32B stride is correct; ia32test asserts obj@8 + res@16.
+- Audit (`c43f52b8`) APPROVE, LOW notes only: `id as u32` truncation needs AIOSEQ >= 2^32 (~4 billion io_setups — unreachable); negative nr returns EINVAL where Linux returns 0 (malformed-only, matches existing convention).
+- ia32test: ~10 checkl — io_setup nr=0 EINVAL / bad-ctxp EFAULT / mint, IOCB_CMD_NOOP submit via 4B iocbpp, io_getevents drain with obj/res field checks at native offsets, io_cancel drained-EINVAL + bad-ctx EINVAL, submit bad-ctx EINVAL, io_destroy + double-destroy EINVAL.
+- Gate: `make run` exit 33, `frames 207082 -> 207082` zero leak, ia32test 8x exit(0), clippy clean on hunks (pre-existing warnings only), cve-now `io_submit aio kernel` sweep — unrelated driver CVEs only.
+- Remaining ia32 gaps: waitid(284) siginfo32 record, getdents(141) third dirent layout, ipc(117) multiplexor, oldstat/olduname/adjtimex, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
