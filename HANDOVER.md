@@ -12556,3 +12556,12 @@ Implication for the preemption project: the windows are individually correct-by-
 - Gate: `make run` exit 33, frames 207082->207082 zero leak, ia32test 7x exit(0) + 1x exit(1) with NO F-lines — the documented unexplained ia32test flake class (run-472 signature); a same-code re-gate passed all 8 runs exit(0). cve-now sweeps empty (only CVE-2021-3759 memcg-semget DoS — no memcg here — and CVE-2022-49867 WWAN).
 - **Worktree hazard learned**: .wt-462 sits on detached HEAD 7a5686b (run-475 era) — later runs were synced by FILE COPY, not git. `git checkout`/`git apply` against it reverts/destroys content; always `cp` files from linux-rust and never git-checkout kernel sources there.
 - ia32 remaining: *_64_perm/64_ds layouts (IPC_64 bit), AIO io_setup 245-249, waitid(284) siginfo32, getdents(141), oldstat/olduname/adjtimex/ipc(117), landlock (deferred), ~200 obsolete nrs.
+
+## run-485 — ia32 SysV ctl IPC_64 layouts: compat_*64_perm/*64_ds complete the ctl family
+
+- The last deferred piece of the SysV ctl work: `compat64 = compat && cmd & 0x100 != 0` captured before `cmd & !0x100` strips the bit (compat_ipc_parse_version); all three ctl impls now serve IPC_STAT/IPC_SET in the _64 layouts instead of ENOSYS. Scalar cmds (RMID/per-sem) ignore the bit like Linux.
+- Layouts vs asm-generic/compat.h: compat_ipc64_perm 36B {key i32@0, uid/gid/cuid/cgid u32@4-16, mode u16@20+pad, seq u16@24+pad, unused u32@28/32}; compat_semid64_ds 64B (nsems u32@52); compat_shmid64_ds 84B (segsz u32@36, nattch u32@72); compat_msqid64_ds 88B (cbytes/qnum/qbytes u32@60/64/68). Times are u32 lo+hi pairs — all zero (untracked). 32-bit uid/gid fields exist for IPC_64 but creds collapse kernel-side — only mode is consumed on SET.
+- Post-audit fidelity fixes: SET range checks narrowed to what Linux actually copies (perm only: 36B _64 / 16B old — was full-ds size); msgctl compat SET now reads-then-drops msg_qbytes (u32@68 _64 / u16@48 old) for EFAULT parity.
+- ia32test: _64 STAT field checks (mode@20, nsems@52, segsz@36, nattch@72, qnum@64, qbytes@68) + SET round-trips; ds buffer widened to 128B.
+- Gate: `make run` exit 33 x2, frames 207082->207082 zero leak, ia32test 8x exit(0) both runs. Audit `fd8d22c3` APPROVE.
+- **SysV IPC on ia32 is now COMPLETE** — every nr 393-402 + 420 wired, all three buffer layouts (native 64-bit, compat old, compat _64) verified. Remaining ia32: AIO io_setup family (245/246/248/249 — 247 io_getevents already wired), waitid(284) siginfo32, getdents(141), ipc(117) multiplexor, oldstat/olduname/adjtimex, landlock, ~200 obsolete nrs.
