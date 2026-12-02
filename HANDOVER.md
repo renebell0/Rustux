@@ -12587,3 +12587,13 @@ Implication for the preemption project: the windows are individually correct-by-
 - ia32test: ~10 checkl — flags=0 EINVAL, ECHILD on unmatched pid, fork+200ms-nanosleep child, WNOHANG zeroed record, blocking WEXITED compat field checks (signo@0=17, code@8=CLD_EXITED, pid@12, status@20=42), post-consume ECHILD. Child exits 42 BY DESIGN (shows as `ia32test exit(42)` — the parent asserts si_status==42).
 - Gate: `make run` exit 33, frames 207082->207082 zero leak, ia32test exit(0) x8 + one exit(1) with zero F-lines (documented run-472-class flake) + the exit(42) child. clippy clean on hunks.
 - Remaining ia32 gaps: getdents(141) third dirent layout, ipc(117) multiplexor, oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
+
+## run-488 — ia32 getdents(141): third dirent layout, 1 int80 arm
+
+- The last dirent gap: i386 getdents(141) emits `struct dirent` {u32 d_ino@0, u32 d_off@4, u16 d_reclen@8, u8 d_type@10, char d_name@11[]} — distinct from BOTH existing layouts (dirent64 u64 fields name@19 align8; x86-64 legacy dirent name@18 type-last-byte align8).
+- fd_getdents `legacy: bool` -> `fmt: u8`: 0=dirent64 (x86-64 nr217 + i386 nr220), 1=legacy (x86-64 nr78), 2=i386. fmt2 reclen (11+namelen+1+3)&!3 matching filldir's ALIGN-to-long(4); unified (type_at,name_at,nul_at,pad_end) match — fmt1 still preserves last-byte d_type, fmt2 wipes pad fully since type sits in the header.
+- Audit APPROVE zero findings — fmt0/fmt1 proven byte-identical, buffer bounds hold (min reclen 12 even for empty name), idx u32 truncation impossible.
+- cve-now: `getdents dirent kernel buffer` -> CVE-2025-38051 (cifs UAF, no CIFS) + CVE-2026-74359 (configfs UAF, no configfs) — both N/A.
+- ia32test: ~15 checkl — O_DIRECTORY open, count=0 EINVAL, bad-ptr EFAULT, regular-file ENOTDIR, first record "." field-exact (ino=1,off=1,reclen=16,type=4,name), ".." second, full-record walk verifying reclen sanity + NUL-in-record + walked==returned.
+- Gate: `make run` exit 33, frames 207082->207082 zero leak, ia32test exit(0) x9 + exit(42) waitid child by design, no F-lines. clippy clean.
+- Remaining ia32 gaps: ipc(117) multiplexor, oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
