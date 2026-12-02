@@ -1968,6 +1968,117 @@ void main32(void) {
         }
     }
 
+    // --- run-491: i386 stat family ---
+    // stat(106)/lstat(107)/fstat(108) emit the 64-byte compat_stat:
+    // dev u32@0, ino u32@4, mode u16@8, nlink u16@10, uid u16@12,
+    // gid u16@14, rdev u32@16, size/blksize/blocks u32 @20/24/28,
+    // {sec u32,nsec u32} times @32-52, unused u32@56/60 — cross-
+    // checked against stat64(195/197). oldstat(18)/oldlstat(84)/
+    // oldfstat(28) emit the 32-byte __old_kernel_stat: u16 ids
+    // @0-12, pad@14, u32 seconds-only times @16-28.
+    {
+        static unsigned char os[64], s64[96];
+        unsigned int omode = 0;
+        for (int i = 0; i < 64; i++) os[i] = 0xaa;
+        for (int i = 0; i < 96; i++) s64[i] = 0xaa;
+        checkl(sc2(106, (long)"/motd.txt", (long)os) == 0, __LINE__);
+        omode = *(unsigned short *)(os + 8);
+        checkl(sc2(195, (long)"/motd.txt", (long)s64) == 0, __LINE__);
+        // mode: oldstat u16 == stat64 u32 (fits u16 either way)
+        checkl(*(unsigned short *)(os + 8) ==
+              (*(unsigned int *)(s64 + 16) & 0xffff), __LINE__);
+        checkl((*(unsigned short *)(os + 8) & 0170000) == 0100000,
+              __LINE__); // S_IFREG
+        // ino: oldstat u32 == stat64 __st_ino u32
+        checkl(*(unsigned int *)(os + 4) == *(unsigned int *)(s64 + 12),
+              __LINE__);
+        checkl(*(unsigned int *)(os + 4) != 0, __LINE__);
+        // nlink/uid/gid truncate to u16 like Linux's long copies
+        checkl(*(unsigned short *)(os + 10) ==
+              (*(unsigned int *)(s64 + 20) & 0xffff), __LINE__);
+        checkl(*(unsigned short *)(os + 12) ==
+              (*(unsigned int *)(s64 + 24) & 0xffff), __LINE__);
+        checkl(*(unsigned short *)(os + 14) ==
+              (*(unsigned int *)(s64 + 28) & 0xffff), __LINE__);
+        // size i32 == low32 of stat64's i64
+        checkl(*(int *)(os + 20) == (int)*(long long *)(s64 + 44),
+              __LINE__);
+        checkl(*(int *)(os + 20) > 0, __LINE__); // motd.txt non-empty
+        // nsec fields sane (< 1e9); unused tail words zeroed
+        checkl(*(unsigned int *)(os + 36) < 1000000000, __LINE__);
+        checkl(*(unsigned int *)(os + 56) == 0 &&
+              *(unsigned int *)(os + 60) == 0, __LINE__);
+        // oldlstat on a non-link agrees with oldstat
+        for (int i = 0; i < 64; i++) os[i] = 0xaa;
+        checkl(sc2(107, (long)"/motd.txt", (long)os) == 0, __LINE__);
+        checkl(*(unsigned short *)(os + 8) == omode, __LINE__);
+        // oldfstat(108) on a live fd == fstat64(197) fields
+        long ofd = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(ofd >= 0, __LINE__);
+        for (int i = 0; i < 64; i++) os[i] = 0xaa;
+        for (int i = 0; i < 96; i++) s64[i] = 0xaa;
+        checkl(sc2(108, ofd, (long)os) == 0, __LINE__);
+        checkl(sc2(197, ofd, (long)s64) == 0, __LINE__);
+        checkl(*(unsigned short *)(os + 8) ==
+              (*(unsigned int *)(s64 + 16) & 0xffff), __LINE__);
+        checkl(*(int *)(os + 20) == (int)*(long long *)(s64 + 44),
+              __LINE__);
+        sc1(6, ofd);
+        // errno probes: bad buf EFAULT, missing path ENOENT,
+        // bad fd EBADF — none may be ENOSYS.
+        checkl(sc2(106, (long)"/motd.txt", 0x10) == -14, __LINE__);
+        checkl(sc2(106, (long)"/no-such-file-xyz", (long)os) == -2,
+              __LINE__);
+        checkl(sc2(108, 9999, (long)os) == -9, __LINE__);
+        // __old_kernel_stat (18/84/28): u16 fields @0-12, pad@14,
+        // u32 seconds-only @16-28 — 32 bytes total.
+        static unsigned char os32[40];
+        for (int i = 0; i < 40; i++) os32[i] = 0xaa;
+        checkl(sc2(18, (long)"/motd.txt", (long)os32) == 0, __LINE__);
+        checkl(*(unsigned short *)(os32 + 4) == omode, __LINE__);
+        checkl(*(unsigned int *)(os32 + 16) ==
+              *(unsigned int *)(os + 20), __LINE__); // size u32
+        checkl(*(unsigned short *)(os32 + 14) == 0, __LINE__); // pad zeroed
+        checkl(*(unsigned int *)(os32 + 20) ==
+              *(unsigned int *)(os + 32), __LINE__); // atime sec
+        checkl(*(unsigned int *)(os32 + 32) == 0xaaaaaaaa,
+              __LINE__); // byte 32+ untouched (struct is 32B)
+        for (int i = 0; i < 40; i++) os32[i] = 0xaa;
+        checkl(sc2(84, (long)"/motd.txt", (long)os32) == 0, __LINE__);
+        checkl(*(unsigned short *)(os32 + 4) == omode, __LINE__);
+        // oldfstat(28) on the fd agrees with oldstat(18).
+        long ofd2 = sc3(5, (long)"/motd.txt", 0, 0);
+        checkl(ofd2 >= 0, __LINE__);
+        for (int i = 0; i < 40; i++) os32[i] = 0xaa;
+        checkl(sc2(28, ofd2, (long)os32) == 0, __LINE__);
+        checkl(*(unsigned short *)(os32 + 4) == omode, __LINE__);
+        sc1(6, ofd2);
+        checkl(sc2(18, (long)"/motd.txt", 0x10) == -14, __LINE__);
+        // high2lowuid/gid: a file owned by uid/gid 65536+ must
+        // report overflowid 65534 in the u16 fields, NOT a
+        // truncated alias — stat64 keeps the true u32 ids.
+        static char oname[] = "/ia32st";
+        checkl(sc6(297, -100, (long)oname, 0100600, 0, 0, 0) == 0,
+              __LINE__); // mknodat -> VFile
+        long sfd = sc3(5, (long)oname, 0, 0);
+        checkl(sfd >= 0, __LINE__);
+        checkl(sc3(207, sfd, 65536, 65537) == 0, __LINE__); // fchown32
+        for (int i = 0; i < 96; i++) s64[i] = 0xaa;
+        checkl(sc2(197, sfd, (long)s64) == 0, __LINE__); // fstat64
+        checkl(*(unsigned int *)(s64 + 24) == 65536, __LINE__);
+        checkl(*(unsigned int *)(s64 + 28) == 65537, __LINE__);
+        for (int i = 0; i < 64; i++) os[i] = 0xaa;
+        checkl(sc2(108, sfd, (long)os) == 0, __LINE__); // fstat compat
+        checkl(*(unsigned short *)(os + 12) == 65534, __LINE__); // uid
+        checkl(*(unsigned short *)(os + 14) == 65534, __LINE__); // gid
+        for (int i = 0; i < 40; i++) os32[i] = 0xaa;
+        checkl(sc2(28, sfd, (long)os32) == 0, __LINE__); // oldfstat
+        checkl(*(unsigned short *)(os32 + 8) == 65534, __LINE__);
+        checkl(*(unsigned short *)(os32 + 10) == 65534, __LINE__);
+        sc1(6, sfd);
+        checkl(sc3(301, -100, (long)oname, 0) == 0, __LINE__); // unlinkat
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
     checkl(sc0(999) == -38, __LINE__);
 

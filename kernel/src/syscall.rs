@@ -1143,6 +1143,20 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
             Ok(st) => user::emit_stat64(&st, a2),
             Err(e) => e,
         },
+        // i386 stat family — 64-byte compat_stat (106-108) and the
+        // 32-byte __old_kernel_stat (18/28/84, seconds-only times).
+        106 => sys_stat32_path(a1, a2, false),
+        107 => sys_stat32_path(a1, a2, true),
+        108 => match user::fill_fstat(a1) {
+            Ok(st) => user::emit_stat32(&st, a2),
+            Err(e) => e,
+        },
+        18 => sys_oldstat32_path(a1, a2, false),
+        84 => sys_oldstat32_path(a1, a2, true),
+        28 => match user::fill_fstat(a1) {
+            Ok(st) => user::emit_oldstat32(&st, a2),
+            Err(e) => e,
+        },
         265 => user::sys_clock_gettime32(a1, a2),
         295 => sys_openat(a1, a2, a3, a4),
         300 => sys_fstatat64(a1, a2, a3, a4),
@@ -1975,6 +1989,42 @@ fn sys_stat_path(path: u64, statbuf: u64, nofollow: bool) -> u64 {
         Err(e) => return e,
     };
     user::newfstatat(&cb[..cn], statbuf, nofollow)
+}
+
+/// i386 stat(106)/lstat(107)/fstat(108): path resolved like
+/// sys_stat_path, metadata reshaped to the 64-byte compat stat.
+fn sys_stat32_path(path: u64, statbuf: u64, nofollow: bool) -> u64 {
+    let mut name = [0u8; 257];
+    let n = match copy_user_path(path, &mut name) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let (cb, cn) = match user::canon_path(u64::MAX, &name[..n]) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match user::fill_stat(&cb[..cn], nofollow) {
+        Ok(st) => user::emit_stat32(&st, statbuf),
+        Err(e) => e,
+    }
+}
+
+/// i386 oldstat(18)/oldlstat(84): same path resolution, reshaped to
+/// the 32-byte __old_kernel_stat (seconds-only times).
+fn sys_oldstat32_path(path: u64, statbuf: u64, nofollow: bool) -> u64 {
+    let mut name = [0u8; 257];
+    let n = match copy_user_path(path, &mut name) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let (cb, cn) = match user::canon_path(u64::MAX, &name[..n]) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match user::fill_stat(&cb[..cn], nofollow) {
+        Ok(st) => user::emit_oldstat32(&st, statbuf),
+        Err(e) => e,
+    }
 }
 
 /// statfs(path, buf): canon the path, ENOENT on a miss, then the

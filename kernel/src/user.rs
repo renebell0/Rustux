@@ -23975,6 +23975,7 @@ const ENOTDIR: u64 = (-20i64) as u64;
 const EISDIR: u64 = (-21i64) as u64;
 const EAGAIN: u64 = (-11i64) as u64;
 const ENOLCK: u64 = (-37i64) as u64;
+const EOVERFLOW: u64 = (-75i64) as u64;
 
 /// Resolve an fd slot to its OFD in the global table.
 fn ofd(t: &mut Task, fd: u64) -> Option<&'static mut OpenFile> {
@@ -28511,6 +28512,100 @@ pub fn emit_stat64(st: &[u64; 18], statbuf: u64) -> u64 {
     // SAFETY: range_ok_w proved statbuf is a writable user range.
     unsafe {
         core::ptr::copy_nonoverlapping(b.as_ptr(), statbuf as *mut u8, 96)
+    };
+    0
+}
+
+/// Write i386's 64-byte `struct stat` — the compat_stat layout served
+/// by stat(106)/lstat(107)/fstat(108) via cp_compat_stat. Field map
+/// (asm/stat.h __i386__ branch): dev u32@0, ino u32@4, mode u16@8,
+/// nlink u16@10, uid u16@12, gid u16@14, rdev u32@16, size/blksize/
+/// blocks u32 @20/24/28, then {sec u32, nsec u32} time pairs @32-52,
+/// two u32 unused tail words @56/60.
+///
+/// Linux's cp_compat_stat semantics, in its order: EOVERFLOW when
+/// ino doesn't fit u32, nlink doesn't fit u16, or size exceeds
+/// MAX_NON_LFS (i32::MAX) — BEFORE any user write; uid/gid go through
+/// high2lowuid/gid so owners above 16 bits report overflowuid/gid
+/// (65534), never a truncated alias onto a low id.
+pub fn emit_stat32(st: &[u64; 18], statbuf: u64) -> u64 {
+    if st[1] > u32::MAX as u64 || st[2] > u16::MAX as u64
+        || st[6] > i32::MAX as u64
+    {
+        return EOVERFLOW;
+    }
+    if !range_ok_w(statbuf, 64) {
+        return EFAULT;
+    }
+    let lowid = |v: u64| -> u16 {
+        if v > u16::MAX as u64 {
+            65534 // overflowuid/overflowgid
+        } else {
+            v as u16
+        }
+    };
+    let mut b = [0u8; 64];
+    b[0..4].copy_from_slice(&(st[0] as u32).to_le_bytes()); // st_dev
+    b[4..8].copy_from_slice(&(st[1] as u32).to_le_bytes()); // st_ino
+    b[8..10].copy_from_slice(&((st[3] as u32) as u16).to_le_bytes()); // mode
+    b[10..12].copy_from_slice(&(st[2] as u16).to_le_bytes()); // nlink
+    b[12..14].copy_from_slice(&lowid(st[3] >> 32).to_le_bytes()); // uid
+    b[14..16].copy_from_slice(&lowid(st[4] as u32 as u64).to_le_bytes()); // gid
+    b[16..20].copy_from_slice(&(st[5] as u32).to_le_bytes()); // st_rdev
+    b[20..24].copy_from_slice(&(st[6] as i32).to_le_bytes()); // st_size
+    b[24..28].copy_from_slice(&(st[7] as i32).to_le_bytes()); // st_blksize
+    b[28..32].copy_from_slice(&(st[8] as i32).to_le_bytes()); // st_blocks
+    b[32..36].copy_from_slice(&(st[9] as u32).to_le_bytes()); // st_atime
+    b[36..40].copy_from_slice(&(st[10] as u32).to_le_bytes()); // st_atime_nsec
+    b[40..44].copy_from_slice(&(st[11] as u32).to_le_bytes()); // st_mtime
+    b[44..48].copy_from_slice(&(st[12] as u32).to_le_bytes()); // st_mtime_nsec
+    b[48..52].copy_from_slice(&(st[13] as u32).to_le_bytes()); // st_ctime
+    b[52..56].copy_from_slice(&(st[14] as u32).to_le_bytes()); // st_ctime_nsec
+    // SAFETY: range_ok_w proved statbuf is a writable user range.
+    unsafe {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), statbuf as *mut u8, 64)
+    };
+    0
+}
+
+/// Write i386's 32-byte `struct __old_kernel_stat` — the layout
+/// served by oldstat(18)/oldfstat(28)/oldlstat(84) via cp_old_stat:
+/// dev/ino/mode/nlink/uid/gid/rdev all u16 @0-12, pad@14, then
+/// size/atime/mtime/ctime as u32 SECONDS ONLY @16-28 (no nsec, no
+/// blksize/blocks). Same EOVERFLOW/high2lowid rules as emit_stat32,
+/// with ino/nlink additionally narrowed to u16.
+pub fn emit_oldstat32(st: &[u64; 18], statbuf: u64) -> u64 {
+    if st[1] > u16::MAX as u64 || st[2] > u16::MAX as u64
+        || st[6] > i32::MAX as u64
+    {
+        return EOVERFLOW;
+    }
+    if !range_ok_w(statbuf, 32) {
+        return EFAULT;
+    }
+    let lowid = |v: u64| -> u16 {
+        if v > u16::MAX as u64 {
+            65534
+        } else {
+            v as u16
+        }
+    };
+    let mut b = [0u8; 32];
+    b[0..2].copy_from_slice(&(st[0] as u16).to_le_bytes()); // st_dev
+    b[2..4].copy_from_slice(&(st[1] as u16).to_le_bytes()); // st_ino
+    b[4..6].copy_from_slice(&((st[3] as u32) as u16).to_le_bytes()); // mode
+    b[6..8].copy_from_slice(&(st[2] as u16).to_le_bytes()); // nlink
+    b[8..10].copy_from_slice(&lowid(st[3] >> 32).to_le_bytes()); // uid
+    b[10..12].copy_from_slice(&lowid(st[4] as u32 as u64).to_le_bytes()); // gid
+    b[12..14].copy_from_slice(&(st[5] as u16).to_le_bytes()); // st_rdev
+    // b[14..16] pad stays zero
+    b[16..20].copy_from_slice(&(st[6] as u32).to_le_bytes()); // st_size
+    b[20..24].copy_from_slice(&(st[9] as u32).to_le_bytes()); // st_atime
+    b[24..28].copy_from_slice(&(st[11] as u32).to_le_bytes()); // st_mtime
+    b[28..32].copy_from_slice(&(st[13] as u32).to_le_bytes()); // st_ctime
+    // SAFETY: range_ok_w proved statbuf is a writable user range.
+    unsafe {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), statbuf as *mut u8, 32)
     };
     0
 }
