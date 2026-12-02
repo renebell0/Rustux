@@ -12608,3 +12608,14 @@ Implication for the preemption project: the windows are individually correct-by-
 - ia32test: ~20 checkl — ENOSYS probe, SEM GET/SETVAL-via-ptr/GETVAL/SEMOP-P/SEMTIMEDOP-EAGAIN/RMID, MSG GET/SEND/RCV-v1/RCV-v0-kludge/RMID, SHM GET/AT(raddr writeback+window check)/DT/RMID. All objects RMID'd — zero leak.
 - Gate: `make run` exit 33, frames 207081->207081 zero leak, ia32test exit(0) x9 + exit(42) child, clippy clean on hunks, cve-now sweeps empty.
 - Remaining ia32 gaps: oldstat 106-108, olduname 109/59, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
+
+## run-490 — ia32 olduname(109)/_uname(59): struct old_utsname, 2 int80 arms
+
+- The last utsname gap: i386 olduname(109) and _uname(59) emit `struct old_utsname` — 5 fields x 65B = 325B, NO domainname slot (domainname was added with the modern utsname). Modern uname(122)/x86-64 stay 390B.
+- sys_uname gained `old: bool`: range_ok_w(buf, 325 vs 390) and the domainname write block (@325..390) is fully skipped when old — fields 0-4 (sysname/nodename/release/version/machine) byte-identical, machine still reports i686 for compat tasks.
+- int80 arm order verified vs syscall_32.tbl: 59=_uname (oldest), 109=olduname, 122=uname — all three now wired.
+- ia32test: ~10 checkl — 0xAA-sentinel buffer proves byte 325+ untouched under 109/59 (domainname slot never written), "Rustux"@0 + "i686"@260 field checks, EFAULT probe, and uname(122) still writes the domain slot (390B) as the contrast case.
+- **Gate-caught test bug**: first gate F1960 — asserted uname(122) domain slot reads ZERO, but late-suite ia32test instances share utstest's uts namespace where setdomainname("dom") ran — domain slot legitimately holds "dom". Fixed: assert no 0xAA survives the zero-fill+copy instead of asserting zero.
+- Audit: scoped quick APPROVE, zero findings — 325/390 sizes vs asm-generic old_utsname, nr table (59=_uname, 109=olduname, 122=uname), all 4 call sites, unsafe-write bounds, test consistency verified; stale 390B comment fixed.
+- Gate2 (post-fix): `make run` exit 33, frames 207081->207081 zero leak, ia32test exit(0) x9 + exit(42) child, zero F-lines from this block; msgtest 'blocked rcv sees EIDRM' FAIL = documented chronic flake (no msg path in diff). clippy clean on hunks, cve-now `utsname uname syscall` empty.
+- Remaining ia32 gaps: oldstat 106-108, adjtimex 124, remap_file_pages 257, arch_prctl 384, landlock deferred, ~200 obsolete nrs.
