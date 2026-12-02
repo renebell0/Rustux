@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**635 unique CVEs recorded.**
+**636 unique CVEs recorded.**
 
 ## klib ports
 
@@ -230,6 +230,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-1000410 | statx(2) syscall NR 332: sys_statx (flags EINVAL on unknown AT_* bits incl AT_SYMLINK_FOL… | audit run-101 quick scoped: 1 confirmed LOW finding fixed in-diff — AT_SYMLINK_FOLLOW (0x400) EINVAL'd though Linux accepts it (== default follow semantics); added to KNOWN mask +… |
 | CVE-2017-11176 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… | audit run-76 scoped quick (security-audit skill): 0 confirmed, 7 in-run fixes (NR off-by-one, name ABI, abstime epoch, notify accept-set+THREAD_ID, name bound, test drains, clippy… |
 | CVE-2017-11176 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… | audit run-76 scoped quick (security-audit skill): 0 confirmed, 7 in-run fixes (NR off-by-one, name ABI, abstime epoch, notify accept-set+THREAD_ID, name bound, test drains, clippy… |
+| CVE-2017-11176 | run-497 | fixed in-tree — mq_named uses slot-index form iter().position() over Option items (same pattern as documented VFILES/pty sites); only remaining flatten().position() slot-index ins… |
 | CVE-2017-14489 | real CRT-linked MinGW .exe: STUB_DATA_VA writable thunk-state page (argv/envp/fake FILE[]… | audit run-83 quick scoped: 1 confirmed fixed pre-commit - nt_free_pages walked [base,base+size) per page with user-controlled size bounded only by USER_VA_HI: NtFreeVirtualMemory(… |
 | CVE-2017-14489 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… | audit run-100 scoped quick (security-audit skill, two hunter waves): 1 in-diff confirmed (clone_vm CLONE_SETTLS updated c.tls but not c.tls_raw -> stale raw on get_thread_area, fi… |
 | CVE-2017-14954 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
@@ -308,6 +309,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-22600 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2021-22600 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2021-32847 | modern-virtio-transport rung (non-transitional virtio-net): virtio.rs gains a second tran… | cap-parse class (CVE-2026-13216 device cap data -> OOB access — hardened in-run: no cap_len-driven copies exist, vendor caps parsed only at off<=0xe8 keeping field reads inside th… |
+| CVE-2021-33574 | run-497 | fixed in-tree — mq_named uses slot-index form iter().position() over Option items (same pattern as documented VFILES/pty sites); only remaining flatten().position() slot-index ins… |
 | CVE-2021-3491 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
 | CVE-2021-3759 | run-484 | fixed in-tree — compat param on all three ctl impls; compat_ipc_parse_version (IPC_64 0x100 stripped globally, STAT/SET+bit -> ENOSYS, _64 layouts deferred); compat STAT writes ol… |
 | CVE-2021-3759 | run-485 | no CVE carrier — syscall-coverage rung; cve-now `sysv ipc compat syscall` sweep carried run-484's results (CVE-2021-3759 memcg-only, CVE-2022-49867 WWAN) — no new class |
