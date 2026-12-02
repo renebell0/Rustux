@@ -689,6 +689,10 @@ enum FdKind {
     /// answers POLLNVAL, and the path re-resolves at each use —
     /// stat family, dirfd resolution, AT_EMPTY_PATH users, fchdir.
     Path { p: DirPath, link: bool },
+    /// A landlock ruleset — rules + handled mask in LANDLOCKS[i].
+    /// Only add_rule/restrict_self/close have meaning; every I/O op
+    /// answers EBADF like Linux's anon-inode ruleset fd.
+    Landlock(usize),
 }
 
 /// Max concurrent pipes — a hard bound on kernel frame pressure,
@@ -1142,6 +1146,48 @@ struct Timerfd {
 
 static mut TIMERFDS: [Option<Timerfd>; MAX_TIMERFDS] =
     [const { None }; MAX_TIMERFDS];
+
+/// Landlock (ABI v1, filesystem rights only): a ruleset fd carries
+/// the handled-rights mask plus PATH_BENEATH rules; restrict_self
+/// pushes the ruleset onto the task's domain stack. Enforcement is
+/// a canonical-path prefix check in ll_fs_check — our flat VFS has
+/// no mount/dentry topology, so "beneath" is a component-wise path
+/// prefix exactly like Linux's path walk result.
+const MAX_LANDLOCK: usize = 16;
+const MAX_LL_RULES: usize = 16;
+/// Linux Landlock domain stack depth bound (LANDLOCK_STACK_DEPTH).
+const LL_MAX_LAYERS: usize = 64;
+
+/// FS access rights we implement — ABI v1 set (bits 0..=12).
+/// REFER/TRUNCATE/IOCTL_DEV/RESOLVE_UNIX and all net/scoped/
+/// permission fields are newer ABIs: rejected EINVAL so a ruleset
+/// can never claim enforcement we don't perform.
+const LL_FS_KNOWN: u64 = (1 << 13) - 1;
+
+#[derive(Clone, Copy)]
+struct LlRule {
+    /// Canonical parent path (no leading '/', "" = root) — the rule
+    /// scopes this dir and everything beneath it.
+    p: [u8; 256],
+    n: u16,
+    allowed: u64,
+}
+
+struct LandlockRs {
+    handled_fs: u64,
+    rules: [Option<LlRule>; MAX_LL_RULES],
+    nrules: usize,
+    /// Set by the first restrict_self: layers share this ruleset,
+    /// so post-restrict add_rule would retroactively widen live
+    /// domains (upstream gives each domain an immutable copy).
+    /// Frozen rulesets answer EBUSY — a documented divergence.
+    restricted: bool,
+    /// OFD refs + one per task layer holding this ruleset.
+    refs: usize,
+}
+
+static mut LANDLOCKS: [Option<LandlockRs>; MAX_LANDLOCK] =
+    [const { None }; MAX_LANDLOCK];
 
 /// Max signalfd instances.
 const MAX_SIGNALFDS: usize = 8;
@@ -2132,6 +2178,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Timerfd(_) => "Timerfd",
         FdKind::Pidfd(_) => "Pidfd",
         FdKind::MQueue(_) => "MQueue",
+        FdKind::Landlock(_) => "Landlock",
         FdKind::Proc { .. } => "Proc",
         FdKind::ProcMem(_) => "ProcMem",
         FdKind::Dev(_) => "Dev",
@@ -3251,6 +3298,12 @@ pub struct Task {
     /// shared. Bounded like ranges; a full table is ENOMEM.
     shms: [(u64, u64, u8); MAX_SHM_VMAS],
     nshms: usize,
+    /// Landlock domain stack: LANDLOCKS indices, innermost-last.
+    /// Inherited across fork AND preserved across execve (Linux
+    /// keeps the domain on the cred across both). Each entry pins
+    /// one ruleset ref, dropped in reap().
+    llayers: [u8; LL_MAX_LAYERS],
+    nll: u8,
     /// Index into FDTABS — this task fd table. CLONE_FILES
     /// children share the parent index; fork duplicates it.
     fdi: u8,
@@ -5732,8 +5785,31 @@ impl Task {
         }
     }
 
+    fn release_ll(&mut self) {
+        for &li in self.llayers[..self.nll as usize].iter() {
+            let dead = {
+                let lls =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+                match lls.get_mut(li as usize) {
+                    Some(Some(rs)) => {
+                        rs.refs -= 1;
+                        rs.refs == 0
+                    }
+                    _ => false,
+                }
+            };
+            if dead {
+                let lls =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+                lls[li as usize] = None;
+            }
+        }
+        self.nll = 0;
+    }
+
     fn reap(&mut self) {
         self.release_secfilt();
+        self.release_ll();
         self.release_fds();
         self.release_sighand();
         self.release_fstab();
@@ -10821,6 +10897,8 @@ fn load(img: &[u8]) -> Option<Task> {
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
         nshms: 0,
+        llayers: [0; LL_MAX_LAYERS],
+        nll: 0,
         brk_base: 0,
         brk_cur: 0,
 
@@ -11492,6 +11570,34 @@ pub fn sys_mmap(
             }
             _ => return ENODEV, // non-regular: pipes/sockets/dirs
         });
+        // Landlock's mmap_file hook: a file-backed mapping must
+        // grant the rights its prot asks for on the inode's path —
+        // PROT_READ/WRITE/EXEC map to READ_FILE/WRITE_FILE/EXECUTE.
+        // Pathless inodes (unlinked, anon) aren't mediated.
+        if t.nll != 0
+            && matches!(
+                o.kind,
+                FdKind::File(_) | FdKind::Ram(_) | FdKind::Dev(_)
+            )
+        {
+            let mut pb = [0u8; 128];
+            if let Some(pn) = ofd_ll_path(&o.kind, &mut pb) {
+                let mut need = 0u64;
+                if prot & 1 != 0 {
+                    need |= 1u64 << 2; // PROT_READ -> READ_FILE
+                }
+                if prot & 2 != 0 {
+                    need |= 1u64 << 1; // PROT_WRITE -> WRITE_FILE
+                }
+                if prot & 4 != 0 {
+                    need |= 1u64 << 0; // PROT_EXEC -> EXECUTE
+                }
+                let e = ll_fs_check_t(t, &pb[..pn], need);
+                if e != 0 {
+                    return e;
+                }
+            }
+        }
     }
     let Some(len) = len.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1))
     else {
@@ -15114,6 +15220,18 @@ pub fn sys_fallocate(fd: u64, mode: u64, off: i64, len: i64) -> u64 {
     };
     let i = *i;
     let Some(v) = vfile(i) else { return EBADF };
+    // Landlock WRITE_FILE on the inode's path — fallocate extends
+    // i_size exactly like ftruncate, so it takes the same gate.
+    // An unlinked inode (memfd, deleted-while-open) isn't mediated.
+    if !v.unlinked {
+        let mut nm = [0u8; 128];
+        let vn = v.nlen.min(128);
+        nm[..vn].copy_from_slice(&v.name[..vn]);
+        let e = ll_fs_check_t(t, &nm[..vn], 1u64 << 1);
+        if e != 0 {
+            return e;
+        }
+    }
     let Some(need) = (off as usize).checked_add(len as usize) else {
         return EINVAL;
     };
@@ -18411,8 +18529,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             let avail = match &o.kind {
                 // A path fd answers every ioctl with EBADF — there
-                // is no stream state to query.
-                FdKind::Path { .. } => return EBADF,
+                // is no stream state to query. Same for a landlock
+                // ruleset fd (anon-inode, no ioctl surface).
+                FdKind::Path { .. } | FdKind::Landlock(_) => return EBADF,
                 // TTY input queue depth — Linux counts the whole
                 // queue here (canonical or not). The write half has
                 // no input side: honest 0 like a tty asked that way.
@@ -19547,7 +19666,8 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         | FdKind::Uring(_)
         | FdKind::Uffd(_)
         | FdKind::Perf(_)
-        | FdKind::Pidfd(_) => (0o20600, 0, 0),
+        | FdKind::Pidfd(_)
+        | FdKind::Landlock(_) => (0o20600, 0, 0),
         // mqds stat as fifos — the mqueue fs mints S_IFIFO inodes.
         FdKind::MQueue(_) => (0o10600, 0, 0),
         // Path fds route through fill_stat's fresh lookup — a dead
@@ -20193,6 +20313,26 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         }
         _ => return EINVAL,
     };
+    // Landlock: a handle-open is still an open(2) — upstream routes
+    // it through inode_permission. A self-sandboxed root task must
+    // not escape its domain by re-minting fds from handles. Pathless
+    // kinds (unlinked inodes) aren't mediated, like fd_open.
+    if flags & O_PATH == 0 && t.nll != 0 {
+        let mut pb = [0u8; 128];
+        if let Some(pn) = ofd_ll_path(&kind, &mut pb) {
+            let isdir = matches!(kind, FdKind::Dir(_));
+            let base = if isdir { 1u64 << 3 } else { 1u64 << 2 };
+            let need = match acc {
+                0 => base,
+                1 => 1u64 << 1, // O_WRONLY
+                _ => base | (1u64 << 1), // O_RDWR
+            };
+            let e = ll_fs_check_t(t, &pb[..pn], need);
+            if e != 0 {
+                return e;
+            }
+        }
+    }
     // Mint the OFD + fd slot — the fd_open tail.
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
     let Some(oi) = ofds.iter().position(Option::is_none) else {
@@ -22800,6 +22940,10 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    let e = ll_fs_check(p, 1u64 << 7); // MAKE_DIR
+    if e != 0 {
+        return e;
+    }
     if !dir_wx_allow(p) {
         return (-13i64) as u64; // EACCES — may_create_in_dir
     }
@@ -22868,6 +23012,10 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
         Err(e) => return e,
     };
     let p = &rb[..rn];
+    let e = ll_fs_check(p, 1u64 << 4); // REMOVE_DIR
+    if e != 0 {
+        return e;
+    }
     if !dir_wx_allow(p) {
         return (-13i64) as u64; // EACCES
     }
@@ -25984,6 +26132,20 @@ pub fn nt_thread_create(
         nranges: p.nranges,
         shms: p.shms,
         nshms: p.nshms,
+        llayers: {
+            // Each inherited layer pins its ruleset — same ref the
+            // parent's layer holds, dropped at this task's reap().
+            for &li in p.llayers[..p.nll as usize].iter() {
+                if let Some(Some(rs)) =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
+                        .get_mut(li as usize)
+                {
+                    rs.refs += 1;
+                }
+            }
+            p.llayers
+        },
+        nll: p.nll,
         brk_base: p.brk_base,
         brk_cur: p.brk_cur,
         fdi: cfdi,
@@ -26169,6 +26331,7 @@ pub fn nt_thread_create(
         sigtab_release(csigh);
         mm_release(pml4);
         unsafe { kalloc::kfree(ks as *mut u8) };
+        c.release_ll();
         return None;
     }
     // Per-thread copy of the PE .tls template into the TLS page;
@@ -26196,6 +26359,7 @@ pub fn nt_thread_create(
             sigtab_release(csigh);
             mm_release(pml4);
             unsafe { kalloc::kfree(ks as *mut u8) };
+            c.release_ll();
             return None;
         }
     }
@@ -26211,6 +26375,7 @@ pub fn nt_thread_create(
         sigtab_release(csigh);
         mm_release(pml4);
         unsafe { kalloc::kfree(ks as *mut u8) };
+        c.release_ll();
         return None;
     };
     c.stack_top = c.ctx.rsp;
@@ -27786,6 +27951,8 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         FdKind::Perf(i) => perf_read(ctx, *i, buf, len),
         // mqds move messages through the mq_* calls — no read.
         FdKind::MQueue(_) => EINVAL,
+        // A landlock ruleset fd has no byte stream either.
+        FdKind::Landlock(_) => EINVAL,
         FdKind::Mount(_) | FdKind::FsCtx(_) => EBADF, // no data side
         FdKind::Eventfd(i) => eventfd_read(ctx, *i, buf, len),
         FdKind::Timerfd(i) => timerfd_read(ctx, *i, buf, len),
@@ -29414,6 +29581,10 @@ pub fn fs_symlink(dfd: u64, target: &[u8], linkpath: &[u8]) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    let e = ll_fs_check(p, 1u64 << 12); // MAKE_SYM
+    if e != 0 {
+        return e;
+    }
     if !dir_wx_allow(p) {
         return (-13i64) as u64; // EACCES — may_create_in_dir
     }
@@ -29490,6 +29661,18 @@ pub fn fs_mknod(dfd: u64, path: &[u8], mode: u64, rdev: u64) -> u64 {
         if !dir_exists(par) {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
+    }
+    // Landlock MAKE_* by node type — fmt 0 behaves as a regular.
+    let mk = match fmt {
+        0o20000 => 1u64 << 6,  // MAKE_CHAR
+        0o60000 => 1u64 << 11, // MAKE_BLOCK
+        0o10000 => 1u64 << 10, // MAKE_FIFO
+        0o140000 => 1u64 << 9, // MAKE_SOCK
+        _ => 1u64 << 8,        // MAKE_REG
+    };
+    let e = ll_fs_check(p, mk);
+    if e != 0 {
+        return e;
     }
     if !dir_wx_allow(p) {
         return (-13i64) as u64; // EACCES — may_create_in_dir
@@ -30878,6 +31061,9 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         FdKind::MQueue(_) => {
             s.puts(b"anon_inode:[mqueue]");
         }
+        FdKind::Landlock(_) => {
+            s.puts(b"anon_inode:[landlock]");
+        }
         FdKind::Mount(_) => {
             s.puts(b"anon_inode:[mnt]");
         }
@@ -31303,6 +31489,350 @@ pub fn exec_x_allow(name: &[u8]) -> bool {
     true
 }
 
+/// OFD close / last layer drop: the ruleset dies when its last
+/// reference (fd or task layer) goes away.
+fn landlock_release(i: usize) {
+    let dead = {
+        let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+        match lls.get_mut(i) {
+            Some(Some(rs)) => {
+                rs.refs -= 1;
+                rs.refs == 0
+            }
+            _ => false,
+        }
+    };
+    if dead {
+        let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+        lls[i] = None;
+    }
+}
+
+/// MAKE_* right bit for an inode format — shared by linkat and
+/// rename's destination check.
+fn ll_make_bit(fmt: u64) -> u64 {
+    match fmt {
+        0o20000 => 1u64 << 6,  // MAKE_CHAR
+        0o60000 => 1u64 << 11, // MAKE_BLOCK
+        0o10000 => 1u64 << 10, // MAKE_FIFO
+        0o140000 => 1u64 << 9, // MAKE_SOCK
+        _ => 1u64 << 8,        // MAKE_REG
+    }
+}
+
+/// Parent directory of a canonical path — "" for a root-level
+/// name. hook_path_link/hook_path_rename compare d_parent
+/// dentries; the flat store's equivalent is this prefix.
+fn ll_parent(p: &[u8]) -> &[u8] {
+    match p.iter().rposition(|&c| c == b'/') {
+        Some(i) => &p[..i],
+        None => &p[..0],
+    }
+}
+
+/// Does the current task carry any Landlock layer? Gates the
+/// reparenting EXDEV that upstream applies only inside a domain.
+fn ll_restricted() -> bool {
+    cur_mut().is_some_and(|t| t.nll != 0)
+}
+
+/// Is `path` the rule scope `rp[0..rn]` itself or beneath it?
+/// Canon paths carry no leading '/' and "" is the root — a root
+/// scope covers everything; otherwise a component-wise prefix.
+fn ll_beneath(rp: &[u8], rn: usize, path: &[u8]) -> bool {
+    if rn == 0 {
+        return true;
+    }
+    path.len() >= rn
+        && path[..rn] == rp[..rn]
+        && (path.len() == rn || path[rn] == b'/')
+}
+
+/// Every layer that handles a needed right must grant it for this
+/// path — the union of allowed bits over the layer's matching
+/// PATH_BENEATH rules. Unhandled rights always pass (the layer
+/// never claimed them), exactly like Linux's per-layer check.
+fn ll_layers_allow(t: &Task, path: &[u8], need: u64) -> bool {
+    if need == 0 {
+        return true;
+    }
+    for &li in t.llayers[..t.nll as usize].iter() {
+        // Fail CLOSED on a dangling layer index: correct
+        // refcounting makes it unreachable, but a security gate
+        // must never silently drop a restriction.
+        let Some(Some(rs)) =
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(li as usize)
+        else {
+            return false;
+        };
+        let handled = need & rs.handled_fs;
+        if handled == 0 {
+            continue;
+        }
+        let mut granted = 0u64;
+        for r in rs.rules.iter().flatten() {
+            if ll_beneath(&r.p, r.n as usize, path) {
+                granted |= r.allowed;
+            }
+        }
+        if handled & !granted != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Landlock gate for fs ops on a canonical path. procfs is
+/// synthetic (no landlock sb coverage, like Linux's pseudo-fs) —
+/// skipped. Returns 0 or EACCES.
+pub fn ll_fs_check(path: &[u8], need: u64) -> u64 {
+    const EACCES: u64 = (-13i64) as u64;
+    if need == 0 || path == b"proc" || path.starts_with(b"proc/") {
+        return 0;
+    }
+    let Some(t) = cur_mut() else { return 0 };
+    if ll_layers_allow(t, path, need) {
+        0
+    } else {
+        EACCES
+    }
+}
+
+/// Same gate but against an already-borrowed task (fd_open holds
+/// `t` for the whole function).
+fn ll_fs_check_t(t: &Task, path: &[u8], need: u64) -> u64 {
+    const EACCES: u64 = (-13i64) as u64;
+    if need == 0 || path == b"proc" || path.starts_with(b"proc/") {
+        return 0;
+    }
+    if ll_layers_allow(t, path, need) {
+        0
+    } else {
+        EACCES
+    }
+}
+
+/// Canonical path an OFD kind names — for Landlock re-checks on
+/// fd-mediated re-opens (/proc/<pid>/fd share, fd_ftruncate, mmap).
+/// Dir/O_PATH carry their path; Ram/Dev vfiles their name (an
+/// unlinked inode is pathless → None, matching upstream's
+/// unmediated-inode behavior); archive File members recover their
+/// cpio name by data-pointer walk. Everything else is pathless.
+fn ofd_ll_path(kind: &FdKind, out: &mut [u8]) -> Option<usize> {
+    let n = match kind {
+        FdKind::Dir(dp) => {
+            let p = dp.bytes();
+            if p.len() > out.len() {
+                return None;
+            }
+            out[..p.len()].copy_from_slice(p);
+            p.len()
+        }
+        FdKind::Path { p, .. } => {
+            let p = p.bytes();
+            if p.len() > out.len() {
+                return None;
+            }
+            out[..p.len()].copy_from_slice(p);
+            p.len()
+        }
+        FdKind::Ram(i) | FdKind::Dev(i) => {
+            let v = (unsafe { &*core::ptr::addr_of!(VFILES) })
+                .get(*i)
+                .and_then(|v| v.as_ref())?;
+            if v.unlinked {
+                return None; // pathless inode — not mediated
+            }
+            let n = v.nlen.min(out.len());
+            out[..n].copy_from_slice(&v.name[..n]);
+            n
+        }
+        FdKind::File(d) => {
+            let arc = unsafe { *core::ptr::addr_of!(INITRD) }?;
+            let (nm, _) = crate::cpio::entries(arc)
+                .find(|(_, dd)| dd.as_ptr() == d.as_ptr())?;
+            if nm.len() > out.len() {
+                return None;
+            }
+            out[..nm.len()].copy_from_slice(nm);
+            nm.len()
+        }
+        _ => return None,
+    };
+    Some(n)
+}
+
+/// landlock_create_ruleset(attr, size, flags): ABI v1 fs rights.
+/// flags: 0 create / VERSION(1) → return ABI version / ERRATA(2) →
+/// return errata mask (none for v1). attr is {handled_access_fs,
+/// handled_access_net} — size 8 (v1) or 16 (v2, net must be 0: we
+/// don't enforce net, so claiming it would be a silent hole).
+pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const EFAULT: u64 = (-14i64) as u64;
+    const EMFILE: u64 = (-24i64) as u64;
+    if flags == 1 {
+        return 1; // LANDLOCK_CREATE_RULESET_VERSION → ABI v1
+    }
+    if flags == 2 {
+        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v1
+    }
+    if flags != 0 || (size != 8 && size != 16) {
+        return EINVAL;
+    }
+    let Some(t) = cur_mut() else { return EINVAL };
+    let mut ab = [0u8; 16];
+    if !read_task_bytes(t.pml4, attr, &mut ab[..size as usize]) {
+        return EFAULT;
+    }
+    let handled_fs = u64::from_le_bytes(ab[..8].try_into().unwrap());
+    let handled_net = if size == 16 {
+        u64::from_le_bytes(ab[8..16].try_into().unwrap())
+    } else {
+        0
+    };
+    // Unknown handled bits → EINVAL (a ruleset may only claim rights
+    // it can actually enforce).
+    if handled_fs & !LL_FS_KNOWN != 0 || handled_net != 0 {
+        return EINVAL;
+    }
+    // Upstream: claiming no enforceable rights at all is ENOMSG.
+    if handled_fs == 0 {
+        return (-42i64) as u64; // ENOMSG
+    }
+    let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+    let Some(i) = lls.iter().position(Option::is_none) else {
+        return EMFILE;
+    };
+    lls[i] = Some(LandlockRs {
+        handled_fs,
+        rules: [const { None }; MAX_LL_RULES],
+        nrules: 0,
+        restricted: false,
+        refs: 1, // the OFD's ref
+    });
+    let fd = anon_fd(FdKind::Landlock(i), false);
+    if (fd as i64) < 0 {
+        // EMFILE/EBADF — don't strand a refs=1 ruleset with no OFD.
+        lls[i] = None;
+    }
+    fd
+}
+
+/// landlock_add_rule(rs_fd, rule_type, attr, flags): PATH_BENEATH
+/// only — net/scoped/capability rule types are newer ABIs → EINVAL.
+/// attr is the PACKED 12-byte {allowed_access u64, parent_fd i32}.
+pub fn sys_landlock_add_rule(
+    rs_fd: u64,
+    rule_type: u64,
+    attr: u64,
+    flags: u64,
+) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const EBADF: u64 = (-9i64) as u64;
+    const EFAULT: u64 = (-14i64) as u64;
+    const ENOMEM: u64 = (-12i64) as u64;
+    const EBUSY: u64 = (-16i64) as u64;
+    if flags != 0 || rule_type != 1 {
+        return EINVAL;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    let mut ab = [0u8; 12];
+    if !read_task_bytes(t.pml4, attr, &mut ab) {
+        return EFAULT;
+    }
+    let allowed = u64::from_le_bytes(ab[..8].try_into().unwrap());
+    let pfd = i32::from_le_bytes(ab[8..12].try_into().unwrap());
+    // The ruleset fd must name a live ruleset.
+    let Some(o) = ofd(t, rs_fd) else { return EBADF };
+    let FdKind::Landlock(ri) = o.kind else { return EBADF };
+    let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
+    let Some(Some(rs)) = lls.get_mut(ri) else { return EBADF };
+    // Layers share this ruleset's rule list — mutating it after a
+    // restrict_self would retroactively widen live domains. Upstream
+    // copies rules into each domain at restrict time; our flat
+    // layer pins the ruleset itself, so the honest answer is EBUSY.
+    if rs.restricted {
+        return EBUSY;
+    }
+    // allowed_access ⊆ handled_access_fs, nonzero (a rule granting
+    // nothing is meaningless — Linux rejects it too).
+    if allowed == 0 || allowed & !rs.handled_fs != 0 {
+        return EINVAL;
+    }
+    if rs.nrules >= MAX_LL_RULES {
+        return ENOMEM;
+    }
+    // parent_fd names the scope root — a Dir or O_PATH fd both
+    // carry the canonical path; anything else has no path to scope.
+    let Some(po) = ofd(t, pfd as u64) else { return EBADF };
+    let (pb, pn) = match &po.kind {
+        FdKind::Dir(dp) => (dp.b, dp.n as usize),
+        FdKind::Path { p: dp, .. } => (dp.b, dp.n as usize),
+        _ => return EINVAL,
+    };
+    // The scope root must name something real — upstream allows a
+    // plain file as scope too (grants apply to exactly that path).
+    let sp = &pb[..pn.min(256)];
+    if !dir_exists(sp) && !is_file(sp) {
+        return EINVAL;
+    }
+    let mut rule = LlRule {
+        p: [0; 256],
+        n: pn.min(256) as u16,
+        allowed,
+    };
+    rule.p[..pn.min(256)].copy_from_slice(&pb[..pn.min(256)]);
+    rs.rules[rs.nrules] = Some(rule);
+    rs.nrules += 1;
+    0
+}
+
+/// landlock_restrict_self(rs_fd, flags): push the ruleset as a new
+/// innermost domain layer. flags must be 0 (the LOG_*/TSYNC/
+/// NO_NEW_PRIVS flags are newer ABIs → EINVAL). The fd stays valid
+/// — closing it doesn't lift the layer (the task holds its own ref).
+pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const EBADF: u64 = (-9i64) as u64;
+    const E2BIG: u64 = (-7i64) as u64;
+    const EPERM: u64 = (-1i64) as u64;
+    if flags != 0 {
+        return EINVAL;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    // Upstream gates on no_new_privs || CAP_SYS_ADMIN — uid 0 is
+    // this kernel's capability stand-in (open_by_handle_at et al.).
+    if !t.nnp && t.uid != 0 {
+        return EPERM;
+    }
+    let Some(o) = ofd(t, rs_fd) else { return EBADF };
+    let FdKind::Landlock(ri) = o.kind else { return EBADF };
+    if t.nll as usize >= LL_MAX_LAYERS {
+        return E2BIG;
+    }
+    if let Some(Some(rs)) =
+        (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri)
+    {
+        // The ruleset must still exist — a layer can only pin a
+        // live object.
+        let _ = rs;
+    } else {
+        return EBADF;
+    }
+    t.llayers[t.nll as usize] = ri as u8;
+    t.nll += 1;
+    if let Some(Some(rs)) =
+        unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }.get_mut(ri)
+    {
+        rs.refs += 1;
+        // Layers share this ruleset's rules live — freeze it so a
+        // later add_rule can't widen domains already enforcing.
+        rs.restricted = true;
+    }
+    0
+}
+
 pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     const EROFS: u64 = (-30i64) as u64;
     const ENOTDIR: u64 = (-20i64) as u64;
@@ -31372,6 +31902,40 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }
     }
     let path = &rb[..rn];
+    // Landlock: the resolved path must grant the rights this open
+    // asks for — READ_DIR on a dir, READ_FILE on a file, WRITE_FILE
+    // for any write accmode, MAKE_REG when O_CREAT will mint one.
+    // O_PATH carries no data rights (Linux's mask is empty too).
+    // A nonexistent target without O_CREAT answers ENOENT below —
+    // landlock must not preempt it with EACCES.
+    if flags & O_PATH == 0 {
+        let isdir = dir_exists(path);
+        let exists = isdir || is_file(path) || proc_parse(path).is_some();
+        if exists || flags & (O_CREAT | O_TMPFILE_BIT) != 0 {
+            let readbit = if isdir { 1u64 << 3 } else { 1u64 << 2 };
+            let mut need = if acc == 0 {
+                readbit
+            } else {
+                // WRITE_FILE for any write accmode; O_RDWR adds the
+                // read right too, like inode_permission's MAY mask.
+                let mut w = 1u64 << 1;
+                if acc == 2 {
+                    w |= readbit;
+                }
+                w
+            };
+            if flags & O_CREAT != 0 && !exists {
+                need |= 1u64 << 8; // MAKE_REG
+            }
+            if flags & O_TMPFILE_BIT != 0 {
+                need |= 1u64 << 8; // unnamed reg minted in this dir
+            }
+            let e = ll_fs_check_t(t, path, need);
+            if e != 0 {
+                return e;
+            }
+        }
+    }
     // O_PATH: a reference to the named dentry — no inode or stream
     // semantics attach; every I/O op on the fd answers EBADF and
     // poll POLLNVAL. What the fd CAN do is carry the path: stat
@@ -31485,6 +32049,30 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }
         if flags & O_DIRECTORY != 0 && !matches!(o.kind, FdKind::Dir(_)) {
             return ENOTDIR;
+        }
+        // Landlock: /proc/<pid>/fd/<n> hands out the target's open
+        // file description — upstream re-opens the inode and
+        // re-checks the CALLER's domain on its path, for self and
+        // cross-task shares alike (a pre-restriction fd must not
+        // smuggle a denied file back in). Pathless objects
+        // (unlinked inodes, anon) aren't mediated, like upstream.
+        if t.nll != 0 {
+            let mut pb = [0u8; 128];
+            if let Some(pn) = ofd_ll_path(&o.kind, &mut pb) {
+                let isdir = matches!(o.kind, FdKind::Dir(_));
+                let base = if isdir { 1u64 << 3 } else { 1u64 << 2 };
+                let need = if acc == 0 {
+                    base
+                } else if acc == 2 {
+                    base | (1u64 << 1) // O_RDWR: read + write
+                } else {
+                    1u64 << 1 // O_WRONLY: write only
+                };
+                let e = ll_fs_check_t(t, &pb[..pn], need);
+                if e != 0 {
+                    return e;
+                }
+            }
         }
         o.refs += 1;
         let Some(fi) = fdt(t).fds.iter().position(Option::is_none) else {
@@ -32837,6 +33425,13 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
     if !dir_wx_allow(new) {
         return (-13i64) as u64; // EACCES — may_create_in_dir
     }
+    // Landlock v1 (hook_path_link): inside a domain, reparenting —
+    // old/new under different parent dirs — is always forbidden
+    // (EXDEV). Same-parent links still need the MAKE_* right for
+    // the inode's type, checked below.
+    if ll_restricted() && ll_parent(old) != ll_parent(new) {
+        return EXDEV_;
+    }
     if dir_exists(old) {
         return EPERM_; // dirs never hardlink
     }
@@ -32850,6 +33445,7 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         return if fs_lookup(old).is_some() { EXDEV_ } else { ENOENT };
     };
     let i = vfile_real(i); // a link through an alias names the inode
+    let ofmt: u64;
     {
         let Some(v) = vfile(i) else { return ENOENT };
         if v.is_link {
@@ -32858,6 +33454,15 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         if !may_hardlink(i, v) {
             return EPERM_; // fs.protected_hardlinks — foreign, unwritable inode
         }
+        ofmt = v.fmt as u64;
+    }
+    // Landlock: the new name needs the MAKE_* right for the
+    // inode's type. REFER (cross-directory link/rename) is ABI v2+ —
+    // v1 answers EXDEV for reparenting above; same-parent links
+    // only need this destination right, like hook_path_link.
+    let e = ll_fs_check(new, ll_make_bit(ofmt));
+    if e != 0 {
+        return e;
     }
     let vs = unsafe { &mut *core::ptr::addr_of_mut!(VFILES) };
     let Some(j) = vs.iter().position(|x| x.is_none()) else {
@@ -32914,6 +33519,15 @@ pub fn fs_unlink(path: &[u8]) -> u64 {
         Err(e) => return e,
     };
     let path = &rb[..rn];
+    // Landlock: removing a dir needs REMOVE_DIR, anything else
+    // REMOVE_FILE (the EISDIR split below confirms the guess).
+    let e = ll_fs_check(
+        path,
+        if dir_exists(path) { 1u64 << 4 } else { 1u64 << 5 },
+    );
+    if e != 0 {
+        return e;
+    }
     if !dir_wx_allow(path) {
         return (-13i64) as u64; // EACCES — inode_permission(parent)
     }
@@ -32964,6 +33578,39 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
         return ENAMETOOLONG_;
     }
     let new = &nb[..nc];
+    // Landlock v1 (hook_path_rename): inside a domain,
+    // reparenting is always forbidden — EXDEV when old/new sit
+    // under different parents. Same-parent moves still need
+    // REMOVE_<type> on the source name and the MAKE_* matching
+    // the moved inode's type on the destination (dirs included —
+    // this check runs before the vdir_rename dispatch).
+    if ll_restricted() {
+        if ll_parent(old) != ll_parent(new) {
+            return (-18i64) as u64; // EXDEV
+        }
+        let (rm, mk) = if vdir_find(old).is_some() {
+            (1u64 << 4, 1u64 << 7) // REMOVE_DIR / MAKE_DIR
+        } else if let Some(i) = vfile_find(old) {
+            let fmt = vfile(vfile_real(i))
+                .map(|v| v.fmt as u64)
+                .unwrap_or(0o100000);
+            (1u64 << 5, ll_make_bit(fmt)) // REMOVE_FILE / MAKE_*
+        } else {
+            (0, 0) // missing/EROFS sources keep their own errno
+        };
+        if rm != 0 {
+            let e = ll_fs_check(old, rm);
+            if e != 0 {
+                return e;
+            }
+        }
+        if mk != 0 {
+            let e = ll_fs_check(new, mk);
+            if e != 0 {
+                return e;
+            }
+        }
+    }
     if !dir_wx_allow(old) || !dir_wx_allow(new) {
         return (-13i64) as u64; // EACCES
     }
@@ -33205,6 +33852,11 @@ pub fn fs_truncate(path: &[u8], len: u64) -> u64 {
     if mount_ro(path) {
         return EROFS_;
     }
+    // Landlock: truncate is a write-class right in ABI v1.
+    let e = ll_fs_check(path, 1u64 << 1); // WRITE_FILE
+    if e != 0 {
+        return e;
+    }
     let Some(i) = vfile_find(path) else {
         return if fs_lookup(path).is_some() { EROFS_ } else { ENOENT };
     };
@@ -33243,6 +33895,18 @@ pub fn fd_ftruncate(fd: u64, len: u64) -> u64 {
     const EROFS_: u64 = (-30i64) as u64;
     if mount_ro(&v.name[..v.nlen]) {
         return EROFS_;
+    }
+    // Landlock WRITE_FILE on the inode's path — ftruncate(2) is the
+    // fd form of truncate(2). An unlinked inode (memfd, deleted-
+    // while-open) has no path and isn't mediated, like upstream.
+    if !v.unlinked {
+        let mut nm = [0u8; 128];
+        let vn = v.nlen.min(128);
+        nm[..vn].copy_from_slice(&v.name[..vn]);
+        let e = ll_fs_check_t(t, &nm[..vn], 1u64 << 1);
+        if e != 0 {
+            return e;
+        }
     }
     // F_SEAL_SHRINK/F_SEAL_GROW freeze the size in their direction;
     // ftruncate is the only path that can still move v.len of a
@@ -35111,6 +35775,9 @@ fn ofd_release(oi: usize) {
     if let FdKind::FsCtx(i) = kind {
         unsafe { (*core::ptr::addr_of_mut!(FSCS))[i] = None };
     }
+    if let FdKind::Landlock(i) = kind {
+        landlock_release(i);
+    }
     if let FdKind::Mount(i) = kind {
         // A detached mount has no other reachability — last close
         // is its destructor (fsmount'd mounts were never attached).
@@ -36525,8 +37192,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
             }
         }
         // O_PATH fds aren't pollable endpoints — Linux's poll
-        // layer answers POLLNVAL on them.
-        FdKind::Path { .. } => POLLNVAL,
+        // layer answers POLLNVAL on them. A landlock ruleset fd is
+        // the same inert anon-inode.
+        FdKind::Path { .. } | FdKind::Landlock(_) => POLLNVAL,
         // pidfd: POLLIN once the named task is dead — a zombie or a
         // fully reaped slot both count, like Linux's exit notice.
         // A detached-mount fd carries no data but polls ready like
@@ -39025,6 +39693,26 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return EBADF;
     };
+    // Landlock: pulling an fd out of another task is a new
+    // capability for the caller — re-check the CALLER's domain on
+    // the OFD's path, same as the /proc/<pid>/fd share arm. The
+    // check uses the OFD's own accmode since no new open sets one.
+    if t.nll != 0 {
+        let mut pb = [0u8; 128];
+        if let Some(pn) = ofd_ll_path(&of.kind, &mut pb) {
+            let isdir = matches!(of.kind, FdKind::Dir(_));
+            let base = if isdir { 1u64 << 3 } else { 1u64 << 2 };
+            let need = match of.accmode {
+                0 => base,
+                1 => 1u64 << 1, // O_WRONLY
+                _ => base | (1u64 << 1), // O_RDWR
+            };
+            let e = ll_fs_check_t(t, &pb[..pn], need);
+            if e != 0 {
+                return e;
+            }
+        }
+    }
     of.refs += 1;
     let Some(me) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         of.refs -= 1;
@@ -53029,6 +53717,7 @@ fn exit_bookkeeping_body(n: usize) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     {
         let t = tasks.get_mut(n).and_then(|s| s.as_mut()).unwrap();
+        t.release_ll();
         t.release_fds();
         t.release_sighand();
         t.release_fstab();
@@ -53954,6 +54643,20 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         nranges: p.nranges,
         shms: p.shms,
         nshms: p.nshms,
+        llayers: {
+            // Each inherited layer pins its ruleset — same ref the
+            // parent's layer holds, dropped at this task's reap().
+            for &li in p.llayers[..p.nll as usize].iter() {
+                if let Some(Some(rs)) =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
+                        .get_mut(li as usize)
+                {
+                    rs.refs += 1;
+                }
+            }
+            p.llayers
+        },
+        nll: p.nll,
         brk_base: p.brk_base,
         brk_cur: p.brk_cur,
         fdi: cfdi,
@@ -54095,6 +54798,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
+        c.release_ll();
         return ENOMEM;
     }
     let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
@@ -54109,6 +54813,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
+        c.release_ll();
         return ENOMEM;
     }
     c.kstack_base = ks;
@@ -54133,6 +54838,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
+        c.release_ll();
         unsafe { kalloc::kfree(ks as *mut u8) };
         return EAGAIN;
     };
@@ -54335,6 +55041,20 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         nranges: p.nranges,
         shms: p.shms,
         nshms: p.nshms,
+        llayers: {
+            // Each inherited layer pins its ruleset — same ref the
+            // parent's layer holds, dropped at this task's reap().
+            for &li in p.llayers[..p.nll as usize].iter() {
+                if let Some(Some(rs)) =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
+                        .get_mut(li as usize)
+                {
+                    rs.refs += 1;
+                }
+            }
+            p.llayers
+        },
+        nll: p.nll,
         brk_base: p.brk_base,
         brk_cur: p.brk_cur,
         fdi: cfdi,

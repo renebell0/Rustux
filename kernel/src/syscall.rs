@@ -681,7 +681,15 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // number): uid-0 + double magic only. Deliberately faults the
         // kernel mid-syscall so the surgeon's KILL_TASK recovery can be
         // exercised end to end — the death is always self-directed.
-        445 => sys_surgeon_inject(a1, a2, a3, a4),
+        // landlock trio (x86-64 444-446): ABI v1 fs rulesets.
+        444 => user::sys_landlock_create_ruleset(a1, a2, a3),
+        445 => user::sys_landlock_add_rule(a1, a2, a3, a4),
+        446 => user::sys_landlock_restrict_self(a1, a2),
+        // nr 400 sits in the x86-64 gap (i386-only numbers 337-423
+        // are never assigned common nrs) — the Rustux-private
+        // surgeon fault-injector moved here from 445, which is
+        // upstream landlock_add_rule.
+        400 => sys_surgeon_inject(a1, a2, a3, a4),
         NR_GETGID => user::sys_getgid(),
         NR_GETEUID => user::sys_geteuid(),
         NR_GETEGID => user::sys_getegid(),
@@ -1619,6 +1627,12 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         }
         // process_madvise(440): pidfd + iovec — iovec32 8B stride.
         440 => user::fd_process_madvise(a1, a2, a3, a4, a5, true),
+        // landlock trio (i386 444-446): ruleset_attr is u64 fields
+        // and path_beneath_attr is packed 12B — byte-identical
+        // layout on both ABIs, direct wires.
+        444 => user::sys_landlock_create_ruleset(a1, a2, a3),
+        445 => user::sys_landlock_add_rule(a1, a2, a3, a4),
+        446 => user::sys_landlock_restrict_self(a1, a2),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS
@@ -1943,6 +1957,11 @@ fn sys_execveat(
         }
     };
     let name = &rb[..rn];
+    // Landlock EXECUTE on the resolved image path.
+    let lle = user::ll_fs_check(name, 1u64 << 0);
+    if lle != 0 {
+        return lle;
+    }
     // A regular file with no exec bit is EACCES even for root —
     // this is the check dpkg's helper probe actually reads.
     if let Ok(st) = user::fill_stat(name, false) {
@@ -2018,6 +2037,13 @@ fn sys_execveat(
                     }
                 };
                 let _ = resolved;
+                // Landlock EXECUTE applies to every interpreter the
+                // shebang chain resolves to — the script's own check
+                // above doesn't cover them.
+                let lle = user::ll_fs_check(&lname[..lname_len], 1u64 << 0);
+                if lle != 0 {
+                    return lle;
+                }
                 cur = &lname[..lname_len];
                 continue;
             }
@@ -2201,6 +2227,28 @@ fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
     }
     if mode == 0 {
         return 0; // F_OK — existence only (traversal already gated)
+    }
+    // Landlock mediates inode_permission, which access(2) walks —
+    // a denied path must answer EACCES even to a probing task.
+    // Dir search/execute has no v1 right; W_OK on a dir is DAC's
+    // problem, not ours.
+    let m0 = st[3];
+    let is_dir0 = m0 & 0o170000 == 0o040000;
+    let mut lneed = 0u64;
+    if mode & 4 != 0 {
+        lneed |= if is_dir0 { 1u64 << 3 } else { 1u64 << 2 };
+    }
+    if !is_dir0 {
+        if mode & 2 != 0 {
+            lneed |= 1u64 << 1;
+        }
+        if mode & 1 != 0 {
+            lneed |= 1u64 << 0;
+        }
+    }
+    let le = user::ll_fs_check(&rb[..rn], lneed);
+    if le != 0 {
+        return le;
     }
     let m = st[3];
     let fmode = (m & 0o7777) as u16;

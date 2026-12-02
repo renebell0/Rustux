@@ -1,4 +1,4 @@
-// surgeontest — Ring 0 Surgeon proof binary. Exercises syscall 445
+// surgeontest — Ring 0 Surgeon proof binary. Exercises syscall 400
 // (uid-0 + double-magic fault-injection hook) in its three modes:
 //   mode 0: KILL_TASK — the kernel kills this task mid-syscall
 //           (tested in a sacrificial child: parent must see SIGKILL)
@@ -39,7 +39,7 @@ static void check(int ok, const char *what) {
 }
 
 static long inject_ta(long mode, long type, long arg) {
-    return syscall(445, 0x5075e0e0, 0xdeadbeef, mode | (type << 8), arg);
+    return syscall(400, 0x5075e0e0, 0xdeadbeef, mode | (type << 8), arg);
 }
 static long inject_t(long mode, long type) {
     return inject_ta(mode, type, 0);
@@ -82,11 +82,11 @@ static void cpuid7(uint32_t *ebx, uint32_t *ecx) {
 int main(void) {
     // Gate probes: wrong magic / bad mode must be refused.
     errno = 0;
-    long r = syscall(445, 0, 0, 0);
+    long r = syscall(400, 0, 0, 0);
     check(r == -1 && errno == EINVAL, "hook refuses wrong magic EINVAL");
 
     errno = 0;
-    r = syscall(445, 0x5075e0e0, 0xdeadbeef, 99);
+    r = syscall(400, 0x5075e0e0, 0xdeadbeef, 99);
     check(r == -1 && errno == EINVAL, "hook refuses undefined mode EINVAL");
 
     // mode 0 KILL_TASK — sacrificial child dies SIGKILL, parent lives.
