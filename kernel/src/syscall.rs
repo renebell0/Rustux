@@ -856,7 +856,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_MLOCKALL => user::sys_mlockall(a1),
         NR_MUNLOCKALL => 0, // no args — rdi is user garbage
         NR_MLOCK2 => user::sys_mlock2(a1, a2, a3),
-        NR_PROCESS_MADVISE => user::fd_process_madvise(a1, a2, a3, a4, a5),
+        NR_PROCESS_MADVISE => user::fd_process_madvise(a1, a2, a3, a4, a5, false),
         NR_CACHESTAT => user::sys_cachestat(a1, a2, a3),
         NR_MSEAL => user::sys_mseal(a1, a2, a3),
         NR_CLONE => user::sys_clone(ctx, a1, a2, a3, a4, a5),
@@ -1589,6 +1589,30 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         380 => user::sys_pkey(a1, a2, a3, a4),
         381 => user::sys_pkey(a1, a2, a3, a4),
         382 => user::sys_pkey(a1, a2, a3, a4),
+        // run-496: mempolicy family — all args scalar or a byte-mask
+        // pointer; nodemask byte count is ceil(maxnode/8) on both
+        // ABIs (BITS_TO_LONGS*long == same bits), so no compat param.
+        274 => user::sys_mbind(a1, a2, a3, a4, a5, a6),
+        275 => user::sys_get_mempolicy(a1, a2, a3, a4, a5),
+        276 => user::sys_set_mempolicy(a1, a2, a3),
+        // keyctl's siblings: type/desc strings + payload buffer —
+        // copy_user_path reads via range_ok, ABI-agnostic. The ring
+        // args are KEY_SPEC serials, not pointers — sign-extend like
+        // sys_keyctl's run-493 fix (int80 zero-extends 0xfffffffd).
+        286 => sys_add_key(a1, a2, a3, a4, a5 as u32 as i32 as i64 as u64),
+        287 => sys_request_key(a1, a2, a3, a4 as u32 as i32 as i64 as u64),
+        // sync_file_range(314): offset/nbytes arrive as split u32
+        // loff_t pairs (a2:a3, a4:a5) — ignored like the native arm;
+        // flags is the sixth slot.
+        314 => {
+            if a6 & !7 != 0 {
+                EINVAL
+            } else {
+                user::fd_fsync(a1)
+            }
+        }
+        // process_madvise(440): pidfd + iovec — iovec32 8B stride.
+        440 => user::fd_process_madvise(a1, a2, a3, a4, a5, true),
         _ => {
             log::printk(format_args!("rustux: enosys: ia32 nr {nr}"));
             ENOSYS

@@ -2433,6 +2433,92 @@ void main32(void) {
         checkl(sc4(380, 0, 0, 0, 0) == -22, __LINE__); // pkey_mprotect
     }
 
+    // ---- run-496: mempolicy + key siblings + sync_file_range +
+    // process_madvise batch ----
+    {
+        // mbind(274): inert policy gate — mode > 4 EINVALs, the
+        // rest returns 0 without touching memory.
+        checkl(sc6(274, 0, 0, 5, 0, 0, 0) == -22, __LINE__);
+        checkl(sc6(274, 0, 0, 0, 0, 0, 0) == 0, __LINE__);
+
+        // set_mempolicy(276): same mode gate + maxnode bound.
+        checkl(sc3(276, 5, 0, 0) == -22, __LINE__);
+        checkl(sc3(276, 0, 0, 4097) == -22, __LINE__);
+        checkl(sc3(276, 0, 0, 64) == 0, __LINE__);
+
+        // get_mempolicy(275): flag legality, then a real query —
+        // MPOL_DEFAULT(0) written back, nodemask zeroed.
+        unsigned int gp[2];
+        gp[0] = 0xdead; gp[1] = 0xdead;
+        checkl(sc5(275, (long)gp, (long)gp, 64, 0, 0x10) == -22,
+              __LINE__); // bad flag bit
+        checkl(sc5(275, (long)gp, (long)gp, 64, 0, 2) == -22,
+              __LINE__); // ADDR without NODE
+        gp[0] = 0xdead;
+        checkl(sc5(275, (long)gp, 0, 64, 0, 1) == 0, __LINE__);
+        checkl(gp[0] == 0, __LINE__); // MPOL_DEFAULT
+
+        // add_key(286)/request_key(287): "user" type gate, desc
+        // rules, payload range — error paths only (a live add
+        // would need a resolvable KEY_SPEC ring serial).
+        static const char kt[] = "user";
+        static const char kd[] = "ia32-k1";
+        static const char kd2[] = "ia32-k2";
+        static const char ke[] = "";
+        static const char kbad[] = "logon";
+        static char kpay[8];
+        kpay[0] = 'K';
+        checkl(sc5(286, (long)kbad, (long)kd, (long)kpay, 1, -3)
+              == -19, __LINE__); // ENODEV bad type
+        checkl(sc5(286, (long)kt, (long)ke, (long)kpay, 1, -3) == -22,
+              __LINE__); // EINVAL empty desc
+        checkl(sc5(286, (long)kt, 0, (long)kpay, 1, -3) == -14,
+              __LINE__); // EFAULT NULL desc
+        checkl(sc5(286, (long)kt, (long)kd, 0x10, 1, -3) == -14,
+              __LINE__); // EFAULT payload
+        // Positive: ring=-3 is KEY_SPEC_SESSION_KEYRING — only
+        // resolves if int80's zero-extended 0xfffffffd was
+        // sign-extended back to -3 (run-496 arm fix).
+        checkl(sc5(286, (long)kt, (long)kd2, (long)kpay, 1, -3) > 0,
+              __LINE__);
+        checkl(sc4(287, (long)kt, (long)kd, 0, 0) == -126,
+              __LINE__); // ENOKEY miss
+        checkl(sc4(287, 0x10, (long)kd, 0, 0) == -14,
+              __LINE__); // EFAULT type string
+
+        // sync_file_range(314): offset/nbytes are split u32 loff_t
+        // pairs — only flags (slot 6) is validated, then the fd.
+        long sfd = sc6(295, -100, (long)"/motd.txt", 0, 0, 0, 0);
+        checkl(sfd >= 0, __LINE__);
+        checkl(sc6(314, sfd, 0, 0, 0, 0, 8) == -22, __LINE__); // bad flag
+        checkl(sc6(314, 9999, 0, 0, 0, 0, 0) == -9, __LINE__); // EBADF
+        checkl(sc6(314, sfd, 0, 0, 0, 0, 1) == 0, __LINE__);
+        sc1(6, sfd);
+
+        // process_madvise(440): pidfd + iovec32 {u32,u32} — advice
+        // is COLD(20)/PAGEOUT(21)/COLLAPSE(25) only, flags must 0.
+        long pfd = sc2(434, sc0(20), 0);
+        checkl(pfd >= 0, __LINE__);
+        unsigned int piov[2];
+        piov[0] = 0; piov[1] = 0;
+        checkl(sc5(440, 9999, (long)piov, 1, 20, 0) == -9,
+              __LINE__); // EBADF — iovcnt>0 reaches the fd lookup
+        checkl(sc5(440, pfd, 0, 0, 20, 0) == 0, __LINE__); // iovcnt 0
+        checkl(sc5(440, pfd, 0, 1, 20, 0) == -22, __LINE__); // iov NULL
+        checkl(sc5(440, pfd, 0x10, 1, 20, 0) == -14, __LINE__); // EFAULT
+        checkl(sc5(440, pfd, 0, 1, 19, 0) == -22, __LINE__); // bad advice
+        checkl(sc5(440, pfd, 0, 1, 20, 1) == -22, __LINE__); // flags
+        // A real advise: anonymous RW page, iovec32 base+len.
+        long pm = sc6(192, 0, 4096, 3, 0x22, -1, 0);
+        checkl(pm > 0, __LINE__);
+        piov[0] = (unsigned int)pm;
+        piov[1] = 4096;
+        checkl(sc5(440, pfd, (long)piov, 1, 20, 0) == 4096,
+              __LINE__);
+        sc2(91, pm, 4096); // munmap
+        sc1(6, pfd);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

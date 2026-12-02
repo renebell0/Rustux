@@ -15900,6 +15900,7 @@ pub fn fd_process_madvise(
     iovcnt: u64,
     advice: u64,
     flags: u64,
+    compat: bool,
 ) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
@@ -15912,7 +15913,9 @@ pub fn fd_process_madvise(
     if iovcnt > 1024 || iov == 0 {
         return EINVAL;
     }
-    if !range_ok(iov, iovcnt.saturating_mul(16)) {
+    // iovec is 16B native, iovec32 {u32 base,u32 len} = 8B on i386.
+    let isz = if compat { 8 } else { 16 };
+    if !range_ok(iov, iovcnt.saturating_mul(isz)) {
         return EFAULT_;
     }
     const EPERM_: u64 = (-1i64) as u64;
@@ -15936,11 +15939,19 @@ pub fn fd_process_madvise(
     let mut advised = 0u64;
     for i in 0..iovcnt {
         // SAFETY: the caller iov block validated readable above.
-        let (base, len) = unsafe {
-            (
-                ((iov + i * 16) as *const u64).read_unaligned(),
-                ((iov + i * 16 + 8) as *const u64).read_unaligned(),
-            )
+        let (base, len): (u64, u64) = unsafe {
+            if compat {
+                // iovec32 {u32 base, u32 len} — zero-extend, never sign.
+                (
+                    ((iov + i * 8) as *const u32).read_unaligned() as u64,
+                    ((iov + i * 8 + 4) as *const u32).read_unaligned() as u64,
+                )
+            } else {
+                (
+                    ((iov + i * 16) as *const u64).read_unaligned(),
+                    ((iov + i * 16 + 8) as *const u64).read_unaligned(),
+                )
+            }
         };
         if len == 0 {
             continue;
