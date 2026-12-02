@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**627 unique CVEs recorded.**
+**629 unique CVEs recorded.**
 
 ## klib ports
 
@@ -308,6 +308,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-22600 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2021-32847 | modern-virtio-transport rung (non-transitional virtio-net): virtio.rs gains a second tran… | cap-parse class (CVE-2026-13216 device cap data -> OOB access — hardened in-run: no cap_len-driven copies exist, vendor caps parsed only at off<=0xe8 keeping field reads inside th… |
 | CVE-2021-3491 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
+| CVE-2021-3759 | run-484 | fixed in-tree — compat param on all three ctl impls; compat_ipc_parse_version (IPC_64 0x100 stripped globally, STAT/SET+bit -> ENOSYS, _64 layouts deferred); compat STAT writes ol… |
 | CVE-2021-4034 | shebang-exec rung: `#!` scripts all exec'd ENOENT — the shebang's absolute interp path ("… | audit run-260 scoped quick (security-audit skill): bounds verified (interp <=127, bn/sn <= CAP-2, shift <= MAX_EXEC_ARGS); cve-now exec-argv/binfmt classes checked (CVE-2022-49264… |
 | CVE-2021-4083 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… | audit run-119 scoped quick (security-audit skill): hunter PASS on reorder — fixed pre-existing blast-radius defects H-1 HIGH arm-unwrap re-entrant panic, H-2 MED missing wake_poll… |
 | CVE-2021-43267 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… | audit run-109 manual scoped + cve.now reached over HTTP JSON-RPC (entities.get confirmed the analogs above): verified pow2(need+16)-16 >= need for every need (exact-pow2 needs spi… |
@@ -393,6 +394,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49700 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2022-49823 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… | audit run-86 scoped quick: 0 confirmed, 1 needs_validation (real-hardware COMRESET phy recovery past CLO — QEMU cannot validate). Verified: isolated QEMU gate PASS (private esp/so… |
+| CVE-2022-49867 | run-484 | fixed in-tree — compat param on all three ctl impls; compat_ipc_parse_version (IPC_64 0x100 stripped globally, STAT/SET+bit -> ENOSYS, _64 layouts deferred); compat STAT writes ol… |
 | CVE-2022-49892 | run-407 | fixed in-tree — `ring_writable` + full `POS |
 | CVE-2022-49973 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2022-50057 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
