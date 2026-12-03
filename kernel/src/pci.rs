@@ -68,6 +68,7 @@ pub fn find(vendor: u16, device: u16) -> Option<(u8, u8, u8)> {
 }
 
 /// Command-register bits the PCI spec defines.
+pub const CMD_IO_SPACE: u16 = 1;
 pub const CMD_MEM_SPACE: u16 = 1 << 1;
 pub const CMD_BUS_MASTER: u16 = 1 << 2;
 
@@ -193,8 +194,9 @@ fn decode_bar(bus: u8, dev: u8, f: u8, off: u8, bar_max: u8) -> Option<(bool, u6
     if lo & 1 != 0 {
         return Some((true, (lo & !3) as u64, false));
     }
-    let mem64 = (lo >> 1) & 3 == 2;
-    if mem64 && off + 4 > bar_max {
+    let ty = (lo >> 1) & 3;
+    let mem64 = ty == 2;
+    if (ty != 0 && !mem64) || (mem64 && off + 4 > bar_max) {
         return None;
     }
     let base = if mem64 {
@@ -307,37 +309,132 @@ fn scan_bus(bus: u8, depth: u8, seen: &mut [u64; 4]) -> u32 {
 static NVGPU: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(u32::MAX);
 
-/// Read-only NVIDIA chip probe for nvdriver M1. `is_mmio` must certify
-/// that the BAR range overlaps no conventional RAM. NVIDIA BAR0 is a
-/// 32-bit MMIO window; 64-bit or I/O BARs are rejected. PMC_BOOT_0/42
-/// are idempotent chip-identity reads on a display function. No command-
-/// register or device writes are made.
-pub fn nvidia_probe(is_mmio: impl Fn(u64, u64) -> bool, map_bytes: u64) -> bool {
-    use nv_rs_core::gpu::chip_arch::BootId;
+/// Pure BAR32 mask arithmetic proof used by the boot gate. The hardware
+/// mask probe itself remains hardware-gated; these vectors pin the bit
+/// math and rejection of I/O/64-bit/unimplemented forms.
+pub fn bar32_size_selftest() -> bool {
+    bar32_size(0xffff_0000) == Some(0x1_0000)
+        && bar32_size(0xfff0_0000) == Some(0x10_0000)
+        && bar32_size(0xffff_fff0) == Some(0x10)
+        && bar32_size(0).is_none()
+        && bar32_size(0xffff_0001).is_none()
+        && bar32_size(0xffff_0002).is_none()
+        && bar32_size(0xffff_0004).is_none()
+        && bar32_size(0xffff_0006).is_none()
+}
+
+/// Validated NVIDIA BAR0 resource. The size is discovered with the
+/// standard PCI mask probe during early boot, then the original BAR and
+/// command register are restored before any driver use.
+pub struct NvidiaBar0 {
+    pub bus: u8,
+    pub dev: u8,
+    pub fun: u8,
+    pub base: u64,
+    pub size: u64,
+}
+
+/// Write only the low command half of config dword 0x04. CF8/CFC moves
+/// whole dwords; zeroing the high/status half avoids writing back ones
+/// that would clear RW1C status bits as a side effect.
+fn write_command(bus: u8, dev: u8, f: u8, cmd: u16) {
+    write32(bus, dev, f, 0x04, cmd as u32);
+}
+
+fn bar32_size(mask: u32) -> Option<u64> {
+    if mask & 1 != 0 || (mask >> 1) & 3 != 0 {
+        return None;
+    }
+    let bits = mask & !0xf;
+    if bits == 0 {
+        return None;
+    }
+    let size = (!bits).wrapping_add(1) as u64;
+    if size == 0 || !size.is_power_of_two() {
+        return None;
+    }
+    Some(size)
+}
+
+/// Size one 32-bit memory BAR using the standard all-ones mask probe.
+/// Memory decode and bus mastering are disabled around the transient BAR
+/// mutation, and both original values are restored before returning. A
+/// malformed/hostile function that does not restore cleanly is rejected.
+fn size_bar32(bus: u8, dev: u8, f: u8, off: u8) -> Option<u64> {
+    let orig = read32(bus, dev, f, off);
+    if orig == 0 || orig == u32::MAX || orig & 1 != 0 || (orig >> 1) & 3 != 0 {
+        return None;
+    }
+    let cmd = read16(bus, dev, f, 0x04);
+    let quiet = cmd & !(CMD_IO_SPACE | CMD_MEM_SPACE | CMD_BUS_MASTER);
+    write_command(bus, dev, f, quiet);
+    if read16(bus, dev, f, 0x04) != quiet {
+        write_command(bus, dev, f, quiet);
+        return None;
+    }
+    write32(bus, dev, f, off, u32::MAX);
+    let mask = read32(bus, dev, f, off);
+    write32(bus, dev, f, off, orig);
+    if read32(bus, dev, f, off) != orig {
+        write32(bus, dev, f, off, orig);
+        write_command(bus, dev, f, quiet);
+        return None;
+    }
+    write_command(bus, dev, f, cmd);
+    if read16(bus, dev, f, 0x04) != cmd {
+        write_command(bus, dev, f, quiet);
+        return None;
+    }
+    let size = bar32_size(mask)?;
+    let base = (orig & !0xf) as u64;
+    if base & (size - 1) != 0 {
+        return None;
+    }
+    Some(size)
+}
+
+/// Resolve and validate the selected NVIDIA display function's BAR0.
+/// `is_mmio` must certify that the full BAR overlaps no RAM-backed range;
+/// unlike M1's fixed two-register probe, this validates the authoritative
+/// sized aperture. The transient config writes are part of M2 resource
+/// discovery and are restored before returning.
+pub fn nvidia_bar0(is_mmio: impl Fn(u64, u64) -> bool, map_bytes: u64) -> Option<NvidiaBar0> {
     let slot = NVGPU.load(core::sync::atomic::Ordering::Relaxed);
     if slot == u32::MAX {
-        return false;
+        return None;
     }
-    let (bus, dev, f) = ((slot >> 16) as u8, (slot >> 8) as u8, slot as u8);
-    let Some((is_io, base, mem64)) = decode_bar(bus, dev, f, 0x10, 0x24) else {
-        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} no usable BAR0"));
+    let (bus, dev, fun) = ((slot >> 16) as u8, (slot >> 8) as u8, slot as u8);
+    let (is_io, base, mem64) = decode_bar(bus, dev, fun, 0x10, 0x24)?;
+    if is_io || mem64 || base == 0 || read16(bus, dev, fun, 0x04) & CMD_MEM_SPACE == 0 {
+        return None;
+    }
+    let size = size_bar32(bus, dev, fun, 0x10)?;
+    let end = base.checked_add(size)?;
+    if end <= base || end > map_bytes || size < 0xa04 || !is_mmio(base, size) {
+        return None;
+    }
+    Some(NvidiaBar0 {
+        bus,
+        dev,
+        fun,
+        base,
+        size,
+    })
+}
+
+/// Read-only NVIDIA chip probe for nvdriver M1/M2. BAR0 is sized and
+/// validated as above, then PMC_BOOT_0/42 are read as idempotent
+/// chip-identity registers. No device-memory writes are made.
+pub fn nvidia_probe(is_mmio: impl Fn(u64, u64) -> bool, map_bytes: u64) -> bool {
+    use nv_rs_core::gpu::chip_arch::BootId;
+    let Some(bar0) = nvidia_bar0(is_mmio, map_bytes) else {
         return false;
     };
-    if is_io || mem64 || base == 0 {
-        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 is not 32-bit MMIO"));
-        return false;
-    }
-    if read16(bus, dev, f, 0x04) & CMD_MEM_SPACE == 0 {
-        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 memory decode off"));
-        return false;
-    }
-    let Some(end) = base.checked_add(0xa04) else {
-        return false;
-    };
-    if end <= base || end > map_bytes || !is_mmio(base, 0xa04) {
-        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 fails map/RAM checks"));
-        return false;
-    }
+    let (bus, dev, f, base) = (bar0.bus, bar0.dev, bar0.fun, bar0.base);
+    printk(format_args!(
+        "rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 @{base:#x} size {:#x}",
+        bar0.size
+    ));
     let lin = crate::mm::pmap(base);
     // SAFETY: the BAR range was validated as non-RAM MMIO and translated
     // through the kernel physmap. Both aligned u32 register reads are of

@@ -85,20 +85,38 @@ fn qemu_exit(code: u32) -> ! {
 /// normalized memory map must outlive the caller's scope.
 const MAX_BOOT_ENTS: usize = 512;
 static mut BOOT_ENTS: [mm::MapEnt; MAX_BOOT_ENTS] =
-    [mm::MapEnt { phys_start: 0, page_count: 0, usable: false }; MAX_BOOT_ENTS];
+    [mm::MapEnt { phys_start: 0, page_count: 0, usable: false, ram_backed: false }; MAX_BOOT_ENTS];
 static mut BOOT_N: usize = 0;
+static mut BOOT_MAP_DROPPED: bool = false;
 
 /// Normalize one firmware map record into BOOT_ENTS. Shared by the UEFI
 /// and Multiboot2 front ends; entries past the cap are dropped.
-pub(crate) fn push_ent(phys_start: u64, page_count: u64, usable: bool) {
+pub(crate) fn push_ent(phys_start: u64, page_count: u64, usable: bool, ram_backed: bool) {
+    let Some(bytes) = page_count.checked_mul(4096) else {
+        unsafe { *core::ptr::addr_of_mut!(BOOT_MAP_DROPPED) = true };
+        return;
+    };
+    if bytes == 0 {
+        return;
+    }
+    if phys_start.checked_add(bytes).is_none() {
+        unsafe { *core::ptr::addr_of_mut!(BOOT_MAP_DROPPED) = true };
+        return;
+    }
     unsafe {
         let n = *core::ptr::addr_of!(BOOT_N);
         if n < MAX_BOOT_ENTS {
             (*core::ptr::addr_of_mut!(BOOT_ENTS))[n] =
-                mm::MapEnt { phys_start, page_count, usable };
+                mm::MapEnt { phys_start, page_count, usable, ram_backed };
             *core::ptr::addr_of_mut!(BOOT_N) = n + 1;
+        } else {
+            *core::ptr::addr_of_mut!(BOOT_MAP_DROPPED) = true;
         }
     }
+}
+
+fn boot_map_complete() -> bool {
+    !unsafe { *core::ptr::addr_of!(BOOT_MAP_DROPPED) }
 }
 
 /// The live prefix of BOOT_ENTS — the normalized map the front end built.
@@ -520,7 +538,22 @@ fn main() -> Status {
     // point; nothing afterwards touches boot or runtime services.
     let mmap = unsafe { uefi::boot::exit_boot_services(None) };
     for d in mmap.entries() {
-        push_ent(d.phys_start, d.page_count, d.ty == MemoryType::CONVENTIONAL);
+        let ram_backed = matches!(
+            d.ty,
+            MemoryType::LOADER_CODE
+                | MemoryType::LOADER_DATA
+                | MemoryType::BOOT_SERVICES_CODE
+                | MemoryType::BOOT_SERVICES_DATA
+                | MemoryType::RUNTIME_SERVICES_CODE
+                | MemoryType::RUNTIME_SERVICES_DATA
+                | MemoryType::CONVENTIONAL
+                | MemoryType::UNUSABLE
+                | MemoryType::ACPI_RECLAIM
+                | MemoryType::ACPI_NON_VOLATILE
+                | MemoryType::PERSISTENT_MEMORY
+                | MemoryType::UNACCEPTED
+        );
+        push_ent(d.phys_start, d.page_count, d.ty == MemoryType::CONVENTIONAL, ram_backed);
     }
     rustux_main(con, boot_map(), initrd, &[])
 }
@@ -1421,14 +1454,30 @@ pub(crate) fn rustux_main(
     kprintln!(con, "rustux: pci: {n_pci} functions on the bus");
     // Driver binding step 1: the e1000e QEMU attaches. The BAR check is
     // the promised validation — the claimed MMIO window must not overlap
-    // any conventional-RAM range before the driver writes through it.
+    // any RAM-backed range before the driver writes through it.
     let bar_is_mmio = |base: u64, size: u64| -> bool {
+        if !boot_map_complete() || size == 0 {
+            return false;
+        }
+        let Some(end) = base.checked_add(size) else {
+            return false;
+        };
         !mmap.iter().any(|d| {
-            d.usable
-                && base < d.phys_start + d.page_count * 4096
-                && base + size > d.phys_start
+            if !d.ram_backed {
+                return false;
+            }
+            let Some(bytes) = d.page_count.checked_mul(4096) else {
+                return true;
+            };
+            let Some(ram_end) = d.phys_start.checked_add(bytes) else {
+                return true;
+            };
+            base < ram_end && end > d.phys_start
         })
     };
+    let pci_bar32 = pci::bar32_size_selftest();
+    kprintln!(con, "rustux: pci: BAR32 sizing arithmetic selftest {pci_bar32}");
+    assert!(pci_bar32);
     pci::nvidia_probe(bar_is_mmio, ngib << 30);
     // ext2 superblock parser self-test: a valid image must parse and
     // validate, a bad magic must be refused, and a truncated image must

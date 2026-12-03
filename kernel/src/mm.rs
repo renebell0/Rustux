@@ -18,6 +18,12 @@ pub struct MapEnt {
     pub phys_start: u64,
     pub page_count: u64,
     pub usable: bool,
+    /// Firmware says this range is backed by RAM (including loader,
+    /// boot/runtime-service, ACPI, unusable, or persistent memory), even
+    /// when it is not allocator-usable. Unknown/reserved types stay false;
+    /// positive host-bridge aperture validation is still required before
+    /// treating a hole as device MMIO.
+    pub ram_backed: bool,
 }
 
 pub const PAGE: u64 = 4096;

@@ -268,7 +268,7 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
                                 (b, l)
                             };
                             if l >= 4096 {
-                                push_ent(b, l / 4096, t == 1);
+                                push_ent(b, l / 4096, t == 1, matches!(t, 1 | 3 | 4 | 5));
                             }
                             e += esz;
                         }
