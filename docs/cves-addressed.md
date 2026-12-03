@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**651 unique CVEs recorded.**
+**653 unique CVEs recorded.**
 
 ## klib ports
 
@@ -813,6 +813,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53033 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… | audit run-119 scoped quick (security-audit skill): hunter PASS on reorder — fixed pre-existing blast-radius defects H-1 HIGH arm-unwrap re-entrant panic, H-2 MED missing wake_poll… |
 | CVE-2026-53033 | unix dgram peer pin: generation-tagged slot — UnixPeer was a bare enum: Name(n) stored by… | audit run-121 scoped quick (security-audit skill): hunter FIX — F-1 MED test-only close(dp[0]) recycled saux's fd number (removed), F-2 LOW kind-blind unix_find_name stream-pin (f… |
 | CVE-2026-53162 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
+| CVE-2026-53322 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-53352 | run-369 | fixed in-tree — zap_group_threads two-phase SIGKILL zap wired into x86_64+ia32 exit_group; SIGKILL exempt from ptrace interception; SIGKILL-first delivery ordering; vfork SIGKILL… |
 | CVE-2026-53352 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-53402 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
@@ -858,6 +859,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
 | CVE-2026-64418 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
+| CVE-2026-64460 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
 | CVE-2026-64560 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2026-64560 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… | audit run-107 scoped quick (security-audit skill): VERDICT FIX-BEFORE-COMMIT — all findings addressed in-run: slide end now calls wake_pollers (POLLERR must wake blocked pollers l… |
@@ -1016,6 +1018,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
 | CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
+| CVE-2026-98640 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-98655 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2026-98655 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-98726 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… | audit run-120 quick scoped via safe-anything MCP (kernel/ 119 files clean; security-audit skill still absent on disk — limitation recorded) + cve.now entities.search (parsing clas… |
@@ -1097,3 +1100,4 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99725 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
 | CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2026-99924 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
+| CVE-2026-99924 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |

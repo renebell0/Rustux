@@ -12837,3 +12837,44 @@ CVE-2025-71089; none is a confirmed defect in the allocator-only selftest.
 Gate: cargo check passes; clippy has no warnings in the touched diff;
 `make run` exit 33, 148 tasks, frames 207053->207053 zero leak. QEMU proves
 only allocator/lifecycle/boot neutrality, not real NVIDIA hardware behavior.
+
+## nvdriver M2 — BAR0 sizing + RAM-backed resource validation (Dec 3)
+
+The M1 probe's largest validation gap closes structurally: BAR0 is now
+measured with the standard PCI all-ones mask probe before PMC identification,
+and the full sized aperture is validated rather than only [base,base+0xa04).
+The sizing sequence disables I/O/memory decode and bus mastering, verifies
+that quiet command state before touching the BAR, writes/restores the BAR,
+verifies BAR restoration while the function is still quiet, then restores
+the original command register. BAR32 math requires a type-00 memory BAR,
+contiguous power-of-two mask bits, natural alignment, nonzero size, checked
+end arithmetic, physmap coverage, and enough size for both PMC_BOOT reads.
+The config helper writes the command half with the status half zero so RW1C
+status bits are not accidentally cleared. No device-memory writes are made.
+
+The memory-map validator now distinguishes RAM-backed firmware memory from
+allocator-usable memory: MapEnt gains ram_backed, UEFI loader/boot/runtime/
+ACPI/unusable/persistent/unaccepted ranges are marked RAM-backed, BIOS E820
+types 1/3/4/5 are too, malformed or truncated memory maps fail validation
+closed, and bar_is_mmio uses checked arithmetic for every caller. Generic
+PCI BAR decoding now rejects reserved memory-type encodings 01/11 rather
+than treating them as BAR32. Unknown/reserved holes are still not positive
+proof of host-bridge MMIO ownership; that remains an ACPI resource-validation
+rung.
+
+Security posture: scoped quick audit run-504 ended PASS with no confirmed
+vulnerability in the final diff. Fixed during audit: unsafe BAR/command
+restore ordering, conventional-RAM-only validation, unchecked overlap
+arithmetic, memory-map truncation fail-open, and reserved BAR type acceptance.
+Three needs_validation records remain in
+~/security-audit-skill/linux-rust/run-504/findings.json: real NVIDIA BAR
+restore behavior, positive host-bridge aperture ownership, and MMIO memory
+type/IOMMU/malicious-device platform facts. cve-now sweep: CVE-2026-98640
+(direct BAR-size class, now mitigated), CVE-2026-99924 (RAM-vs-MMIO class,
+partially mitigated), CVE-2026-53322 and CVE-2026-64460 (adjacent PCI BAR
+lifetime/hardware-controlled config classes, N/A to this fixed-offset probe).
+
+Gate: cargo check passes; clippy has no warnings in the touched diff;
+`make run` exit 33, 148 tasks, frames 207053->207053 zero leak, BAR32
+arithmetic selftest true. QEMU has no NVIDIA device, so actual RTX BAR
+mutation/restoration remains explicitly hardware-gated.
