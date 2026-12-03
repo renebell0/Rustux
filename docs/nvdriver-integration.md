@@ -128,8 +128,10 @@ Consequences vs the original ladder:
   MODVERSIONS/ABI-bridge noise irrelevant to us; the real core is smaller.
   Started qemu-verifiable pieces: authoritative BAR0 sizing/resource
   validation and a coherent DMA64 backend driven through nv_rs_core's
-  dma::Manager lifecycle. MSI, register access, timing, firmware loading,
-  host-bridge aperture validation, and explicit UC/WC MMIO mappings remain.
+  dma::Manager lifecycle. MSI, timing, firmware loading, host-bridge aperture validation,
+  and explicit UC/WC MMIO mappings remain. Bounded RegisterIo/config-window
+  access is implemented and qemu-proven against backing memory; real MMIO use
+  remains hardware-gated.
 - **M3 — GSP-RM bring-up on the 3090 Ti** (needs hardware): load the GA102
   GSP firmware blob, boot the GSP, establish the RM-API RPC transport, first
   control call round-trip, clock/telemetry query. Proof: hardware telemetry

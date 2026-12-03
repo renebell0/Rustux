@@ -12906,3 +12906,30 @@ applicable Linux-kernel CVE; broader Landlock-network hits were Go/user-space
 advisories only. Prior hardware/platform validation gaps remain unchanged.
 Final gate after remediation: `make run` exit 33, 148 tasks, frames
 207050->207050 zero leak, lltest all ok, iotest 0 failures.
+
+## nvdriver M2 — BAR0 RegisterIo/config-window adapter (Dec 3)
+
+The register-access service now exists as native Rust rather than the C shim:
+Bar0Io implements nv_rs_core::gpu::registers::RegisterIo over the validated
+sized BAR0 resource. Every access is dword-aligned, end-checked against the
+authoritative BAR size, base-checked, and performed volatile through the
+supervisor physmap. publish/refresh use the same conservative SeqCst ordering
+boundary as coherent DMA. The boot proof uses owned contiguous RAM as backing
+and drives the real ConfigWindow logic: exact PCFG/function offsets, volatile
+read/write, invalid-index rejection, final-dword acceptance, first-outside-
+dword rejection, and no use-after-free before backing release. No GPU config
+or device-memory write is made in QEMU; production use is not yet connected.
+
+Security posture: scoped quick audit run-506 PASS (hunter 4686aa1c, critic
+bfd2c0ed), no confirmed memory-safety or security-boundary finding. Residual
+needs_validation facts are sharper now that writes exist architecturally:
+effective UC/WC memory type, positive host-bridge aperture ownership,
+family-specific config-window applicability/function-1 policy, BAR lifetime
+across hotplug/reset/relocation, and platform DMA coherence. cve-now MMIO/BAR
+sweep empty; adjacent CVE-2026-98640/CVE-2026-99924 classes remain governed
+by run-504 validation gaps rather than newly introduced by this adapter.
+
+Gate: cargo check passes; clippy has no warnings in the touched diff.
+`make run` exit 33, 148 tasks, frames 207050->207050 zero leak,
+lltest/iotest clean. QEMU proves contract arithmetic and ConfigWindow mapping
+only; real BAR MMIO behavior remains hardware-gated.
