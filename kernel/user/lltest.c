@@ -1,7 +1,8 @@
-// lltest — Landlock ABI v4 proof: create_ruleset/add_rule/
+// lltest — Landlock ABI proof: create_ruleset/add_rule/
 // restrict_self validation ladder + PATH_BENEATH enforcement +
 // REFER cross-directory link/rename semantics + NET_PORT TCP
-// bind/connect rules. The sandboxed children restrict themselves
+// bind/connect rules + IOCTL_DEV device-ioctl gating. The
+// sandboxed children restrict themselves
 // and prove in-scope ops pass while out-of-scope ops answer
 // EACCES/EXDEV; the parent stays unrestricted throughout.
 #define _GNU_SOURCE
@@ -16,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -47,6 +49,7 @@ static int fails;
 #define LL_MAKE_SYM     (1ULL << 12)
 #define LL_REFER        (1ULL << 13) // ABI v2
 #define LL_TRUNCATE     (1ULL << 14) // ABI v3
+#define LL_IOCTL_DEV    (1ULL << 15) // ABI v5
 #define LL_ALL_FS       0x1fffULL
 
 // ABI v4 net rights (handled_access_net).
@@ -102,8 +105,8 @@ static void tinyfile(const char *path) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 4,
-          "create_ruleset VERSION flag returns ABI 4");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 5,
+          "create_ruleset VERSION flag returns ABI 5");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -112,7 +115,9 @@ int main(void) {
           "create_ruleset undersized attr EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 24, 0), EINVAL),
           "create_ruleset oversized attr EINVAL");
-    check(llerr(ll_create(LL_ALL_FS | (1ULL << 15), 0, 8, 0), EINVAL),
+    // ABI v5: IOCTL_DEV (bit 15) is now known; RESOLVE_UNIX
+    // (bit 16, ABI v9) is the unknown-right probe.
+    check(llerr(ll_create(LL_ALL_FS | (1ULL << 16), 0, 8, 0), EINVAL),
           "create_ruleset unknown fs right EINVAL");
     long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
     check(rsr >= 0, "create_ruleset REFER right accepted");
@@ -798,21 +803,187 @@ int main(void) {
     check(WIFEXITED(st) && WEXITSTATUS(st) == 255,
           "net child: port rules enforced");
 
+    // Every earlier child's ruleset is spent — close them so the
+    // v5 fixtures below (and the forked children inheriting this
+    // fd table) don't hit MAX_FDS.
+    close(rs); close(rs8); close(rs2); close(rs_type); close(rs_nest);
+    close(rs_arc); close(rs3); close(rs_net); close(lsn); close(frd);
+
+    // --- ABI v5 IOCTL_DEV fixtures: three rulesets differing only
+    // in how the device-ioctl right is mediated on "dev" —
+    // rs_iog handles+grants it, rs_iod handles but never grants
+    // (frozen mask loses the bit), rs_ion doesn't handle it at
+    // all (the ~handled auto-grant keeps the bit set). A plain
+    // file under lltest_io proves non-devices stay ungated even
+    // when a handling layer denied the bit.
+    mkdir("lltest_io", 0755);
+    tinyfile("lltest_io/f");
+    long rs_iog = ll_create(LL_ALL_FS | LL_IOCTL_DEV, 0, 16, 0);
+    check(rs_iog >= 0, "create_ruleset v5 IOCTL_DEV grant ok");
+    if (rs_iog >= 0) {
+        check(ll_rule(rs_iog, "dev",
+                      LL_READ_FILE | LL_WRITE_FILE | LL_IOCTL_DEV,
+                      O_DIRECTORY) == 0, "rs_iog dev rule ok");
+        check(ll_rule(rs_iog, "lltest_io", LL_READ_FILE | LL_WRITE_FILE,
+                      O_DIRECTORY) == 0, "rs_iog file rule ok");
+    }
+    long rs_iod = ll_create(LL_ALL_FS | LL_IOCTL_DEV, 0, 16, 0);
+    check(rs_iod >= 0, "create_ruleset v5 IOCTL_DEV deny ok");
+    if (rs_iod >= 0) {
+        check(ll_rule(rs_iod, "dev", LL_READ_FILE | LL_WRITE_FILE,
+                      O_DIRECTORY) == 0, "rs_iod dev rule ok");
+        check(ll_rule(rs_iod, "lltest_io", LL_READ_FILE | LL_WRITE_FILE,
+                      O_DIRECTORY) == 0, "rs_iod file rule ok");
+    }
+    long rs_ion = ll_create(LL_ALL_FS, 0, 16, 0);
+    check(rs_ion >= 0, "create_ruleset v5 unhandled ok");
+    if (rs_ion >= 0) {
+        check(ll_rule(rs_ion, "dev", LL_READ_FILE | LL_WRITE_FILE,
+                      O_DIRECTORY) == 0, "rs_ion dev rule ok");
+        check(ll_rule(rs_ion, "lltest_io", LL_READ_FILE | LL_WRITE_FILE,
+                      O_DIRECTORY) == 0, "rs_ion file rule ok");
+    }
+    // IOCTL_DEV is a file right — a file-scoped rule may carry it,
+    // and it must not be EINVAL'd as dir-only.
+    int df = open("dev/null", O_PATH);
+    check(df >= 0, "open dev/null O_PATH for scope probe");
+    if (df >= 0 && rs_iog >= 0) {
+        struct ll_beneath fdio = { LL_IOCTL_DEV, df };
+        // dev/null is a char device, not a dir — upstream treats a
+        // device inode as non-directory, so dir-only rights are
+        // EINVAL but IOCTL_DEV (a file right) is accepted.
+        check(ll_add(rs_iog, 1, &fdio, 0) == 0,
+              "file-scope IOCTL_DEV rule ok");
+    }
+    if (df >= 0) close(df);
+
+    // --- ABI v5 children: device-ioctl gating on the frozen OFD
+    // mask. TCGETS doubles as the ordering probe — on /dev/null it
+    // would ENOTTY anyway, so EACCES proves the Landlock hook fires
+    // before dispatch. FIONBIO/FIOCLEX are upstream's blanket-
+    // permitted set and must pass even when the bit is denied.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        // Open the device BEFORE restricting — the OFD freezes a
+        // full mask, like an fd inherited from a pre-sandbox parent.
+        int pre = open("dev/null", O_RDWR);
+        cchk(pre >= 0, "deny: pre-restrict dev open ok");
+        cchk(ll_restrict(rs_iod, 0) == 0, "rs_iod restrict self");
+        int d = open("dev/null", O_RDWR);
+        cchk(d >= 0, "deny: dev/null open ok"); // optional_access
+        // never gates the open itself.
+        cchk(d >= 0 && ioctl(d, 0xdeadbeef, 0) == -1
+            && errno == EACCES, "deny: unknown ioctl EACCES");
+        struct winsize ws;
+        cchk(d >= 0 && ioctl(d, TIOCGWINSZ, &ws) == -1
+            && errno == EACCES, "deny: TCGETS-class EACCES not ENOTTY");
+        int nb = 0;
+        cchk(d >= 0 && ioctl(d, FIONBIO, &nb) == 0,
+              "deny: FIONBIO exempt ok");
+        // FIOCLEX is exempt too — unimplemented here, so it
+        // answers ENOTTY at dispatch; EACCES would mean the gate
+        // wrongly caught it.
+        cchk(d >= 0 && ioctl(d, FIOCLEX) == -1
+            && errno == ENOTTY, "deny: FIOCLEX exempt ENOTTY");
+        // FIFREEZE is exempt too — it reaches dispatch and answers
+        // ENOTTY (unimplemented), never EACCES.
+        cchk(d >= 0 && ioctl(d, 0xc0045877, 0) == -1
+            && errno == ENOTTY, "deny: FIFREEZE exempt ENOTTY");
+        if (d >= 0) close(d);
+        // /dev/net/tun mints FdKind::Tun, not Dev — its inode is
+        // still S_IFCHR, so the gate must catch it (audit F1).
+        int tn = open("dev/net/tun", O_RDWR);
+        cchk(tn >= 0, "deny: tun open ok");
+        cchk(tn >= 0 && ioctl(tn, 0x400454c8, 0) == -1
+            && errno == EACCES, "deny: TUNSETNOCSUM EACCES");
+        if (tn >= 0) close(tn);
+        // A /proc/self/fd share of the pre-domain device OFD must
+        // fail closed: upstream recomputes allowed_access under the
+        // caller's domain; ours can't split the shared mask.
+        if (pre >= 0) {
+            char pbuf[64];
+            snprintf(pbuf, sizeof pbuf, "/proc/self/fd/%d", pre);
+            int sh = open(pbuf, O_RDWR);
+            cchk(sh == -1 && errno == EACCES,
+                  "deny: proc-fd device share EACCES");
+            if (sh >= 0) close(sh);
+            close(pre);
+        }
+        // A non-device file is never gated — the denied bit in its
+        // mask is irrelevant (upstream !is_device → allow).
+        int f = open("lltest_io/f", O_RDONLY);
+        cchk(f >= 0 && ioctl(f, 0xdeadbeef, 0) == -1
+            && errno == ENOTTY, "deny: regular file ioctl ENOTTY");
+        if (f >= 0) close(f);
+        _exit(210 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 210,
+          "IOCTL_DEV deny child: EACCES + exempt list ok");
+
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        int pre = open("dev/null", O_RDWR);
+        cchk(pre >= 0, "grant: pre-restrict dev open ok");
+        cchk(ll_restrict(rs_iog, 0) == 0, "rs_iog restrict self");
+        int d = open("dev/null", O_RDWR);
+        cchk(d >= 0, "grant: dev/null open ok");
+        // Granted → the Landlock gate passes; the unknown request
+        // then answers ENOTTY like any unimplemented ioctl.
+        cchk(d >= 0 && ioctl(d, 0xdeadbeef, 0) == -1
+            && errno == ENOTTY, "grant: ioctl passes ENOTTY");
+        struct winsize ws;
+        cchk(d >= 0 && ioctl(d, TIOCGWINSZ, &ws) == -1
+            && errno == ENOTTY, "grant: winsize non-tty ENOTTY");
+        if (d >= 0) close(d);
+        // The caller's domain DOES grant IOCTL_DEV on dev — the
+        // proc-fd share of the pre-domain OFD must succeed and the
+        // shared mask still carries the bit.
+        if (pre >= 0) {
+            char pbuf[64];
+            snprintf(pbuf, sizeof pbuf, "/proc/self/fd/%d", pre);
+            int sh = open(pbuf, O_RDWR);
+            cchk(sh >= 0, "grant: proc-fd device share ok");
+            cchk(sh >= 0 && ioctl(sh, 0xdeadbeef, 0) == -1
+                && errno == ENOTTY, "grant: shared ioctl ENOTTY");
+            if (sh >= 0) close(sh);
+            close(pre);
+        }
+        _exit(211 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 211,
+          "IOCTL_DEV grant child: mask bit passes ok");
+
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_ion, 0) == 0, "rs_ion restrict self");
+        int d = open("dev/null", O_RDWR);
+        cchk(d >= 0, "unhandled: dev/null open ok");
+        // IOCTL_DEV ∉ handled_fs → no layer mediates it: the mask
+        // bit stays set and the ioctl reaches dispatch (ENOTTY).
+        cchk(d >= 0 && ioctl(d, 0xdeadbeef, 0) == -1
+            && errno == ENOTTY, "unhandled: ioctl ENOTTY ok");
+        if (d >= 0) close(d);
+        _exit(212 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 212,
+          "IOCTL_DEV unhandled child: auto-grant ok");
+
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);
     check(pf >= 0, "parent unrestricted after child restrict_self");
     if (pf >= 0) close(pf);
 
-    close(rs);
-    close(rs8);
-    close(rs2);
-    close(rs_type);
-    close(rs_nest);
-    close(rs_arc);
-    close(rs3);
-    close(rs_net);
-    close(lsn);
-    close(frd);
+    // The pre-v5 rulesets were closed before the v5 fixtures; only
+    // the three IOCTL_DEV rulesets remain open here.
+    close(rs_iog);
+    close(rs_iod);
+    close(rs_ion);
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
     // names are cleaned where a denied regression probe would have
@@ -854,6 +1025,8 @@ int main(void) {
     rmdir("lltest_ndst");
     unlink("lltest_arcsrc/f");
     rmdir("lltest_arcsrc");
+    unlink("lltest_io/f");
+    rmdir("lltest_io");
     unlink("lltest_netB/nf");
     rmdir("lltest_netA");
     rmdir("lltest_netB");
