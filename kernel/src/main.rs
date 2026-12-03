@@ -1425,6 +1425,7 @@ pub(crate) fn rustux_main(
                 && base + size > d.phys_start
         })
     };
+    pci::nvidia_probe(bar_is_mmio, ngib << 30);
     // ext2 superblock parser self-test: a valid image must parse and
     // validate, a bad magic must be refused, and a truncated image must
     // fail validation. Cheap, and it pins the on-disk offsets.

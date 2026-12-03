@@ -247,6 +247,12 @@ fn scan_bus(bus: u8, depth: u8, seen: &mut [u64; 4]) -> u32 {
             n += 1;
             let device = (id >> 16) as u16;
             let class = read8(bus, dev, f, 0x0b);
+            if vendor == 0x10de && class == 0x03 {
+                let slot = (bus as u32) << 16 | (dev as u32) << 8 | f as u32;
+                if NVGPU.load(core::sync::atomic::Ordering::Relaxed) == u32::MAX {
+                    NVGPU.store(slot, core::sync::atomic::Ordering::Relaxed);
+                }
+            }
             let sub = read8(bus, dev, f, 0x0a);
             let progif = read8(bus, dev, f, 0x09);
             let hdr = read8(bus, dev, f, 0x0e);
@@ -294,6 +300,68 @@ fn scan_bus(bus: u8, depth: u8, seen: &mut [u64; 4]) -> u32 {
         }
     }
     n
+}
+
+/// First NVIDIA display function seen during scan. MMIO itself is
+/// probed only after the caller can validate the BAR against the RAM map.
+static NVGPU: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Read-only NVIDIA chip probe for nvdriver M1. `is_mmio` must certify
+/// that the BAR range overlaps no conventional RAM. NVIDIA BAR0 is a
+/// 32-bit MMIO window; 64-bit or I/O BARs are rejected. PMC_BOOT_0/42
+/// are idempotent chip-identity reads on a display function. No command-
+/// register or device writes are made.
+pub fn nvidia_probe(is_mmio: impl Fn(u64, u64) -> bool, map_bytes: u64) -> bool {
+    use nv_rs_core::gpu::chip_arch::BootId;
+    let slot = NVGPU.load(core::sync::atomic::Ordering::Relaxed);
+    if slot == u32::MAX {
+        return false;
+    }
+    let (bus, dev, f) = ((slot >> 16) as u8, (slot >> 8) as u8, slot as u8);
+    let Some((is_io, base, mem64)) = decode_bar(bus, dev, f, 0x10, 0x24) else {
+        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} no usable BAR0"));
+        return false;
+    };
+    if is_io || mem64 || base == 0 {
+        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 is not 32-bit MMIO"));
+        return false;
+    }
+    if read16(bus, dev, f, 0x04) & CMD_MEM_SPACE == 0 {
+        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 memory decode off"));
+        return false;
+    }
+    let Some(end) = base.checked_add(0xa04) else {
+        return false;
+    };
+    if end <= base || end > map_bytes || !is_mmio(base, 0xa04) {
+        printk(format_args!("rustux: nvdriver: {bus:02x}:{dev:02x}.{f} BAR0 fails map/RAM checks"));
+        return false;
+    }
+    let lin = crate::mm::pmap(base);
+    // SAFETY: the BAR range was validated as non-RAM MMIO and translated
+    // through the kernel physmap. Both aligned u32 register reads are of
+    // documented read-only PMC identity registers on a display function.
+    let (boot0, boot42) = unsafe {
+        (
+            core::ptr::read_volatile(lin as *const u32),
+            core::ptr::read_volatile((lin + 0xa00) as *const u32),
+        )
+    };
+    let id = BootId::from_pmc_boot(boot0, boot42);
+    match id.profile() {
+        Some(p) => printk(format_args!(
+            "rustux: nvdriver: {bus:02x}:{dev:02x}.{f} {:?} boot42={boot42:#x} impl={} gsp={} fw={}",
+            p.family,
+            id.implementation,
+            p.gsp_supported,
+            p.gsp_firmware.unwrap_or("none")
+        )),
+        None => printk(format_args!(
+            "rustux: nvdriver: {bus:02x}:{dev:02x}.{f} unknown chip boot0={boot0:#x} boot42={boot42:#x}"
+        )),
+    }
+    true
 }
 
 /// Enumerate every PCI function. Returns the count found.
