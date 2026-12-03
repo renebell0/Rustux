@@ -456,6 +456,20 @@ fn main() -> Status {
     log::set_console(&mut con);
     kprintln!(con, "rustux: Rust kernel alive under UEFI");
 
+    // M0 nvdriver smoke — exercises the vendored nv_rs_core chip-arch
+    // tables with the RTX 3090 Ti's PMC_BOOT_42 identity (GA102: arch
+    // 0x17, impl 2). Pure computation, no hardware access; proves the
+    // crate links and executes in-kernel.
+    match nv_rs_core::gpu::chip_arch::profile_for(0x17, 2) {
+        Some(p) => {
+            kprintln!(con, "rustux: nvdriver: GA102 profile present, gsp={} mmu={:?}",
+                p.family.uses_gsp_rm(), p.mmu_format);
+        }
+        None => {
+            kprintln!(con, "rustux: nvdriver: GA102 profile MISSING");
+        }
+    }
+
     // The ACPI RSDP pointer lives in the UEFI system table — boot-time
     // only. Snapshot it now; the tables themselves stay readable post-EBS.
     match acpi::grab_rsdp() {

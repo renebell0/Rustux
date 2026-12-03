@@ -1,0 +1,879 @@
+extern crate std;
+use super::*;
+use crate::mmu::bar2_setup::{Inputs as Bar2Inputs, Wait};
+use crate::mmu::placement;
+use std::{collections::BTreeMap, format, string::String, vec::Vec};
+
+/// The BAR2 layout of the physical V100 (`mmu::placement` on its registers).
+fn v100_plan() -> Plan {
+    Plan::new(Bar2Inputs {
+        visible_limit: 0x1ff_ffff,
+        hidden_base: 0x200_0000,
+        hidden_limit: 0xa09_0fff,
+        rm_aperture_limit: 0xff_ffff,
+        reserved_base: 0x7_fffa_0000,
+        default_window: 0x7_fff0_0000,
+        flush_page: 0x7_fdf7_f000,
+        verify_page: 0x7_fdf7_e000,
+    })
+    .unwrap()
+}
+
+/// Replays one oracle row: every device access and service call must be the
+/// next recorded event. Phase markers (P), result addresses (V), diagnostics
+/// (e) and the GPU callback marker (g) are fixture events.
+struct Replay<'a> {
+    tokens: Vec<&'a str>,
+    position: usize,
+    name: &'a str,
+    plan: &'a Plan,
+    /// BAR2 page number to framebuffer page, from the entries written into
+    /// the BAR2 page table.
+    pages: BTreeMap<u64, u64>,
+}
+impl<'a> Replay<'a> {
+    fn new(name: &'a str, events: &'a str, plan: &'a Plan) -> Self {
+        Self {
+            tokens: events
+                .split_whitespace()
+                .filter(|token| !matches!(token.as_bytes()[0], b'P' | b'V' | b'e' | b'g'))
+                .collect(),
+            position: 0,
+            name,
+            plan,
+            pages: BTreeMap::new(),
+        }
+    }
+    fn peek(&self) -> Option<&'a str> {
+        self.tokens.get(self.position).copied()
+    }
+    fn expect(&mut self, token: &str) {
+        let recorded = self
+            .peek()
+            .unwrap_or_else(|| panic!("{}: {token} after the recorded end", self.name));
+        assert_eq!(recorded, token, "{} event {}", self.name, self.position);
+        self.position += 1;
+    }
+    fn read(&mut self, prefix: &str) -> u64 {
+        let recorded = self
+            .peek()
+            .unwrap_or_else(|| panic!("{}: {prefix} after the recorded end", self.name));
+        let value = recorded.strip_prefix(prefix).unwrap_or_else(|| {
+            panic!(
+                "{} event {}: {recorded} is not {prefix}",
+                self.name, self.position
+            )
+        });
+        self.position += 1;
+        u64::from_str_radix(value, 16).unwrap()
+    }
+    fn physical(&self, offset: u32) -> u64 {
+        let offset = u64::from(offset);
+        if offset >= self.plan.page_levels_va() {
+            self.plan.page_directory() + (offset - self.plan.page_levels_va())
+        } else if offset & !0xfff == self.plan.flush_va() {
+            self.plan.inputs().flush_page + (offset & 0xfff)
+        } else {
+            let page = self
+                .pages
+                .get(&(offset >> 12))
+                .unwrap_or_else(|| panic!("{}: BAR2 offset {offset:x} is not mapped", self.name));
+            page + (offset & 0xfff)
+        }
+    }
+}
+impl bar2_setup::Io for Replay<'_> {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        Ok(self.read(&format!("r:{offset:x}:")) as u32)
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.expect(&format!("w:{offset:x}:{value:x}"));
+        Ok(())
+    }
+    fn bar2_read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        let physical = self.physical(offset);
+        Ok(self.read(&format!("L4:{offset:x}:{physical:x}:")) as u32)
+    }
+    fn bar2_write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        let physical = self.physical(offset);
+        self.expect(&format!("S4:{offset:x}:{physical:x}:{value:x}"));
+        Ok(())
+    }
+    fn write_combine_flush(&mut self) {
+        self.expect("f");
+    }
+    fn timeout_start(&mut self, wait: Wait) {
+        match wait {
+            Wait::Flush => {
+                self.expect("tr");
+                self.expect("ts:0");
+            }
+            Wait::InvalidateQueue => self.expect("ts:105"),
+            Wait::Bind | Wait::InvalidateAck => unreachable!(),
+        }
+    }
+    fn timeout_check(&mut self, wait: Wait) -> NvStatus {
+        NvStatus(self.read(&format!("tc:{:x}:", wait.line())) as u32)
+    }
+    fn l2_invalidate_evict(&mut self, _: u32) -> Result<(), NvStatus> {
+        panic!()
+    }
+}
+impl Io for Replay<'_> {
+    fn bar2_copy_to(&mut self, offset: u32, bytes: &[u8]) -> Result<(), NvStatus> {
+        let physical = self.physical(offset);
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.expect(&format!("C:{offset:x}:{physical:x}:{hex}"));
+        // Entries of the BAR2 page table decide what later offsets reach.
+        let tables = self.plan.page_tables();
+        if physical >= tables {
+            for (index, entry) in bytes.as_chunks::<8>().0.iter().enumerate() {
+                let entry = u64::from_le_bytes(*entry);
+                let page = (physical - tables) / 8 + index as u64;
+                if entry & 1 != 0 {
+                    self.pages.insert(page, (entry >> 8) << 12);
+                } else {
+                    self.pages.remove(&page);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn bar2_fill(&mut self, offset: u32, value: u8, bytes: u32) -> Result<(), NvStatus> {
+        let physical = self.physical(offset);
+        self.expect(&format!("Z:{offset:x}:{physical:x}:{bytes:x}:{value:x}"));
+        Ok(())
+    }
+    fn bar2_write64(&mut self, offset: u32, value: u64) -> Result<(), NvStatus> {
+        let physical = self.physical(offset);
+        self.expect(&format!("S8:{offset:x}:{physical:x}:{value:x}"));
+        Ok(())
+    }
+    fn allocate_level(&mut self, request: LevelRequest) -> Result<Result<u64, NvStatus>, NvStatus> {
+        if matches!(self.peek(), Some("a:fail" | "a:none")) {
+            self.position += 1;
+            return Ok(Err(NvStatus(0x51)));
+        }
+        let alignment = match request {
+            LevelRequest::Page => 0x1000,
+            LevelRequest::Pieces => 0x100,
+        };
+        Ok(Ok(self.read(&format!("a:b0:1000:{alignment:x}:1000:"))))
+    }
+    fn release_level(&mut self, address: u64) -> Result<(), NvStatus> {
+        self.expect(&format!("x:{address:x}"));
+        Ok(())
+    }
+    fn bar2_place(&mut self, bytes: u32) -> Result<u32, NvStatus> {
+        let token = self.peek().expect("a placement");
+        let fields: Vec<&str> = token.split(':').collect();
+        assert_eq!(
+            (fields[0], fields[2]),
+            ("v", format!("{bytes:x}").as_str()),
+            "{}",
+            self.name
+        );
+        self.position += 1;
+        Ok(u32::from_str_radix(fields[1], 16).unwrap())
+    }
+    fn bar2_drop(&mut self, offset: u32, bytes: u32) -> Result<(), NvStatus> {
+        self.expect(&format!("d:{offset:x}:{bytes:x}"));
+        Ok(())
+    }
+    fn bind_timeout_start(&mut self) {
+        self.expect("ts:0");
+    }
+    fn bind_timeout_check(&mut self) -> NvStatus {
+        NvStatus(self.read(&format!("tc:{BIND_LINE:x}:")) as u32)
+    }
+}
+impl crate::gpu::registers::RegisterIo for Replay<'_> {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        bar2_setup::Io::read32(self, offset)
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        bar2_setup::Io::write32(self, offset, value)
+    }
+}
+
+fn hex(text: &str) -> u64 {
+    u64::from_str_radix(text, 16).unwrap()
+}
+
+/// The page size the original takes: the call's flag (0x400, 0x800, 0x1000),
+/// else the descriptor's, whose default (attribute 0, MemoryManager+358) is
+/// the largest size address and size are multiples of.
+fn page_size(attribute: u64, flags: u64, address: u64, size: u64) -> PageSize {
+    if flags & 0x400 != 0 {
+        return PageSize::Small;
+    }
+    if flags & 0x800 != 0 {
+        return PageSize::Big;
+    }
+    if flags & 0x1000 != 0 {
+        return PageSize::Huge;
+    }
+    match attribute {
+        1 => PageSize::Small,
+        2 => PageSize::Big,
+        3 => PageSize::Huge,
+        _ if (address | size) & 0x1f_ffff == 0 => PageSize::Huge,
+        _ if (address | size) & 0xffff == 0 => PageSize::Big,
+        _ => PageSize::Small,
+    }
+}
+
+struct Outcome {
+    /// Events compared.
+    events: usize,
+    /// The row was followed to its end.
+    complete: bool,
+    /// The inputs are refused by this module.
+    refused: bool,
+}
+
+/// Runs the steps of one row (the script language of the harness).
+fn replay_row(name: &str, script: &str, statuses: &str, events: &str, plan: &Plan) -> Outcome {
+    let mut replay = Replay::new(name, events, plan);
+    let mut statuses = statuses.split_whitespace().map(hex);
+    let mut status = |got: NvStatus, what: &str| {
+        assert_eq!(
+            Some(u64::from(got.0)),
+            statuses.next(),
+            "{name}: status of {what} in {script}"
+        );
+    };
+    let (mut pci, mut registry, mut bif) = (32u64 << 30, None, (false, false, 0u32));
+    let mut no_unload = false;
+    let steps: Vec<&str> = script.split_whitespace().collect();
+    for step in &steps {
+        let fields: Vec<&str> = step.split(':').collect();
+        match fields[0] {
+            "L" => pci = hex(fields[1]),
+            "R" => registry = Some(hex(fields[1]) as u32),
+            "F" => {
+                bif = (
+                    hex(fields[1]) != 0,
+                    hex(fields[2]) != 0,
+                    hex(fields[3]) as u32,
+                )
+            }
+            _ => {}
+        }
+    }
+    let inputs = |_: bool| Inputs {
+        aperture: aperture_bytes(pci, registry),
+        instance_block: plan.bar1_instance_block(),
+        mailbox: mailbox_reserved(bif.0, bif.1, bif.2),
+    };
+    let mut space = Space::new(inputs(false));
+    // Not implemented either: a GPU marked lost or in reset.
+    let lost = steps.iter().any(|step| step.starts_with("E:9"));
+    if lost || !inputs(false).aperture.is_multiple_of(1 << 29) {
+        // Not implemented: an aperture that ends inside a 512 MiB entry (the
+        // original makes a lowest directory for the part). Refused before
+        // any access.
+        if !lost {
+            let mut none = Replay::new(name, "", plan);
+            assert_eq!(space.init(&mut none, plan), Err(NvStatus::NOT_SUPPORTED));
+        }
+        return Outcome {
+            events: 0,
+            complete: false,
+            refused: true,
+        };
+    }
+    // Mappings in order of creation: address in the space and, for the
+    // reuse database of _nv039502rm, which earlier mapping it repeats.
+    let mut made: Vec<(u64, usize)> = Vec::new();
+    let mut references: Vec<u32> = Vec::new();
+    let mut complete = true;
+    for step in &steps {
+        let fields: Vec<&str> = step.split(':').collect();
+        match fields[0] {
+            "L" | "R" | "F" | "pb" | "pc" | "pf" | "pm" | "T" | "G" | "B" => {}
+            "E" => match hex(fields[1]) {
+                0x917 | 0x918 | 0x919 | 0x926 => unreachable!(),
+                0x69e4 => no_unload = hex(fields[2]) == 1,
+                other => panic!("{name}: GPU byte {other:x}"),
+            },
+            "z" => {
+                space.instance_block_zero(&mut replay, plan).unwrap();
+                status(NvStatus::OK, "zero");
+            }
+            "i" => {
+                let got = space.init(&mut replay, plan).unwrap();
+                status(got, "init");
+            }
+            "m" | "M" => {
+                let numbers: Vec<u64> = fields[1..].iter().map(|field| hex(field)).collect();
+                let [address, size, attribute, flags, offset, length] = numbers[..] else {
+                    panic!("{name}: {step}");
+                };
+                let bytes = if length == 0 { size } else { length };
+                let got = space
+                    .map(
+                        &mut replay,
+                        plan,
+                        Mapping {
+                            address: address + offset,
+                            bytes,
+                            page: page_size(attribute, flags, address, size),
+                            downward: flags & 4 != 0,
+                            read_only: flags & 8 != 0,
+                        },
+                    )
+                    .unwrap_or_else(|error| panic!("{name}: {step} refused: {error:?}"));
+                match got {
+                    Ok(va) => {
+                        status(NvStatus::OK, step);
+                        made.push((va, made.len()));
+                        references.push(1);
+                    }
+                    Err(failure) => {
+                        status(failure, step);
+                        // The original's release of a half-made mapping is
+                        // not reproduced; the row ends here.
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            "Q" => {
+                // The same range of the same descriptor again: the reuse
+                // database answers without a device access.
+                let first = made[hex(fields[1]) as usize];
+                references[first.1] += 1;
+                made.push(first);
+                references.push(0);
+                status(NvStatus::OK, step);
+            }
+            "u" | "U" => {
+                let (va, first) = made[hex(fields[1]) as usize];
+                references[first] -= 1;
+                if references[first] == 0 {
+                    let got = space.unmap(&mut replay, plan, va).unwrap();
+                    status(got, step);
+                } else {
+                    status(NvStatus::OK, step);
+                }
+            }
+            "b" => crate::fifo::load::set_bar1_userd_base(
+                &mut replay,
+                hex(fields[1]) as u32,
+                hex(fields[2]),
+            )
+            .unwrap(),
+            "x" => {
+                // KernelBus PreUnload _nv039601rm.
+                if hex(fields[1]) & 1 == 0 && !no_unload {
+                    if space.created {
+                        space.destroy(&mut replay, plan).unwrap();
+                    }
+                    unbind(&mut replay).unwrap();
+                    space.unbound();
+                }
+                status(NvStatus::OK, "unload");
+            }
+            other => panic!("{name}: step {other}"),
+        }
+    }
+    if complete {
+        assert_eq!(
+            replay.position,
+            replay.tokens.len(),
+            "{name}: {script}: events left: {:?}",
+            &replay.tokens[replay.position..replay.tokens.len().min(replay.position + 8)]
+        );
+    }
+    Outcome {
+        events: replay.position,
+        complete,
+        refused: false,
+    }
+}
+
+/// Every store, fill, copy, flush, register access, level request and
+/// release of the BAR1 bring-up, of mappings and removals and of the unload,
+/// against the original functions executed by
+/// tools/check_gpu_bar1_setup_binary.py.
+#[test]
+#[ignore = "requires the original BAR1 oracle"]
+fn compare_original_bar1_setup() {
+    let path = std::env::var_os("NV_RS_BAR1_SETUP_ORACLE").expect("generate the oracle first");
+    let fixture = std::fs::read_to_string(path).unwrap();
+    let plan = v100_plan();
+    let (mut rows, mut events, mut partial, mut unbinds, mut refused) = (0, 0usize, 0, 0, 0);
+    for line in fixture.lines() {
+        let fields: Vec<&str> = line.split(';').collect();
+        let [name, script, statuses, recorded] = fields.as_slice() else {
+            panic!("malformed BAR1 oracle");
+        };
+        rows += 1;
+        if *name == "unbind" {
+            // The register tail alone on a given block value.
+            let mut replay = Replay::new(name, recorded, &plan);
+            unbind(&mut replay).unwrap();
+            assert_eq!(replay.position, replay.tokens.len());
+            assert_eq!(
+                recorded.split_whitespace().last().unwrap(),
+                format!("w:1704:{:x}", hex(script) & 0x4fff_ffff)
+            );
+            unbinds += 1;
+            continue;
+        }
+        let outcome = replay_row(name, script, statuses, recorded, &plan);
+        events += outcome.events;
+        partial += usize::from(!outcome.complete && !outcome.refused);
+        refused += usize::from(outcome.refused);
+    }
+    std::println!(
+        "{rows} rows, {events} events equal, {partial} rows followed up to a failed mapping, \
+         {refused} rows with refused inputs, {unbinds} unbind rows"
+    );
+    assert!(rows >= 220 && unbinds == 5);
+    // Only the allocation failures inside a mapping end early.
+    assert!(partial <= 5, "{partial}");
+}
+
+struct Registers(BTreeMap<u32, u32>);
+impl crate::gpu::registers::RegisterIo for Registers {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        Ok(self.0[&offset])
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.0.insert(offset, value);
+        Ok(())
+    }
+}
+impl crate::gpu::gmmu_fault_buffer_size::Services for Registers {
+    fn log(&mut self, _: u32, _: u32) -> Result<(), NvStatus> {
+        Ok(())
+    }
+    fn nv046745(&mut self, _: u32) -> Result<(), NvStatus> {
+        Ok(())
+    }
+}
+
+/// Register values of the traced V100 (transcript lines 37530-37598).
+const V100: [(u32, u32); 8] = [
+    (placement::FRAMEBUFFER_RANGE, 0x20a),
+    (placement::ACCESS_COUNTER_ENTRIES, 0x1000),
+    (0x10_0e34, 0x6000_2061),
+    (0x10_0e48, 0x4000_1800),
+    (placement::FIFO_CHANNELS, 0x1000),
+    (placement::COPY_ENGINE_0_CAPABILITIES, 0x1ff),
+    (placement::LTC_GEOMETRY, 0x401c_0002),
+    (placement::LTC_COUNT, 0x10),
+];
+
+/// The internal heap as the original has it when KernelBus PostLoad runs:
+/// `placement::first_open`, the InitLocked requests, the runlist buffers,
+/// the HS load on SEC2 made and released, then the PMU's six page levels.
+fn heap_at_post_load() -> (Plan, placement::InternalHeap<4>) {
+    let mut registers = Registers(V100.iter().copied().collect());
+    let hidden_bytes =
+        placement::hidden_aperture_bytes(&mut registers, placement::HiddenConfig::GV100_FIRST_OPEN)
+            .unwrap();
+    let first = placement::first_open(placement::Inputs {
+        framebuffer_range: registers.0[&placement::FRAMEBUFFER_RANGE],
+        hidden_bytes,
+        ltc_geometry: registers.0[&placement::LTC_GEOMETRY],
+        ltc_count: registers.0[&placement::LTC_COUNT],
+        workaround: false,
+        attribute_bytes: 0,
+        other_heap_bytes: 0,
+    })
+    .unwrap();
+    let plan = Plan::new(Bar2Inputs {
+        visible_limit: first.ranges.visible_limit,
+        hidden_base: first.ranges.hidden_base,
+        hidden_limit: first.ranges.hidden_limit,
+        rm_aperture_limit: placement::DEFAULT_RM_APERTURE_LIMIT,
+        reserved_base: first.reserved_base,
+        default_window: (first.megabytes << 20) - 0x10_0000,
+        flush_page: first.flush_page,
+        verify_page: first.test_page,
+    })
+    .unwrap();
+    assert_eq!(plan, v100_plan());
+    let mut heap = first.heap_after_test().unwrap();
+    let surface = crate::gpu::pmu_surface_size::super_surface(
+        crate::gpu::pmu_surface_size::GV100_CHIP_WORD,
+        || unreachable!(),
+    );
+    let init = placement::init_locked(
+        &mut heap,
+        placement::InitLockedRequests {
+            wpr: Some(placement::WPR_REQUEST_GV100),
+            wpr_shadow: true,
+            pmu_instance_block: true,
+            pmu_surface_bytes: Some(surface.bytes),
+        },
+    )
+    .unwrap();
+    // The PMU instance block took the page the BAR2 test page had.
+    assert_eq!(init.pmu_instance_block.unwrap().address, 0x7_fdf7_e000);
+    let mut buffers = [[0; placement::RUNLIST_BUFFERS]; 13];
+    placement::fifo_init(
+        &mut heap,
+        placement::InitRequests {
+            wpr: None,
+            wpr_shadow: false,
+            pmu_surface_bytes: None,
+            channels: 0x1000,
+        },
+        &mut buffers,
+    )
+    .unwrap();
+    // The HS load on SEC2: its root is 0x7fdf77000 (transcript, and the
+    // level 8 hardware run: instance block page 0x7fdf78, image 0x7fdf79).
+    let load = placement::HsLoad::allocate(&mut heap, 0x4700).unwrap();
+    assert_eq!(load.image.address, 0x7_fdf7_9000);
+    assert_eq!(load.instance_block.address, 0x7_fdf7_8000);
+    assert_eq!(load.levels[0].address, 0x7_fdf7_7000);
+    load.release(&mut heap).unwrap();
+    // The PMU Load: root 0x7fdf7d000 (level 9 hardware run) down to 0x7fdf78000.
+    for page in (0x7f_df78_u64..=0x7f_df7d).rev() {
+        let level = heap.allocate(placement::PAGE_LEVEL_REQUEST).unwrap();
+        assert_eq!(level.address, page << 12);
+    }
+    (plan, heap)
+}
+
+/// The two users of 0x7fdf77000 do not overlap in time: the SEC2 root is
+/// released before the PMU Load, and at KernelBus PostLoad the three highest
+/// free pages are the BAR1 levels.
+#[test]
+fn bar1_levels_follow_the_pmu_levels_on_the_traced_heap() {
+    let (_, mut heap) = heap_at_post_load();
+    let levels = placement::bar1_levels(&mut heap).unwrap();
+    assert_eq!(
+        levels.map(|level| level.address),
+        [0x7_fdf7_7000, 0x7_fdf7_6000, 0x7_fdf7_5000]
+    );
+    for level in levels.into_iter().rev() {
+        heap.release(level).unwrap();
+    }
+}
+
+/// BAR0 accesses of the original on the traced V100, transcript lines
+/// 165442-165465 (KernelBus PostLoad up to the bind status).
+const TRACED_INIT: &str = "R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;\
+R 100c80 208001;R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fdf770;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+W 70000 1;R 70000 0;W 1704 807fffa0;R 1710 0";
+/// Lines 167098-167137: the preallocated USERD mapping and its base.
+const TRACED_USERD: &str = "R 100c80 208001;W 100cb8 7fdf770;W 100cec 0;W 100cbc 80000005;\
+R 100c80 208001;R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fffa20;W 100cec 0;W 100cbc 80000005;R 100c80 208001;\
+R 100c80 208001;W 100cb8 7fdf770;W 100cec 0;W 100cbc 800000c5;R 100c80 208001;\
+W 70000 1;R 70000 0;W 70000 1;R 70000 0;W 2254 107ffdf0";
+/// The BAR2 accesses of the bring-up in the BAR1/BAR2 extract (times
+/// 217520.543671-217520.644153): U a byte copy whose data the tracer did not
+/// record, Z a zero fill, W/R a store or load with its value.
+const TRACED_INIT_BAR2: &str = "U faf280 8;R fa9000;Z 250000 1000;R fa9000;Z 250000 20;R fa9000;\
+U faf288 8;R fa9000;Z 251000 1000;R fa9000;U 250000 8;R fa9000;\
+U faf290 8;R fa9000;Z 252000 1000;R fa9000;U 251000 8;R fa9000;U 252000 200;R fa9000;\
+R fa9000;W 208 7ffffffff;W 204 7;W 200 fdf77c00;R fa9000;R fa9000;R fa9000";
+
+/// Records what the module does on the heap model.
+struct Recorder {
+    heap: placement::InternalHeap<4>,
+    bar0: Vec<String>,
+    bar2: Vec<String>,
+    levels: Vec<u64>,
+    next_bar2: u32,
+}
+impl bar2_setup::Io for Recorder {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        let value = match offset {
+            0x10_0c80 => 0x20_8001,
+            _ => 0,
+        };
+        self.bar0.push(format!("R {offset:x} {value:x}"));
+        Ok(value)
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.bar0.push(format!("W {offset:x} {value:x}"));
+        Ok(())
+    }
+    fn bar2_read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        self.bar2.push(format!("R {offset:x}"));
+        Ok(0)
+    }
+    fn bar2_write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.bar2.push(format!("W {offset:x} {value:x}"));
+        Ok(())
+    }
+    fn write_combine_flush(&mut self) {}
+    fn timeout_start(&mut self, _: Wait) {}
+    fn timeout_check(&mut self, _: Wait) -> NvStatus {
+        NvStatus::OK
+    }
+    fn l2_invalidate_evict(&mut self, _: u32) -> Result<(), NvStatus> {
+        panic!()
+    }
+}
+impl Io for Recorder {
+    fn bar2_copy_to(&mut self, offset: u32, bytes: &[u8]) -> Result<(), NvStatus> {
+        // Copies that follow each other are one extent in the extract.
+        if let Some(last) = self.bar2.last_mut() {
+            let fields: Vec<&str> = last.split(' ').collect();
+            if fields[0] == "U" && hex(fields[1]) + hex(fields[2]) == u64::from(offset) {
+                *last = format!("U {} {:x}", fields[1], hex(fields[2]) + bytes.len() as u64);
+                return Ok(());
+            }
+        }
+        self.bar2.push(format!("U {offset:x} {:x}", bytes.len()));
+        Ok(())
+    }
+    fn bar2_fill(&mut self, offset: u32, value: u8, bytes: u32) -> Result<(), NvStatus> {
+        assert_eq!(value, 0);
+        self.bar2.push(format!("Z {offset:x} {bytes:x}"));
+        Ok(())
+    }
+    fn bar2_write64(&mut self, offset: u32, value: u64) -> Result<(), NvStatus> {
+        self.bar2.push(format!("W {offset:x} {value:x}"));
+        Ok(())
+    }
+    fn allocate_level(&mut self, _: LevelRequest) -> Result<Result<u64, NvStatus>, NvStatus> {
+        let level = self.heap.allocate(placement::PAGE_LEVEL_REQUEST).unwrap();
+        self.levels.push(level.address);
+        Ok(Ok(level.address))
+    }
+    fn release_level(&mut self, address: u64) -> Result<(), NvStatus> {
+        self.heap
+            .release(placement::Allocation {
+                address,
+                bytes: 0x1000,
+            })
+            .unwrap();
+        Ok(())
+    }
+    fn bar2_place(&mut self, bytes: u32) -> Result<u32, NvStatus> {
+        let offset = self.next_bar2;
+        self.next_bar2 += bytes;
+        Ok(offset)
+    }
+    fn bar2_drop(&mut self, _: u32, _: u32) -> Result<(), NvStatus> {
+        Ok(())
+    }
+    fn bind_timeout_start(&mut self) {}
+    fn bind_timeout_check(&mut self) -> NvStatus {
+        NvStatus::OK
+    }
+}
+impl crate::gpu::registers::RegisterIo for Recorder {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        bar2_setup::Io::read32(self, offset)
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        bar2_setup::Io::write32(self, offset, value)
+    }
+}
+
+fn items(text: &str) -> Vec<String> {
+    text.split(';').map(String::from).collect()
+}
+
+/// From the eight placement registers of the traced board to the register
+/// and BAR2 accesses of its BAR1 bring-up and USERD mapping.
+#[test]
+fn traced_setup_is_reproduced() {
+    let (plan, heap) = heap_at_post_load();
+    let mut io = Recorder {
+        heap,
+        bar0: Vec::new(),
+        bar2: Vec::new(),
+        levels: Vec::new(),
+        // The instance block is the first mapping the bus cache makes after
+        // the BAR2 test (offset 0); at PostLoad its lowest free offset is
+        // 0x250000 on the traced boot.
+        next_bar2: 0,
+    };
+    let mut space = Space::new(Inputs {
+        aperture: aperture_bytes(32 << 30, None),
+        instance_block: plan.bar1_instance_block(),
+        mailbox: mailbox_reserved(false, false, 0),
+    });
+    assert_eq!(plan.bar1_instance_block(), 0x7_fffa_0000);
+    space.instance_block_zero(&mut io, &plan).unwrap();
+    assert_eq!(io.bar2, ["U fae000 8", "R fa9000", "Z 0 1000", "R fa9000"]);
+    io.next_bar2 = 0x25_0000;
+    io.bar0.clear();
+    io.bar2.clear();
+    assert_eq!(space.init(&mut io, &plan), Ok(NvStatus::OK));
+    assert_eq!(io.levels, [0x7_fdf7_7000, 0x7_fdf7_6000, 0x7_fdf7_5000]);
+    assert_eq!(space.root(), Some(0x7_fdf7_7000));
+    assert_eq!(io.bar0, items(TRACED_INIT));
+    assert_eq!(io.bar2, items(TRACED_INIT_BAR2));
+    assert_eq!(bind_word(plan.bar1_instance_block()), 0x807f_ffa0);
+    // KernelFifo PostLoad: 4096 channels of 0x200 bytes, 4 KiB pages,
+    // downward. The framebuffer address is not in the transcript.
+    io.bar0.clear();
+    let userd = space
+        .map(
+            &mut io,
+            &plan,
+            Mapping {
+                address: 0x7_fd00_0000,
+                bytes: 0x1000 * 0x200,
+                page: PageSize::Small,
+                downward: true,
+                read_only: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(userd, 0x7_ffdf_0000);
+    crate::fifo::load::set_bar1_userd_base(&mut io, 1, userd).unwrap();
+    assert_eq!(io.bar0, items(TRACED_USERD));
+    // A kernel channel's 64 KiB USERD object lands above the mailbox.
+    let object = Mapping {
+        address: 0x7_eee2_0000,
+        bytes: 0x1_0000,
+        page: PageSize::Big,
+        downward: false,
+        read_only: false,
+    };
+    assert_eq!(space.map(&mut io, &plan, object), Ok(Ok(0x8_0000)));
+    // A client's 2 MiB object: the first 2 MiB slot.
+    let client = Mapping {
+        address: 0x7_e000_0000,
+        bytes: 0x20_0000,
+        page: PageSize::Huge,
+        ..object
+    };
+    assert_eq!(space.map(&mut io, &plan, client), Ok(Ok(0x20_0000)));
+    for va in [0x20_0000, 0x8_0000, userd] {
+        assert_eq!(space.unmap(&mut io, &plan, va), Ok(NvStatus::OK));
+    }
+    io.bar0.clear();
+    space.destroy(&mut io, &plan).unwrap();
+    unbind(&mut io).unwrap();
+    assert_eq!(io.bar0.last().unwrap(), "W 1704 0");
+    // Every level went back to the heap.
+    let (_, untouched) = heap_at_post_load();
+    assert_eq!(io.heap.free_ranges(), untouched.free_ranges());
+}
+
+#[test]
+fn inputs_and_refusals() {
+    assert_eq!(aperture_bytes(32 << 30, None), 32 << 30);
+    assert_eq!(aperture_bytes(32 << 30, Some(0)), 32 << 30);
+    assert_eq!(aperture_bytes(32 << 30, Some(0x100)), 256 << 20);
+    assert_eq!(aperture_bytes(1 << 30, Some(0x8000)), 1 << 30);
+    assert!(mailbox_reserved(false, false, 0));
+    assert!(mailbox_reserved(true, false, 0));
+    assert!(!mailbox_reserved(true, true, 0));
+    assert!(!mailbox_reserved(false, false, 1));
+    assert_eq!(bind_word(0x7_fffa_0000), 0x807f_ffa0);
+    let plan = v100_plan();
+    let inputs = Inputs {
+        aperture: 1 << 39,
+        instance_block: plan.bar1_instance_block(),
+        mailbox: true,
+    };
+    let (_, heap) = heap_at_post_load();
+    let mut io = Recorder {
+        heap,
+        bar0: Vec::new(),
+        bar2: Vec::new(),
+        levels: Vec::new(),
+        next_bar2: 0,
+    };
+    // An aperture beyond one page of 512 MiB entries.
+    assert_eq!(
+        Space::new(inputs).init(&mut io, &plan),
+        Err(NvStatus::NOT_SUPPORTED)
+    );
+    assert!(io.bar0.is_empty() && io.bar2.is_empty());
+    // Nothing can be mapped before the bring-up.
+    let mut space = Space::new(Inputs {
+        aperture: 32 << 30,
+        ..inputs
+    });
+    let mapping = Mapping {
+        address: 0x1000,
+        bytes: 0x1000,
+        page: PageSize::Small,
+        downward: false,
+        read_only: false,
+    };
+    assert_eq!(
+        space.map(&mut io, &plan, mapping),
+        Err(NvStatus::NOT_SUPPORTED)
+    );
+    assert_eq!(space.init(&mut io, &plan), Ok(NvStatus::OK));
+    // Memory not aligned to its page size; an unknown address.
+    assert_eq!(
+        space.map(
+            &mut io,
+            &plan,
+            Mapping {
+                page: PageSize::Big,
+                ..mapping
+            }
+        ),
+        Err(NvStatus::NOT_SUPPORTED)
+    );
+    assert_eq!(
+        space.unmap(&mut io, &plan, 0x8_0000),
+        Err(NvStatus::INVALID_ARGUMENT)
+    );
+}
+
+/// The kernel keeps the space in zeroed storage and starts from
+/// `set_inputs`: that must behave as `Space::new` does.
+#[test]
+fn the_space_fits_kernel_storage() {
+    assert!(
+        core::mem::size_of::<Space>() <= 1536,
+        "{}",
+        core::mem::size_of::<Space>()
+    );
+    let plan = v100_plan();
+    let inputs = Inputs {
+        aperture: 32 << 30,
+        instance_block: plan.bar1_instance_block(),
+        mailbox: true,
+    };
+    let mut space = Space::new(Inputs {
+        aperture: 0,
+        instance_block: 0,
+        mailbox: false,
+    });
+    space.set_inputs(inputs).unwrap();
+    assert_eq!(format!("{space:?}"), format!("{:?}", Space::new(inputs)));
+    let (_, heap) = heap_at_post_load();
+    let mut io = Recorder {
+        heap,
+        bar0: Vec::new(),
+        bar2: Vec::new(),
+        levels: Vec::new(),
+        next_bar2: 0,
+    };
+    assert_eq!(space.init(&mut io, &plan), Ok(NvStatus::OK));
+    assert_eq!(space.set_inputs(inputs), Err(NvStatus::INVALID_ARGUMENT));
+    let res = space.map(
+        &mut io,
+        &plan,
+        Mapping {
+            address: 0,
+            bytes: 0x8000_0000,
+            page: PageSize::Huge,
+            downward: false,
+            read_only: false,
+        },
+    );
+    assert_eq!(
+        res,
+        Ok(Ok(0x20_0000)),
+        "2 GiB huge-page BAR1 identity map: {res:?}"
+    );
+}

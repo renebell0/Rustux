@@ -1,0 +1,412 @@
+//! Exact 580.178.04 C ABI layouts for the `nvUvmInterface*` RM<->UVM boundary
+//! (`/usr/src/nvidia-srv-580.178.04/common/inc/nv_uvm_types.h`).
+//!
+//! Every struct size, alignment, and field offset is verified by compile-time
+//! `size_of`/`offset_of!` assertions against the C compiler's layout of
+//! `nv_uvm_types.h` (580.178.04).
+use crate::gpu::chip_arch::ArchFamily;
+use core::mem::{align_of, offset_of, size_of};
+
+pub const UVM_GPU_NAME_LENGTH: usize = 0x40;
+pub const UVM_COPY_ENGINE_COUNT_MAX: usize = 64;
+
+/// `UVM_LINK_TYPE` enum from `nv_uvm_types.h`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UvmLinkType {
+    None = 0,
+    Pcie = 1,
+    NvLink1 = 2,
+    NvLink2 = 3,
+    NvLink3 = 4,
+    NvLink4 = 5,
+    NvLink5 = 6,
+    C2c = 7,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmPlatformInfo {
+    pub ats_supported: u8,
+    pub conf_computing_enabled: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuClientInfo {
+    pub h_client: u32,
+    pub h_smc_part_ref: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuConfComputeCaps {
+    pub b_conf_computing_enabled: u8,
+    pub b_key_rotation_enabled: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuInfo {
+    pub name: [u8; UVM_GPU_NAME_LENGTH],
+    pub uuid: [u8; 16],
+    pub gpu_arch: u32,
+    pub gpu_implementation: u32,
+    pub host_class: u32,
+    pub ce_class: u32,
+    pub compute_class: u32,
+    pub gpu_in_tcc: u8,
+    pub subdevice_count: u32,
+    pub virt_mode: u32,
+    pub is_simulated: u8,
+    pub gpc_count: u32,
+    pub max_gpc_count: u32,
+    pub tpc_count: u32,
+    pub max_tpc_per_gpc_count: u32,
+    pub access_cntr_buffer_count: u32,
+    pub smc_enabled: u8,
+    pub smc_swizz_id: u32,
+    pub smc_user_client_info: UvmGpuClientInfo,
+    pub gpu_conf_compute_caps: UvmGpuConfComputeCaps,
+    pub sysmem_link: u32,
+    pub sysmem_link_rate_mbps: u32,
+    pub system_memory_window_start: u64,
+    pub system_memory_window_size: u64,
+    pub connected_to_switch: u8,
+    pub nvswitch_memory_window_start: u64,
+    pub egm_enabled: u8,
+    pub egm_peer_id: u8,
+    pub egm_base_addr: u64,
+    pub nvswitch_egm_memory_window_start: u64,
+    pub ats_support: u8,
+    pub non_pasid_ats_support: u8,
+    pub cdmm_enabled: u8,
+    pub nvl_direct_connect: u8,
+    pub nvl_direct_connect_memory_window_start: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuCaps {
+    pub numa_enabled: u8,
+    pub numa_node_id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuFbInfo {
+    pub max_allocatable_address: u64,
+    pub heap_size: u32,
+    pub reserved_heap_size: u32,
+    pub b_zero_fb: u8,
+    pub max_vidmem_page_size: u64,
+    pub b_static_bar1_enabled: u8,
+    pub b_static_bar1_write_combined: u8,
+    pub static_bar1_start_offset: u64,
+    pub static_bar1_size: u64,
+    pub heap_start: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuEccInfo {
+    pub ecc_mask: u32,
+    pub ecc_offset: u32,
+    pub ecc_read_location: *mut u8,
+    pub ecc_error_notifier: *mut u8,
+    pub b_ecc_enabled: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuNvlinkInfo {
+    pub nvlink_mask: u32,
+    pub nvlink_offset: u32,
+    pub nvlink_read_location: *mut u8,
+    pub nvlink_error_notifier: *mut u8,
+    pub b_nvlink_recovery_enabled: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuAddressSpaceInfo {
+    pub big_page_size: u64,
+    pub ats_enabled: u8,
+    pub time0_offset: *mut u32,
+    pub time1_offset: *mut u32,
+    pub max_subctx_count: u32,
+    pub smc_enabled: u8,
+    pub smc_swizz_id: u32,
+    pub smc_gpc_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuTsgAllocParams {
+    pub engine_type: u32,
+    pub engine_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuChannelAllocParams {
+    pub num_gp_fifo_entries: u32,
+    pub gp_fifo_loc: u32,
+    pub gp_put_loc: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuPagingChannelAllocParams {
+    pub engine_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuAllocInfo {
+    pub gpu_phys_offset: u64,
+    pub page_size: u64,
+    pub alignment: u64,
+    pub b_contiguous_phys_alloc: u8,
+    pub b_mem_grows_down: u8,
+    pub b_persistent_vidmem: u8,
+    pub h_phys_handle: u32,
+    pub b_unprotected: u8,
+}
+
+/// Bitfield flags for `UvmGpuCopyEngineCaps` (`nv_uvm_types.h:335-374`).
+pub mod ce_cap_bits {
+    pub const SUPPORTED: u16 = 1 << 0;
+    pub const GRCE: u16 = 1 << 1;
+    pub const SHARED: u16 = 1 << 2;
+    pub const SYSMEM_READ: u16 = 1 << 3;
+    pub const SYSMEM_WRITE: u16 = 1 << 4;
+    pub const SYSMEM: u16 = 1 << 5;
+    pub const NVLINK_P2P: u16 = 1 << 6;
+    pub const P2P: u16 = 1 << 7;
+    pub const SECURE: u16 = 1 << 8;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UvmGpuCopyEngineCaps {
+    pub flags: u16,
+    pub ce_pce_mask: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuCopyEnginesCaps {
+    pub copy_engine_caps: [UvmGpuCopyEngineCaps; UVM_COPY_ENGINE_COUNT_MAX],
+}
+
+impl Default for UvmGpuCopyEnginesCaps {
+    fn default() -> Self {
+        Self {
+            copy_engine_caps: [UvmGpuCopyEngineCaps {
+                flags: 0,
+                ce_pce_mask: 0,
+            }; UVM_COPY_ENGINE_COUNT_MAX],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuAccessCntrConfig {
+    pub granularity: u32,
+    pub threshold: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuAccessCntrInfo {
+    pub access_cntr_buffer_get: *mut u32,
+    pub access_cntr_buffer_put: *mut u32,
+    pub access_cntr_buffer_full: *mut u32,
+    pub hub_intr: *mut u32,
+    pub hub_intr_en_set: *mut u32,
+    pub hub_intr_en_clear: *mut u32,
+    pub access_counter_mask: u32,
+    pub buffer_address: *mut u8,
+    pub buffer_size: u32,
+    pub access_cntr_buffer_handle: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvmGpuP2PCapsParams {
+    pub peer_ids: [u32; 2],
+    pub egm_peer_ids: [u32; 2],
+    pub p2p_link: u32,
+    pub optimal_nvlink_write_ces: [u32; 2],
+    pub total_link_line_rate_mbps: u32,
+    pub bar1_dma_address: [u64; 2],
+    pub bar1_dma_size: [u64; 2],
+}
+
+// Compile-time C ABI verification against 580.178.04 `nv_uvm_types.h`.
+const _: () = {
+    assert!(size_of::<UvmPlatformInfo>() == 2 && align_of::<UvmPlatformInfo>() == 1);
+    assert!(size_of::<UvmGpuClientInfo>() == 8 && align_of::<UvmGpuClientInfo>() == 4);
+    assert!(size_of::<UvmGpuConfComputeCaps>() == 2 && align_of::<UvmGpuConfComputeCaps>() == 1);
+    assert!(size_of::<UvmGpuInfo>() == 240 && align_of::<UvmGpuInfo>() == 8);
+    assert!(offset_of!(UvmGpuInfo, uuid) == 0x40);
+    assert!(offset_of!(UvmGpuInfo, gpu_arch) == 0x50);
+    assert!(offset_of!(UvmGpuInfo, host_class) == 0x58);
+    assert!(offset_of!(UvmGpuInfo, subdevice_count) == 0x68);
+    assert!(offset_of!(UvmGpuInfo, gpc_count) == 0x74);
+    assert!(offset_of!(UvmGpuInfo, smc_enabled) == 0x88);
+    assert!(offset_of!(UvmGpuInfo, smc_user_client_info) == 0x90);
+    assert!(offset_of!(UvmGpuInfo, sysmem_link) == 0x9c);
+    assert!(offset_of!(UvmGpuInfo, system_memory_window_start) == 0xa8);
+    assert!(offset_of!(UvmGpuInfo, nvswitch_memory_window_start) == 0xc0);
+    assert!(offset_of!(UvmGpuInfo, egm_base_addr) == 0xd0);
+    assert!(offset_of!(UvmGpuInfo, nvl_direct_connect_memory_window_start) == 0xe8);
+
+    assert!(size_of::<UvmGpuCaps>() == 8 && align_of::<UvmGpuCaps>() == 4);
+    assert!(offset_of!(UvmGpuCaps, numa_node_id) == 0x4);
+
+    assert!(size_of::<UvmGpuFbInfo>() == 64 && align_of::<UvmGpuFbInfo>() == 8);
+    assert!(offset_of!(UvmGpuFbInfo, max_vidmem_page_size) == 0x18);
+    assert!(offset_of!(UvmGpuFbInfo, static_bar1_start_offset) == 0x28);
+    assert!(offset_of!(UvmGpuFbInfo, heap_start) == 0x38);
+
+    assert!(size_of::<UvmGpuEccInfo>() == 32 && align_of::<UvmGpuEccInfo>() == 8);
+    assert!(offset_of!(UvmGpuEccInfo, b_ecc_enabled) == 0x18);
+    assert!(size_of::<UvmGpuNvlinkInfo>() == 32 && align_of::<UvmGpuNvlinkInfo>() == 8);
+
+    assert!(size_of::<UvmGpuAddressSpaceInfo>() == 48 && align_of::<UvmGpuAddressSpaceInfo>() == 8);
+    assert!(offset_of!(UvmGpuAddressSpaceInfo, time0_offset) == 0x10);
+    assert!(offset_of!(UvmGpuAddressSpaceInfo, max_subctx_count) == 0x20);
+    assert!(offset_of!(UvmGpuAddressSpaceInfo, smc_gpc_count) == 0x2c);
+
+    assert!(size_of::<UvmGpuP2PCapsParams>() == 64 && align_of::<UvmGpuP2PCapsParams>() == 8);
+    assert!(offset_of!(UvmGpuP2PCapsParams, p2p_link) == 0x10);
+    assert!(offset_of!(UvmGpuP2PCapsParams, bar1_dma_address) == 0x20);
+    assert!(offset_of!(UvmGpuP2PCapsParams, bar1_dma_size) == 0x30);
+
+    assert!(size_of::<UvmGpuTsgAllocParams>() == 8 && align_of::<UvmGpuTsgAllocParams>() == 4);
+    assert!(offset_of!(UvmGpuTsgAllocParams, engine_index) == 0x4);
+    assert!(
+        size_of::<UvmGpuChannelAllocParams>() == 12 && align_of::<UvmGpuChannelAllocParams>() == 4
+    );
+    assert!(offset_of!(UvmGpuChannelAllocParams, gp_put_loc) == 0x8);
+    assert!(
+        size_of::<UvmGpuPagingChannelAllocParams>() == 4
+            && align_of::<UvmGpuPagingChannelAllocParams>() == 4
+    );
+
+    assert!(size_of::<UvmGpuAllocInfo>() == 40 && align_of::<UvmGpuAllocInfo>() == 8);
+    assert!(offset_of!(UvmGpuAllocInfo, h_phys_handle) == 28);
+    assert!(offset_of!(UvmGpuAllocInfo, b_unprotected) == 32);
+
+    assert!(size_of::<UvmGpuCopyEngineCaps>() == 8 && align_of::<UvmGpuCopyEngineCaps>() == 4);
+    assert!(offset_of!(UvmGpuCopyEngineCaps, ce_pce_mask) == 4);
+    assert!(size_of::<UvmGpuCopyEnginesCaps>() == 512 && align_of::<UvmGpuCopyEnginesCaps>() == 4);
+
+    assert!(size_of::<UvmGpuAccessCntrConfig>() == 8 && align_of::<UvmGpuAccessCntrConfig>() == 4);
+    assert!(size_of::<UvmGpuAccessCntrInfo>() == 72 && align_of::<UvmGpuAccessCntrInfo>() == 8);
+    assert!(offset_of!(UvmGpuAccessCntrInfo, access_counter_mask) == 48);
+    assert!(offset_of!(UvmGpuAccessCntrInfo, buffer_address) == 56);
+    assert!(offset_of!(UvmGpuAccessCntrInfo, buffer_size) == 64);
+    assert!(offset_of!(UvmGpuAccessCntrInfo, access_cntr_buffer_handle) == 68);
+};
+
+/// Returns the `(host_class, ce_class, compute_class, access_cntr_buffers)` tuple
+/// reported by `nvUvmInterfaceGetGpuInfo` for each 580.178.04 architecture family.
+pub const fn arch_uvm_classes(family: ArchFamily) -> (u32, u32, u32, u32) {
+    match family {
+        ArchFamily::Maxwell1 => (0xb06f, 0xb0b5, 0xb0c0, 0),
+        ArchFamily::Maxwell2 => (0xb06f, 0xb0b5, 0xb1c0, 0),
+        ArchFamily::Pascal => (0xc06f, 0xc0b5, 0xc0c0, 0),
+        ArchFamily::Volta => (0xc36f, 0xc3b5, 0xc3c0, 1),
+        ArchFamily::Turing => (0xc46f, 0xc5b5, 0xc5c0, 1),
+        ArchFamily::Ampere => (0xc56f, 0xc6b5, 0xc7c0, 1),
+        ArchFamily::Ada => (0xc56f, 0xc8b5, 0xc9c0, 1),
+        ArchFamily::Hopper => (0xc86f, 0xc8b5, 0xcbc0, 1),
+        ArchFamily::Blackwell1 | ArchFamily::Blackwell2 | ArchFamily::Rubin => {
+            (0xc96f, 0xc9b5, 0xcdc0, 2)
+        }
+    }
+}
+
+/// Exact per-chip UVM class lookup splitting Pascal `GP100` (`0x130` -> `0xc0b5`/`0xc0c0`)
+/// from `GP102..GP108` (`0x131..=0x13f` -> `0xc1b5`/`0xc1c0`).
+pub const fn arch_uvm_classes_for_boot0(boot0: u32) -> (u32, u32, u32, u32) {
+    let arch = (boot0 >> 20) & 0x1ff;
+    match arch {
+        0x130 => (0xc06f, 0xc0b5, 0xc0c0, 0),
+        0x131..=0x13f => (0xc06f, 0xc1b5, 0xc1c0, 0),
+        _ => {
+            let family = match arch {
+                0x110..=0x11f => ArchFamily::Maxwell1,
+                0x120..=0x12f => ArchFamily::Maxwell2,
+                0x140..=0x14f => ArchFamily::Volta,
+                0x160..=0x16f => ArchFamily::Turing,
+                0x170..=0x17f => ArchFamily::Ampere,
+                0x180..=0x18f => ArchFamily::Hopper,
+                0x190..=0x19f => ArchFamily::Ada,
+                0x1a0..=0x1af => ArchFamily::Blackwell1,
+                0x1b0..=0x1bf => ArchFamily::Blackwell2,
+                _ => ArchFamily::Volta,
+            };
+            arch_uvm_classes(family)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gv100_and_hopper_blackwell_uvm_classes_match_580() {
+        assert_eq!(
+            arch_uvm_classes(ArchFamily::Volta),
+            (0xc36f, 0xc3b5, 0xc3c0, 1)
+        );
+        assert_eq!(
+            arch_uvm_classes(ArchFamily::Hopper),
+            (0xc86f, 0xc8b5, 0xcbc0, 1)
+        );
+        assert_eq!(
+            arch_uvm_classes(ArchFamily::Blackwell1),
+            (0xc96f, 0xc9b5, 0xcdc0, 2)
+        );
+        assert_eq!(
+            arch_uvm_classes(ArchFamily::Maxwell1),
+            (0xb06f, 0xb0b5, 0xb0c0, 0)
+        );
+    }
+
+    #[test]
+    fn all_uvm_interface_offsets_match_580_c_oracle() {
+        assert_eq!(offset_of!(UvmGpuInfo, name), 0x0);
+        assert_eq!(offset_of!(UvmGpuInfo, gpu_implementation), 0x54);
+        assert_eq!(offset_of!(UvmGpuInfo, ce_class), 0x5c);
+        assert_eq!(offset_of!(UvmGpuInfo, compute_class), 0x60);
+        assert_eq!(offset_of!(UvmGpuInfo, gpu_in_tcc), 0x64);
+        assert_eq!(offset_of!(UvmGpuInfo, virt_mode), 0x6c);
+        assert_eq!(offset_of!(UvmGpuInfo, is_simulated), 0x70);
+        assert_eq!(offset_of!(UvmGpuInfo, max_gpc_count), 0x78);
+        assert_eq!(offset_of!(UvmGpuInfo, tpc_count), 0x7c);
+        assert_eq!(offset_of!(UvmGpuInfo, max_tpc_per_gpc_count), 0x80);
+        assert_eq!(offset_of!(UvmGpuInfo, access_cntr_buffer_count), 0x84);
+        assert_eq!(offset_of!(UvmGpuInfo, smc_swizz_id), 0x8c);
+        assert_eq!(offset_of!(UvmGpuInfo, gpu_conf_compute_caps), 0x98);
+        assert_eq!(offset_of!(UvmGpuInfo, sysmem_link_rate_mbps), 0xa0);
+        assert_eq!(offset_of!(UvmGpuInfo, system_memory_window_size), 0xb0);
+        assert_eq!(offset_of!(UvmGpuInfo, connected_to_switch), 0xb8);
+        assert_eq!(offset_of!(UvmGpuInfo, egm_enabled), 0xc8);
+        assert_eq!(offset_of!(UvmGpuInfo, egm_peer_id), 0xc9);
+        assert_eq!(
+            offset_of!(UvmGpuInfo, nvswitch_egm_memory_window_start),
+            0xd8
+        );
+        assert_eq!(offset_of!(UvmGpuInfo, ats_support), 0xe0);
+        assert_eq!(offset_of!(UvmGpuInfo, non_pasid_ats_support), 0xe1);
+        assert_eq!(offset_of!(UvmGpuInfo, cdmm_enabled), 0xe2);
+        assert_eq!(offset_of!(UvmGpuInfo, nvl_direct_connect), 0xe3);
+    }
+}

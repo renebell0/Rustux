@@ -1,0 +1,10 @@
+[package]
+name = "nv-rs-abi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+description = "Vendored from nvdriver (src/common/abi) — upstream pin in vendor/nv-rs/UPSTREAM"
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [] }

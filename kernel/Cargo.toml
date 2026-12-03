@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 klib = { path = "../klib" }
+# M0 nvdriver vendoring — pure no_std driver logic, no hardware access
+# without the adapter layer. See docs/nvdriver-integration.md.
+nv-rs-core = { path = "../vendor/nv-rs/core" }
 
 [target.'cfg(target_os = "uefi")'.dependencies]
 uefi = "0.41"

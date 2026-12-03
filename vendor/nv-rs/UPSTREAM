@@ -1,0 +1,14 @@
+Vendored from https://github.com/QuixiAI/nvdriver (MIT license, see LICENSE).
+Upstream pin: db720ba4a63275b30f604d574908a641638ff354
+
+Mapping:
+  src/common/abi  -> vendor/nv-rs/abi    (flattened Cargo.toml)
+  src/nvidia/src  -> vendor/nv-rs/core/src
+
+Omitted upstream: tests/ (host oracle tests needing upstream tooling),
+kernel/ FFI boundary and kernel-open/ C shim (Linux-only — rustux writes
+native adapters instead, see docs/nvdriver-integration.md), analysis/,
+captures/, packaging/.
+
+Refresh procedure: diff upstream src/common/abi + src/nvidia/src at the
+new pin against this tree, copy over, re-verify the kernel build and boot.

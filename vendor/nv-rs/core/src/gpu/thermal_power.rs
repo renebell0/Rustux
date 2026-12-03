@@ -1,0 +1,732 @@
+//! Thermal & Power telemetry helpers for NVIDIA 580.178.04 (Maxwell–Blackwell).
+//!
+//! Includes:
+//! - Fixed-point `NvTemp` (`SFXP24_8` signed 24.8 °C) conversion used by
+//!   `NV2080_CTRL_CMD_THERMAL_*` (`0x208005xx`) and `NV_THERM_I2CS_SENSOR_00`.
+//! - Exact `_nv058425rm` (`0x20802069` utilization query) domain mapping and
+//!   `0..=100%` clamping.
+
+/// Base BAR0 register for `NV_THERM_TEMP1_SENSOR_TSENSE(i)` (`0x20460 + i * 4`,
+/// verified in `_nv059300rm`, `_nv059302rm`, `_nv059303rm`).
+pub const NV_THERM_TEMP1_SENSOR_TSENSE_BASE: u32 = 0x0002_0460;
+
+/// Single-sensor BAR0 register `NV_THERM_TEMP1_SENSOR_TSENSE_0` (`0x200f8`,
+/// verified in `_nv059301rm`).
+pub const NV_THERM_TEMP1_SENSOR_TSENSE_0: u32 = 0x0002_00f8;
+
+/// Fixed-point 24.8 signed Celsius (`NvTemp`, 1/256 °C per LSB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NvTemp(pub i32);
+
+impl NvTemp {
+    pub const fn from_celsius(c: i32) -> Self {
+        Self(c << 8)
+    }
+
+    pub const fn whole_celsius(self) -> i32 {
+        self.0 >> 8
+    }
+
+    /// Decodes a raw `NV_THERM_TEMP1_SENSOR_TSENSE` (`0x20460 + idx*4`) register word matching
+    /// 580.178.04 `_nv059300rm` / `_nv059302rm` / `_nv059303rm`:
+    /// bits `[16:3]` hold signed 14-bit fixed-point (9.5 °C), sign-extended and scaled to 24.8 (`<< 3`).
+    pub const fn from_tsense_raw(raw: u32) -> Self {
+        Self((((raw << 15) as i32) >> 18) << 3)
+    }
+
+    /// Decodes a Turing/Ampere `0x20460` TSENSE reading matching `_nv059300rm`:
+    /// bit 30 (`0x4000_0000`) must be set or the sensor is in `NV_ERR_INVALID_STATE` (`0x40`).
+    pub const fn decode_tsense_turing(raw: u32) -> Option<Self> {
+        if (raw & 0x4000_0000) == 0 {
+            None
+        } else {
+            Some(Self::from_tsense_raw(raw))
+        }
+    }
+
+    /// Decodes an Ada/Hopper/Blackwell `0x20460` TSENSE reading matching `_nv059302rm`/`_nv059303rm`:
+    /// bits `[30:29]` (`(raw >> 29) & 3`) must be non-zero or the sensor is invalid (`0x40`).
+    pub const fn decode_tsense_ada(raw: u32) -> Option<Self> {
+        if ((raw >> 29) & 3) == 0 {
+            None
+        } else {
+            Some(Self::from_tsense_raw(raw))
+        }
+    }
+
+    /// Decodes a `0x200f8` single-sensor TSENSE reading matching `_nv059301rm`:
+    /// `sensor_idx != 0` returns `Err(0x56)` (`NV_ERR_NOT_SUPPORTED`),
+    /// `(raw >> 29) & 3 == 0` returns `Err(0x40)` (`NV_ERR_INVALID_STATE`),
+    /// otherwise returns `Ok(Self::from_tsense_raw(raw))`.
+    pub const fn decode_tsense_0x200f8(sensor_idx: u8, raw: u32) -> Result<Self, u32> {
+        if sensor_idx != 0 {
+            return Err(0x56);
+        }
+        if ((raw >> 29) & 3) == 0 {
+            return Err(0x40);
+        }
+        Ok(Self::from_tsense_raw(raw))
+    }
+}
+
+/// Maps `0x20802069` (`_nv058425rm`) public utilization domain (`1` = GPU/GPC, `2` = FB/MCLK)
+/// to the internal clock domain bit (`1` or `0x100000`).
+pub const fn utilization_internal_domain(public_domain: u32) -> Option<u32> {
+    match public_domain {
+        1 => Some(0x0000_0001),
+        2 => Some(0x0010_0000),
+        _ => None,
+    }
+}
+
+/// Clamps raw utilization percentage to `0..=100` matching `_nv058425rm` (`< 0x65`).
+pub const fn clamp_utilization_pct(raw_pct: u32) -> u32 {
+    if raw_pct < 0x65 {
+        raw_pct
+    } else {
+        100
+    }
+}
+
+/// RM status codes used by PMGR/Thermal/Perf/Fan control handlers in 580.178.04.
+pub mod pmgr_status {
+    pub const NV_OK: u32 = 0x00;
+    pub const NV_ERR_INVALID_ARGUMENT: u32 = 0x1f;
+    pub const NV_ERR_INVALID_STATE: u32 = 0x40;
+    pub const NV_ERR_NOT_SUPPORTED: u32 = 0x56;
+}
+
+/// Public clock domains (`NV2080_CTRL_CLK_DOMAIN_*`) across Maxwell–Blackwell.
+pub mod clk_domain {
+    pub const GPC2CLK: u32 = 0x0000_0001;
+    pub const XBAR2CLK: u32 = 0x0000_0002;
+    pub const LTC2CLK: u32 = 0x0000_0004;
+    pub const MCLK: u32 = 0x0000_0010;
+    pub const HOSTCLK: u32 = 0x0000_0020;
+    pub const SYS2CLK: u32 = 0x0000_0080;
+    pub const HUB2CLK: u32 = 0x0000_0100;
+    pub const PWRCLK: u32 = 0x0000_0200;
+    pub const UTILSCLK: u32 = 0x0000_0400;
+    pub const PCIEGENCLK: u32 = 0x0000_0800;
+    pub const GPCCLK: u32 = 0x0010_0000;
+}
+
+/// Perf P-state entry describing target clock frequencies (kHz) and voltage (uV).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PStateEntry {
+    /// P-state number (`0` = P0 max perf, `8` = P8 idle, `12` = P12).
+    pub pstate_id: u8,
+    pub gpc_khz: u32,
+    pub mclk_khz: u32,
+    pub sys_khz: u32,
+    pub xbar_khz: u32,
+    pub voltage_uv: u32,
+    pub pcie_gen: u8,
+}
+
+/// Clock & P-state domain table for a GPU (no-std fixed capacity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockPerfTable {
+    pub supported_domains: u32,
+    pub current_pstate: u8,
+    pub perf_counters: [u32; 5],
+    pub pstates: [PStateEntry; 4],
+    pub pstate_count: u8,
+}
+
+impl ClockPerfTable {
+    /// Hardware-faithful Tesla V100 (GV100) SXM2-32GB P-state & clock domain defaults.
+    pub const fn gv100_default() -> Self {
+        Self {
+            supported_domains: clk_domain::GPC2CLK
+                | clk_domain::XBAR2CLK
+                | clk_domain::MCLK
+                | clk_domain::SYS2CLK
+                | clk_domain::HUB2CLK
+                | clk_domain::PWRCLK
+                | clk_domain::UTILSCLK
+                | clk_domain::PCIEGENCLK
+                | clk_domain::GPCCLK,
+            current_pstate: 0,
+            perf_counters: [0; 5],
+            pstates: [
+                PStateEntry {
+                    pstate_id: 0,
+                    gpc_khz: 1_530_000,
+                    mclk_khz: 877_000,
+                    sys_khz: 1_380_000,
+                    xbar_khz: 1_380_000,
+                    voltage_uv: 850_000,
+                    pcie_gen: 3,
+                },
+                PStateEntry {
+                    pstate_id: 2,
+                    gpc_khz: 1_200_000,
+                    mclk_khz: 877_000,
+                    sys_khz: 1_100_000,
+                    xbar_khz: 1_100_000,
+                    voltage_uv: 780_000,
+                    pcie_gen: 3,
+                },
+                PStateEntry {
+                    pstate_id: 8,
+                    gpc_khz: 135_000,
+                    mclk_khz: 405_000,
+                    sys_khz: 135_000,
+                    xbar_khz: 135_000,
+                    voltage_uv: 650_000,
+                    pcie_gen: 1,
+                },
+                PStateEntry {
+                    pstate_id: 0,
+                    gpc_khz: 0,
+                    mclk_khz: 0,
+                    sys_khz: 0,
+                    xbar_khz: 0,
+                    voltage_uv: 0,
+                    pcie_gen: 0,
+                },
+            ],
+            pstate_count: 3,
+        }
+    }
+
+    /// Validates a single requested domain bit matching `_nv058684rm` (`0x20802607`):
+    /// must be non-zero, a single power-of-two bit (`(dom & (dom - 1)) == 0`), and
+    /// present in `supported_domains`. Returns `Ok(())` or `Err(NV_ERR_INVALID_ARGUMENT)`.
+    pub const fn validate_single_domain(&self, domain_bit: u32) -> Result<(), u32> {
+        if domain_bit == 0 {
+            return Ok(());
+        }
+        if (domain_bit & domain_bit.wrapping_sub(1)) != 0
+            || (domain_bit & self.supported_domains) == 0
+        {
+            return Err(pmgr_status::NV_ERR_INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    /// Exact `_nv058506rm` (`0x20802069` perf counter lookup):
+    /// `index < 5` returns `Ok(perf_counters[index])`, otherwise `Err(0x1f)`.
+    pub const fn get_perf_counter(&self, index: u32) -> Result<u32, u32> {
+        if index < 5 {
+            Ok(self.perf_counters[index as usize])
+        } else {
+            Err(pmgr_status::NV_ERR_INVALID_ARGUMENT)
+        }
+    }
+
+    /// Looks up a P-state entry by `pstate_id` (`0`, `2`, `8`, ...).
+    pub const fn pstate(&self, pstate_id: u8) -> Option<PStateEntry> {
+        let mut i = 0usize;
+        let count = self.pstate_count as usize;
+        while i < count && i < self.pstates.len() {
+            if self.pstates[i].pstate_id == pstate_id {
+                return Some(self.pstates[i]);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Transitions to a supported P-state, returning the active entry.
+    pub fn set_pstate(&mut self, pstate_id: u8) -> Result<PStateEntry, u32> {
+        if let Some(entry) = self.pstate(pstate_id) {
+            self.current_pstate = pstate_id;
+            Ok(entry)
+        } else {
+            Err(pmgr_status::NV_ERR_INVALID_ARGUMENT)
+        }
+    }
+}
+
+/// PMU RPC message header/payload matching `_nv058606rm` (`0x20802620` -> `_nv060790rm`).
+///
+/// In 580.178.04 `_nv058606rm`, the 16-byte PMU RPC packet is laid out as:
+/// - `bytes[0..2]` (`u16` LE): `0x0009` for policy type `0`, `0x0109` for policy types `1` / `2`.
+/// - `bytes[8]`: policy type (`0`, `1`, or `2`).
+/// - `bytes[9]`: target flag (for policy type `2`).
+/// - `bytes[12..16]` (`u32` LE): limit value in mW (for policy type `1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PmuRpcPacket {
+    pub unit_id: u8,
+    pub flags: u8,
+    pub policy_type: u8,
+    pub target_flag: u8,
+    pub limit_value: u32,
+}
+
+impl PmuRpcPacket {
+    /// Encodes a 16-byte PMU RPC buffer matching `_nv058606rm` bit-for-bit.
+    pub const fn encode_pwr_policy(
+        policy_type: u8,
+        target_flag: u8,
+        limit_mw: u32,
+    ) -> Result<[u8; 16], u32> {
+        let mut buf = [0u8; 16];
+        match policy_type {
+            0 => {
+                buf[0] = 0x09;
+            }
+            1 => {
+                buf[0] = 0x09;
+                buf[1] = 0x01;
+                buf[8] = 1;
+                let le = limit_mw.to_le_bytes();
+                buf[12] = le[0];
+                buf[13] = le[1];
+                buf[14] = le[2];
+                buf[15] = le[3];
+            }
+            2 => {
+                buf[0] = 0x09;
+                buf[1] = 0x01;
+                buf[8] = 2;
+                buf[9] = target_flag;
+            }
+            _ => return Err(pmgr_status::NV_ERR_NOT_SUPPORTED),
+        }
+        Ok(buf)
+    }
+
+    /// Decodes a 16-byte PMU RPC buffer back into structured fields.
+    pub const fn decode_pwr_policy(buf: &[u8; 16]) -> Result<Self, u32> {
+        if buf[0] != 0x09 {
+            return Err(pmgr_status::NV_ERR_INVALID_ARGUMENT);
+        }
+        let policy_type = buf[8];
+        if policy_type > 2 {
+            return Err(pmgr_status::NV_ERR_NOT_SUPPORTED);
+        }
+        let limit_value = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+        Ok(Self {
+            unit_id: buf[0],
+            flags: buf[1],
+            policy_type,
+            target_flag: buf[9],
+            limit_value,
+        })
+    }
+}
+
+/// Power policy state matching `_nv058605rm` (`0x20802609`) and `_nv058606rm` (`0x20802620`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerPolicyState {
+    /// Disabled flag (`pmgr + 0x152`): when `true`, handlers return `NV_ERR_NOT_SUPPORTED`.
+    pub disabled: bool,
+    /// `pmgr + 0xaec`: policy mask / header word.
+    pub policy_mask: u32,
+    /// `pmgr + 0xaf0..0xb18`: 10 policy limit/status words (mW).
+    pub limit_words: [u32; 10],
+    /// `pmgr + 0xbb0`: active policy type (`0` = default, `1` = mW cap, `2` = target flag).
+    pub policy_type: u8,
+    /// `pmgr + 0xbb1`: target flag for type 2.
+    pub target_flag: u8,
+    /// `pmgr + 0xbb4`: active power cap in milliwatts.
+    pub limit_mw: u32,
+    /// Hardware minimum/default/maximum power limits in milliwatts.
+    pub min_limit_mw: u32,
+    pub default_limit_mw: u32,
+    pub max_limit_mw: u32,
+}
+
+impl PowerPolicyState {
+    /// Tesla V100 SXM2-32GB (300W TDP, 100W..300W cap range).
+    pub const fn gv100_default() -> Self {
+        Self {
+            disabled: false,
+            policy_mask: 0x0000_0001,
+            limit_words: [300_000, 300_000, 100_000, 300_000, 0, 0, 0, 0, 0, 0],
+            policy_type: 1,
+            target_flag: 0,
+            limit_mw: 300_000,
+            min_limit_mw: 100_000,
+            default_limit_mw: 300_000,
+            max_limit_mw: 300_000,
+        }
+    }
+
+    /// Serializes the exact 0x38-byte `NV2080_CTRL_PMGR_PWR_POLICY_STATUS` payload
+    /// matching `_nv058605rm` (`0x20802609`).
+    pub fn serialize_status_0x38(&self, out: &mut [u8; 0x38]) -> Result<(), u32> {
+        if self.disabled {
+            return Err(pmgr_status::NV_ERR_NOT_SUPPORTED);
+        }
+        *out = [0u8; 0x38];
+        out[0..4].copy_from_slice(&self.policy_mask.to_le_bytes());
+        let mut i = 0usize;
+        while i < 10 {
+            let off = 4 + i * 4;
+            out[off..off + 4].copy_from_slice(&self.limit_words[i].to_le_bytes());
+            i += 1;
+        }
+        out[0x2c] = self.policy_type;
+        out[0x31] = self.target_flag;
+        out[0x34..0x38].copy_from_slice(&self.limit_mw.to_le_bytes());
+        Ok(())
+    }
+
+    /// Applies a `0x20802620` (`_nv058606rm`) update and returns the exact 16-byte PMU RPC payload.
+    pub fn apply_control_0x38(&mut self, inp: &[u8; 0x38]) -> Result<[u8; 16], u32> {
+        if self.disabled {
+            return Err(pmgr_status::NV_ERR_NOT_SUPPORTED);
+        }
+        let policy_type = inp[0x2c];
+        let target_flag = inp[0x31];
+        let limit_mw = u32::from_le_bytes([inp[0x34], inp[0x35], inp[0x36], inp[0x37]]);
+        let rpc = PmuRpcPacket::encode_pwr_policy(policy_type, target_flag, limit_mw)?;
+
+        self.policy_mask = u32::from_le_bytes([inp[0], inp[1], inp[2], inp[3]]);
+        let mut i = 0usize;
+        while i < 10 {
+            let off = 4 + i * 4;
+            self.limit_words[i] =
+                u32::from_le_bytes([inp[off], inp[off + 1], inp[off + 2], inp[off + 3]]);
+            i += 1;
+        }
+        self.policy_type = policy_type;
+        self.target_flag = target_flag;
+        if policy_type == 1 {
+            self.limit_mw = limit_mw.clamp(self.min_limit_mw, self.max_limit_mw);
+        }
+        Ok(rpc)
+    }
+
+    /// Sets the enforced power cap in milliwatts, clamping/validating against `[min, max]`.
+    pub fn set_power_limit_mw(&mut self, limit_mw: u32) -> Result<[u8; 16], u32> {
+        if self.disabled {
+            return Err(pmgr_status::NV_ERR_NOT_SUPPORTED);
+        }
+        if limit_mw < self.min_limit_mw || limit_mw > self.max_limit_mw {
+            return Err(pmgr_status::NV_ERR_INVALID_ARGUMENT);
+        }
+        self.policy_type = 1;
+        self.limit_mw = limit_mw;
+        self.limit_words[0] = limit_mw;
+        PmuRpcPacket::encode_pwr_policy(1, self.target_flag, limit_mw)
+    }
+}
+
+/// Closed-loop & open-loop GPC NAFLL power-cap governor (`#136`).
+///
+/// Enforces `nvidia-smi -pl <watts>` (`gpu.power_limit_mw`) live inside the 1 Hz governor loop:
+/// - When live board power (`hw_power_mw: Some(mw)`) is available, steps GPC NAFLL down by 2 NDIV
+///   (15 MHz) per tick while `mw > limit_mw` and steps back up with 10 W hysteresis.
+/// - When no live power sensor is present (`hw_power_mw: None`, e.g., third-party SXM2-to-PCIe
+///   adapters), proportionally caps GPC NAFLL between boot floor (`74` = 555 MHz) and `target_ndiv`
+///   according to `limit_mw / max_tdp_mw`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerCapGovernor {
+    max_tdp_mw: u32,
+    floor_ndiv: u16,
+    closed_loop_cap: u16,
+}
+
+impl PowerCapGovernor {
+    pub const fn new(max_tdp_mw: u32, floor_ndiv: u16, initial_ndiv: u16) -> Self {
+        Self {
+            max_tdp_mw,
+            floor_ndiv,
+            closed_loop_cap: initial_ndiv,
+        }
+    }
+
+    /// Computes the effective GPC NAFLL NDIV cap for this 1 Hz tick.
+    pub fn tick(&mut self, limit_mw: u32, target_ndiv: u16, hw_power_mw: Option<u32>) -> u16 {
+        if target_ndiv <= self.floor_ndiv || limit_mw == 0 {
+            self.closed_loop_cap = target_ndiv;
+            return target_ndiv;
+        }
+        if let Some(mw) = hw_power_mw {
+            if self.closed_loop_cap == 0 || self.closed_loop_cap > target_ndiv {
+                self.closed_loop_cap = target_ndiv;
+            }
+            if mw > limit_mw {
+                self.closed_loop_cap = self.closed_loop_cap.saturating_sub(2).max(self.floor_ndiv);
+            } else if mw.saturating_add(10_000) < limit_mw {
+                self.closed_loop_cap = self.closed_loop_cap.saturating_add(2).min(target_ndiv);
+            }
+            return self.closed_loop_cap;
+        }
+        // Open-loop fallback when no live I2C/PMU power sensor is present.
+        if limit_mw >= self.max_tdp_mw {
+            self.closed_loop_cap = target_ndiv;
+            return target_ndiv;
+        }
+        const IDLE_BASE_MW: u32 = 100_000;
+        let span_mw = self.max_tdp_mw.saturating_sub(IDLE_BASE_MW).max(1);
+        let avail_mw = limit_mw.saturating_sub(IDLE_BASE_MW).min(span_mw);
+        let ndiv_span = u32::from(target_ndiv.saturating_sub(self.floor_ndiv));
+        let cap = self.floor_ndiv + ((ndiv_span * avail_mw) / span_mw) as u16;
+        self.closed_loop_cap = cap.clamp(self.floor_ndiv, target_ndiv);
+        self.closed_loop_cap
+    }
+}
+
+/// Thermal policy thresholds (`SFXP24_8` `NvTemp`) and throttle evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThermalPolicyState {
+    pub target_temp: NvTemp,
+    pub slowdown_temp: NvTemp,
+    pub shutdown_temp: NvTemp,
+    pub acoustic_limit_temp: NvTemp,
+}
+
+/// Thermal throttle level derived from current sensor temperature vs policy thresholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThermalThrottleLevel {
+    Nominal,
+    AcousticCap,
+    HardwareSlowdown,
+    EmergencyShutdown,
+}
+
+impl ThermalPolicyState {
+    /// Standard Tesla V100 thermal policy (83°C target, 87°C slowdown, 90°C shutdown).
+    pub const fn gv100_default() -> Self {
+        Self {
+            target_temp: NvTemp::from_celsius(83),
+            slowdown_temp: NvTemp::from_celsius(87),
+            shutdown_temp: NvTemp::from_celsius(90),
+            acoustic_limit_temp: NvTemp::from_celsius(80),
+        }
+    }
+
+    pub const fn evaluate(&self, current: NvTemp) -> ThermalThrottleLevel {
+        if current.0 >= self.shutdown_temp.0 {
+            ThermalThrottleLevel::EmergencyShutdown
+        } else if current.0 >= self.slowdown_temp.0 {
+            ThermalThrottleLevel::HardwareSlowdown
+        } else if current.0 >= self.acoustic_limit_temp.0 {
+            ThermalThrottleLevel::AcousticCap
+        } else {
+            ThermalThrottleLevel::Nominal
+        }
+    }
+}
+
+/// Fan control mode matching `_nv058570rm` (`0x20802608` mode byte at `+0x2a08`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FanControlMode {
+    /// Automatic PMU thermal curve (`0`).
+    Auto = 0,
+    /// Forced/manual PWM override (`1`).
+    Manual = 1,
+    /// Passive / unsupported (`2`, e.g. SXM2 datacenter board without local fan).
+    Unsupported = 2,
+}
+
+/// Fan cooler & PWM duty-cycle controller state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FanPolicyState {
+    pub mode: FanControlMode,
+    pub min_pct: u8,
+    pub max_pct: u8,
+    pub current_pct: u8,
+    /// PWM period in raw ticks (`NV_THERM_PWM0_PERIOD`).
+    pub pwm_period: u32,
+    pub tach_rpm: u32,
+}
+
+impl FanPolicyState {
+    /// Passive datacenter card (Tesla V100 SXM2: no local fan).
+    pub const fn passive_board() -> Self {
+        Self {
+            mode: FanControlMode::Unsupported,
+            min_pct: 0,
+            max_pct: 100,
+            current_pct: 0,
+            pwm_period: 0,
+            tach_rpm: 0,
+        }
+    }
+
+    /// Active air-cooled board with standard 25 kHz PWM (`pwm_period = 1080` at 27 MHz XTAL).
+    pub const fn active_default() -> Self {
+        Self {
+            mode: FanControlMode::Auto,
+            min_pct: 30,
+            max_pct: 100,
+            current_pct: 35,
+            pwm_period: 1080,
+            tach_rpm: 1500,
+        }
+    }
+
+    /// Decodes `_nv058570rm` (`0x20802608`) override flag byte (`+0x2a08`) and HAL probe result.
+    pub const fn decode_mode_0x20802608(
+        override_byte: u8,
+        hal_status: u32,
+        hal_enabled: u8,
+    ) -> Result<u8, u32> {
+        match override_byte {
+            1 => Ok(1),
+            2 => Ok(0),
+            _ => {
+                if hal_status == 0 {
+                    Ok(if hal_enabled != 0 { 1 } else { 0 })
+                } else if hal_status == pmgr_status::NV_ERR_NOT_SUPPORTED {
+                    Ok(2)
+                } else {
+                    Err(hal_status)
+                }
+            }
+        }
+    }
+
+    /// Computes raw PWM high-time ticks (`NV_THERM_PWM1_HI`) from percentage `pct`,
+    /// clamped to `[min_pct, max_pct]` and rounded to nearest tick.
+    pub const fn compute_pwm_hi(&self, pct: u8) -> u32 {
+        let clamped = if pct < self.min_pct {
+            self.min_pct
+        } else if pct > self.max_pct {
+            self.max_pct
+        } else {
+            pct
+        };
+        ((self.pwm_period as u64 * clamped as u64 + 50) / 100) as u32
+    }
+
+    /// Computes linear fan curve percentage from `temp` between `temp_min` and `temp_max`.
+    pub const fn curve_pct(&self, temp: NvTemp, temp_min: NvTemp, temp_max: NvTemp) -> u8 {
+        if temp.0 <= temp_min.0 || temp_max.0 <= temp_min.0 {
+            return self.min_pct;
+        }
+        if temp.0 >= temp_max.0 {
+            return self.max_pct;
+        }
+        let span_t = (temp_max.0 - temp_min.0) as u64;
+        let cur_t = (temp.0 - temp_min.0) as u64;
+        let span_p = (self.max_pct - self.min_pct) as u64;
+        self.min_pct + ((cur_t * span_p) / span_t) as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvtemp_fixed_point_and_tsense_decode() {
+        let t = NvTemp::from_celsius(42);
+        assert_eq!(t.0, 42 * 256);
+        assert_eq!(t.whole_celsius(), 42);
+        // 35.5 C in 9.5 fixed point at bits [16:3] = (((35 << 5) | 16) << 3) = 0x2380
+        let raw_35_5 = 0x4000_0000 | (((35u32 << 5) | 16) << 3);
+        let ts = NvTemp::decode_tsense_turing(raw_35_5).unwrap();
+        assert_eq!(ts.0, 35 * 256 + 128);
+        assert_eq!(ts.whole_celsius(), 35);
+        assert_eq!(NvTemp::decode_tsense_ada(raw_35_5), Some(ts));
+        // Negative temperature: -10.25 C = -328 in 9.5 -> 0x3eb8 << 3 = 0x1f5c0
+        let raw_neg = 0x2000_0000 | ((0x3eb8u32) << 3);
+        assert_eq!(NvTemp::decode_tsense_turing(raw_neg), None);
+        assert_eq!(NvTemp::decode_tsense_ada(raw_neg), Some(NvTemp(-2624)));
+        assert_eq!(NvTemp::decode_tsense_ada(0x0000_2380), None);
+        assert_eq!(NvTemp::decode_tsense_0x200f8(0, raw_35_5), Ok(ts));
+        assert_eq!(NvTemp::decode_tsense_0x200f8(0, raw_neg), Ok(NvTemp(-2624)));
+        assert_eq!(NvTemp::decode_tsense_0x200f8(0, 0x0000_2380), Err(0x40));
+        assert_eq!(NvTemp::decode_tsense_0x200f8(1, raw_35_5), Err(0x56));
+    }
+
+    #[test]
+    fn utilization_domain_and_clamp_match_nv058425rm() {
+        assert_eq!(utilization_internal_domain(1), Some(1));
+        assert_eq!(utilization_internal_domain(2), Some(0x10_0000));
+        assert_eq!(utilization_internal_domain(3), None);
+        assert_eq!(clamp_utilization_pct(0), 0);
+        assert_eq!(clamp_utilization_pct(100), 100);
+        assert_eq!(clamp_utilization_pct(101), 100);
+    }
+
+    #[test]
+    fn pmu_clocks_power_thermal_fan_roundtrip() {
+        let mut clk = ClockPerfTable::gv100_default();
+        assert_eq!(clk.validate_single_domain(clk_domain::GPC2CLK), Ok(()));
+        assert_eq!(clk.validate_single_domain(0x3), Err(0x1f)); // non-power-of-2
+        assert_eq!(clk.validate_single_domain(0x0000_0008), Err(0x1f)); // unsupported
+        clk.perf_counters[3] = 0x1234_5678;
+        assert_eq!(clk.get_perf_counter(3), Ok(0x1234_5678));
+        assert_eq!(clk.get_perf_counter(5), Err(0x1f));
+        assert_eq!(clk.set_pstate(8).unwrap().gpc_khz, 135_000);
+        assert_eq!(clk.set_pstate(15), Err(0x1f));
+
+        let mut pwr = PowerPolicyState::gv100_default();
+        let rpc = pwr.set_power_limit_mw(250_000).unwrap();
+        assert_eq!(&rpc[0..2], &[0x09, 0x01]);
+        assert_eq!(rpc[8], 1);
+        assert_eq!(
+            u32::from_le_bytes([rpc[12], rpc[13], rpc[14], rpc[15]]),
+            250_000
+        );
+        let dec = PmuRpcPacket::decode_pwr_policy(&rpc).unwrap();
+        assert_eq!(dec.policy_type, 1);
+        assert_eq!(dec.limit_value, 250_000);
+        assert_eq!(pwr.set_power_limit_mw(50_000), Err(0x1f));
+        assert_eq!(PmuRpcPacket::encode_pwr_policy(3, 0, 0), Err(0x56));
+
+        let mut status_buf = [0u8; 0x38];
+        pwr.serialize_status_0x38(&mut status_buf).unwrap();
+        assert_eq!(status_buf[0x2c], 1);
+        assert_eq!(
+            u32::from_le_bytes([
+                status_buf[0x34],
+                status_buf[0x35],
+                status_buf[0x36],
+                status_buf[0x37]
+            ]),
+            250_000
+        );
+
+        let therm = ThermalPolicyState::gv100_default();
+        assert_eq!(
+            therm.evaluate(NvTemp::from_celsius(70)),
+            ThermalThrottleLevel::Nominal
+        );
+        assert_eq!(
+            therm.evaluate(NvTemp::from_celsius(82)),
+            ThermalThrottleLevel::AcousticCap
+        );
+        assert_eq!(
+            therm.evaluate(NvTemp::from_celsius(87)),
+            ThermalThrottleLevel::HardwareSlowdown
+        );
+        assert_eq!(
+            therm.evaluate(NvTemp::from_celsius(91)),
+            ThermalThrottleLevel::EmergencyShutdown
+        );
+
+        let fan = FanPolicyState::active_default();
+        assert_eq!(fan.compute_pwm_hi(0), 324); // clamped to 30% of 1080
+        assert_eq!(fan.compute_pwm_hi(50), 540);
+        assert_eq!(fan.compute_pwm_hi(100), 1080);
+        assert_eq!(
+            fan.curve_pct(
+                NvTemp::from_celsius(60),
+                NvTemp::from_celsius(40),
+                NvTemp::from_celsius(80)
+            ),
+            65
+        );
+        assert_eq!(FanPolicyState::decode_mode_0x20802608(1, 0, 0), Ok(1));
+        assert_eq!(FanPolicyState::decode_mode_0x20802608(2, 0, 1), Ok(0));
+        assert_eq!(FanPolicyState::decode_mode_0x20802608(0, 0x56, 0), Ok(2));
+    }
+
+    #[test]
+    fn power_cap_governor_enforces_closed_loop_and_open_loop_limits() {
+        let mut gov = PowerCapGovernor::new(300_000, 74, 172);
+        // Closed-loop: above 200 W cap steps down by 2 NDIV/tick.
+        assert_eq!(gov.tick(200_000, 172, Some(220_000)), 170);
+        assert_eq!(gov.tick(200_000, 172, Some(205_000)), 168);
+        // Within 10 W hysteresis band holds steady.
+        assert_eq!(gov.tick(200_000, 172, Some(195_000)), 168);
+        // Below hysteresis band steps back up.
+        assert_eq!(gov.tick(200_000, 172, Some(180_000)), 170);
+
+        // Open-loop (no INA3221 sensor): 200 W cap lowers 172 NDIV proportionally.
+        let cap_200 = gov.tick(200_000, 172, None);
+        assert!(cap_200 > 74 && cap_200 < 172);
+        // Full 300 W TDP restores unthrottled target NDIV.
+        assert_eq!(gov.tick(300_000, 172, None), 172);
+    }
+}

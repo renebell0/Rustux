@@ -12490,14 +12490,12 @@ Implication for the preemption project: the windows are individually correct-by-
 - Gate saga: gate2 exit(195) unexplained single-run anomaly (no F-lines — same signature class as the documented run-472 ia32test exit(1) flake; did not reproduce in gates 3-7); gates 3/4/5 each caught the its[] test bug (F1288) until fixed; final gate7: `make run` exit 33, 146 tasks, `frames 207083 -> 207083` zero leak, all ia32test exit(0), literal-zero-FAIL.
 - cve-now sweeps empty (compat syscall/iovec/timespec classes n/a); user-requested CVE-2026-98232 (scsi_cdl_enable MODE SENSE length validation, malicious USB-storage ATA device) checked — NOT APPLICABLE: rustux's virtio-scsi is a minimal driver (INQUIRY/READ CAPACITY(10) probe + read/write/flush + SG_IO passthrough); no MODE SENSE parsing, no CDL enable path, no SCSI midlayer scan exists.
 - Remaining ia32 gaps (all documented, low-value): getdents(141) third dirent layout, oldstat 106-108, olduname 109/59, adjtimex 124, ipc(117) mtype widths, landlock (deliberately deferred), ~200 obsolete nrs.
-<<<<<<< HEAD
 ## run-479 — permtest: non-root denial-matrix proof (the EPERM errata closer)
 
 - The suite runs uid 0, so every denial path was audit-recorded `needs_validation: non-root context` since run-429/442 era. permtest mints fixtures as root (0600/0644 files, 0755 dir), then a setuid(1000) child probes: foreign-0600 read EACCES, foreign-0644 write EACCES, foreign chmod/chown EPERM, create-in-root-dir EACCES, cross-uid kill(sig0) EPERM, cross-uid PTRACE_ATTACH EPERM, cross-uid process_vm_readv EPERM (the run-408 ptrace_may_access enforcement), hidepid foreign /proc cmdline unresolvable; parent reaps + owner positive controls.
 - Gate: make run exit 33, 147 tasks (+1 member), frames 207084 -> 207084 zero leak, all 13 probes ok, permtest exit(0) 0 failures.
 - No kernel diff — pure validation; the enforcement being proven belongs to run-408/410/411/412/430. cve-now sweep vendor-only. Ledger unchanged.
 - Errata: none. The setuid(1000) dance needs no return path (child exits non-root). ptrace attach probe is side-effect-free since the attach never succeeds.
-=======
 
 ## run-480 — ia32 memory-mgmt + sched + timer + xattr batch: ~45 int80 arms
 
@@ -12513,7 +12511,6 @@ Implication for the preemption project: the windows are individually correct-by-
 - **Late-run context difference**: the last ia32test invocation of a boot runs with a SHARED mm (harness clone) — mremap correctly EINVALs there (`mm_is_shared`), so the test accepts `mm || -22`. Also the missing-exit-line anomaly was my own 50ms ITIMER_REAL: under a slow gate (>100s boots happen) SIGALRM fired between arm and disarm and killed the task silently — widened to 500ms matching the posix-timer block. Pre-existing flake noted: the run-470-era `cur32[2]==1 && cur32[3]==0` timer_gettime32 residual check (F880) is tick-boundary racy — failed once under load, not mine, left as-is.
 - Gate: `make run` exit 33 x2 (final: all 6 ia32test exit(0) incl. the shared-mm late run), 146 tasks, `frames 207083 -> 207083` zero leak, literal-zero-FAIL (msgtest EIDRM chronic flake only). cve-now sweep empty.
 - Remaining ia32 gaps (all documented, low-value): SysV direct nrs 393-402+420 need old ipc_perm/*_ds layout conversion (deep, like the msg family); AIO io_setup family 245-249 needs aio_context32/iocb-ptr widths; uid/gid 32-variant tail 199-216 (minus 211 now fixed); signal tail rt_sigpending/sigsuspend/sigqueueinfo sigset widths; waitid(284) siginfo32 layout; getdents(141) third dirent layout; oldstat/olduname/adjtimex/ipc(117); landlock deferred; ~200 obsolete nrs.
->>>>>>> bd563a3 (docs: run-479 — ia32 memory/sched/timer/xattr batch, sys_mlock compat fix)
 
 ## run-481 — ia32 uid/gid 32-variant tail: chown family + credentials, ~20 int80 arms
 
@@ -12734,3 +12731,23 @@ Implication for the preemption project: the windows are individually correct-by-
 - **Audit round 1 CHANGES_REQUESTED → all fixed pre-commit**: F1 CRITICAL link()/rename() could plant a vfile under proc/ — ll_fs_check exempts proc/ so the planted inode escaped every right (reachable only now that REFER allows cross-parent moves; same-parent proc/ links were already impossible since proc/ holds no vfiles) → EROFS guards on `new` in fs_linkat+fs_rename mirroring mknod/symlink/O_CREAT (all other vfile/vdir mint paths audited: mkdir ENOENTs on the synthetic proc parent, tmpfile/memfd names are synthetic-unlinked, dev_init/ptmx are boot-time); F2 MED add_rule tied dir-only rights (READ_DIR/REMOVE_*/MAKE_*/REFER) to file scopes → EINVAL, file scopes keep EXECUTE/WRITE_FILE/READ_FILE; F3 LOW errno ordering → trm gated on !noreplace (NOREPLACE answers EEXIST without removing), ll_reparent gated on live source so missing old keeps ENOENT; F4 LOW test gaps → lltest child2 gained rename-over-target EACCES (trm before REFER), link/rename-into-proc EROFS, file-scope dir-right EINVAL probes.
 - cve-now `landlock` sweep: CVE-2026-89560 (whiteout creation needs MAKE_REG — N/A: RENAME_WHITEOUT/EXCHANGE → EINVAL, no overlayfs whiteout path), CVE-2026-72183 (SCOPE_SIGNAL SIGIO bypass — N/A: scoped signal rights are ABI v10+, unimplemented), CVE-2026-46057 (LOG_SUBDOMAINS_OFF fork inheritance — N/A: ABI v10+ logging), CVE-2024-42318 (cred_transfer — still N/A per run-499).
 - Gate: `make run` exit 33, frames 207056->207056 zero leak, lltest exit(0) + children exit(100)/exit(200) all probes ok (reparent ok, gain/no-REFER EXDEV, rename-over EACCES, proc EROFS, file-scope dir-right EINVAL).
+## nvdriver M0 — vendored build integration (run-480, Dec 2)
+
+Milestone M0 of docs/nvdriver-integration.md landed: nv_rs_abi + nv_rs_core
+vendored into vendor/nv-rs/ (upstream pin db720ba, MIT, LICENSE included,
+refresh procedure in vendor/nv-rs/UPSTREAM); kernel links nv-rs-core as a
+cargo dependency; boot-time smoke proof calls the pure chip_arch::profile_for
+with GA102's PMC_BOOT_42 identity (arch 0x17 impl 2 — the RTX 3090 Ti) and
+logs resolution. Verified: "rustux: nvdriver: GA102 profile present,
+gsp=true mmu=Ver2"; boot test PASS exit 33; zero kernel-logic diff beyond
+the smoke. Key build facts: host rustc 1.100.0 == nvdriver's pinned
+toolchain; both crates compile clean for x86_64-unknown-none AND as cargo
+deps for x86_64-unknown-uefi; nested-workspace inheritance forced vendored
+copies with flattened Cargo.tomls over a git submodule (cargo resolves
+path deps inside the primary workspace tree against the outer root);
+vendor/** excluded in root workspace. Audit (quick, scoped): no new attack
+surface — crate is dead code except one pure constant-input call; nv_rs_core
+is forbid(unsafe), cannot express MMIO/unsafe; supply-chain mitigated by
+pin + vendored copy; cve-now: no entries for nvdriver, zero external crate
+deps. Next: M1 PCI probe (vendor 0x10de scan, PMC_BOOT read via BAR0) —
+qemu-verifiable structure, hardware-gated for real proof.

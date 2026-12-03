@@ -1,0 +1,426 @@
+//! Original DCB header decoder `_nv000066rm` and signature gate `_nv000071rm`.
+use super::rom_validate::SafetyError;
+use nv_rs_abi::NvStatus;
+fn put(output: &mut [u8; 60], index: usize, value: u32) {
+    output[index..index + 4].copy_from_slice(&value.to_le_bytes());
+}
+/// CPU-image subset. The original initial raw version-byte read is unchecked;
+/// an out-of-backing pointer is an explicit safety error here.
+pub fn parse_header(
+    data: &[u8],
+    offset: u32,
+    output: &mut [u8; 60],
+) -> Result<NvStatus, SafetyError> {
+    let offset = offset as usize;
+    let version = *data.get(offset).ok_or(SafetyError::Bounds)?;
+    if !(0x40..=0x43).contains(&version) {
+        return Ok(NvStatus(0x40));
+    }
+    output.fill(0);
+    let base_bytes = if version == 0x43 { 53 } else { 23 };
+    let Some(base) = data.get(offset..offset.saturating_add(base_bytes)) else {
+        return Ok(NvStatus(0x37));
+    };
+    let length = base[1] as usize;
+    if (version == 0x43 && length < 53) || (version != 0x43 && length < 23) {
+        return Ok(NvStatus(0x40));
+    }
+    let needed = if version == 0x43 {
+        53
+    } else if length >= 35 {
+        35
+    } else if length >= 27 {
+        27
+    } else if length >= 25 {
+        25
+    } else {
+        23
+    };
+    let Some(input) = data.get(offset..offset.saturating_add(needed)) else {
+        return Ok(NvStatus(0x37));
+    };
+    let mut values = [0u32; 17];
+    for index in 0..4 {
+        values[index] = u32::from(input[index]);
+    }
+    let mut position = 4;
+    for (index, value) in values.iter_mut().enumerate().skip(4) {
+        let bytes = if version == 0x43 {
+            if index == 12 {
+                1
+            } else {
+                4
+            }
+        } else if index == 5 || index >= 15 {
+            4
+        } else if index == 12 {
+            1
+        } else {
+            2
+        };
+        if position + bytes > needed {
+            break;
+        }
+        let mut scalar = [0; 4];
+        scalar[..bytes].copy_from_slice(&input[position..position + bytes]);
+        *value = u32::from_le_bytes(scalar);
+        position += bytes;
+    }
+    put(output, 0, values[1]);
+    output[4] = values[2] as u8;
+    output[5] = values[3] as u8;
+    for (index, value) in values.iter().enumerate().take(12).skip(4) {
+        put(output, 8 + (index - 4) * 4, *value);
+    }
+    output[40] = ((values[12] >> 6) & 1) as u8;
+    output[41] = (values[12] >> 7) as u8;
+    if version == 0x43 || length >= 25 {
+        put(output, 44, values[13]);
+    }
+    if version == 0x43 || length >= 27 {
+        put(output, 48, values[14]);
+    }
+    if version == 0x43 || length >= 35 {
+        put(output, 52, values[15]);
+        put(output, 56, values[16]);
+    }
+    Ok(NvStatus::OK)
+}
+/// Both owned image/DCB metadata objects are present in this subset. On parser
+/// failure clear their respective +510/+17c fields; a parsed wrong signature
+/// fails without those mutations. Caller retains the actual image owner.
+pub fn check_signature(
+    data: &[u8],
+    offset: u32,
+    primary_510: &mut u32,
+    dcb_17c: &mut u32,
+) -> Result<NvStatus, SafetyError> {
+    let mut header = [0; 60];
+    let status = parse_header(data, offset, &mut header)?;
+    if status != NvStatus::OK {
+        *primary_510 = 0;
+        *dcb_17c = 0;
+        return Ok(NvStatus(0xffff));
+    }
+    Ok(
+        if u32::from_le_bytes(header[12..16].try_into().unwrap()) == 0x4edcbdcb {
+            NvStatus::OK
+        } else {
+            NvStatus(0xffff)
+        },
+    )
+}
+
+/// DCB 4.x display device type (`word0 & 0xf`) matching `_nv021849rm` / `_nv060138rm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DcbDeviceType {
+    Crt = 0,
+    Tv = 1,
+    Tmds = 2,
+    Lvds = 3,
+    Sdi = 5,
+    Dp = 6,
+    Eol = 0xf,
+}
+
+impl DcbDeviceType {
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v & 0xf {
+            0 => Some(Self::Crt),
+            1 => Some(Self::Tv),
+            2 => Some(Self::Tmds),
+            3 => Some(Self::Lvds),
+            5 => Some(Self::Sdi),
+            6 => Some(Self::Dp),
+            0xf => Some(Self::Eol),
+            _ => None,
+        }
+    }
+}
+
+/// Unpacked DCB 4.x display device entry (8 bytes: `path_word`, `caps_word`)
+/// matching `_nv021849rm` and `_nv060138rm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dcb4xDeviceEntry {
+    pub dev_type: u8,
+    pub i2c_port: u8,
+    pub head_mask: u8,
+    pub connector_index: u8,
+    pub bus: u8,
+    pub location: u8,
+    pub boot_device: bool,
+    pub or_mask: u8,
+    pub sor_link_mask: u8,
+    pub raw_path: u32,
+    pub raw_caps: u32,
+}
+
+impl Dcb4xDeviceEntry {
+    /// Decodes an 8-byte DCB 4.x device entry `(path_word, caps_word)`.
+    pub const fn decode(raw_path: u32, raw_caps: u32) -> Self {
+        Self {
+            dev_type: (raw_path & 0xf) as u8,
+            i2c_port: ((raw_path >> 4) & 0xf) as u8,
+            head_mask: ((raw_path >> 8) & 0xf) as u8,
+            connector_index: ((raw_path >> 12) & 0xf) as u8,
+            bus: ((raw_path >> 16) & 0xf) as u8,
+            location: ((raw_path >> 20) & 0x3) as u8,
+            boot_device: ((raw_path >> 22) & 0x1) != 0,
+            or_mask: ((raw_path >> 24) & 0xf) as u8,
+            sor_link_mask: ((raw_caps >> 4) & 0x3) as u8,
+            raw_path,
+            raw_caps,
+        }
+    }
+
+    pub const fn is_eol(&self) -> bool {
+        self.dev_type == 0xf
+    }
+
+    pub const fn device_type(&self) -> Option<DcbDeviceType> {
+        DcbDeviceType::from_u8(self.dev_type)
+    }
+}
+
+/// Unpacked DCB 4.x connector table entry (4 bytes) matching `_nv060138rm` (`connector_type`
+/// byte 0, `location` bits 16..19, `hotplug_mask` bits 20..23, `dp2tmds` bit 24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcbConnectorEntry {
+    pub connector_type: u8,
+    pub index: u8,
+    pub location: u8,
+    pub hotplug_mask: u8,
+    pub dp2tmds_dongle: bool,
+    pub raw: u32,
+}
+
+impl DcbConnectorEntry {
+    pub const fn decode(raw: u32) -> Self {
+        Self {
+            connector_type: (raw & 0xff) as u8,
+            index: ((raw >> 8) & 0xf) as u8,
+            location: ((raw >> 16) & 0xf) as u8,
+            hotplug_mask: ((raw >> 20) & 0xf) as u8,
+            dp2tmds_dongle: ((raw >> 24) & 1) != 0,
+            raw,
+        }
+    }
+
+    /// `0xff` terminates the DCB connector table.
+    pub const fn is_skip(&self) -> bool {
+        self.connector_type == 0xff
+    }
+}
+
+/// Unpacked DCB 4.x I2C / CCB port entry (4 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcbI2cEntry {
+    pub write_port: u8,
+    pub read_port: u8,
+    pub access_type: u8,
+    pub aux_channel: u8,
+    pub speed_khz: u16,
+    pub raw: u32,
+}
+
+impl DcbI2cEntry {
+    pub const fn decode(raw: u32) -> Self {
+        let access_type = ((raw >> 24) & 0xff) as u8;
+        let speed_code = ((raw >> 16) & 0x7) as u8;
+        let speed_khz = match speed_code {
+            0 => 100,
+            1 => 20,
+            2 => 40,
+            3 => 100,
+            4 => 200,
+            5 => 400,
+            6 => 300,
+            _ => 100,
+        };
+        Self {
+            write_port: (raw & 0xff) as u8,
+            read_port: ((raw >> 8) & 0xff) as u8,
+            access_type,
+            aux_channel: (raw & 0x1f) as u8,
+            speed_khz,
+            raw,
+        }
+    }
+
+    pub const fn is_unused(&self) -> bool {
+        self.access_type == 0xff
+    }
+}
+
+/// Unpacked DCB 4.0 (`"1d"`) and DCB 4.1 (`"1d1w"`) GPIO table entry
+/// matching `_nv059910rm` (`0x64262c0`) bit-for-bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcbGpioEntry {
+    pub pin: u8,
+    pub function: u8,
+    pub off_data: u8,
+    pub off_enable: u8,
+    pub on_data: u8,
+    pub on_enable: u8,
+    pub pwm: u8,
+    pub mode: u8,
+    pub input_hw_enum: u8,
+    pub output_hw_enum: u8,
+    pub init_state: u8,
+}
+
+impl DcbGpioEntry {
+    /// Decodes a DCB 4.0 32-bit GPIO entry (`_nv059910rm` `version == 0x40`).
+    /// Returns `None` if the entry is marked unused (`function == 0xff`).
+    pub const fn decode_v40(word: u32) -> Option<Self> {
+        let function = ((word >> 8) & 0xff) as u8;
+        if function == 0xff {
+            return None;
+        }
+        let output_hw_enum = ((word >> 16) & 0x7) as u8;
+        let pin = if output_hw_enum == 1 {
+            0xff
+        } else {
+            (word & 0x1f) as u8
+        };
+        Some(Self {
+            pin,
+            function,
+            off_data: ((word >> 27) & 1) as u8,
+            off_enable: ((word >> 28) & 1) as u8,
+            on_data: ((word >> 29) & 1) as u8,
+            on_enable: ((word >> 30) & 1) as u8,
+            pwm: ((word >> 31) & 1) as u8,
+            mode: ((word >> 25) & 3) as u8,
+            input_hw_enum: ((word >> 5) & 7) as u8,
+            output_hw_enum,
+            init_state: ((word >> 24) & 1) as u8,
+        })
+    }
+
+    /// Decodes a DCB 4.1 48-bit (`u32`, `u16`) GPIO entry (`_nv059910rm` `version == 0x41`).
+    /// Returns `None` if the entry is marked unused (`function == 0xff`).
+    pub const fn decode_v41(word0: u32, word1: u16) -> Option<Self> {
+        let function = ((word0 >> 8) & 0xff) as u8;
+        if function == 0xff {
+            return None;
+        }
+        let disabled = (word0 & 0x40) != 0;
+        let pin = if disabled { 0xff } else { (word0 & 0x3f) as u8 };
+        Some(Self {
+            pin,
+            function,
+            off_data: ((word1 >> 4) & 1) as u8,
+            off_enable: ((word1 >> 5) & 1) as u8,
+            on_data: ((word1 >> 6) & 1) as u8,
+            on_enable: ((word1 >> 7) & 1) as u8,
+            pwm: ((word0 >> 31) & 1) as u8,
+            mode: ((word0 >> 16) & 0xff) as u8,
+            input_hw_enum: (word1 & 0xf) as u8,
+            output_hw_enum: ((word0 >> 29) & 1) as u8,
+            init_state: ((word0 >> 7) & 1) as u8,
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Case {
+        spec: [u32; 6],
+        status: u32,
+        output: [u8; 60],
+        gate: u32,
+        primary: u32,
+        dcb: u32,
+    }
+    include!("rom_dcb_vectors.rs");
+    #[test]
+    fn original_header_bytes_status_and_gate_mutations_match() {
+        for (index, case) in DCB_CASES.iter().enumerate() {
+            let [declared, offset, version, length, flags, magic] = case.spec;
+            let mut data = [0u8; 256];
+            for (i, value) in data.iter_mut().enumerate() {
+                *value = (i * 7 + 3) as u8;
+            }
+            let off = offset as usize;
+            data[off..off + 4].copy_from_slice(&[version as u8, length as u8, 5, 8]);
+            let magic_offset = off + if version == 0x43 { 8 } else { 6 };
+            data[magic_offset..magic_offset + 4].copy_from_slice(&magic.to_le_bytes());
+            data[off + if version == 0x43 { 36 } else { 22 }] = flags as u8;
+            let data = &data[..declared as usize];
+            let mut output = [0xa5; 60];
+            assert_eq!(
+                parse_header(data, offset, &mut output).unwrap().0,
+                case.status,
+                "case {index}"
+            );
+            assert_eq!(output, case.output, "case {index}");
+            let mut primary = 0xaabbccdd;
+            let mut dcb = 0x11223344;
+            assert_eq!(
+                check_signature(data, offset, &mut primary, &mut dcb)
+                    .unwrap()
+                    .0,
+                case.gate,
+                "case {index}"
+            );
+            assert_eq!((primary, dcb), (case.primary, case.dcb), "case {index}");
+        }
+    }
+    #[test]
+    fn unchecked_original_pointer_does_not_escape_backing() {
+        let mut out = [0xa5; 60];
+        assert_eq!(parse_header(&[], 0, &mut out), Err(SafetyError::Bounds));
+        assert_eq!(out, [0xa5; 60]);
+    }
+
+    #[test]
+    fn dcb4x_device_connector_i2c_and_gpio_unpack_match_580() {
+        // DP device on SOR2 (or_mask=4), head_mask=0xf, connector=2, i2c=3, link_mask=1
+        let dev = Dcb4xDeviceEntry::decode(0x0441_2f36, 0x0000_0010);
+        assert_eq!(dev.device_type(), Some(DcbDeviceType::Dp));
+        assert_eq!(dev.i2c_port, 3);
+        assert_eq!(dev.head_mask, 0xf);
+        assert_eq!(dev.connector_index, 2);
+        assert_eq!(dev.or_mask, 4);
+        assert_eq!(dev.sor_link_mask, 1);
+        assert!(dev.boot_device);
+        assert!(!dev.is_eol());
+
+        let conn = DcbConnectorEntry::decode(0x0121_0346);
+        assert_eq!(conn.connector_type, 0x46);
+        assert_eq!(conn.index, 3);
+        assert_eq!(conn.location, 1);
+        assert_eq!(conn.hotplug_mask, 2);
+        assert!(conn.dp2tmds_dongle);
+
+        let i2c = DcbI2cEntry::decode(0x0505_0102);
+        assert_eq!(i2c.write_port, 2);
+        assert_eq!(i2c.read_port, 1);
+        assert_eq!(i2c.speed_khz, 400);
+        assert_eq!(i2c.access_type, 5);
+        assert!(!i2c.is_unused());
+
+        // DCB 4.0 GPIO entry (_nv059910rm)
+        let g40 = DcbGpioEntry::decode_v40(0xaa02_1405).unwrap();
+        assert_eq!(g40.pin, 5);
+        assert_eq!(g40.function, 0x14);
+        assert_eq!(g40.output_hw_enum, 2);
+        assert_eq!(g40.off_data, 1);
+        assert_eq!(g40.on_data, 1);
+        assert_eq!(g40.pwm, 1);
+        assert!(DcbGpioEntry::decode_v40(0x0000_ff00).is_none());
+
+        // DCB 4.1 GPIO entry (_nv059910rm)
+        let g41 = DcbGpioEntry::decode_v41(0xa003_2209, 0x00a5).unwrap();
+        assert_eq!(g41.pin, 9);
+        assert_eq!(g41.function, 0x22);
+        assert_eq!(g41.mode, 3);
+        assert_eq!(g41.pwm, 1);
+        assert_eq!(g41.output_hw_enum, 1);
+        assert_eq!(g41.input_hw_enum, 5);
+        assert_eq!(g41.off_enable, 1);
+        assert_eq!(g41.on_enable, 1);
+    }
+}
