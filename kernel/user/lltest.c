@@ -15,9 +15,12 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <signal.h>
 #include <sys/syscall.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -56,9 +59,20 @@ static int fails;
 #define LL_NET_BIND_TCP     0x1
 #define LL_NET_CONNECT_TCP  0x2
 
+// ABI v6 scope flags (ruleset_attr.scoped).
+#define LL_SCOPE_ABSTRACT_UNIX_SOCKET  0x1
+#define LL_SCOPE_SIGNAL                0x2
+
 struct ll_attr {
     uint64_t handled_fs;
     uint64_t handled_net;
+};
+
+// ABI v6 attr gains the scoped u64 — size 24.
+struct ll_attr3 {
+    uint64_t handled_fs;
+    uint64_t handled_net;
+    uint64_t scoped;
 };
 
 // landlock_path_beneath_attr is PACKED: u64 + s32 = 12 bytes.
@@ -76,6 +90,29 @@ struct ll_netport {
 static long ll_create(uint64_t fs, uint64_t net, uint64_t size, uint64_t flags) {
     struct ll_attr a = { fs, net };
     return syscall(SYS_landlock_create_ruleset, &a, size, flags);
+}
+static long ll_create6(uint64_t fs, uint64_t net, uint64_t scoped) {
+    struct ll_attr3 a = { fs, net, scoped };
+    return syscall(SYS_landlock_create_ruleset, &a, 24, 0);
+}
+// Bind an AF_UNIX socket to an abstract (\0-prefixed) name.
+static int ll_ubind(int fd, const char *name, int namelen) {
+    struct sockaddr_un u;
+    memset(&u, 0, sizeof u);
+    u.sun_family = AF_UNIX;
+    u.sun_path[0] = 0;
+    memcpy(&u.sun_path[1], name, namelen);
+    return bind(fd, (struct sockaddr *)&u,
+                (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + namelen));
+}
+static int ll_ubind_path(int fd, const char *path) {
+    struct sockaddr_un u;
+    memset(&u, 0, sizeof u);
+    u.sun_family = AF_UNIX;
+    strncpy(u.sun_path, path, sizeof u.sun_path - 1);
+    return bind(fd, (struct sockaddr *)&u,
+                (socklen_t)(offsetof(struct sockaddr_un, sun_path)
+                            + strlen(path) + 1));
 }
 static long ll_add(long rs, uint64_t type, const void *attr, uint64_t flags) {
     return syscall(SYS_landlock_add_rule, rs, type, attr, flags);
@@ -103,18 +140,38 @@ static void tinyfile(const char *path) {
     printf("lltest child FAIL %s (errno=%d)\n", tag, errno); cf++; } \
 } while (0)
 
+// SIGUSR1 handlers for the ABI v6 SIGIO/fown probes — the scoped
+// child counts its own deliveries; the parent counts the one the
+// scope gate must drop.
+static volatile int got_usr1_self;
+static volatile int got_usr1_parent;
+static void usr1_self(int s) { (void)s; got_usr1_self++; }
+static void usr1_parent(int s) { (void)s; got_usr1_parent++; }
+
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 5,
-          "create_ruleset VERSION flag returns ABI 5");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 6,
+          "create_ruleset VERSION flag returns ABI 6");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
           "create_ruleset bad flags EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 4, 0), EINVAL),
           "create_ruleset undersized attr EINVAL");
-    check(llerr(ll_create(LL_ALL_FS, 0, 24, 0), EINVAL),
+    // ABI v6: size 24 is the scoped-attr size; 32 is still EINVAL.
+    {
+        long t6 = ll_create6(LL_ALL_FS, 0, 0);
+        check(t6 >= 0, "create_ruleset v6-size attr ok");
+        if (t6 >= 0) close(t6);
+    }
+    check(llerr(ll_create(LL_ALL_FS, 0, 32, 0), EINVAL),
           "create_ruleset oversized attr EINVAL");
+    // Unknown scope bits EINVAL; a scope-only ruleset is legal
+    // (handled_fs==handled_net==0 but scoped!=0 → no ENOMSG).
+    check(llerr(ll_create6(0, 0, 4), EINVAL),
+          "create_ruleset unknown scope EINVAL");
+    check(llerr(ll_create6(0, 0, 0), ENOMSG),
+          "create_ruleset empty v6 attr ENOMSG");
     // ABI v5: IOCTL_DEV (bit 15) is now known; RESOLVE_UNIX
     // (bit 16, ABI v9) is the unknown-right probe.
     check(llerr(ll_create(LL_ALL_FS | (1ULL << 16), 0, 8, 0), EINVAL),
@@ -973,6 +1030,263 @@ int main(void) {
     waitpid(pid, &st, 0);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 212,
           "IOCTL_DEV unhandled child: auto-grant ok");
+
+    // The v5 rulesets are spent — free their fd slots before the
+    // v6 fixtures so forked children stay under MAX_FDS.
+    close(rs_iog);
+    close(rs_iod);
+    close(rs_ion);
+
+    // --- ABI v6 fixtures: two scope-only rulesets (no fs/net
+    // rights — ENOMSG must not fire) and three unscoped unix
+    // endpoints the scoped children will probe. The parent's
+    // domain stays empty, so every socket it mints carries an
+    // empty domain snapshot — the "outside the subtree" server.
+    long rs_sig = ll_create6(0, 0, LL_SCOPE_SIGNAL);
+    check(rs_sig >= 0, "create_ruleset v6 SIGNAL scope ok");
+    long rs_abs = ll_create6(0, 0, LL_SCOPE_ABSTRACT_UNIX_SOCKET);
+    check(rs_abs >= 0, "create_ruleset v6 ABSTRACT scope ok");
+    int lsn_abs = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(lsn_abs >= 0
+          && ll_ubind(lsn_abs, "llabs", 5) == 0
+          && listen(lsn_abs, 4) == 0,
+          "abstract listener llabs ok");
+    int dgn_abs = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check(dgn_abs >= 0 && ll_ubind(dgn_abs, "lldg", 4) == 0,
+          "abstract dgram lldg ok");
+    int lsn_pn = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(lsn_pn >= 0
+          && ll_ubind_path(lsn_pn, "lltest_pn.sock") == 0
+          && listen(lsn_pn, 4) == 0,
+          "pathname listener ok");
+
+    // A rival child restricted under a DIFFERENT ruleset gives the
+    // SIGNAL probe a true sibling subtree — forked from the
+    // unscoped parent so its stack shares no node with rs_sig's.
+    pid_t rival = -1;
+    if (rs_abs >= 0) {
+        rival = fork();
+        if (rival == 0) {
+            ll_restrict(rs_abs, 0);
+            for (;;) pause();
+        }
+    }
+    // --- ABI v6 SIGNAL child: kill/sigqueue to a task outside
+    // the scoped subtree answers EPERM; targets inside the same
+    // domain lineage (self, inherited children, scoped
+    // descendants) pass.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_sig, 0) == 0, "rs_sig restrict self");
+        // Self is trivially inside the scope.
+        cchk(kill((pid_t)syscall(SYS_getpid), 0) == 0,
+              "signal self ok");
+        // A forked descendant shares our hierarchy nodes — still
+        // inside the subtree, so the probe passes.
+        pid_t g = fork();
+        cchk(g > 0, "fork domain child");
+        if (g == 0) {
+            for (;;) pause();
+        }
+        if (g > 0) {
+            cchk(kill(g, 0) == 0, "signal domain child ok");
+            kill(g, 9);
+            waitpid(g, NULL, 0);
+        }
+        // A deeper descendant (extra restrict on top) stays inside.
+        pid_t s2 = fork();
+        if (s2 == 0) {
+            ll_restrict(rs_abs, 0);
+            for (;;) pause();
+        }
+        if (s2 > 0) {
+            usleep(10000);
+            cchk(kill(s2, 0) == 0, "signal descendant ok");
+            kill(s2, 9);
+            waitpid(s2, NULL, 0);
+        }
+        // The unrestricted parent is outside every scoped
+        // subtree — even a sig-0 probe must EPERM.
+        cchk(kill((pid_t)syscall(SYS_getppid), 0) == -1
+            && errno == EPERM, "signal parent EPERM");
+        // The rival's domain ([abs@M]) shares no node with ours
+        // ([sig@N]) — a true sibling subtree → EPERM.
+        if (rival > 0) {
+            cchk(kill(rival, 0) == -1 && errno == EPERM,
+                  "signal sibling subtree EPERM");
+        }
+        _exit(201 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 201,
+          "SIGNAL child: subtree ok, outside EPERM");
+    if (rival > 0) {
+        kill(rival, 9);
+        waitpid(rival, NULL, 0);
+    }
+
+    // --- ABI v6 ABSTRACT_UNIX_SOCKET child: connect/sendto to
+    // an abstract peer minted outside the scoped subtree answers
+    // EPERM; a listener minted INSIDE the same subtree is reachable.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_abs, 0) == 0, "rs_abs restrict self");
+        struct sockaddr_un au;
+        memset(&au, 0, sizeof au);
+        au.sun_family = AF_UNIX;
+        // Stream connect to the parent's abstract listener —
+        // the listener's empty domain is outside our subtree.
+        au.sun_path[0] = 0;
+        memcpy(&au.sun_path[1], "llabs", 6);
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&au,
+              offsetof(struct sockaddr_un, sun_path) + 6) == -1
+            && errno == EPERM, "connect abstract outside EPERM");
+        if (s >= 0) close(s);
+        // Unbound abstract name: lookup fails before the scope
+        // gate — ENOENT, never EPERM.
+        memcpy(&au.sun_path[1], "llnone", 6);
+        s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&au,
+              offsetof(struct sockaddr_un, sun_path) + 6) == -1
+            && errno == ECONNREFUSED, "connect unbound ECONNREFUSED");
+        if (s >= 0) close(s);
+        // Pathname sockets are filesystem objects — the abstract
+        // scope must not mediate them.
+        s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&(struct sockaddr_un){
+                  .sun_family = AF_UNIX,
+                  .sun_path = "lltest_pn.sock"},
+              sizeof(struct sockaddr_un)) == 0,
+              "connect pathname ok");
+        if (s >= 0) close(s);
+        // Dgram sendto the parent's abstract dgram — EPERM.
+        int d = socket(AF_UNIX, SOCK_DGRAM, 0);
+        cchk(d >= 0, "dgram socket ok");
+        au.sun_path[0] = 0;
+        memcpy(&au.sun_path[1], "lldg", 5);
+        cchk(d >= 0 && sendto(d, "x", 1, 0,
+              (struct sockaddr *)&au,
+              offsetof(struct sockaddr_un, sun_path) + 5) == -1
+            && errno == EPERM, "sendto abstract outside EPERM");
+        // Dgram connect() runs the same gate.
+        cchk(d >= 0 && connect(d, (struct sockaddr *)&au,
+              offsetof(struct sockaddr_un, sun_path) + 5) == -1
+            && errno == EPERM, "dgram connect abstract EPERM");
+        if (d >= 0) close(d);
+        // Inside the subtree: this child's own abstract listener
+        // snapshots OUR domain — a forked grandchild shares the
+        // node ids, so its connect must pass the scope gate.
+        int ml = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(ml >= 0 && ll_ubind(ml, "llmine", 6) == 0
+            && listen(ml, 4) == 0, "own abstract listener ok");
+        pid_t g = fork();
+        if (g == 0) {
+            au.sun_path[0] = 0;
+            memcpy(&au.sun_path[1], "llmine", 7);
+            int gs = socket(AF_UNIX, SOCK_STREAM, 0);
+            int gr = gs >= 0
+                ? connect(gs, (struct sockaddr *)&au,
+                    offsetof(struct sockaddr_un, sun_path) + 7)
+                : -1;
+            _exit(gr == 0 ? 0 : 1);
+        }
+        if (g > 0) {
+            int gst = 0;
+            waitpid(g, &gst, 0);
+            cchk(WIFEXITED(gst) && WEXITSTATUS(gst) == 0,
+                  "connect inside subtree ok");
+        }
+        if (ml >= 0) close(ml);
+        // Landlock ptrace restriction (hook_ptrace_access_check):
+        // a confined tracer may only attach inside its own domain
+        // subtree — the unscoped parent is outside → EPERM; our
+        // own child (same domain) and a deeper descendant pass.
+        pid_t pt = fork();
+        if (pt == 0) {
+            for (;;) pause();
+        }
+        if (pt > 0) {
+            usleep(10000);
+            cchk(ptrace(PTRACE_ATTACH, (pid_t)syscall(SYS_getppid),
+                  0, 0) == -1 && errno == EPERM,
+                  "ptrace parent EPERM");
+            cchk(ptrace(PTRACE_ATTACH, pt, 0, 0) == 0,
+                  "ptrace domain child ok");
+            ptrace(PTRACE_DETACH, pt, 0, 0);
+            kill(pt, 9);
+            waitpid(pt, NULL, 0);
+            pid_t pd = fork();
+            if (pd == 0) {
+                ll_restrict(rs_sig, 0);
+                for (;;) pause();
+            }
+            if (pd > 0) {
+                usleep(10000);
+                cchk(ptrace(PTRACE_ATTACH, pd, 0, 0) == 0,
+                      "ptrace deeper descendant ok");
+                ptrace(PTRACE_DETACH, pd, 0, 0);
+                kill(pd, 9);
+                waitpid(pd, NULL, 0);
+            }
+        }
+        _exit(202 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 202,
+          "ABSTRACT child: outside EPERM, inside subtree ok");
+
+    // --- ABI v6 SIGNAL-via-SIGIO child: the F_SETOWN-time domain
+    // snapshot gates fown signal delivery — an armed fd whose
+    // owner sits outside the scoped subtree drops the signal.
+    // The parent installs its SIGUSR1 handler up front so a
+    // wrongly-delivered signal is observed, not fatal.
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = usr1_parent;
+        sigaction(SIGUSR1, &sa, NULL);
+    }
+    got_usr1_parent = 0;
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = usr1_self;
+        sigaction(SIGUSR1, &sa, NULL);
+        cchk(ll_restrict(rs_sig, 0) == 0, "rs_sig restrict self(2)");
+        int pfd[2];
+        cchk(pipe(pfd) == 0, "sigpipe pipe ok");
+        // Arm the READ end: O_ASYNC + owner = the unrestricted
+        // parent + F_SETSIG SIGUSR1. The fown domain snapshot is
+        // OUR scoped domain; the delivery target (parent) is
+        // outside it → the signal must drop.
+        fcntl(pfd[0], F_SETFL, fcntl(pfd[0], F_GETFL) | O_ASYNC);
+        fcntl(pfd[0], F_SETSIG, SIGUSR1);
+        cchk(fcntl(pfd[0], F_SETOWN, (int)syscall(SYS_getppid)) == 0,
+              "F_SETOWN parent ok");
+        got_usr1_self = 0;
+        cchk(write(pfd[1], "x", 1) == 1, "sigio write outside ok");
+        usleep(50000);
+        // Re-arm to ourselves: same-domain target delivers.
+        cchk(fcntl(pfd[0], F_SETOWN, (int)syscall(SYS_getpid)) == 0,
+              "F_SETOWN self ok");
+        cchk(write(pfd[1], "y", 1) == 1, "sigio write self ok");
+        usleep(50000);
+        cchk(got_usr1_self >= 1, "sigio self-domain delivered");
+        close(pfd[0]);
+        close(pfd[1]);
+        _exit(203 + cf);
+    }
+    waitpid(pid, &st, 0);
+    usleep(50000);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 203,
+          "SIGIO child: self-domain delivered ok");
+    check(got_usr1_parent == 0,
+          "SIGIO fown: outside-domain signal dropped");
 
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);

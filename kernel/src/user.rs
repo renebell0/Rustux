@@ -1181,6 +1181,11 @@ const LL_IOCTL_DEV: u64 = 1u64 << 15;
 const LL_NET_BIND_TCP: u64 = 1;
 const LL_NET_CONNECT_TCP: u64 = 1 << 1;
 const LL_NET_KNOWN: u64 = 0x3;
+/// Scope flags (ruleset_attr.scoped, ABI v6): restrict the domain
+/// from reaching IPC targets outside its own scoped subtree.
+const LL_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1;
+const LL_SCOPE_SIGNAL: u64 = 1 << 1;
+const LL_SCOPES_KNOWN: u64 = 0x3;
 /// OFD mask for kinds no path mediates (pipes, sockets, anon
 /// inodes, unlinked files) — every right passes.
 const LL_MASK_ALL: u64 = u64::MAX;
@@ -1208,6 +1213,9 @@ struct LandlockRs {
     handled_fs: u64,
     /// ABI v4: handled_access_net — TCP BIND/CONNECT bits only.
     handled_net: u64,
+    /// ABI v6: scope mask claimed at create_ruleset — applies to
+    /// the domain layer this ruleset is pushed into.
+    scoped: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
     net_rules: [Option<LlNetRule>; MAX_LL_RULES],
@@ -1223,6 +1231,158 @@ struct LandlockRs {
 
 static mut LANDLOCKS: [Option<LandlockRs>; MAX_LANDLOCK] =
     [const { None }; MAX_LANDLOCK];
+
+/// One domain layer: the ruleset it enforces plus a unique node id
+/// minted per restrict_self push. Fork copies entries verbatim so
+/// siblings share ancestor nodes — upstream's landlock_hierarchy
+/// object identity, which domain_is_scoped compares.
+#[derive(Clone, Copy)]
+struct LlLayer {
+    rs: u8,
+    node: u64,
+}
+
+/// Monotonic node-id source for restrict_self pushes.
+static mut LL_NODE_SEQ: u64 = 1;
+
+/// ABI v6 scope snapshot — one (hierarchy node, scope mask) pair
+/// per domain layer, captured from a task's llayers or a socket's
+/// creator. Self-contained: the scope mask is read from the
+/// ruleset at capture time, so no ruleset refs are needed and the
+/// block stays valid after the ruleset is freed.
+#[derive(Clone, Copy)]
+struct LlDomEnt {
+    node: u64,
+    scope: u64,
+}
+
+#[derive(Clone, Copy)]
+struct LlDom {
+    n: u8,
+    e: [LlDomEnt; LL_MAX_LAYERS],
+}
+
+const LL_DOM_NONE: LlDom = LlDom {
+    n: 0,
+    e: [LlDomEnt { node: 0, scope: 0 }; LL_MAX_LAYERS],
+};
+
+/// Materialize a task's domain stack into scope-check pairs.
+fn ll_task_dom(t: &Task, out: &mut LlDom) {
+    out.n = t.nll;
+    for i in 0..t.nll as usize {
+        let le = t.llayers[i];
+        // A dangling ruleset index fails CLOSED like the fs/net
+        // layer walkers — unreachable under correct refcounting,
+        // but a scope gate must never silently drop a layer.
+        let scope = unsafe { &*core::ptr::addr_of!(LANDLOCKS) }
+            .get(le.rs as usize)
+            .and_then(|s| s.as_ref())
+            .map(|r| r.scoped)
+            .unwrap_or(u64::MAX);
+        out.e[i] = LlDomEnt { node: le.node, scope };
+    }
+}
+
+/// Upstream landlock_get_applicable_domain for scopes: the domain
+/// applies iff ANY layer claims the scope bit.
+fn ll_dom_applicable(d: &LlDom, scope: u64) -> bool {
+    d.e[..d.n as usize].iter().any(|e| e.scope & scope != 0)
+}
+
+/// Port of upstream domain_is_scoped() over the flat layer model:
+/// walk the client's deeper-than-server layers for a scope claim
+/// (deny), align depths, then at each shared level a scoped client
+/// layer denies unless server's node at that level is the SAME
+/// hierarchy node (server inside the client's scoped subtree).
+/// `server == None` is upstream's domainless target (server_layer
+/// = -1): every client layer is "deeper", so any scope denies.
+fn ll_domain_scoped(
+    client: &LlDom,
+    server: Option<&LlDom>,
+    scope: u64,
+) -> bool {
+    let mut ci = client.n as i64 - 1;
+    let mut si = server.map_or(-1i64, |s| s.n as i64 - 1);
+    // Client layers deeper than the server's top: any scope here
+    // means the client restricted INSIDE the server's reach.
+    while ci > si {
+        if client.e[ci as usize].scope & scope != 0 {
+            return true;
+        }
+        ci -= 1;
+    }
+    // Server deeper: its extra inner layers don't mediate.
+    while si > ci {
+        si -= 1;
+    }
+    while ci >= 0 {
+        if client.e[ci as usize].scope & scope != 0 {
+            // Same level: allowed only when the server's node IS
+            // the client's node — i.e. server lives inside the
+            // same scoped subtree (descendant or same domain).
+            return match server {
+                Some(s) => s.e[ci as usize].node != client.e[ci as usize].node,
+                None => true,
+            };
+        }
+        ci -= 1;
+    }
+    false
+}
+
+/// Shared scope gate: `cli` is the sender/owner domain snapshot,
+/// `srv` the target's. Denies (upstream EPERM) when cli claims
+/// `scope` in some layer and the target isn't inside cli's scoped
+/// subtree. The applicable check short-circuits before srv is
+/// consulted — callers materialize srv lazily through this.
+fn ll_scope_denied(cli: &LlDom, srv: &LlDom, scope: u64) -> bool {
+    ll_dom_applicable(cli, scope)
+        && ll_domain_scoped(cli, Some(srv), scope)
+}
+
+/// SIGNAL-scope check against a live target task — materializes
+/// the target's domain and applies ll_scope_denied.
+fn ll_signal_denied(cli: &LlDom, t: &Task) -> bool {
+    if !ll_dom_applicable(cli, LL_SCOPE_SIGNAL) {
+        return false;
+    }
+    let mut sdom = LL_DOM_NONE;
+    ll_task_dom(t, &mut sdom);
+    ll_domain_scoped(cli, Some(&sdom), LL_SCOPE_SIGNAL)
+}
+
+/// Landlock ptrace restriction (hook_ptrace_access_check /
+/// domain_scope_le): a landlocked tracer may only attach to a
+/// tracee in its own domain or a more-deeply-restricted one —
+/// the tracer's layer-node stack must be a prefix of the
+/// tracee's. Both sides arrive as node-id snapshots taken
+/// before any TASKS borrow aliases them. An unlandlocked tracer
+/// (tnll == 0) is unrestricted, matching upstream's early 0.
+fn ll_ptrace_ok(
+    tnodes: &[u64; LL_MAX_LAYERS],
+    tnll: usize,
+    enodes: &[u64; LL_MAX_LAYERS],
+    enll: usize,
+) -> bool {
+    tnll == 0
+        || (enll >= tnll && (0..tnll).all(|i| tnodes[i] == enodes[i]))
+}
+
+/// ABI v6 fown_domain analogue: snapshot the caller's domain onto
+/// the OFD for SIGIO scope checks (upstream's file_set_fowner
+/// hook). Stored inline — a cleared owner or an unlandlocked
+/// caller records None; delivery can't fire without an owner
+/// anyway. Infallible: no heap, so no ENOMEM path.
+fn ll_fown_set(o: &mut OpenFile, t: &Task) {
+    o.own_ll = if t.nll == 0 || o.own_pid == 0 {
+        None
+    } else {
+        let mut d = LL_DOM_NONE;
+        ll_task_dom(t, &mut d);
+        Some(d)
+    };
+}
 
 /// Max signalfd instances.
 const MAX_SIGNALFDS: usize = 8;
@@ -3041,6 +3201,13 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
         return ESRCH;
     };
     let me = (my_uid, my_sid, my_tgid);
+    // ABI v6 SIGNAL scope: the caller's domain snapshot — any
+    // layer claiming the scope makes every cross-subtree target
+    // EPERM, exactly like a failed kill_ok_by_cred.
+    let mut cdom = LL_DOM_NONE;
+    if let Some(t) = tasks.get(cur).and_then(|s| s.as_ref()) {
+        ll_task_dom(t, &mut cdom);
+    }
     let hits = |t: &Task| {
         if pid > 0 {
             t.pid == pid as u64 && (tg == 0 || t.tgid == tg)
@@ -3078,18 +3245,26 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
             continue;
         }
         found = true;
+        // Cred permission first, then the ABI v6 scope gate —
+        // both deny with EPERM upstream (security_task_kill runs
+        // inside check_kill_permission after kill_ok_by_cred).
+        // Same-thread-group targets skip the scope gate like
+        // upstream's hook_task_kill early return (NPTL cred
+        // changes must keep working inside a confined group).
+        let perm = kill_permitted(me, t, sig)
+            && (t.tgid == my_tgid || !ll_signal_denied(&cdom, t));
         if pid == -1 {
             // Linux's retval quirk: a -EPERM send doesn't move the
             // result, so any candidate existing at all answers 0.
             ret = 0;
-        } else if kill_permitted(me, t, sig) {
+        } else if perm {
             // __kill_pgrp_info: ANY permitted member answers 0 —
             // a denied send only moves the result when all fail.
             ret = 0;
         } else if ret == ESRCH {
             ret = EPERM_;
         }
-        if sig != 0 && kill_permitted(me, t, sig) {
+        if sig != 0 && perm {
             if let Some(c) = pend_one(t, sig, src) {
                 conts[ncont] = c;
                 ncont += 1;
@@ -3311,6 +3486,11 @@ struct OpenFile {
     /// optional rights (TRUNCATE today) consult this, not the
     /// current domain — upstream's file->allowed_access model.
     ll_allowed: u64,
+    /// ABI v6 SIGNAL scope: the F_SETOWN-time domain snapshot
+    /// (upstream's file->f_security fown_domain), heap-allocated
+    /// only while an owner is armed on a landlocked task. NULL =
+    /// no snapshot — SIGIO delivery then can't be scope-denied.
+    own_ll: Option<LlDom>,
 }
 
 /// A resident task: every resource it owns, in one owned bundle.
@@ -3339,11 +3519,12 @@ pub struct Task {
     /// shared. Bounded like ranges; a full table is ENOMEM.
     shms: [(u64, u64, u8); MAX_SHM_VMAS],
     nshms: usize,
-    /// Landlock domain stack: LANDLOCKS indices, innermost-last.
+    /// Landlock domain stack: ruleset+node pairs, innermost-last.
     /// Inherited across fork AND preserved across execve (Linux
     /// keeps the domain on the cred across both). Each entry pins
-    /// one ruleset ref, dropped in reap().
-    llayers: [u8; LL_MAX_LAYERS],
+    /// one ruleset ref, dropped in reap(). The node id gives ABI
+    /// v6 scope checks upstream's hierarchy-node identity.
+    llayers: [LlLayer; LL_MAX_LAYERS],
     nll: u8,
     /// Index into FDTABS — this task fd table. CLONE_FILES
     /// children share the parent index; fork duplicates it.
@@ -5827,11 +6008,12 @@ impl Task {
     }
 
     fn release_ll(&mut self) {
-        for &li in self.llayers[..self.nll as usize].iter() {
+        for le in self.llayers[..self.nll as usize].iter() {
+            let li = le.rs as usize;
             let dead = {
                 let lls =
                     unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
-                match lls.get_mut(li as usize) {
+                match lls.get_mut(li) {
                     Some(Some(rs)) => {
                         rs.refs -= 1;
                         rs.refs == 0
@@ -5842,7 +6024,7 @@ impl Task {
             if dead {
                 let lls =
                     unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
-                lls[li as usize] = None;
+                lls[li] = None;
             }
         }
         self.nll = 0;
@@ -10938,7 +11120,7 @@ fn load(img: &[u8]) -> Option<Task> {
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
         nshms: 0,
-        llayers: [0; LL_MAX_LAYERS],
+        llayers: [LlLayer { rs: 0, node: 0 }; LL_MAX_LAYERS],
         nll: 0,
         brk_base: 0,
         brk_cur: 0,
@@ -11071,6 +11253,7 @@ fn load(img: &[u8]) -> Option<Task> {
                 nonblock: false,
                 accmode: if i == 0 { 0 } else { 1 },
                 ll_allowed: LL_MASK_ALL,
+                own_ll: None,
             });
             fdt(&t).fds[i] = Some(oi as u16);
         }
@@ -18593,6 +18776,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 nonblock: arg & 0o4000 != 0,
                 accmode: 2,
                 ll_allowed,
+                own_ll: None,
             });
             fdt(t).fds[fi] = Some(oi as u16);
             cloexec_set(t, fi, arg & 0x80000 != 0); // O_CLOEXEC bit
@@ -19337,9 +19521,11 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
     if code >= 0 || code == SI_TKILL {
         return EPERM_;
     }
-    let Some(me) = cur_mut()
-        .map(|t| (t.uid as u64, t.sid, t.tgid))
-    else {
+    let mut cdom = LL_DOM_NONE;
+    let Some(me) = cur_mut().map(|t| {
+        ll_task_dom(t, &mut cdom);
+        (t.uid as u64, t.sid, t.tgid)
+    }) else {
         return ESRCH;
     };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -19355,7 +19541,11 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
         let Some(t) = s else { continue };
         if hits(t) {
             found = true;
-            if kill_permitted(me, t, sig) {
+            // ABI v6 SIGNAL scope — same gate as kill_impl,
+            // including the same-thread-group exemption.
+            if kill_permitted(me, t, sig)
+                && (t.tgid == me.2 || !ll_signal_denied(&cdom, t))
+            {
                 allowed = true;
                 if let Some(c) = pend_one(
                     t,
@@ -20427,6 +20617,7 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
         ll_allowed,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & O_CLOEXEC != 0);
@@ -20941,6 +21132,7 @@ fn mount_fd(t: &mut Task, slot: usize, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -21523,6 +21715,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         nonblock: false,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & 0x1 != 0);
@@ -26214,10 +26407,10 @@ pub fn nt_thread_create(
         llayers: {
             // Each inherited layer pins its ruleset — same ref the
             // parent's layer holds, dropped at this task's reap().
-            for &li in p.llayers[..p.nll as usize].iter() {
+            for le in p.llayers[..p.nll as usize].iter() {
                 if let Some(Some(rs)) =
                     unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
-                        .get_mut(li as usize)
+                        .get_mut(le.rs as usize)
                 {
                     rs.refs += 1;
                 }
@@ -28740,6 +28933,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         nonblock: nb,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     ofds[wo] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
@@ -28750,6 +28944,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         nonblock: nb,
         accmode: 1,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[rf] = Some(ro as u16);
     fdt(t).fds[wf] = Some(wo as u16);
@@ -31668,12 +31863,13 @@ fn ll_layers_allow(t: &Task, path: &[u8], need: u64) -> bool {
     if need == 0 {
         return true;
     }
-    for &li in t.llayers[..t.nll as usize].iter() {
+    for le in t.llayers[..t.nll as usize].iter() {
         // Fail CLOSED on a dangling layer index: correct
         // refcounting makes it unreachable, but a security gate
         // must never silently drop a restriction.
         let Some(Some(rs)) =
-            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(li as usize)
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) })
+                .get(le.rs as usize)
         else {
             return false;
         };
@@ -31745,10 +31941,11 @@ fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
     }
     let op = ll_parent(old);
     let np = ll_parent(new);
-    for &li in t.llayers[..t.nll as usize].iter() {
+    for le in t.llayers[..t.nll as usize].iter() {
         // Fail CLOSED on a dangling layer index, like ll_layers_allow.
         let Some(Some(rs)) =
-            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(li as usize)
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) })
+                .get(le.rs as usize)
         else {
             return EACCES;
         };
@@ -31902,8 +32099,8 @@ fn ll_ofd_allowed(t: &Task, kind: &FdKind) -> u64 {
 /// handled_net lacks the bit can never deny it. Mirrors
 /// current_check_access_socket's unmask_layers_net loop.
 fn ll_net_allow(t: &Task, port: u16, need: u64) -> bool {
-    for &li in t.llayers[..t.nll as usize].iter() {
-        let ri = li as usize;
+    for le in t.llayers[..t.nll as usize].iter() {
+        let ri = le.rs as usize;
         let Some(Some(rs)) =
             (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri)
         else {
@@ -31928,44 +32125,53 @@ fn ll_net_allow(t: &Task, port: u16, need: u64) -> bool {
     true
 }
 
-/// landlock_create_ruleset(attr, size, flags): ABI v4 fs/net rights.
-/// flags: 0 create / VERSION(1) → return ABI version / ERRATA(2) →
-/// return errata mask (none for v4). attr is {handled_access_fs,
-/// handled_access_net} — size 8 (v1) or 16 (v4); the net half accepts
-/// only the implemented TCP bind/connect bits.
+/// landlock_create_ruleset(attr, size, flags): ABI v6 fs/net rights
+/// plus scope flags. flags: 0 create / VERSION(1) → return ABI
+/// version / ERRATA(2) → return errata mask (none for v6). attr is
+/// {handled_access_fs, handled_access_net, scoped} — size 8 (v1),
+/// 16 (v4) or 24 (v6); the net half accepts only the implemented
+/// TCP bind/connect bits, scoped only the two v6 scope flags.
 pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 5; // LANDLOCK_CREATE_RULESET_VERSION → ABI v5
+        return 6; // LANDLOCK_CREATE_RULESET_VERSION → ABI v6
     }
     if flags == 2 {
-        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v4
+        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v6
     }
-    if flags != 0 || (size != 8 && size != 16) {
+    if flags != 0 || (size != 8 && size != 16 && size != 24) {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EINVAL };
-    let mut ab = [0u8; 16];
+    let mut ab = [0u8; 24];
     if !read_task_bytes(t.pml4, attr, &mut ab[..size as usize]) {
         return EFAULT;
     }
     let handled_fs = u64::from_le_bytes(ab[..8].try_into().unwrap());
-    let handled_net = if size == 16 {
+    let handled_net = if size >= 16 {
         u64::from_le_bytes(ab[8..16].try_into().unwrap())
+    } else {
+        0
+    };
+    let scoped = if size == 24 {
+        u64::from_le_bytes(ab[16..24].try_into().unwrap())
     } else {
         0
     };
     // Unknown handled bits → EINVAL (a ruleset may only claim rights
     // it can actually enforce). Net rights need size >= 16 — the
-    // handled_access_net field sits at offset 8.
-    if handled_fs & !LL_FS_KNOWN != 0 || handled_net & !LL_NET_KNOWN != 0 {
+    // handled_access_net field sits at offset 8; scopes need 24.
+    if handled_fs & !LL_FS_KNOWN != 0
+        || handled_net & !LL_NET_KNOWN != 0
+        || scoped & !LL_SCOPES_KNOWN != 0
+    {
         return EINVAL;
     }
     // Upstream: claiming no enforceable rights at all is ENOMSG —
-    // a net-only ruleset (handled_fs == 0) is valid since ABI v4.
-    if handled_fs == 0 && handled_net == 0 {
+    // a net-only (v4) or scope-only (v6) ruleset is valid.
+    if handled_fs == 0 && handled_net == 0 && scoped == 0 {
         return (-42i64) as u64; // ENOMSG
     }
     let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
@@ -31975,6 +32181,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     lls[i] = Some(LandlockRs {
         handled_fs,
         handled_net,
+        scoped,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
         net_rules: [const { None }; MAX_LL_RULES],
@@ -32143,7 +32350,13 @@ pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     } else {
         return EBADF;
     }
-    t.llayers[t.nll as usize] = ri as u8;
+    let node = {
+        let seq = unsafe { &mut *core::ptr::addr_of_mut!(LL_NODE_SEQ) };
+        let n = *seq;
+        *seq = n.wrapping_add(1);
+        n
+    };
+    t.llayers[t.nll as usize] = LlLayer { rs: ri as u8, node };
     t.nll += 1;
     if let Some(Some(rs)) =
         unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }.get_mut(ri)
@@ -32835,6 +33048,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
         ll_allowed,
+        own_ll: None,
     });
     if let Some(n) = slave_minor {
         if let Some(p) = unsafe {
@@ -32895,6 +33109,7 @@ fn opath_mint(t: &mut Task, path: &[u8], link: bool, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 0, // Linux's path fds carry no access mode
         ll_allowed,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -33001,6 +33216,7 @@ fn memfd_mint_ofd(
         nonblock: false,
         accmode,
         ll_allowed,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -35768,6 +35984,7 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             o.own_tgid = t.tgid;
             o.own_sid = t.sid;
             o.own_pidni = t.pidni;
+            ll_fown_set(o, t);
             0
         }
         F_GETOWN => {
@@ -35897,6 +36114,7 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
                 o.own_tgid = t.tgid;
                 o.own_sid = t.sid;
                 o.own_pidni = t.pidni;
+                ll_fown_set(o, t);
                 return 0;
             }
             // ty==2's pid is a process group; ty 0/1 take a task
@@ -35935,6 +36153,7 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             o.own_tgid = t.tgid;
             o.own_sid = t.sid;
             o.own_pidni = t.pidni;
+            ll_fown_set(o, t);
             0
         }
         _ => {
@@ -36755,6 +36974,12 @@ struct SigioArm {
     sid: u64,
     tgid: u64,
     pidni: u8,
+    /// ABI v6: the F_SETOWN-time domain snapshot (OpenFile.own_ll)
+    /// — NULL when unset or the setter had no landlock domain.
+    /// sigio_fire_arm copies it by value before delivering: a
+    /// fatal SIGIO can exit the OFD's owner mid-fire and the slot
+    /// can be re-minted while later pgrp members are checked.
+    ll: *const LlDom,
 }
 
 fn sigio_fire_arm(a: SigioArm) {
@@ -36767,6 +36992,19 @@ fn sigio_fire_arm(a: SigioArm) {
     if sig > 31 {
         return; // pend_src/pending cover signals 1..=31 only
     }
+    // The fown-domain snapshot lives inline on the OFD — a fatal
+    // delivery can exit the owner mid-fire and free/re-mint the
+    // slot while later pgrp members are still checked, so copy
+    // it up front.
+    let lld = if a.ll.is_null() {
+        None
+    } else {
+        // SAFETY: a.ll points into a live OFDS slot's own_ll for
+        // the scan's duration — the slot may be released and
+        // re-minted mid-fire, but the bytes stay mapped (static
+        // array) and the copy happens before any delivery.
+        Some(unsafe { *a.ll })
+    };
     // Permission runs against the F_SETOWN-time credential
     // snapshot (Linux's fown uid/euid), never the task whose I/O
     // happened to cause the transition.
@@ -36778,9 +37016,9 @@ fn sigio_fire_arm(a: SigioArm) {
         aux: 0,
     };
     if a.pid > 0 {
-        sigio_kill_pid(a.pid, sig as u64, me, src, a.pidni);
+        sigio_kill_pid(a.pid, sig as u64, me, src, a.pidni, lld.as_ref());
     } else if a.pgid != 0 {
-        sigio_pgrp(a.pgid, sig as u64, me, src, a.pidni);
+        sigio_pgrp(a.pgid, sig as u64, me, src, a.pidni, lld.as_ref());
     }
 }
 
@@ -36793,6 +37031,7 @@ fn sigio_kill_pid(
     me: (u64, u64, u64),
     src: SigSrc,
     pidni: u8,
+    ll: Option<&LlDom>,
 ) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let mut cont: Option<(u64, u64, u64)> = None;
@@ -36804,7 +37043,15 @@ fn sigio_kill_pid(
         if pidni != 0 && t.pidni != pidni {
             continue;
         }
-        if kill_permitted(me, t, sig) {
+        // ABI v6 SIGNAL scope (hook_file_send_sigiotask): the
+        // F_SETOWN-time domain can't reach targets outside its
+        // scoped subtree — the signal drops silently like a
+        // permission failure. Same-thread-group recipients are
+        // exempt (upstream's registrant-tgroup rule).
+        if kill_permitted(me, t, sig)
+            && (t.tgid == me.2
+                || ll.is_none_or(|d| !ll_signal_denied(d, t)))
+        {
             cont = pend_one(t, sig, src);
         }
         break; // pids are unique — first slot is the only match
@@ -36824,6 +37071,7 @@ fn sigio_pgrp(
     me: (u64, u64, u64),
     src: SigSrc,
     pidni: u8,
+    ll: Option<&LlDom>,
 ) {
     static mut SIGIO_CONTS: [(u64, u64, u64); MAX_TASKS] =
         [(0, 0, 0); MAX_TASKS];
@@ -36840,6 +37088,14 @@ fn sigio_pgrp(
             continue;
         }
         if !kill_permitted(me, t, sig) {
+            continue;
+        }
+        // ABI v6 SIGNAL scope — same fown-domain gate as
+        // sigio_kill_pid, evaluated per group member, with the
+        // same-thread-group exemption.
+        if t.tgid != me.2
+            && ll.is_some_and(|d| ll_signal_denied(d, t))
+        {
             continue;
         }
         if let Some(c) = pend_one(t, sig, src) {
@@ -36876,6 +37132,10 @@ fn sigio_scan(f: impl Fn(&FdKind) -> bool) {
                 sid: o.own_sid,
                 tgid: o.own_tgid,
                 pidni: o.own_pidni,
+                ll: o
+                    .own_ll
+                    .as_ref()
+                    .map_or(core::ptr::null(), |d| d as *const LlDom),
             }
         };
         sigio_fire_arm(arm);
@@ -39743,6 +40003,7 @@ pub fn fd_epoll_create(flags: u64, legacy_size: bool) -> u64 {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     if !legacy_size {
@@ -40028,6 +40289,7 @@ fn anon_fd(kind: FdKind, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -43522,6 +43784,8 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        let mut ll = LL_DOM_NONE;
+        ll_task_dom(t, &mut ll);
         socks[si] = Some(UnixSock {
             name: None,
             kind: if base == 1 || base == 5 {
@@ -43539,6 +43803,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             shut: 0,
             o: SockO::default(),
             gen: unix_sock_next_gen(),
+            ll,
             err: 0,
             ns: {
                 let x = net_cur();
@@ -43652,6 +43917,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         nonblock: ty & SOCK_NONBLOCK != 0,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ty & SOCK_CLOEXEC != 0);
@@ -45954,6 +46220,9 @@ struct UnixSock {
     /// or reused slot is recognized as a gone peer, never a
     /// different socket.
     gen: u64,
+    /// Creator's Landlock domain snapshot (ABI v6 scope checks) —
+    /// upstream's socket-file f_cred->domain captured at mint.
+    ll: LlDom,
     /// Pending soft error (Linux sk_err) — a dgram whose mutual
     /// peer died latches ECONNRESET here; recv/SO_ERROR consume
     /// it once via take, poll reports POLLERR while set.
@@ -47539,6 +47808,8 @@ fn unix_mint_fd(
             ENFILE_
         });
     };
+    let mut ll = LL_DOM_NONE;
+    ll_task_dom(t, &mut ll);
     socks[si] = Some(UnixSock {
         name: None,
         kind,
@@ -47552,6 +47823,7 @@ fn unix_mint_fd(
         shut: 0,
         o: SockO::default(),
         gen: unix_sock_next_gen(),
+        ll,
         err: 0,
         ns: {
             let x = net_cur();
@@ -47597,6 +47869,7 @@ fn unix_mint_fd(
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
@@ -49370,11 +49643,11 @@ fn unix_send_dgram_core(
             return $e;
         }};
     }
-    let (peer, src, self_shut) = {
+    let (peer, src, self_shut, snd_seq) = {
         let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
         let Some(k) = socks[si].as_ref() else { bail!(EBADF) };
         match &k.kind {
-            UnixKind::Dgram { peer, .. } => (*peer, k.name, k.shut),
+            UnixKind::Dgram { peer, .. } => (*peer, k.name, k.shut, k.seq),
             _ => bail!(EOPNOTSUPP_),
         }
     };
@@ -49457,6 +49730,28 @@ fn unix_send_dgram_core(
             .is_some_and(|k| k.shut & 1 != 0)
         {
             bail!((-32i64) as u64); // EPIPE
+        }
+    }
+    // ABI v6 SCOPE_ABSTRACT_UNIX_SOCKET (hook_unix_may_send): a
+    // sendto() to an abstract-named peer outside the sender's
+    // scoped subtree answers EPERM. Connected-peer sends skip the
+    // gate entirely — connect() already ran it (upstream's
+    // unix_peer(sock->sk) == other->sk exemption), and SOCK_SEQPACKET
+    // is exempt upstream (the sk_type check in unix_dgram_sendmsg).
+    if sa != 0 && !snd_seq {
+        let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+        if let Some(k) = socks.get(di).and_then(|s| s.as_ref()) {
+            if k.name.as_ref().is_some_and(unix_name_abstract) {
+                let mut cli = LL_DOM_NONE;
+                ll_task_dom(t, &mut cli);
+                if ll_scope_denied(
+                    &cli,
+                    &k.ll,
+                    LL_SCOPE_ABSTRACT_UNIX_SOCKET,
+                ) {
+                    bail!((-1i64) as u64); // EPERM
+                }
+            }
         }
     }
     if unix_dgram_push(
@@ -49569,6 +49864,38 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
             // stream/listener sock's name.
             return EPROTOTYPE_;
         }
+        // ABI v6 SCOPE_ABSTRACT_UNIX_SOCKET: dgram connect() runs
+        // the same may_send gate as sendto — an abstract-named
+        // destination outside the caller's scoped subtree answers
+        // EPERM, unless the current pin already names that exact
+        // sock (upstream's unix_peer(sock->sk) == other->sk).
+        {
+            let dest = socks.get(pin.si).and_then(|s| s.as_ref());
+            let abs = dest
+                .and_then(|k| k.name.as_ref())
+                .is_some_and(unix_name_abstract);
+            if abs {
+                let same = socks[ui].as_ref().is_some_and(|k| {
+                    matches!(&k.kind,
+                        UnixKind::Dgram { peer: Some(p), .. }
+                            if p.si == pin.si
+                                && dest.is_some_and(|d| d.gen == p.gen))
+                });
+                if !same {
+                    let mut cli = LL_DOM_NONE;
+                    ll_task_dom(t, &mut cli);
+                    if dest.is_some_and(|d| {
+                        ll_scope_denied(
+                            &cli,
+                            &d.ll,
+                            LL_SCOPE_ABSTRACT_UNIX_SOCKET,
+                        )
+                    }) {
+                        return (-1i64) as u64; // EPERM
+                    }
+                }
+            }
+        }
         let old = socks[ui].as_mut().and_then(|k| {
             if let UnixKind::Dgram { peer, .. } = &mut k.kind {
                 k.pcred = Some(pc);
@@ -49611,6 +49938,30 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
         }
         _ => return ECONNREFUSED_, // nothing (or not listening)
     };
+    // ABI v6 SCOPE_ABSTRACT_UNIX_SOCKET (hook_unix_stream_connect):
+    // connecting to an abstract-named listener whose creator domain
+    // sits outside the caller's scoped subtree answers EPERM —
+    // evaluated once here like the LSM hook, before queueing or
+    // the backlog-full sleep.
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+        if let Some(k) = socks.get(li).and_then(|s| s.as_ref()) {
+            if k.name
+                .as_ref()
+                .is_some_and(unix_name_abstract)
+            {
+                let mut cli = LL_DOM_NONE;
+                ll_task_dom(t, &mut cli);
+                if ll_scope_denied(
+                    &cli,
+                    &k.ll,
+                    LL_SCOPE_ABSTRACT_UNIX_SOCKET,
+                ) {
+                    return (-1i64) as u64; // EPERM
+                }
+            }
+        }
+    }
     {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
         // Side-1 creds snapshot the listener's creator.
@@ -50395,6 +50746,7 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
+        own_ll: None,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
@@ -55107,10 +55459,10 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         llayers: {
             // Each inherited layer pins its ruleset — same ref the
             // parent's layer holds, dropped at this task's reap().
-            for &li in p.llayers[..p.nll as usize].iter() {
+            for le in p.llayers[..p.nll as usize].iter() {
                 if let Some(Some(rs)) =
                     unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
-                        .get_mut(li as usize)
+                        .get_mut(le.rs as usize)
                 {
                     rs.refs += 1;
                 }
@@ -55505,10 +55857,10 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         llayers: {
             // Each inherited layer pins its ruleset — same ref the
             // parent's layer holds, dropped at this task's reap().
-            for &li in p.llayers[..p.nll as usize].iter() {
+            for le in p.llayers[..p.nll as usize].iter() {
                 if let Some(Some(rs)) =
                     unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
-                        .get_mut(li as usize)
+                        .get_mut(le.rs as usize)
                 {
                     rs.refs += 1;
                 }
@@ -57941,11 +58293,48 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         None => return ESRCH_,
     };
     if req == PTRACE_TRACEME {
+        // hook_ptrace_traceme: the would-be tracer is our parent —
+        // snapshot both domain stacks before comparing (parent
+        // and current share TASKS, so nodes come out as arrays).
+        let (ppid, cnodes, cnll) = match cur_mut() {
+            Some(t) => {
+                if t.tracer != 0 {
+                    return EPERM_;
+                }
+                let mut cn = [0u64; LL_MAX_LAYERS];
+                let n = t.nll as usize;
+                for i in 0..n {
+                    cn[i] = t.llayers[i].node;
+                }
+                (t.ppid, cn, n)
+            }
+            None => return ESRCH_,
+        };
+        let mut pnodes = [0u64; LL_MAX_LAYERS];
+        let mut pnll = 0usize;
+        {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if let Some(pt) = task_slot_by_pid(ppid)
+                .and_then(|s| tasks.get(s))
+                .and_then(|s| s.as_ref())
+            {
+                pnll = pt.nll as usize;
+                for i in 0..pnll {
+                    pnodes[i] = pt.llayers[i].node;
+                }
+            }
+        }
+        // Parent-as-tracer must satisfy the same nesting rule as
+        // ATTACH/SEIZE — a confined child can't conscript an
+        // out-of-subtree parent into tracing it.
+        if !ll_ptrace_ok(&pnodes, pnll, &cnodes, cnll) {
+            return EPERM_;
+        }
         let Some(t) = cur_mut() else { return ESRCH_ };
         if t.tracer != 0 {
             return EPERM_;
         }
-        t.tracer = t.ppid;
+        t.tracer = ppid;
         return 0;
     }
     // PID-ns: the target pid is caller-ns — invisible tasks can't
@@ -57953,6 +58342,19 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     let Some(gpid) = vpid_in(pid as i64) else { return ESRCH_ };
     let Some(slot) = task_slot_by_pid(gpid as u64) else { return ESRCH_ };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    // Landlock ptrace restriction: snapshot the tracer's layer
+    // nodes before borrowing the target — both live in TASKS.
+    let mut tnodes = [0u64; LL_MAX_LAYERS];
+    let mut tnll = 0usize;
+    {
+        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        if let Some(ct) = tasks.get(cur).and_then(|s| s.as_ref()) {
+            tnll = ct.nll as usize;
+            for i in 0..tnll {
+                tnodes[i] = ct.llayers[i].node;
+            }
+        }
+    }
     let Some(t) = tasks.get_mut(slot).and_then(|s| s.as_mut()) else {
         return ESRCH_;
     };
@@ -57967,6 +58369,17 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             return EPERM_; // already traced
         }
         if me.1 != 0 && me.1 != t.uid {
+            return EPERM_;
+        }
+        // hook_ptrace_access_check: a confined tracer may only
+        // attach inside its own domain subtree — attaching an
+        // ancestor or sibling-domain task would let injected
+        // signals/code escape the sandbox (upstream EPERM).
+        let mut enodes = [0u64; LL_MAX_LAYERS];
+        for i in 0..t.nll as usize {
+            enodes[i] = t.llayers[i].node;
+        }
+        if !ll_ptrace_ok(&tnodes, tnll, &enodes, t.nll as usize) {
             return EPERM_;
         }
         t.tracer = me.0;
