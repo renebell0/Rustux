@@ -199,8 +199,12 @@ int main(void) {
     mkdir("lltest_a/gsub2", 0755);
     int g5 = open("lltest_a/g5.txt", O_CREAT | O_WRONLY, 0644);
     if (g5 >= 0) { if (write(g5, "x", 1) != 1) fails++; close(g5); }
+    // A symlink whose cross-parent rename must require MAKE_SYM,
+    // not the MAKE_REG bit lltest_a does grant.
+    if (symlink("x", "lltest_a/gsub2/sym") != 0) fails++;
     long rs2 = ll_create(LL_READ_FILE | LL_WRITE_FILE
-                         | LL_REMOVE_FILE | LL_MAKE_REG | LL_REFER,
+                         | LL_REMOVE_FILE | LL_MAKE_REG | LL_MAKE_SYM
+                         | LL_REFER,
                          0, 16, 0);
     check(rs2 >= 0, "create_ruleset v2 REFER ruleset ok");
     if (rs2 >= 0) {
@@ -263,8 +267,8 @@ int main(void) {
                       LL_REMOVE_DIR | LL_MAKE_DIR | LL_REFER,
                       O_DIRECTORY) == 0, "nested rule src ok");
         check(ll_rule(rs_nest, "lltest_ndst",
-                      LL_MAKE_DIR | LL_REFER, O_DIRECTORY) == 0,
-              "nested rule dst ok");
+                      LL_REMOVE_DIR | LL_MAKE_DIR | LL_REFER,
+                      O_DIRECTORY) == 0, "nested rule dst ok");
         check(ll_rule(rs_nest, "lltest_ndst/tree/inner",
                       LL_WRITE_FILE, 0) == 0,
               "nested dormant file rule ok");
@@ -443,6 +447,11 @@ int main(void) {
             && errno == EROFS, "link into proc EROFS");
         cchk(rename("lltest_a/gsub2/g9.txt", "proc/evil2") == -1
             && errno == EROFS, "rename into proc EROFS");
+        // A symlink is not a regular file: lltest_a grants MAKE_REG
+        // but deliberately not MAKE_SYM, so this must stop at the
+        // destination MAKE_SYM check before REFER is considered.
+        cchk(rename("lltest_a/gsub2/sym", "lltest_a/sym") == -1
+            && errno == EACCES, "symlink rename needs MAKE_SYM");
         _exit(200 + cf);
     }
     waitpid(pid, &st, 0);
@@ -474,6 +483,12 @@ int main(void) {
         cchk(ll_restrict(rs_nest, 0) == 0, "rs_nest restrict self");
         cchk(rename("lltest_nsrc/tree", "lltest_ndst/tree") == -1
             && errno == EXDEV, "dormant nested gain EXDEV");
+        // Staging under a sibling name must not let a final
+        // same-parent rename wake the dormant nested rule.
+        cchk(rename("lltest_nsrc/tree", "lltest_ndst/tmp") == 0,
+              "nested staging rename ok");
+        cchk(rename("lltest_ndst/tmp", "lltest_ndst/tree") == -1
+            && errno == EXDEV, "same-parent dormant gain EXDEV");
         _exit(230 + cf);
     }
     waitpid(pid, &st, 0);
@@ -517,6 +532,7 @@ int main(void) {
     unlink("lltest_a/r2.txt");
     unlink("lltest_a/s.sh");
     unlink("lltest_a/gsub2/g9.txt");
+    unlink("lltest_a/gsub2/sym");
     rmdir("lltest_a/sub");
     rmdir("lltest_a/gsub2");
     rmdir("lltest_a/gsub");
@@ -531,6 +547,8 @@ int main(void) {
     rmdir("lltest_ty_dst/dir");
     rmdir("lltest_ty_src");
     rmdir("lltest_ty_dst");
+    unlink("lltest_ndst/tmp/inner");
+    rmdir("lltest_ndst/tmp");
     unlink("lltest_nsrc/tree/inner");
     unlink("lltest_ndst/tree/inner");
     rmdir("lltest_nsrc/tree");

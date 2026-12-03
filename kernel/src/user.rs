@@ -4448,8 +4448,8 @@ struct VFile {
     /// Aliases never chain: linkat always resolves to the real slot.
     is_hard: bool,
     hard: usize,
-    /// S_IFMT bits — S_IFREG for regulars and (harmlessly) links,
-    /// S_IFCHR/S_IFBLK/S_IFIFO for mknod'd nodes.
+    /// S_IFMT bits — S_IFREG for regulars, S_IFLNK for symlinks,
+    /// S_IFCHR/S_IFBLK/S_IFIFO/S_IFSOCK for mknod'd nodes.
     fmt: u32,
     /// Device id for S_IFCHR/S_IFBLK nodes — makedev(major<<8|minor).
     rdev: u32,
@@ -31513,11 +31513,12 @@ fn landlock_release(i: usize) {
 /// MAKE_* right bit for an inode format — shared by linkat and
 /// rename's destination check.
 fn ll_make_bit(fmt: u64) -> u64 {
-    match fmt {
+    match fmt & 0o170000 {
         0o20000 => 1u64 << 6,  // MAKE_CHAR
         0o60000 => 1u64 << 11, // MAKE_BLOCK
         0o10000 => 1u64 << 10, // MAKE_FIFO
         0o140000 => 1u64 << 9, // MAKE_SOCK
+        0o120000 => 1u64 << 12, // MAKE_SYM
         _ => 1u64 << 8,        // MAKE_REG
     }
 }
@@ -31638,19 +31639,21 @@ fn ll_fs_check_t(t: &Task, path: &[u8], need: u64) -> u64 {
     }
 }
 
-/// Landlock ABI v2 REFER gate for cross-parent link/rename.
+/// Landlock ABI v2 REFER/no-gain gate for link/rename.
 /// EACCES-class denials (MAKE_*/REMOVE_*) are the caller's job and
 /// run first so they take precedence; this only decides EXDEV.
-/// A layer vetoes the reparent when it doesn't handle REFER, fails
-/// to grant REFER on either parent, or grants the destination path
-/// handled-rights the source path lacks — upstream's
-/// "reparent may not gain more access rights". For a non-directory
+/// Cross-parent operations (`need_refer`) additionally require every
+/// layer to handle REFER and grant it on both parents. The no-gain
+/// comparison runs for same-parent renames/links too: upstream anchors
+/// rules to inodes, but these rules are path strings, so even a
+/// same-parent final rename can wake a dormant narrower scope and
+/// rebind it to the moved object. For a non-directory
 /// only the file-applicable rights count (upstream's ACCESS_FILE
 /// mask); for a directory every handled right counts, and the flat
 /// path-string model conservatively includes dormant rules beneath
 /// the destination so a moved subtree can't wake up a more
 /// permissive nested scope.
-fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool) -> u64 {
+fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
     const EXDEV: u64 = (-18i64) as u64;
     const EACCES: u64 = (-13i64) as u64;
     // ABI v2's file-applicable rights: EXECUTE/WRITE_FILE/READ_FILE.
@@ -31669,13 +31672,15 @@ fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool) -> u64 {
         else {
             return EACCES;
         };
-        if rs.handled_fs & LL_REFER == 0 {
-            return EXDEV; // layer never claimed REFER — denied by default
-        }
-        let g_op = ll_grants(rs, op);
-        let g_np = ll_grants(rs, np);
-        if LL_REFER & !g_op != 0 || LL_REFER & !g_np != 0 {
-            return EXDEV;
+        if need_refer {
+            if rs.handled_fs & LL_REFER == 0 {
+                return EXDEV; // layer never claimed REFER — denied by default
+            }
+            let g_op = ll_grants(rs, op);
+            let g_np = ll_grants(rs, np);
+            if LL_REFER & !g_op != 0 || LL_REFER & !g_np != 0 {
+                return EXDEV;
+            }
         }
         let (g_src, g_dst) = if is_dir {
             // Underapproximating the source can only over-deny; the
@@ -33560,11 +33565,9 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
     if e != 0 {
         return e;
     }
-    if ll_parent(old) != ll_parent(new) {
-        let e = ll_reparent(old, new, false);
-        if e != 0 {
-            return e;
-        }
+    let e = ll_reparent(old, new, false, ll_parent(old) != ll_parent(new));
+    if e != 0 {
+        return e;
     }
     let vs = unsafe { &mut *core::ptr::addr_of_mut!(VFILES) };
     let Some(j) = vs.iter().position(|x| x.is_none()) else {
@@ -33738,8 +33741,13 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
                 return e;
             }
         }
-        if (rm | mk) != 0 && ll_parent(old) != ll_parent(new) {
-            let e = ll_reparent(old, new, src_is_dir);
+        if (rm | mk) != 0 {
+            let e = ll_reparent(
+                old,
+                new,
+                src_is_dir,
+                ll_parent(old) != ll_parent(new),
+            );
             if e != 0 {
                 return e;
             }
