@@ -1158,11 +1158,13 @@ const MAX_LL_RULES: usize = 16;
 /// Linux Landlock domain stack depth bound (LANDLOCK_STACK_DEPTH).
 const LL_MAX_LAYERS: usize = 64;
 
-/// FS access rights we implement — ABI v1 set (bits 0..=12).
-/// REFER/TRUNCATE/IOCTL_DEV/RESOLVE_UNIX and all net/scoped/
-/// permission fields are newer ABIs: rejected EINVAL so a ruleset
-/// can never claim enforcement we don't perform.
-const LL_FS_KNOWN: u64 = (1 << 13) - 1;
+/// FS access rights we implement — ABI v1 set (bits 0..=12) plus
+/// REFER (bit 13, ABI v2). TRUNCATE/IOCTL_DEV/RESOLVE_UNIX and all
+/// net/scoped/permission fields are newer ABIs: rejected EINVAL so
+/// a ruleset can never claim enforcement we don't perform.
+const LL_FS_KNOWN: u64 = (1 << 14) - 1;
+/// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
+const LL_REFER: u64 = 1u64 << 13;
 
 #[derive(Clone, Copy)]
 struct LlRule {
@@ -31548,6 +31550,36 @@ fn ll_beneath(rp: &[u8], rn: usize, path: &[u8]) -> bool {
         && (path.len() == rn || path[rn] == b'/')
 }
 
+/// Union of allowed_access over a ruleset's rules scoping `path`.
+fn ll_grants(rs: &LandlockRs, path: &[u8]) -> u64 {
+    let mut g = 0u64;
+    for r in rs.rules.iter().flatten() {
+        if ll_beneath(&r.p, r.n as usize, path) {
+            g |= r.allowed;
+        }
+    }
+    g
+}
+
+/// Conservative ceiling on the rights a directory subtree could
+/// acquire at `path`: the rules already scoping `path` plus every
+/// rule scoped strictly beneath it. Path-string rules can outlive
+/// the entries they named, so a directory renamed onto `path` may
+/// wake those nested rules up for its descendants. Upstream anchors
+/// rules to inodes and has no such dormant-path case; overestimating
+/// the destination is the fail-closed flat-store equivalent (it can
+/// EXDEV a move upstream would allow, never the reverse).
+fn ll_grants_tree(rs: &LandlockRs, path: &[u8]) -> u64 {
+    let mut g = ll_grants(rs, path);
+    for r in rs.rules.iter().flatten() {
+        let rp = &r.p[..r.n as usize];
+        if rp.len() > path.len() && ll_beneath(path, path.len(), rp) {
+            g |= r.allowed;
+        }
+    }
+    g
+}
+
 /// Every layer that handles a needed right must grant it for this
 /// path — the union of allowed bits over the layer's matching
 /// PATH_BENEATH rules. Unhandled rights always pass (the layer
@@ -31569,13 +31601,7 @@ fn ll_layers_allow(t: &Task, path: &[u8], need: u64) -> bool {
         if handled == 0 {
             continue;
         }
-        let mut granted = 0u64;
-        for r in rs.rules.iter().flatten() {
-            if ll_beneath(&r.p, r.n as usize, path) {
-                granted |= r.allowed;
-            }
-        }
-        if handled & !granted != 0 {
+        if handled & !ll_grants(rs, path) != 0 {
             return false;
         }
     }
@@ -31610,6 +31636,63 @@ fn ll_fs_check_t(t: &Task, path: &[u8], need: u64) -> u64 {
     } else {
         EACCES
     }
+}
+
+/// Landlock ABI v2 REFER gate for cross-parent link/rename.
+/// EACCES-class denials (MAKE_*/REMOVE_*) are the caller's job and
+/// run first so they take precedence; this only decides EXDEV.
+/// A layer vetoes the reparent when it doesn't handle REFER, fails
+/// to grant REFER on either parent, or grants the destination path
+/// handled-rights the source path lacks — upstream's
+/// "reparent may not gain more access rights". For a non-directory
+/// only the file-applicable rights count (upstream's ACCESS_FILE
+/// mask); for a directory every handled right counts, and the flat
+/// path-string model conservatively includes dormant rules beneath
+/// the destination so a moved subtree can't wake up a more
+/// permissive nested scope.
+fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool) -> u64 {
+    const EXDEV: u64 = (-18i64) as u64;
+    const EACCES: u64 = (-13i64) as u64;
+    // ABI v2's file-applicable rights: EXECUTE/WRITE_FILE/READ_FILE.
+    // TRUNCATE/IOCTL_DEV/RESOLVE_UNIX join this mask when their ABIs land.
+    const LL_FILE_RIGHTS: u64 = 0x7;
+    let Some(t) = cur_mut() else { return 0 };
+    if t.nll == 0 {
+        return 0;
+    }
+    let op = ll_parent(old);
+    let np = ll_parent(new);
+    for &li in t.llayers[..t.nll as usize].iter() {
+        // Fail CLOSED on a dangling layer index, like ll_layers_allow.
+        let Some(Some(rs)) =
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(li as usize)
+        else {
+            return EACCES;
+        };
+        if rs.handled_fs & LL_REFER == 0 {
+            return EXDEV; // layer never claimed REFER — denied by default
+        }
+        let g_op = ll_grants(rs, op);
+        let g_np = ll_grants(rs, np);
+        if LL_REFER & !g_op != 0 || LL_REFER & !g_np != 0 {
+            return EXDEV;
+        }
+        let (g_src, g_dst) = if is_dir {
+            // Underapproximating the source can only over-deny; the
+            // destination must instead be overapproximated because
+            // dormant nested path rules may bind to moved descendants.
+            (ll_grants(rs, old), ll_grants_tree(rs, new))
+        } else {
+            (
+                ll_grants(rs, old) & LL_FILE_RIGHTS,
+                ll_grants(rs, new) & LL_FILE_RIGHTS,
+            )
+        };
+        if (g_dst & !g_src) & rs.handled_fs != 0 {
+            return EXDEV;
+        }
+    }
+    0
 }
 
 /// Canonical path an OFD kind names — for Landlock re-checks on
@@ -31662,17 +31745,17 @@ fn ofd_ll_path(kind: &FdKind, out: &mut [u8]) -> Option<usize> {
     Some(n)
 }
 
-/// landlock_create_ruleset(attr, size, flags): ABI v1 fs rights.
+/// landlock_create_ruleset(attr, size, flags): ABI v2 fs rights.
 /// flags: 0 create / VERSION(1) → return ABI version / ERRATA(2) →
-/// return errata mask (none for v1). attr is {handled_access_fs,
-/// handled_access_net} — size 8 (v1) or 16 (v2, net must be 0: we
+/// return errata mask (none for v2). attr is {handled_access_fs,
+/// handled_access_net} — size 8 (v1) or 16 (v2+, net must be 0: we
 /// don't enforce net, so claiming it would be a silent hole).
 pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 1; // LANDLOCK_CREATE_RULESET_VERSION → ABI v1
+        return 2; // LANDLOCK_CREATE_RULESET_VERSION → ABI v2
     }
     if flags == 2 {
         return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v1
@@ -31772,9 +31855,19 @@ pub fn sys_landlock_add_rule(
         _ => return EINVAL,
     };
     // The scope root must name something real — upstream allows a
-    // plain file as scope too (grants apply to exactly that path).
+    // plain file as scope too (grants apply to exactly that path),
+    // but only file rights may be tied to it: the directory-content
+    // rights (READ_DIR, REMOVE_*, MAKE_*, REFER) are EINVAL there.
     let sp = &pb[..pn.min(256)];
-    if !dir_exists(sp) && !is_file(sp) {
+    let scoped_dir = dir_exists(sp);
+    if !scoped_dir && !is_file(sp) {
+        return EINVAL;
+    }
+    // Bits 3..=13 of LL_FS_KNOWN are the dir-only rights; bits 0..=2
+    // (EXECUTE/WRITE_FILE/READ_FILE) are the file rights. When
+    // TRUNCATE/IOCTL_DEV land they join the file side.
+    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !0x7u64;
+    if !scoped_dir && allowed & LL_DIR_ONLY != 0 {
         return EINVAL;
     }
     let mut rule = LlRule {
@@ -33422,16 +33515,19 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
     if new.is_empty() {
         return ENOENT;
     }
+    // proc/ is a synthetic read-only namespace: a vfile planted
+    // there would be exempt from every Landlock right (ll_fs_check
+    // skips proc/) — creation is EROFS like mknod/symlink/O_CREAT.
+    if new == b"proc" || new.starts_with(b"proc/") {
+        return EROFS_;
+    }
     if !dir_wx_allow(new) {
         return (-13i64) as u64; // EACCES — may_create_in_dir
     }
-    // Landlock v1 (hook_path_link): inside a domain, reparenting —
-    // old/new under different parent dirs — is always forbidden
-    // (EXDEV). Same-parent links still need the MAKE_* right for
-    // the inode's type, checked below.
-    if ll_restricted() && ll_parent(old) != ll_parent(new) {
-        return EXDEV_;
-    }
+    // Landlock: reparenting across parent dirs is gated by REFER
+    // (ABI v2) below — after the MAKE_* EACCES check so denials
+    // keep upstream's EACCES-over-EXDEV precedence. Same-parent
+    // links only need the destination right, like hook_path_link.
     if dir_exists(old) {
         return EPERM_; // dirs never hardlink
     }
@@ -33457,12 +33553,18 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         ofmt = v.fmt as u64;
     }
     // Landlock: the new name needs the MAKE_* right for the
-    // inode's type. REFER (cross-directory link/rename) is ABI v2+ —
-    // v1 answers EXDEV for reparenting above; same-parent links
-    // only need this destination right, like hook_path_link.
+    // inode's type. Cross-directory links additionally need REFER
+    // granted on both parents without gaining rights — EXDEV
+    // (hook_path_link, ABI v2).
     let e = ll_fs_check(new, ll_make_bit(ofmt));
     if e != 0 {
         return e;
+    }
+    if ll_parent(old) != ll_parent(new) {
+        let e = ll_reparent(old, new, false);
+        if e != 0 {
+            return e;
+        }
     }
     let vs = unsafe { &mut *core::ptr::addr_of_mut!(VFILES) };
     let Some(j) = vs.iter().position(|x| x.is_none()) else {
@@ -33578,17 +33680,25 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
         return ENAMETOOLONG_;
     }
     let new = &nb[..nc];
-    // Landlock v1 (hook_path_rename): inside a domain,
-    // reparenting is always forbidden — EXDEV when old/new sit
-    // under different parents. Same-parent moves still need
-    // REMOVE_<type> on the source name and the MAKE_* matching
-    // the moved inode's type on the destination (dirs included —
-    // this check runs before the vdir_rename dispatch).
+    // proc/ is a synthetic read-only namespace — a rename target
+    // there would plant a vfile exempt from every Landlock right
+    // (ll_fs_check skips proc/), so EROFS like the other creators.
+    if new == b"proc" || new.starts_with(b"proc/") {
+        return EROFS_;
+    }
+    // Landlock (hook_path_rename): same-parent moves need
+    // REMOVE_<type> on the source name and the MAKE_* matching the
+    // moved inode's type on the destination (dirs included — this
+    // check runs before the vdir_rename dispatch). Renaming over
+    // an existing target also needs REMOVE_<target type> there —
+    // upstream's maybe_remove(new_dentry), skipped under
+    // RENAME_NOREPLACE where no removal is attempted. Cross-parent
+    // moves additionally pass the REFER gate (ABI v2), last so
+    // EACCES keeps precedence over EXDEV; it only runs for a live
+    // source so a missing old keeps its ENOENT.
     if ll_restricted() {
-        if ll_parent(old) != ll_parent(new) {
-            return (-18i64) as u64; // EXDEV
-        }
-        let (rm, mk) = if vdir_find(old).is_some() {
+        let src_is_dir = vdir_find(old).is_some();
+        let (rm, mk) = if src_is_dir {
             (1u64 << 4, 1u64 << 7) // REMOVE_DIR / MAKE_DIR
         } else if let Some(i) = vfile_find(old) {
             let fmt = vfile(vfile_real(i))
@@ -33606,6 +33716,30 @@ pub fn fs_rename(old: &[u8], new: &[u8], noreplace: bool) -> u64 {
         }
         if mk != 0 {
             let e = ll_fs_check(new, mk);
+            if e != 0 {
+                return e;
+            }
+        }
+        // maybe_remove(new_dentry): overwriting a live target is a
+        // removal under the destination's rules — but NOREPLACE
+        // fails EEXIST without removing, so no right is needed.
+        let trm = if noreplace {
+            0
+        } else if vdir_find(new).is_some() {
+            1u64 << 4 // REMOVE_DIR
+        } else if vfile_find(new).is_some() || fs_is_archive(new) {
+            1u64 << 5 // REMOVE_FILE — live or initrd-shadowed victim
+        } else {
+            0
+        };
+        if trm != 0 {
+            let e = ll_fs_check(new, trm);
+            if e != 0 {
+                return e;
+            }
+        }
+        if (rm | mk) != 0 && ll_parent(old) != ll_parent(new) {
+            let e = ll_reparent(old, new, src_is_dir);
             if e != 0 {
                 return e;
             }

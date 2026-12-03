@@ -1,8 +1,9 @@
-// lltest — Landlock ABI v1 proof: create_ruleset/add_rule/
-// restrict_self validation ladder + PATH_BENEATH enforcement.
-// The sandboxed child restricts itself to lltest_a/ and proves
-// in-scope ops pass while out-of-scope ops answer EACCES; the
-// parent stays unrestricted throughout.
+// lltest — Landlock ABI v2 proof: create_ruleset/add_rule/
+// restrict_self validation ladder + PATH_BENEATH enforcement +
+// REFER cross-directory link/rename semantics. The sandboxed
+// children restrict themselves and prove in-scope ops pass while
+// out-of-scope ops answer EACCES/EXDEV; the parent stays
+// unrestricted throughout.
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,7 @@ static int fails;
 #define LL_MAKE_FIFO    (1ULL << 10)
 #define LL_MAKE_BLOCK   (1ULL << 11)
 #define LL_MAKE_SYM     (1ULL << 12)
+#define LL_REFER        (1ULL << 13) // ABI v2
 #define LL_ALL_FS       0x1fffULL
 
 struct ll_attr {
@@ -64,15 +66,30 @@ static long ll_add(long rs, uint64_t type, const void *attr, uint64_t flags) {
 static long ll_restrict(long rs, uint64_t flags) {
     return syscall(SYS_landlock_restrict_self, rs, flags);
 }
+static long ll_rule(long rs, const char *path, uint64_t access, int flags) {
+    int d = open(path, O_PATH | flags);
+    if (d < 0) return -100;
+    struct ll_beneath r = { access, d };
+    long rc = ll_add(rs, 1, &r, 0);
+    close(d);
+    return rc;
+}
 static int llerr(long r, int e) { return r == -1 && errno == e; }
+static void tinyfile(const char *path) {
+    int f = open(path, O_CREAT | O_WRONLY, 0644);
+    if (f >= 0) {
+        if (write(f, "x", 1) != 1) fails++;
+        close(f);
+    }
+}
 #define cchk(cond, tag) do { if (!(cond)) { \
     printf("lltest child FAIL %s (errno=%d)\n", tag, errno); cf++; } \
 } while (0)
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 1,
-          "create_ruleset VERSION flag returns ABI 1");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 2,
+          "create_ruleset VERSION flag returns ABI 2");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -81,8 +98,11 @@ int main(void) {
           "create_ruleset undersized attr EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 24, 0), EINVAL),
           "create_ruleset oversized attr EINVAL");
-    check(llerr(ll_create(LL_ALL_FS | (1ULL << 13), 0, 8, 0), EINVAL),
+    check(llerr(ll_create(LL_ALL_FS | (1ULL << 14), 0, 8, 0), EINVAL),
           "create_ruleset unknown fs right EINVAL");
+    long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
+    check(rsr >= 0, "create_ruleset REFER right accepted");
+    if (rsr >= 0) close(rsr);
     check(llerr(ll_create(LL_ALL_FS, 1, 16, 0), EINVAL),
           "create_ruleset net rights (unenforced) EINVAL");
     long rs = ll_create(LL_ALL_FS, 0, 16, 0); // v2-sized attr, net=0
@@ -119,6 +139,11 @@ int main(void) {
     if (fa >= 0) { if (write(fa, "x", 1) != 1) fails++; close(fa); }
     int fb = open("lltest_b/in.txt", O_CREAT | O_RDWR, 0644);
     if (fb >= 0) { if (write(fb, "x", 1) != 1) fails++; close(fb); }
+    // Rename-over-existing target under lltest_b — rs2's lltest_b
+    // rule grants MAKE_REG but not REMOVE_FILE, so overwriting it
+    // must EACCES (maybe_remove) before REFER is even consulted.
+    int fe = open("lltest_b/exist.txt", O_CREAT | O_WRONLY, 0644);
+    if (fe >= 0) { if (write(fe, "x", 1) != 1) fails++; close(fe); }
     int fr = open("lltest_root.txt", O_CREAT | O_RDWR, 0644);
     if (fr >= 0) { if (write(fr, "x", 1) != 1) fails++; close(fr); }
     // Same-dir rename pair + an O_RDWR handle on the denied file —
@@ -132,10 +157,14 @@ int main(void) {
     int fp = open("lltest_root.txt", O_PATH);
     check(fp >= 0, "O_PATH open file for scope probe");
     if (fp >= 0) {
-        long rs3 = ll_create(LL_READ_FILE, 0, 8, 0);
+        long rs3 = ll_create(LL_READ_FILE | LL_MAKE_REG, 0, 8, 0);
         struct ll_beneath fr = { LL_READ_FILE, fp };
         check(rs3 >= 0 && ll_add(rs3, 1, &fr, 0) == 0,
               "add_rule file scope ok");
+        // Directory-content rights can't tie to a file scope.
+        struct ll_beneath fd_ = { LL_MAKE_REG, fp };
+        check(llerr(ll_add(rs3, 1, &fd_, 0), EINVAL),
+              "add_rule file scope dir-right EINVAL");
         if (rs3 >= 0) close(rs3);
         close(fp);
     }
@@ -158,6 +187,105 @@ int main(void) {
         check(ll_add(rs, 1, &rule2, 0) == 0,
               "add_rule second rule ok");
         close(pd);
+    }
+
+    // --- ABI v2 REFER fixtures: a second ruleset whose rules grant
+    // asymmetric rights so the "no gaining rights" EXDEV is
+    // observable. rs2 handles {READ,WRITE,REMOVE_FILE,MAKE_REG,
+    // REFER}; lltest_a grants everything but WRITE_FILE, the
+    // lltest_a/gsub subtree adds WRITE_FILE, and lltest_b gets
+    // MAKE_REG only (no REFER — a pure REFER-denial probe).
+    mkdir("lltest_a/gsub", 0755);
+    mkdir("lltest_a/gsub2", 0755);
+    int g5 = open("lltest_a/g5.txt", O_CREAT | O_WRONLY, 0644);
+    if (g5 >= 0) { if (write(g5, "x", 1) != 1) fails++; close(g5); }
+    long rs2 = ll_create(LL_READ_FILE | LL_WRITE_FILE
+                         | LL_REMOVE_FILE | LL_MAKE_REG | LL_REFER,
+                         0, 16, 0);
+    check(rs2 >= 0, "create_ruleset v2 REFER ruleset ok");
+    if (rs2 >= 0) {
+        int d;
+        d = open("lltest_a", O_PATH | O_DIRECTORY);
+        struct ll_beneath ra = { LL_READ_FILE | LL_REMOVE_FILE
+                                | LL_MAKE_REG | LL_REFER, d };
+        check(d >= 0 && ll_add(rs2, 1, &ra, 0) == 0,
+              "rs2 rule lltest_a ok");
+        if (d >= 0) close(d);
+        d = open("lltest_a/gsub", O_PATH | O_DIRECTORY);
+        struct ll_beneath rb = { LL_READ_FILE | LL_WRITE_FILE
+                                | LL_REMOVE_FILE | LL_MAKE_REG
+                                | LL_REFER, d };
+        check(d >= 0 && ll_add(rs2, 1, &rb, 0) == 0,
+              "rs2 rule lltest_a/gsub ok");
+        if (d >= 0) close(d);
+        d = open("lltest_b", O_PATH | O_DIRECTORY);
+        struct ll_beneath rc = { LL_MAKE_REG, d };
+        check(d >= 0 && ll_add(rs2, 1, &rc, 0) == 0,
+              "rs2 rule lltest_b (no REFER) ok");
+        if (d >= 0) close(d);
+    }
+
+    // --- Object-type regression fixtures: dst differs from src only
+    // by READ_DIR, a directory-content right. Moving a regular file
+    // must ignore that difference; moving a directory must not.
+    uint64_t type_base = LL_READ_FILE | LL_WRITE_FILE
+                         | LL_REMOVE_FILE | LL_MAKE_REG
+                         | LL_REMOVE_DIR | LL_MAKE_DIR | LL_REFER;
+    mkdir("lltest_ty_src", 0755);
+    mkdir("lltest_ty_dst", 0755);
+    mkdir("lltest_ty_src/dir", 0755);
+    tinyfile("lltest_ty_src/f");
+    long rs_type = ll_create(type_base | LL_READ_DIR, 0, 16, 0);
+    check(rs_type >= 0, "create object-type ruleset ok");
+    if (rs_type >= 0) {
+        check(ll_rule(rs_type, "lltest_ty_src", type_base,
+                      O_DIRECTORY) == 0, "type rule src ok");
+        check(ll_rule(rs_type, "lltest_ty_dst",
+                      type_base | LL_READ_DIR, O_DIRECTORY) == 0,
+              "type rule dst ok");
+    }
+
+    // --- Dormant nested-rule regression fixtures. The nested scope
+    // is real when the rule is added, then removed; the path-string
+    // rule remains and must still make the directory reparent EXDEV.
+    mkdir("lltest_nsrc", 0755);
+    mkdir("lltest_nsrc/tree", 0755);
+    tinyfile("lltest_nsrc/tree/inner");
+    mkdir("lltest_ndst", 0755);
+    mkdir("lltest_ndst/tree", 0755);
+    tinyfile("lltest_ndst/tree/inner");
+    uint64_t nest_base = LL_WRITE_FILE | LL_REMOVE_DIR
+                         | LL_MAKE_DIR | LL_REFER;
+    long rs_nest = ll_create(nest_base, 0, 16, 0);
+    check(rs_nest >= 0, "create nested-rule ruleset ok");
+    if (rs_nest >= 0) {
+        check(ll_rule(rs_nest, "lltest_nsrc",
+                      LL_REMOVE_DIR | LL_MAKE_DIR | LL_REFER,
+                      O_DIRECTORY) == 0, "nested rule src ok");
+        check(ll_rule(rs_nest, "lltest_ndst",
+                      LL_MAKE_DIR | LL_REFER, O_DIRECTORY) == 0,
+              "nested rule dst ok");
+        check(ll_rule(rs_nest, "lltest_ndst/tree/inner",
+                      LL_WRITE_FILE, 0) == 0,
+              "nested dormant file rule ok");
+    }
+    unlink("lltest_ndst/tree/inner");
+    rmdir("lltest_ndst/tree");
+
+    // --- Archive-overwrite regression fixtures: root grants enough
+    // MAKE_REG+REFER that the rename would succeed without the
+    // target victim's missing REMOVE_FILE. motd.txt is initrd-backed.
+    mkdir("lltest_arcsrc", 0755);
+    tinyfile("lltest_arcsrc/f");
+    long rs_arc = ll_create(LL_MAKE_REG | LL_REMOVE_FILE | LL_REFER,
+                            0, 16, 0);
+    check(rs_arc >= 0, "create archive-overwrite ruleset ok");
+    if (rs_arc >= 0) {
+        check(ll_rule(rs_arc, "/", LL_MAKE_REG | LL_REFER,
+                      O_DIRECTORY) == 0, "archive root rule ok");
+        check(ll_rule(rs_arc, "lltest_arcsrc",
+                      LL_MAKE_REG | LL_REMOVE_FILE | LL_REFER,
+                      O_DIRECTORY) == 0, "archive src rule ok");
     }
 
     // restrict_self is PERMANENT — run it in a sacrificial child.
@@ -196,12 +324,15 @@ int main(void) {
         cchk(mkdir("lltest_b/sub", 0755) == -1 && errno == EACCES, "mkdir EACCES");
         cchk(unlink("lltest_a/in.txt") == 0, "unlink in scope");
         cchk(unlink("lltest_b/in.txt") == -1 && errno == EACCES, "unlink EACCES");
-        // Reparenting is always forbidden in a v1 domain —
-        // EXDEV like hook_path_link/hook_path_rename.
+        // Reparenting out of scope: the destination's MAKE_* denial
+        // answers EACCES before REFER/EXDEV is even consulted
+        // (upstream gives EACCES precedence). Same-dir moves pass.
         cchk(rename("lltest_a/r1.txt", "lltest_a/r2.txt") == 0, "rename same-dir ok");
         cchk(rename("lltest_a/r2.txt", "lltest_b/r3.txt") == -1
-            && errno == EXDEV, "rename reparent EXDEV");
-        // Same-parent link is fine; cross-parent is EXDEV.
+            && errno == EACCES, "rename reparent EACCES");
+        // Same-parent link is fine; the cross-parent link clears
+        // the MAKE_* EACCES check but rs handles no REFER right,
+        // so the reparent still answers EXDEV.
         int lk = link("lltest_a/new.txt", "lltest_a/l1.txt");
         cchk(lk == 0, "link same-dir ok");
         if (lk == 0) unlink("lltest_a/l1.txt");
@@ -272,6 +403,98 @@ int main(void) {
     check(WIFEXITED(st) && WEXITSTATUS(st) == 100,
           "sandboxed child: scoped ops pass, EACCES outside");
 
+    // --- ABI v2 child: REFER cross-directory semantics under rs2.
+    // rs2 grants REFER on lltest_a (and the gsub subtree, which
+    // additionally grants WRITE_FILE) but not on lltest_b.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs2, 0) == 0, "rs2 restrict self");
+        // REFER granted on both parents and no rights gained → a
+        // cross-directory reparent succeeds.
+        cchk(rename("lltest_a/g5.txt", "lltest_a/gsub2/g6.txt") == 0,
+              "reparent in-scope ok");
+        // gsub grants WRITE_FILE that gsub2's path lacks → the
+        // moved file would gain a handled right → EXDEV.
+        cchk(rename("lltest_a/gsub2/g6.txt", "lltest_a/gsub/g7.txt")
+            == -1 && errno == EXDEV, "reparent gain EXDEV");
+        // lltest_b grants MAKE_REG but not REFER → pure EXDEV.
+        cchk(rename("lltest_a/gsub2/g6.txt", "lltest_b/g8.txt")
+            == -1 && errno == EXDEV, "reparent no-REFER EXDEV");
+        // Same-dir rename skips REFER entirely.
+        cchk(rename("lltest_a/gsub2/g6.txt", "lltest_a/gsub2/g9.txt")
+            == 0, "same-dir rename ok");
+        // Cross-parent hard link follows the same REFER gate.
+        cchk(link("lltest_a/gsub2/g9.txt", "lltest_a/l9.txt") == 0,
+              "cross-parent link ok");
+        if (access("lltest_a/l9.txt", F_OK) == 0)
+            unlink("lltest_a/l9.txt");
+        cchk(link("lltest_a/gsub2/g9.txt", "lltest_b/l10.txt")
+            == -1 && errno == EXDEV, "link no-REFER EXDEV");
+        // maybe_remove: overwriting lltest_b/exist.txt needs
+        // REMOVE_FILE there — rule C grants only MAKE_REG, so the
+        // target-removal EACCES fires before REFER's EXDEV.
+        cchk(rename("lltest_a/gsub2/g9.txt", "lltest_b/exist.txt")
+            == -1 && errno == EACCES, "rename-over target EACCES");
+        // proc/ is synthetic read-only — a vfile planted there
+        // would be exempt from every Landlock right, so link and
+        // rename into it are EROFS.
+        cchk(link("lltest_a/gsub2/g9.txt", "proc/evil") == -1
+            && errno == EROFS, "link into proc EROFS");
+        cchk(rename("lltest_a/gsub2/g9.txt", "proc/evil2") == -1
+            && errno == EROFS, "rename into proc EROFS");
+        _exit(200 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 200,
+          "REFER child: reparent ok, gain/no-REFER EXDEV");
+
+    // --- Object-type child: READ_DIR is irrelevant to a regular
+    // file being reparented, but relevant to a directory subtree.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_type, 0) == 0, "rs_type restrict self");
+        cchk(rename("lltest_ty_src/f", "lltest_ty_dst/f") == 0,
+              "file ignores gained READ_DIR");
+        cchk(rename("lltest_ty_src/dir", "lltest_ty_dst/dir") == -1
+            && errno == EXDEV, "dir gained READ_DIR EXDEV");
+        _exit(220 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 220,
+          "object-type child: file ok, dir EXDEV");
+
+    // --- Dormant nested-rule child: the destination subtree ceiling
+    // must include rules scoped below the destination even when those
+    // paths were removed after the rule was added.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_nest, 0) == 0, "rs_nest restrict self");
+        cchk(rename("lltest_nsrc/tree", "lltest_ndst/tree") == -1
+            && errno == EXDEV, "dormant nested gain EXDEV");
+        _exit(230 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 230,
+          "nested-rule child: dormant gain EXDEV");
+
+    // --- Archive victim child: motd.txt has no VFile slot, but
+    // renaming over it still replaces the visible file and therefore
+    // needs REMOVE_FILE just like a live victim.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_arc, 0) == 0, "rs_arc restrict self");
+        cchk(rename("lltest_arcsrc/f", "motd.txt") == -1
+            && errno == EACCES, "archive victim needs REMOVE_FILE");
+        _exit(240 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 240,
+          "archive child: initrd victim EACCES");
+
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);
     check(pf >= 0, "parent unrestricted after child restrict_self");
@@ -279,19 +502,43 @@ int main(void) {
 
     close(rs);
     close(rs8);
+    close(rs2);
+    close(rs_type);
+    close(rs_nest);
+    close(rs_arc);
     close(frd);
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
-    // past the frame-accounting window.
+    // past the frame-accounting window. Both source and destination
+    // names are cleaned where a denied regression probe would have
+    // moved the object had the kernel regressed.
     unlink("lltest_a/in.txt");
     unlink("lltest_a/l1.txt");
     unlink("lltest_a/new.txt");
     unlink("lltest_a/r2.txt");
     unlink("lltest_a/s.sh");
+    unlink("lltest_a/gsub2/g9.txt");
     rmdir("lltest_a/sub");
+    rmdir("lltest_a/gsub2");
+    rmdir("lltest_a/gsub");
     rmdir("lltest_a");
     unlink("lltest_b/in.txt");
+    unlink("lltest_b/exist.txt");
     rmdir("lltest_b");
     unlink("lltest_root.txt");
+    unlink("lltest_ty_src/f");
+    unlink("lltest_ty_dst/f");
+    rmdir("lltest_ty_src/dir");
+    rmdir("lltest_ty_dst/dir");
+    rmdir("lltest_ty_src");
+    rmdir("lltest_ty_dst");
+    unlink("lltest_nsrc/tree/inner");
+    unlink("lltest_ndst/tree/inner");
+    rmdir("lltest_nsrc/tree");
+    rmdir("lltest_ndst/tree");
+    rmdir("lltest_nsrc");
+    rmdir("lltest_ndst");
+    unlink("lltest_arcsrc/f");
+    rmdir("lltest_arcsrc");
     printf("lltest: %s\n", fails ? "FAILURES" : "all ok");
     return fails;
 }
