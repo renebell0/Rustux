@@ -43,6 +43,7 @@ static int fails;
 #define LL_MAKE_BLOCK   (1ULL << 11)
 #define LL_MAKE_SYM     (1ULL << 12)
 #define LL_REFER        (1ULL << 13) // ABI v2
+#define LL_TRUNCATE     (1ULL << 14) // ABI v3
 #define LL_ALL_FS       0x1fffULL
 
 struct ll_attr {
@@ -88,8 +89,8 @@ static void tinyfile(const char *path) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 2,
-          "create_ruleset VERSION flag returns ABI 2");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 3,
+          "create_ruleset VERSION flag returns ABI 3");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -98,7 +99,7 @@ int main(void) {
           "create_ruleset undersized attr EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 24, 0), EINVAL),
           "create_ruleset oversized attr EINVAL");
-    check(llerr(ll_create(LL_ALL_FS | (1ULL << 14), 0, 8, 0), EINVAL),
+    check(llerr(ll_create(LL_ALL_FS | (1ULL << 15), 0, 8, 0), EINVAL),
           "create_ruleset unknown fs right EINVAL");
     long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
     check(rsr >= 0, "create_ruleset REFER right accepted");
@@ -157,7 +158,8 @@ int main(void) {
     int fp = open("lltest_root.txt", O_PATH);
     check(fp >= 0, "O_PATH open file for scope probe");
     if (fp >= 0) {
-        long rs3 = ll_create(LL_READ_FILE | LL_MAKE_REG, 0, 8, 0);
+        long rs3 = ll_create(LL_READ_FILE | LL_MAKE_REG | LL_TRUNCATE,
+                             0, 8, 0);
         struct ll_beneath fr = { LL_READ_FILE, fp };
         check(rs3 >= 0 && ll_add(rs3, 1, &fr, 0) == 0,
               "add_rule file scope ok");
@@ -165,6 +167,11 @@ int main(void) {
         struct ll_beneath fd_ = { LL_MAKE_REG, fp };
         check(llerr(ll_add(rs3, 1, &fd_, 0), EINVAL),
               "add_rule file scope dir-right EINVAL");
+        // TRUNCATE is file-applicable (upstream ACCESS_FILE) —
+        // legal on a file scope.
+        struct ll_beneath ft = { LL_TRUNCATE, fp };
+        check(ll_add(rs3, 1, &ft, 0) == 0,
+              "add_rule file scope TRUNCATE ok");
         if (rs3 >= 0) close(rs3);
         close(fp);
     }
@@ -290,6 +297,29 @@ int main(void) {
         check(ll_rule(rs_arc, "lltest_arcsrc",
                       LL_MAKE_REG | LL_REMOVE_FILE | LL_REFER,
                       O_DIRECTORY) == 0, "archive src rule ok");
+    }
+
+    // --- ABI v3 TRUNCATE fixtures: rs3 handles {READ,WRITE,
+    // TRUNCATE,MAKE_REG}; lltest_a grants read+write+make but no
+    // TRUNCATE, the lltest_a/tsub subtree adds TRUNCATE. An OFD
+    // opened before restrict keeps
+    // its frozen mask — the child proves that too.
+    mkdir("lltest_a/tsub", 0755);
+    tinyfile("lltest_a/t1.txt");
+    tinyfile("lltest_a/tsub/t2.txt");
+    long rs3 = ll_create(LL_READ_FILE | LL_WRITE_FILE | LL_TRUNCATE
+                         | LL_MAKE_REG, 0, 16, 0);
+    check(rs3 >= 0, "create_ruleset v3 TRUNCATE ruleset ok");
+    if (rs3 >= 0) {
+        // MAKE_REG rides along so O_TMPFILE/O_CREAT probes can
+        // mint inodes; TRUNCATE stays ungranted on lltest_a.
+        check(ll_rule(rs3, "lltest_a",
+                      LL_READ_FILE | LL_WRITE_FILE | LL_MAKE_REG,
+                      O_DIRECTORY) == 0, "rs3 rule lltest_a ok");
+        check(ll_rule(rs3, "lltest_a/tsub",
+                      LL_READ_FILE | LL_WRITE_FILE | LL_TRUNCATE
+                      | LL_MAKE_REG,
+                      O_DIRECTORY) == 0, "rs3 rule lltest_a/tsub ok");
     }
 
     // restrict_self is PERMANENT — run it in a sacrificial child.
@@ -510,6 +540,97 @@ int main(void) {
     check(WIFEXITED(st) && WEXITSTATUS(st) == 240,
           "archive child: initrd victim EACCES");
 
+    // --- ABI v3 child: TRUNCATE is evaluated against the mask
+    // frozen on the OFD at open (file->allowed_access), not the
+    // current domain — an fd opened BEFORE restrict keeps it.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        // Opened while unrestricted: the mask records every right.
+        int pre = open("lltest_a/t1.txt", O_RDWR);
+        cchk(pre >= 0, "pre-domain open ok");
+        cchk(ll_restrict(rs3, 0) == 0, "rs3 restrict self");
+        // The frozen mask still carries TRUNCATE — upstream's
+        // file->allowed_access semantics — and WRITE_FILE is
+        // granted on the path, so ftruncate succeeds.
+        cchk(pre >= 0 && ftruncate(pre, 0) == 0,
+              "pre-open ftruncate ok (frozen mask)");
+        if (pre >= 0) close(pre);
+        // A fresh open inside the domain gets no TRUNCATE bit on
+        // lltest_a — ftruncate/fallocate/truncate(2)/O_TRUNC all
+        // deny even though WRITE_FILE is granted.
+        int f = open("lltest_a/t1.txt", O_RDWR);
+        cchk(f >= 0, "in-domain open ok");
+        cchk(f >= 0 && ftruncate(f, 0) == -1 && errno == EACCES,
+              "ftruncate no-TRUNCATE EACCES");
+        // fallocate has no Landlock TRUNCATE hook upstream — the
+        // write-class effect is already covered by WRITE_FILE,
+        // which IS granted here, so it succeeds without TRUNCATE.
+        cchk(f >= 0
+            && syscall(SYS_fallocate, f, 0, 0, 4096) == 0,
+            "fallocate not TRUNCATE-gated ok");
+        if (f >= 0) close(f);
+        cchk(truncate("lltest_a/t1.txt", 0) == -1 && errno == EACCES,
+              "truncate(2) no-TRUNCATE EACCES");
+        f = open("lltest_a/t1.txt", O_RDWR | O_TRUNC);
+        cchk(f < 0 && errno == EACCES, "O_TRUNC open EACCES");
+        if (f >= 0) close(f);
+        // O_CREAT|O_TRUNC on a NONEXISTENT file creates-then-
+        // "truncates" nothing — upstream doesn't require TRUNCATE.
+        // The fresh inode's frozen mask still lacks the right, so
+        // ftruncate on it denies.
+        f = open("lltest_a/tnew.txt", O_RDWR | O_CREAT | O_TRUNC,
+                 0644);
+        cchk(f >= 0, "O_CREAT|O_TRUNC new file ok");
+        cchk(f >= 0 && ftruncate(f, 0) == -1 && errno == EACCES,
+              "new-file ftruncate no-TRUNCATE EACCES");
+        if (f >= 0) close(f);
+        // O_TMPFILE went through security_file_open upstream —
+        // the mask evaluates the naming dir. lltest_a grants no
+        // TRUNCATE → ftruncate denies; tsub grants it → passes.
+        // O_WRONLY keeps the need-mask to WRITE|MAKE_REG.
+        f = open("lltest_a", O_WRONLY | O_TMPFILE, 0600);
+        cchk(f >= 0, "O_TMPFILE lltest_a open ok");
+        cchk(f >= 0 && ftruncate(f, 0) == -1 && errno == EACCES,
+              "O_TMPFILE no-TRUNCATE EACCES");
+        if (f >= 0) close(f);
+        f = open("lltest_a/tsub", O_WRONLY | O_TMPFILE, 0600);
+        cchk(f >= 0 && ftruncate(f, 0) == 0,
+              "O_TMPFILE tsub ftruncate ok");
+        if (f >= 0) close(f);
+        // Under tsub the TRUNCATE right IS granted — every form
+        // passes.
+        f = open("lltest_a/tsub/t2.txt", O_RDWR);
+        cchk(f >= 0, "tsub open ok");
+        cchk(f >= 0 && ftruncate(f, 0) == 0, "tsub ftruncate ok");
+        cchk(f >= 0
+            && syscall(SYS_fallocate, f, 0, 0, 4096) == 0,
+            "tsub fallocate ok");
+        if (f >= 0) close(f);
+        cchk(truncate("lltest_a/tsub/t2.txt", 0) == 0,
+              "tsub truncate(2) ok");
+        f = open("lltest_a/tsub/t2.txt", O_RDWR | O_TRUNC);
+        cchk(f >= 0, "tsub O_TRUNC open ok");
+        if (f >= 0) close(f);
+        // /proc/self/fd share of a TRUNCATE-capable OFD: caller
+        // and donor domains agree, so the share keeps the bit.
+        f = open("lltest_a/tsub/t2.txt", O_RDWR);
+        cchk(f >= 0, "share source open ok");
+        if (f >= 0) {
+            char pbuf[64];
+            snprintf(pbuf, sizeof pbuf, "/proc/self/fd/%d", f);
+            int sf = open(pbuf, O_RDWR);
+            cchk(sf >= 0 && ftruncate(sf, 0) == 0,
+                  "proc-fd self-share ftruncate ok");
+            if (sf >= 0) close(sf);
+            close(f);
+        }
+        _exit(250 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 250,
+          "TRUNCATE child: frozen mask ok, ungranted EACCES");
+
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);
     check(pf >= 0, "parent unrestricted after child restrict_self");
@@ -521,6 +642,7 @@ int main(void) {
     close(rs_type);
     close(rs_nest);
     close(rs_arc);
+    close(rs3);
     close(frd);
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
@@ -533,6 +655,10 @@ int main(void) {
     unlink("lltest_a/s.sh");
     unlink("lltest_a/gsub2/g9.txt");
     unlink("lltest_a/gsub2/sym");
+    unlink("lltest_a/t1.txt");
+    unlink("lltest_a/tnew.txt");
+    unlink("lltest_a/tsub/t2.txt");
+    rmdir("lltest_a/tsub");
     rmdir("lltest_a/sub");
     rmdir("lltest_a/gsub2");
     rmdir("lltest_a/gsub");
@@ -547,11 +673,13 @@ int main(void) {
     rmdir("lltest_ty_dst/dir");
     rmdir("lltest_ty_src");
     rmdir("lltest_ty_dst");
+    // The nested-rule child stages lltest_nsrc/tree at
+    // lltest_ndst/tmp; clean whichever name the tree ended under.
     unlink("lltest_ndst/tmp/inner");
     rmdir("lltest_ndst/tmp");
     unlink("lltest_nsrc/tree/inner");
-    unlink("lltest_ndst/tree/inner");
     rmdir("lltest_nsrc/tree");
+    unlink("lltest_ndst/tree/inner");
     rmdir("lltest_ndst/tree");
     rmdir("lltest_nsrc");
     rmdir("lltest_ndst");
