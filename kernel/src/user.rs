@@ -1159,10 +1159,12 @@ const MAX_LL_RULES: usize = 16;
 const LL_MAX_LAYERS: usize = 64;
 
 /// FS access rights we implement — ABI v1 set (bits 0..=12),
-/// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3).
-/// IOCTL_DEV/RESOLVE_UNIX and all net/scoped/permission fields are
-/// newer ABIs: rejected EINVAL so a ruleset can never claim
-/// enforcement we don't perform.
+/// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3),
+/// IOCTL_DEV (bit 15, ABI v5) and RESOLVE_UNIX (bit 16, ABI v9)
+/// are newer fs ABIs: rejected EINVAL so a ruleset can never claim
+/// enforcement we don't perform. Net rights live in a separate
+/// handled_access_net field (ABI v4+): only the two TCP bits are
+/// known — UDP/scoped/permission fields are newer still.
 const LL_FS_KNOWN: u64 = (1 << 15) - 1;
 /// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
 const LL_REFER: u64 = 1u64 << 13;
@@ -1170,6 +1172,11 @@ const LL_REFER: u64 = 1u64 << 13;
 /// against the domain in force at open() and frozen on the OFD,
 /// like upstream's file->allowed_access.
 const LL_TRUNCATE: u64 = 1u64 << 14;
+/// Net rights (handled_access_net, ABI v4): TCP bind/connect only —
+/// the UDP rights are ABI v10, scopes ABI v6, permissions later.
+const LL_NET_BIND_TCP: u64 = 1;
+const LL_NET_CONNECT_TCP: u64 = 1 << 1;
+const LL_NET_KNOWN: u64 = 0x3;
 /// OFD mask for kinds no path mediates (pipes, sockets, anon
 /// inodes, unlinked files) — every right passes.
 const LL_MASK_ALL: u64 = u64::MAX;
@@ -1183,10 +1190,24 @@ struct LlRule {
     allowed: u64,
 }
 
+/// LANDLOCK_RULE_NET_PORT rule — a port plus the net rights it
+/// grants. Unlike PATH_BENEATH rules these are ruleset-global: they
+/// scope no path, only the port number (host byte order, like
+/// upstream's landlock_net_port_attr.port).
+#[derive(Clone, Copy)]
+struct LlNetRule {
+    port: u16,
+    allowed: u64,
+}
+
 struct LandlockRs {
     handled_fs: u64,
+    /// ABI v4: handled_access_net — TCP BIND/CONNECT bits only.
+    handled_net: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
+    net_rules: [Option<LlNetRule>; MAX_LL_RULES],
+    nnet: usize,
     /// Set by the first restrict_self: layers share this ruleset,
     /// so post-restrict add_rule would retroactively widen live
     /// domains (upstream gives each domain an immutable copy).
@@ -31700,6 +31721,12 @@ fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
         else {
             return EACCES;
         };
+        // A layer handling no fs rights at all (net-only, ABI v4+)
+        // does not mediate the filesystem — upstream's implicit
+        // REFER denial only applies once any fs right is handled.
+        if rs.handled_fs == 0 {
+            continue;
+        }
         if need_refer {
             if rs.handled_fs & LL_REFER == 0 {
                 return EXDEV; // layer never claimed REFER — denied by default
@@ -31812,6 +31839,39 @@ fn ll_ofd_allowed(t: &Task, kind: &FdKind) -> u64 {
     ll_path_allowed(t, &pb[..n])
 }
 
+/// Net-port check (ABI v4): every domain layer that handles any of
+/// `need` must grant those bits through a NET_PORT rule on `port`
+/// (host byte order). Rights a layer doesn't handle pass it — the
+/// ~handled auto-grant of upstream's layer_masks — so a layer whose
+/// handled_net lacks the bit can never deny it. Mirrors
+/// current_check_access_socket's unmask_layers_net loop.
+fn ll_net_allow(t: &Task, port: u16, need: u64) -> bool {
+    for &li in t.llayers[..t.nll as usize].iter() {
+        let ri = li as usize;
+        let Some(Some(rs)) =
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri)
+        else {
+            // Fail CLOSED on a dangling layer index, like
+            // ll_layers_allow/ll_reparent.
+            return false;
+        };
+        let want = need & rs.handled_net;
+        if want == 0 {
+            continue;
+        }
+        let mut grant = 0u64;
+        for r in rs.net_rules.iter().flatten() {
+            if r.port == port {
+                grant |= r.allowed;
+            }
+        }
+        if want & !grant != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// landlock_create_ruleset(attr, size, flags): ABI v3 fs rights.
 /// flags: 0 create / VERSION(1) → return ABI version / ERRATA(2) →
 /// return errata mask (none for v3). attr is {handled_access_fs,
@@ -31822,7 +31882,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 3; // LANDLOCK_CREATE_RULESET_VERSION → ABI v3
+        return 4; // LANDLOCK_CREATE_RULESET_VERSION → ABI v4
     }
     if flags == 2 {
         return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v1
@@ -31842,12 +31902,14 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         0
     };
     // Unknown handled bits → EINVAL (a ruleset may only claim rights
-    // it can actually enforce).
-    if handled_fs & !LL_FS_KNOWN != 0 || handled_net != 0 {
+    // it can actually enforce). Net rights need size >= 16 — the
+    // handled_access_net field sits at offset 8.
+    if handled_fs & !LL_FS_KNOWN != 0 || handled_net & !LL_NET_KNOWN != 0 {
         return EINVAL;
     }
-    // Upstream: claiming no enforceable rights at all is ENOMSG.
-    if handled_fs == 0 {
+    // Upstream: claiming no enforceable rights at all is ENOMSG —
+    // a net-only ruleset (handled_fs == 0) is valid since ABI v4.
+    if handled_fs == 0 && handled_net == 0 {
         return (-42i64) as u64; // ENOMSG
     }
     let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
@@ -31856,8 +31918,11 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     };
     lls[i] = Some(LandlockRs {
         handled_fs,
+        handled_net,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
+        net_rules: [const { None }; MAX_LL_RULES],
+        nnet: 0,
         restricted: false,
         refs: 1, // the OFD's ref
     });
@@ -31870,8 +31935,10 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
 }
 
 /// landlock_add_rule(rs_fd, rule_type, attr, flags): PATH_BENEATH
-/// only — net/scoped/capability rule types are newer ABIs → EINVAL.
-/// attr is the PACKED 12-byte {allowed_access u64, parent_fd i32}.
+/// (type 1, packed 12-byte {allowed_access u64, parent_fd i32}) and
+/// NET_PORT (type 2, ABI v4, 16-byte {allowed_access u64, port u64}
+/// — port in host endianness). NAMESPACE/CAPABILITY/IOCTL_DEV rule
+/// types are newer ABIs → EINVAL.
 pub fn sys_landlock_add_rule(
     rs_fd: u64,
     rule_type: u64,
@@ -31883,12 +31950,12 @@ pub fn sys_landlock_add_rule(
     const EFAULT: u64 = (-14i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     const EBUSY: u64 = (-16i64) as u64;
-    if flags != 0 || rule_type != 1 {
+    if flags != 0 || (rule_type != 1 && rule_type != 2) {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
-    let mut ab = [0u8; 12];
-    if !read_task_bytes(t.pml4, attr, &mut ab) {
+    let mut ab = [0u8; 16];
+    if !read_task_bytes(t.pml4, attr, &mut ab[..if rule_type == 1 { 12 } else { 16 }]) {
         return EFAULT;
     }
     let allowed = u64::from_le_bytes(ab[..8].try_into().unwrap());
@@ -31905,9 +31972,48 @@ pub fn sys_landlock_add_rule(
     if rs.restricted {
         return EBUSY;
     }
-    // allowed_access ⊆ handled_access_fs, nonzero (a rule granting
-    // nothing is meaningless — Linux rejects it too).
-    if allowed == 0 || allowed & !rs.handled_fs != 0 {
+    if rule_type == 2 {
+        // NET_PORT: allowed_access ⊆ handled_access_net, nonzero;
+        // port must fit u16 (upstream truncates to u16 in the rule
+        // key — a wider value can never match a real port).
+        let port = u64::from_le_bytes(ab[8..16].try_into().unwrap());
+        // Upstream add_rule_net_port: an empty grant is a useless
+        // deny-rule → ENOMSG, not EINVAL.
+        if allowed == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        if allowed & !rs.handled_net != 0 {
+            return EINVAL;
+        }
+        if port > u16::MAX as u64 {
+            return EINVAL;
+        }
+        // Same-port rules merge by OR — upstream's insert_rule keys
+        // on the port and unions the access masks.
+        if let Some(Some(r)) = rs
+            .net_rules
+            .iter_mut()
+            .find(|r| r.is_some_and(|x| x.port == port as u16))
+        {
+            r.allowed |= allowed;
+            return 0;
+        }
+        if rs.nnet >= MAX_LL_RULES {
+            return ENOMEM;
+        }
+        rs.net_rules[rs.nnet] = Some(LlNetRule {
+            port: port as u16,
+            allowed,
+        });
+        rs.nnet += 1;
+        return 0;
+    }
+    // allowed_access ⊆ handled_access_fs; empty is a useless
+    // deny-rule → ENOMSG like upstream's add_rule_path_beneath.
+    if allowed == 0 {
+        return (-42i64) as u64; // ENOMSG
+    }
+    if allowed & !rs.handled_fs != 0 {
         return EINVAL;
     }
     if rs.nrules >= MAX_LL_RULES {
@@ -43667,6 +43773,7 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
     const EAFNOSUPPORT: u64 = (-97i64) as u64;
     const EADDRINUSE: u64 = (-98i64) as u64;
     const EADDRNOTAVAIL: u64 = (-99i64) as u64;
+    const EACCES_: u64 = (-13i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     enum SockId {
         U(usize),
@@ -43815,6 +43922,13 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
             }
         }
         SockId::T(si) => {
+            // Landlock ABI v4: BIND_TCP on the requested port. Port
+            // 0 is the ephemeral wildcard — upstream checks the
+            // sockaddr's port before assignment, so a port-0 rule
+            // is what permits bind(0).
+            if !ll_net_allow(t, port, LL_NET_BIND_TCP) {
+                return EACCES_;
+            }
             let socks = tcp_socks();
             if socks[si].as_ref().is_none_or(|k| k.port != 0) {
                 return EINVAL;
@@ -50812,6 +50926,11 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
     let Some((dport, dip)) = parse_sockaddr(t.pml4, sa) else {
         return EAFNOSUPPORT;
     };
+    // Landlock ABI v4: CONNECT_TCP on the remote port — checked
+    // before routing like upstream's security_socket_connect.
+    if !ll_net_allow(t, dport, LL_NET_CONNECT_TCP) {
+        return (-13i64) as u64; // EACCES
+    }
     // NET-ns: a non-root namespace has no wire route — but its
     // loopback is up, so 127/8 peers connect per-namespace.
     {
