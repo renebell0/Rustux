@@ -1162,8 +1162,8 @@ const LL_MAX_LAYERS: usize = 64;
 /// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3),
 /// IOCTL_DEV (bit 15, ABI v5), RESOLVE_UNIX (bit 16, ABI v9).
 /// Net rights live in a separate handled_access_net field
-/// (ABI v4+): only the two TCP bits are known — UDP/scoped/
-/// permission fields are newer still.
+/// (ABI v4+): TCP bind/connect (v4) and UDP bind/connect-send
+/// (v10) are known — scoped/permission fields are newer still.
 const LL_FS_KNOWN: u64 = (1 << 17) - 1;
 /// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
 const LL_REFER: u64 = 1u64 << 13;
@@ -1179,11 +1179,14 @@ const LL_IOCTL_DEV: u64 = 1u64 << 15;
 /// pathname unix socket outside the creator's domain subtree
 /// (ABI v9). Connect-time right, not frozen on OFDs.
 const LL_RESOLVE_UNIX: u64 = 1u64 << 16;
-/// Net rights (handled_access_net, ABI v4): TCP bind/connect only —
-/// the UDP rights are ABI v10, scopes ABI v6, permissions later.
+/// Net rights (handled_access_net): TCP bind/connect (ABI v4),
+/// UDP bind + connect/send (ABI v10) — scopes live in a separate
+/// field, permission rights are ABI v12+.
 const LL_NET_BIND_TCP: u64 = 1;
 const LL_NET_CONNECT_TCP: u64 = 1 << 1;
-const LL_NET_KNOWN: u64 = 0x3;
+const LL_NET_BIND_UDP: u64 = 1 << 2;
+const LL_NET_CONNECT_SEND_UDP: u64 = 1 << 3;
+const LL_NET_KNOWN: u64 = 0xf;
 /// Scope flags (ruleset_attr.scoped, ABI v6): restrict the domain
 /// from reaching IPC targets outside its own scoped subtree.
 const LL_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1;
@@ -1214,7 +1217,8 @@ struct LlNetRule {
 
 struct LandlockRs {
     handled_fs: u64,
-    /// ABI v4: handled_access_net — TCP BIND/CONNECT bits only.
+    /// ABI v4/v10: handled_access_net — TCP BIND/CONNECT and
+    /// UDP BIND/CONNECT_SEND bits.
     handled_net: u64,
     /// ABI v6: scope mask claimed at create_ruleset — applies to
     /// the domain layer this ruleset is pushed into.
@@ -32187,10 +32191,10 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 9; // LANDLOCK_CREATE_RULESET_VERSION → ABI v9
+        return 10; // LANDLOCK_CREATE_RULESET_VERSION → ABI v10
     }
     if flags == 2 {
-        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v9
+        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v10
     }
     if flags != 0 || (size != 8 && size != 16 && size != 24) {
         return EINVAL;
@@ -44406,6 +44410,12 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
         SockId::N(_) => {}
         SockId::U(si) => {
             let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+            // Landlock ABI v10: BIND_UDP on the requested port —
+            // port 0 is the ephemeral wildcard, checked before
+            // assignment like the TCP arm.
+            if !ll_net_allow(t, port, LL_NET_BIND_UDP) {
+                return EACCES_;
+            }
             if socks[si].as_ref().is_none_or(|k| k.port != 0) {
                 // None can't happen (the OFD pins the slot); a
                 // nonzero port is a re-bind — EINVAL like Linux.
@@ -44766,21 +44776,24 @@ fn udp_send_core(
     // EISCONN like Linux; send() with no peer is EDESTADDRREQ.
     const EISCONN_: u64 = (-106i64) as u64;
     const EDESTADDRREQ: u64 = (-89i64) as u64;
-    let (peer, shut) = {
+    let (peer, shut, bound) = {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
         socks
             .get(si)
             .and_then(|s| s.as_ref())
-            .map(|k| (k.peer, k.shut))
-            .unwrap_or((None, 0))
+            .map(|k| (k.peer, k.shut, k.port != 0))
+            .unwrap_or((None, 0, false))
     };
-    let (dport, dip) = if sa == 0 {
-        let Some(p) = peer else { return EDESTADDRREQ };
-        p
-    } else {
-        if peer.is_some() {
-            return EISCONN_;
-        }
+    // Landlock ABI v10 gates — upstream's security_socket_sendmsg
+    // runs before the protocol sendmsg, so EACCES precedes
+    // EISCONN/EDESTADDRREQ/EMSGSIZE here:
+    //  1. explicit destination → CONNECT_SEND_UDP on its port
+    //     (connected-peer sends skip: connect() already gated the
+    //     pinned port — upstream's msg_name == NULL arm);
+    //  2. every send on a still-unbound socket pretends bind(0) —
+    //     BIND_UDP on the ephemeral wildcard.
+    let mut dest = None;
+    if sa != 0 {
         if alen < 8 {
             return EINVAL;
         }
@@ -44790,7 +44803,25 @@ fn udp_send_core(
         let Some(pa) = parse_sockaddr(t.pml4, sa) else {
             return EAFNOSUPPORT;
         };
-        pa
+        if !ll_net_allow(t, pa.0, LL_NET_CONNECT_SEND_UDP) {
+            return (-13i64) as u64; // EACCES
+        }
+        dest = Some(pa);
+    }
+    if !bound && !ll_net_allow(t, 0, LL_NET_BIND_UDP) {
+        return (-13i64) as u64; // EACCES
+    }
+    let (dport, dip) = match dest {
+        Some(pa) => {
+            if peer.is_some() {
+                return EISCONN_;
+            }
+            pa
+        }
+        None => {
+            let Some(p) = peer else { return EDESTADDRREQ };
+            p
+        }
     };
     if pay.is_empty() {
         return EINVAL;
@@ -51543,6 +51574,13 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         let Some((dport, dip)) = parse_sockaddr(t.pml4, sa) else {
             return EAFNOSUPPORT;
         };
+        // Landlock ABI v10: CONNECT_SEND_UDP on the remote port —
+        // upstream's security_socket_connect precedes the protocol
+        // connect, so EACCES answers ahead of EDESTADDRREQ/
+        // ENETUNREACH like the TCP arm.
+        if !ll_net_allow(t, dport, LL_NET_CONNECT_SEND_UDP) {
+            return (-13i64) as u64; // EACCES
+        }
         if dport == 0 || dip == [0; 4] {
             return EDESTADDRREQ;
         }
@@ -51552,6 +51590,12 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
         let Some(k) = socks[*ui].as_mut() else { return EBADF };
         if k.port == 0 {
+            // Autobind: an unbound socket gaining a remote port
+            // pretends bind(0) upstream — needs BIND_UDP on the
+            // ephemeral wildcard.
+            if !ll_net_allow(t, 0, LL_NET_BIND_UDP) {
+                return (-13i64) as u64; // EACCES
+            }
             let Some(e) = ephemeral_port() else {
                 return EADDRNOTAVAIL;
             };

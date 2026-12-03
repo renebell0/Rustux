@@ -60,6 +60,8 @@ static int fails;
 // ABI v4 net rights (handled_access_net).
 #define LL_NET_BIND_TCP     0x1
 #define LL_NET_CONNECT_TCP  0x2
+#define LL_NET_BIND_UDP     0x4      // ABI v10
+#define LL_NET_CONNECT_SEND_UDP 0x8  // ABI v10
 
 // ABI v6 scope flags (ruleset_attr.scoped).
 #define LL_SCOPE_ABSTRACT_UNIX_SOCKET  0x1
@@ -174,8 +176,8 @@ static int ts_thr(void *a) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 9,
-          "create_ruleset VERSION flag returns ABI 9");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 10,
+          "create_ruleset VERSION flag returns ABI 10");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -206,10 +208,15 @@ int main(void) {
     long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
     check(rsr >= 0, "create_ruleset REFER right accepted");
     if (rsr >= 0) close(rsr);
-    // ABI v4: TCP net bits are known; the UDP bits (ABI v10) are
-    // still unclaimable, and a net-only ruleset is now legal.
-    check(llerr(ll_create(LL_ALL_FS, 4, 16, 0), EINVAL),
-          "create_ruleset BIND_UDP (ABI10) EINVAL");
+    // ABI v10: the UDP net bits are now known too; bit 4 (ABI v12
+    // permission-class territory) is the unknown-net probe, and a
+    // net-only ruleset is legal.
+    check(llerr(ll_create(LL_ALL_FS, 0x10, 16, 0), EINVAL),
+          "create_ruleset unknown net right EINVAL");
+    long rsu0 = ll_create(0, LL_NET_BIND_UDP | LL_NET_CONNECT_SEND_UDP,
+                          16, 0);
+    check(rsu0 >= 0, "create_ruleset UDP-only net ruleset ok");
+    if (rsu0 >= 0) close(rsu0);
     long rsn0 = ll_create(0, LL_NET_BIND_TCP | LL_NET_CONNECT_TCP,
                           16, 0);
     check(rsn0 >= 0, "create_ruleset net-only ruleset ok");
@@ -1525,6 +1532,172 @@ int main(void) {
           "RESOLVE_UNIX grant child: scope prefix ok");
     close(rs_ru);
     close(rs_rug);
+
+    // --- ABI v10 UDP fixtures: a ruleset granting BIND_UDP on the
+    // ephemeral wildcard (port 0) and CONNECT_SEND_UDP on :5555 —
+    // every other port/operation must answer EACCES — plus a
+    // parent-bound UDP socket on :4444 for the already-bound
+    // autobind exemption (a socket bound before the domain never
+    // pretends bind(0) again).
+    long rs_udp = ll_create(0,
+        LL_NET_BIND_UDP | LL_NET_CONNECT_SEND_UDP, 16, 0);
+    check(rs_udp >= 0, "create_ruleset v10 UDP ok");
+    struct ll_netport rb0 = { LL_NET_BIND_UDP, 0 };
+    check(ll_add(rs_udp, 2, &rb0, 0) == 0,
+          "rs_udp bind-wildcard rule ok");
+    struct ll_netport rc5 = { LL_NET_CONNECT_SEND_UDP, 5555 };
+    check(ll_add(rs_udp, 2, &rc5, 0) == 0,
+          "rs_udp connect-5555 rule ok");
+    // Second ruleset for the autobind-deny probes: BIND_UDP is
+    // handled but granted NOWHERE — every autobind and explicit
+    // bind answers EACCES — while CONNECT_SEND_UDP on :5555 still
+    // passes, isolating the bound-socket exemption.
+    long rs_udp2 = ll_create(0,
+        LL_NET_BIND_UDP | LL_NET_CONNECT_SEND_UDP, 16, 0);
+    check(rs_udp2 >= 0, "create_ruleset v10 UDP-nogrant ok");
+    struct ll_netport rc5b = { LL_NET_CONNECT_SEND_UDP, 5555 };
+    check(ll_add(rs_udp2, 2, &rc5b, 0) == 0,
+          "rs_udp2 connect-5555 rule ok");
+    int udp_pre = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in pb;
+    memset(&pb, 0, sizeof pb);
+    pb.sin_family = AF_INET;
+    pb.sin_port = htons(4444);
+    pb.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(udp_pre >= 0
+          && bind(udp_pre, (struct sockaddr *)&pb, sizeof pb) == 0,
+          "parent UDP :4444 bound ok");
+
+    // --- ABI v10 UDP child: bind/connect/sendto all gate on the
+    // remote/local port; unbound sockets autobind through the
+    // port-0 BIND_UDP wildcard; a pre-bound socket skips autobind.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_udp, 0) == 0, "rs_udp restrict self");
+        struct sockaddr_in pa;
+        memset(&pa, 0, sizeof pa);
+        pa.sin_family = AF_INET;
+        pa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // bind :4444 — no BIND_UDP rule on that port → EACCES
+        // (fires before the parent's bound socket could matter).
+        pa.sin_port = htons(4444);
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && bind(u, (struct sockaddr *)&pa,
+              sizeof pa) == -1 && errno == EACCES,
+              "udp bind :4444 EACCES");
+        if (u >= 0) close(u);
+        // bind :0 — the port-0 rule is the ephemeral wildcard.
+        pa.sin_port = htons(0);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && bind(u, (struct sockaddr *)&pa,
+              sizeof pa) == 0, "udp bind :0 wildcard ok");
+        if (u >= 0) close(u);
+        // connect :5555 — CONNECT_SEND_UDP granted; the unbound
+        // socket autobinds via the port-0 wildcard → ok.
+        pa.sin_port = htons(5555);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && connect(u, (struct sockaddr *)&pa,
+              sizeof pa) == 0, "udp connect :5555 ok");
+        // A connected socket's plain send() reuses the gated peer.
+        cchk(u >= 0 && send(u, "z", 1, 0) == 1,
+              "connected udp send ok");
+        if (u >= 0) close(u);
+        // connect :6666 — no CONNECT_SEND_UDP rule → EACCES,
+        // ahead of routing like the TCP arm.
+        pa.sin_port = htons(6666);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && connect(u, (struct sockaddr *)&pa,
+              sizeof pa) == -1 && errno == EACCES,
+              "udp connect :6666 EACCES");
+        if (u >= 0) close(u);
+        // sendto :5555 on a fresh socket — dest right granted,
+        // autobind via the wildcard → the datagram goes out.
+        pa.sin_port = htons(5555);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && sendto(u, "x", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == 1,
+              "udp sendto :5555 ok");
+        // sendto :6666 → EACCES before any protocol check.
+        pa.sin_port = htons(6666);
+        cchk(u >= 0 && sendto(u, "x", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == -1
+            && errno == EACCES, "udp sendto :6666 EACCES");
+        if (u >= 0) close(u);
+        // The parent-bound :4444 socket skips autobind entirely —
+        // the dest right still gates :6666 but :5555 sends.
+        pa.sin_port = htons(5555);
+        cchk(udp_pre >= 0 && sendto(udp_pre, "y", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == 1,
+              "prebound udp sendto :5555 ok");
+        pa.sin_port = htons(6666);
+        cchk(udp_pre >= 0 && sendto(udp_pre, "y", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == -1
+            && errno == EACCES, "prebound udp sendto :6666 EACCES");
+        _exit(207 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 207,
+          "UDP child: bind/connect/sendto gates ok");
+
+    // --- ABI v10 autobind-deny child: rs_udp2 handles BIND_UDP
+    // with zero grants, so the port-0 autobind check fails —
+    // unbound sockets can't connect or send at all, while the
+    // parent-bound :4444 socket (bound before the domain) skips
+    // autobind and still passes on the granted :5555 dest.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_udp2, 0) == 0, "rs_udp2 restrict self");
+        struct sockaddr_in pa;
+        memset(&pa, 0, sizeof pa);
+        pa.sin_family = AF_INET;
+        pa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // bind :0 — BIND_UDP handled, port-0 ungranted → EACCES.
+        pa.sin_port = htons(0);
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && bind(u, (struct sockaddr *)&pa,
+              sizeof pa) == -1 && errno == EACCES,
+              "nogrant udp bind :0 EACCES");
+        if (u >= 0) close(u);
+        // connect :5555 on an UNBOUND socket — the dest right is
+        // granted but the autobind BIND_UDP-0 check denies.
+        pa.sin_port = htons(5555);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && connect(u, (struct sockaddr *)&pa,
+              sizeof pa) == -1 && errno == EACCES,
+              "nogrant udp connect autobind EACCES");
+        if (u >= 0) close(u);
+        // sendto :5555 unbound — same autobind denial.
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        cchk(u >= 0 && sendto(u, "x", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == -1
+            && errno == EACCES, "nogrant udp sendto autobind EACCES");
+        if (u >= 0) close(u);
+        // The pre-bound :4444 socket skips autobind entirely:
+        // sendto probes run BEFORE connect (a connected socket
+        // rejects an explicit-dest sendto with EISCONN).
+        cchk(udp_pre >= 0 && sendto(udp_pre, "y", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == 1,
+              "prebound udp sendto :5555 ok");
+        pa.sin_port = htons(6666);
+        cchk(udp_pre >= 0 && sendto(udp_pre, "y", 1, 0,
+              (struct sockaddr *)&pa, sizeof pa) == -1
+            && errno == EACCES, "prebound udp sendto :6666 EACCES");
+        // connect :5555 last — CONNECT_SEND_UDP granted, the
+        // bound socket skips autobind → ok.
+        pa.sin_port = htons(5555);
+        cchk(udp_pre >= 0 && connect(udp_pre,
+              (struct sockaddr *)&pa, sizeof pa) == 0,
+              "prebound udp connect :5555 ok");
+        _exit(208 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 208,
+          "UDP autobind child: bound exemption ok");
+    close(rs_udp);
+    close(rs_udp2);
+    if (udp_pre >= 0) close(udp_pre);
 
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
