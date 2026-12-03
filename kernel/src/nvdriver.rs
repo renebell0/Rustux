@@ -7,10 +7,12 @@
 
 use crate::{kalloc, mm};
 use core::sync::atomic::{fence, Ordering};
+use nv_rs_abi::NvStatus;
 use nv_rs_core::dma::{
     Backend, BackendError, Backing, Constraints, CpuAccess, CpuAccessBackend, DeviceMapping,
     Manager, PinKind, SystemMemoryBackend,
 };
+use nv_rs_core::gpu::registers::{ConfigWindow, RegisterIo};
 
 const PAGE: u64 = 4096;
 const SLOTS: usize = 32;
@@ -262,6 +264,100 @@ impl SystemMemoryBackend for Dma64 {
         fence(Ordering::SeqCst);
         Ok(())
     }
+}
+
+/// Bounds-checked BAR0 register accessor implementing nv_rs_core's
+/// RegisterIo contract. Construction is limited to the validated sized BAR0
+/// resource (or this module's boot fixture); every access is dword-aligned,
+/// range-checked with overflow-safe arithmetic, and performed as a volatile
+/// MMIO operation through the supervisor physmap.
+pub struct Bar0Io {
+    base: u64,
+    size: u64,
+}
+
+impl Bar0Io {
+    #[allow(dead_code)]
+    pub fn new(bar: &crate::pci::NvidiaBar0) -> Self {
+        Self {
+            base: bar.base,
+            size: bar.size,
+        }
+    }
+
+    fn fixture(base: u64, size: u64) -> Self {
+        Self { base, size }
+    }
+
+    fn address(&self, offset: u32) -> Result<u64, NvStatus> {
+        if offset & 3 != 0 || u64::from(offset) + 4 > self.size {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.base
+            .checked_add(u64::from(offset))
+            .map(mm::pmap)
+            .ok_or(NvStatus::INVALID_ARGUMENT)
+    }
+}
+
+impl RegisterIo for Bar0Io {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        let va = self.address(offset)?;
+        // SAFETY: va is inside the validated BAR aperture/selftest backing,
+        // dword-aligned by address(), and read through the kernel physmap.
+        Ok(unsafe { core::ptr::read_volatile(va as *const u32) })
+    }
+
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        let va = self.address(offset)?;
+        // SAFETY: same validated aperture and alignment contract as read32.
+        unsafe { core::ptr::write_volatile(va as *mut u32, value) };
+        Ok(())
+    }
+
+    fn publish_cmdq(&mut self, _ring: &[u8]) -> Result<(), NvStatus> {
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn refresh_msgq(&mut self, _ring: &mut [u8]) -> Result<(), NvStatus> {
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// QEMU-provable RegisterIo/ConfigWindow adapter proof using contiguous
+/// memory as backing. Real BAR access is hardware-gated, but the arithmetic,
+/// exact config-window offset mapping, alignment/bounds rejection, volatile
+/// read/write behavior, and stale-end rejection are identical.
+pub fn register_selftest() -> bool {
+    const ORDER: usize = 8;
+    const BYTES: u64 = 4096 << ORDER;
+    let Some(phys) = kalloc::alloc_frames(ORDER) else {
+        return false;
+    };
+    let mut ok;
+    {
+        let mut io = Bar0Io::fixture(phys, BYTES);
+        ok = io.write32(0, 0x5a5a5a5a).is_ok()
+            && io.read32(0) == Ok(0x5a5a5a5a)
+            && io.read32(2).is_err()
+            && io.read32((BYTES - 3) as u32).is_err()
+            && io.write32((BYTES - 4) as u32, 0x1337c0de).is_ok()
+            && io.read32((BYTES - 4) as u32) == Ok(0x1337c0de)
+            && io.write32(BYTES as u32, 0xffffffff).is_err()
+            && io.read32(BYTES as u32).is_err();
+        let mut win = ConfigWindow::new(io, false);
+        ok = ok
+            && win.bus_write(4, 0x11223344).is_ok()
+            && win.bus_read(4) == Ok(0x11223344)
+            && win.function_write(1, 0xffc, 0xa5a55a5a).is_ok()
+            && win.function_read(1, 0xffc) == Ok(0xa5a55a5a)
+            && win.bus_write(0x1000, 0).is_err()
+            && win.function_read(2, 0).is_err();
+    }
+    kalloc::free_frames_order(phys, ORDER);
+    ok
 }
 
 /// Boot-time adapter proof through nv_rs_core's lifecycle Manager: allocation,

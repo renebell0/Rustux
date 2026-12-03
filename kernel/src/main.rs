@@ -1364,6 +1364,9 @@ pub(crate) fn rustux_main(
     let nv_dma = nvdriver::dma_selftest();
     kprintln!(con, "rustux: nvdriver: DMA64 adapter selftest {nv_dma}");
     assert!(nv_dma);
+    let nv_regs = nvdriver::register_selftest();
+    kprintln!(con, "rustux: nvdriver: BAR0 RegisterIo/config-window selftest {nv_regs}");
+    assert!(nv_regs);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);

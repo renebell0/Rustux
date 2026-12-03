@@ -25,6 +25,7 @@ name = "kernel"
 version = "0.0.0"
 dependencies = [
  "klib",
+ "nv-rs-abi",
  "nv-rs-core",
  "uefi",
 ]
