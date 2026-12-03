@@ -101,6 +101,16 @@ struct ll_netport {
     uint64_t port;
 };
 
+// landlock_namespace_attr (ABI v12): permissions + two CLONE_NEW*
+// bitmasks.
+struct ll_nsrule {
+    uint64_t permissions;
+    uint64_t allowed_types;
+    uint64_t quiet_types;
+};
+#define LL_PERM_NAMESPACE_USE 1
+#define LL_PERM_CAPABILITY_USE 2
+
 static long ll_create(uint64_t fs, uint64_t net, uint64_t size, uint64_t flags) {
     struct ll_attr a = { fs, net };
     return syscall(SYS_landlock_create_ruleset, &a, size, flags);
@@ -113,6 +123,22 @@ static long ll_create48(uint64_t fs, uint64_t net, uint64_t scoped,
                         uint64_t qfs, uint64_t qnet, uint64_t qsc) {
     struct ll_attr6 a = { fs, net, scoped, qfs, qnet, qsc };
     return syscall(SYS_landlock_create_ruleset, &a, 48, 0);
+}
+// ABI v12 attr gains handled_permissions — size 56.
+struct ll_attr7 {
+    uint64_t handled_fs;
+    uint64_t handled_net;
+    uint64_t scoped;
+    uint64_t quiet_fs;
+    uint64_t quiet_net;
+    uint64_t quiet_scoped;
+    uint64_t handled_perms;
+};
+static long ll_create56(uint64_t fs, uint64_t net, uint64_t scoped,
+                        uint64_t qfs, uint64_t qnet, uint64_t qsc,
+                        uint64_t perms) {
+    struct ll_attr7 a = { fs, net, scoped, qfs, qnet, qsc, perms };
+    return syscall(SYS_landlock_create_ruleset, &a, 56, 0);
 }
 static long ll_create_raw(const void *buf, uint64_t size) {
     return syscall(SYS_landlock_create_ruleset, buf, size, 0);
@@ -195,8 +221,8 @@ static int ts_thr(void *a) {
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
     // VERSION/ERRATA require attr==NULL && size==0 upstream.
-    check(syscall(SYS_landlock_create_ruleset, 0, 0, 1) == 11,
-          "create_ruleset VERSION flag returns ABI 11");
+    check(syscall(SYS_landlock_create_ruleset, 0, 0, 1) == 12,
+          "create_ruleset VERSION flag returns ABI 12");
     check(syscall(SYS_landlock_create_ruleset, 0, 0, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 1), EINVAL),
@@ -225,9 +251,19 @@ int main(void) {
         long t56 = ll_create_raw(buf, 56);
         check(t56 >= 0, "create_ruleset zero-tail 56B attr ok");
         if (t56 >= 0) close(t56);
-        buf[6] = 1; // nonzero byte inside the 48..56 tail
-        check(llerr(ll_create_raw(buf, 56), E2BIG),
+        buf[7] = 1; // nonzero byte inside the 56..64 tail
+        check(llerr(ll_create_raw(buf, 64), E2BIG),
               "create_ruleset nonzero tail E2BIG");
+        buf[7] = 0;
+        // buf[6] is handled_permissions@48 at ABI v12 — a
+        // permission-only ruleset is legal (no ENOMSG).
+        buf[6] = 1; // NAMESPACE_USE
+        long tp0 = ll_create_raw(buf, 56);
+        check(tp0 >= 0, "create_ruleset perms-only attr ok");
+        if (tp0 >= 0) close(tp0);
+        buf[6] = 2; // CAPABILITY_USE — unimplemented → EINVAL
+        check(llerr(ll_create_raw(buf, 56), EINVAL),
+              "create_ruleset CAPABILITY_USE EINVAL");
         buf[6] = 0;
         // A real zeroed page proves the >PAGE_SIZE cap fires
         // before any tail read (buf is only 64B on the stack).
@@ -400,6 +436,41 @@ int main(void) {
         close(rs_q2);
         close(rs_qA);
         close(rs_qB);
+    }
+
+    // --- ABI v12 NAMESPACE rule probes: type 3 needs a ruleset
+    // handling NAMESPACE_USE; permissions must be exactly 1;
+    // flags are rejected outright; unknown CLONE bits mask off.
+    long rs_ns = ll_create56(0, 0, 0, 0, 0, 0, LL_PERM_NAMESPACE_USE);
+    check(rs_ns >= 0, "create_ruleset perms-only v12 ok");
+    long rs_nsf = ll_create56(LL_ALL_FS, 0, 0, 0, 0, 0, 0);
+    check(rs_nsf >= 0, "create_ruleset fs-no-perms ok");
+    if (rs_ns >= 0 && rs_nsf >= 0) {
+        struct ll_nsrule nr = { LL_PERM_NAMESPACE_USE,
+                                CLONE_NEWUTS | CLONE_NEWIPC, 0 };
+        struct ll_nsrule nz = { LL_PERM_NAMESPACE_USE, 0, 0 };
+        struct ll_nsrule nq_ = { 0, CLONE_NEWUTS, 0 };
+        struct ll_nsrule nb = { 2, CLONE_NEWUTS, 0 };
+        struct ll_nsrule nquiet = { LL_PERM_NAMESPACE_USE, 0,
+                                    CLONE_NEWPID };
+        check(llerr(ll_add(rs_nsf, 3, &nr, 0), EINVAL),
+              "ns rule without handled perm EINVAL");
+        check(llerr(ll_add(rs_ns, 3, &nr, 1), EINVAL),
+              "ns rule QUIET flag EINVAL");
+        check(llerr(ll_add(rs_ns, 3, &nz, 0), ENOMSG),
+              "ns rule empty types ENOMSG");
+        check(llerr(ll_add(rs_ns, 3, &nq_, 0), ENOMSG),
+              "ns rule zero perms ENOMSG");
+        check(llerr(ll_add(rs_ns, 3, &nb, 0), EINVAL),
+              "ns rule wrong perms EINVAL");
+        check(llerr(ll_add(rs_ns, 4, &nr, 0), EINVAL),
+              "rule type 4 EINVAL");
+        check(ll_add(rs_ns, 3, &nr, 0) == 0,
+              "ns rule allow UTS+IPC ok");
+        check(ll_add(rs_ns, 3, &nquiet, 0) == 0,
+              "ns rule quiet-only ok");
+        // rs_ns stays open — the enforcement child restricts it.
+        close(rs_nsf);
     }
 
     // --- fixtures: two sibling dirs + files, made BEFORE sandboxing ---
@@ -1848,6 +1919,76 @@ int main(void) {
     close(rs_udp);
     close(rs_udp2);
     if (udp_pre >= 0) close(udp_pre);
+
+    // --- ABI v12 NAMESPACE enforcement child: rs_ns allows only
+    // CLONE_NEWUTS|CLONE_NEWIPC — every other ns type answers
+    // EPERM at unshare AND at clone, on both syscall paths.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_ns, 0) == 0, "rs_ns restrict self");
+        cchk(unshare(CLONE_NEWUTS) == 0, "ns child unshare UTS ok");
+        cchk(unshare(CLONE_NEWIPC) == 0, "ns child unshare IPC ok");
+        cchk(unshare(CLONE_NEWNET) == -1 && errno == EPERM,
+              "ns child unshare NET EPERM");
+        cchk(unshare(CLONE_NEWPID) == -1 && errno == EPERM,
+              "ns child unshare PID EPERM");
+        cchk(unshare(CLONE_NEWNS) == -1 && errno == EPERM,
+              "ns child unshare NS EPERM");
+        // clone(2) with a denied ns flag → EPERM before fork.
+        cchk(syscall(SYS_clone, CLONE_NEWNET | 17, 0, 0, 0, 0)
+              == -1 && errno == EPERM,
+              "ns child clone NET EPERM");
+        // clone3 reaches the same gate through sys_clone_g.
+        {
+            struct {
+                uint64_t flags, pidfd, ctid, ptid, exit_sig;
+                uint64_t stack, stack_size, tls, set_tid,
+                         set_tid_size, cgroup;
+            } ca;
+            memset(&ca, 0, sizeof ca);
+            ca.flags = CLONE_NEWNET;
+            ca.exit_sig = 17; // SIGCHLD
+            cchk(syscall(435, &ca, 88) == -1 && errno == EPERM,
+                  "ns child clone3 NET EPERM");
+        }
+        // Non-ns unshare flags still pass — no permission handled.
+        cchk(unshare(CLONE_FILES) == 0, "ns child unshare FILES ok");
+        // Mount-fd acquisition allocates an anonymous mnt ns
+        // upstream (open_tree CLONE / fsmount) → NAMESPACE_USE.
+        cchk(mkdir("/t_nsot", 0755) == 0 || errno == EEXIST,
+              "ns child mkdir ok");
+        cchk(syscall(165, "tmpfs", "/t_nsot", "tmpfs", 0, 0) == 0,
+              "ns child mount tmpfs ok");
+        errno = 0;
+        cchk(syscall(428, AT_FDCWD, "/t_nsot", 1) == -1
+              && errno == EPERM,
+              "ns child open_tree clone EPERM");
+        // Non-clone open_tree mints no namespace → still allowed.
+        {
+            int mf = syscall(428, AT_FDCWD, "/t_nsot", 0);
+            cchk(mf >= 0, "ns child open_tree ref ok");
+            if (mf >= 0) close(mf);
+        }
+        {
+            int ff = syscall(430, "tmpfs", 0);
+            cchk(ff >= 0, "ns child fsopen ok");
+            if (ff >= 0) {
+                syscall(431, ff, 1, "source", "x", 0);
+                syscall(431, ff, 6, 0, 0, 0); // CMD_CREATE
+                errno = 0;
+                cchk(syscall(432, ff, 0, 0) == -1
+                      && errno == EPERM,
+                      "ns child fsmount EPERM");
+                close(ff);
+            }
+        }
+        _exit(209 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 209,
+          "ns child: unshare/clone gates ok");
+    close(rs_ns);
 
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination

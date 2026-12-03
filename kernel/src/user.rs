@@ -1192,6 +1192,23 @@ const LL_NET_KNOWN: u64 = 0xf;
 const LL_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1;
 const LL_SCOPE_SIGNAL: u64 = 1 << 1;
 const LL_SCOPES_KNOWN: u64 = 0x3;
+/// Permission rights (ruleset_attr.handled_permissions, ABI v12):
+/// NAMESPACE_USE gates CLONE_NEW* creation/entry. CAPABILITY_USE
+/// (bit 1) is ABI v12 too but unimplemented — this kernel has no
+/// capable() model to enforce it against, so claiming it EINVALs.
+const LL_PERM_NAMESPACE_USE: u64 = 1;
+const LL_PERM_KNOWN: u64 = 1;
+/// CLONE_NEW* mask covering every upstream namespace type
+/// (FOR_EACH_NS_TYPE order: cgroup, ipc, mnt, net, pid, time,
+/// user, uts) — add_rule_namespace silently drops unknown bits.
+const LL_CLONE_NS_ALL: u64 = 0x0200_0000 // CGROUP
+    | 0x0800_0000 // IPC
+    | 0x0002_0000 // NS (mnt)
+    | 0x4000_0000 // NET
+    | 0x2000_0000 // PID
+    | 0x0000_0080 // TIME
+    | 0x1000_0000 // USER
+    | 0x0400_0000; // UTS
 /// OFD mask for kinds no path mediates (pipes, sockets, anon
 /// inodes, unlinked files) — every right passes.
 const LL_MASK_ALL: u64 = u64::MAX;
@@ -1231,6 +1248,12 @@ struct LandlockRs {
     /// Stored for ABI completeness — no scope-audit consumer yet.
     #[allow(dead_code)]
     quiet_scoped: u64,
+    /// ABI v12: handled_permissions mask (NAMESPACE_USE only).
+    handled_perms: u64,
+    /// ABI v12 RULE_NAMESPACE: OR-aggregate of allowed CLONE_NEW*
+    /// type bits across this ruleset's namespace rules — upstream's
+    /// ruleset->layer.allowed.ns_types equivalent.
+    ns_allowed: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
     net_rules: [Option<LlNetRule>; MAX_LL_RULES],
@@ -14679,6 +14702,20 @@ pub fn sys_unshare(flags: u64) -> u64 {
     if flags & CLONE_NS_MASK != 0 && t.uid != 0 {
         return EPERM_;
     }
+    // Landlock NAMESPACE_USE (ABI v12): each requested CLONE_NEW*
+    // type must be allowed by every domain layer handling the
+    // permission — upstream namespace_init/check_ns_type → EPERM.
+    for f in [
+        CLONE_NEWUTS,
+        CLONE_NEWIPC,
+        CLONE_NEWNET,
+        CLONE_NEWNS,
+        CLONE_NEWPID,
+    ] {
+        if flags & f != 0 && !ll_ns_allow(t, f) {
+            return EPERM_;
+        }
+    }
     // check_unshare_flags: CLONE_NEWNS implies CLONE_FS so cwd/root
     // are never shared across distinct mount namespaces.
     let flags = if flags & CLONE_NEWNS != 0 {
@@ -19240,6 +19277,29 @@ fn sys_clone_g(
     {
         return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
     }
+    // Landlock NAMESPACE_USE (ABI v12) — same per-type check as
+    // sys_unshare; clone3 funnels through here too.
+    let ns_flags = flags
+        & (CLONE_NEWUTS
+            | CLONE_NEWIPC
+            | CLONE_NEWNET
+            | CLONE_NEWNS
+            | CLONE_NEWPID);
+    if ns_flags != 0
+        && cur_mut().is_some_and(|t| {
+            [
+                CLONE_NEWUTS,
+                CLONE_NEWIPC,
+                CLONE_NEWNET,
+                CLONE_NEWNS,
+                CLONE_NEWPID,
+            ]
+            .iter()
+            .any(|f| ns_flags & f != 0 && !ll_ns_allow(t, *f))
+        })
+    {
+        return (-1i64) as u64; // EPERM — namespace use denied
+    }
     let files = flags & CLONE_FILES != 0;
     let fs = flags & CLONE_FS != 0;
     // CLONE_SYSVSEM shares the sem-undo list — no SysV semaphore
@@ -21248,6 +21308,12 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
                     return mount_fd(t, mi,
                                     flags & OPEN_TREE_CLOEXEC != 0);
                 }
+                // OPEN_TREE_CLONE allocates an anonymous mount
+                // namespace upstream (get_detached_copy →
+                // alloc_mnt_ns) → namespace_init → NAMESPACE_USE.
+                if !ll_ns_allow(t, 0x0002_0000 /* CLONE_NEWNS */) {
+                    return (-1i64) as u64; // EPERM
+                }
                 let ms = mounts();
                 let mm = ms[mi].as_ref().unwrap();
                 let slot = {
@@ -21294,7 +21360,12 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
     if flags & OPEN_TREE_CLONE == 0 {
         return mount_fd(t, mi, flags & OPEN_TREE_CLOEXEC != 0);
     }
-    // Clone: same identity fields, fresh id, detached.
+    // Clone: same identity fields, fresh id, detached. The clone
+    // mints an anonymous mount namespace upstream → namespace_init
+    // → NAMESPACE_USE (CLONE_NEWNS).
+    if !ll_ns_allow(t, 0x0002_0000 /* CLONE_NEWNS */) {
+        return (-1i64) as u64; // EPERM
+    }
     let ms = mounts();
     let Some(s) = ms.iter().position(Option::is_none) else {
         return (-28i64) as u64;
@@ -21864,6 +21935,12 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
     let Some(c) = fscs[si].as_ref() else { return EINVAL_ };
     if !c.created {
         return EINVAL_;
+    }
+    // fsmount allocates an anonymous mount namespace for the
+    // detached mount upstream → namespace_init → NAMESPACE_USE
+    // (CLONE_NEWNS).
+    if !ll_ns_allow(t, 0x0002_0000 /* CLONE_NEWNS */) {
+        return (-1i64) as u64; // EPERM
     }
     let ms = mounts();
     let Some(s) = ms.iter().position(Option::is_none) else {
@@ -32188,6 +32265,30 @@ fn ll_net_allow(t: &Task, port: u16, need: u64) -> bool {
     true
 }
 
+/// NAMESPACE_USE check (ABI v12, upstream check_ns_type /
+/// landlock_permission_is_denied): every layer that handles the
+/// permission must have the requested CLONE_NEW* type bit in its
+/// ruleset's ns_allowed aggregate; layers not handling it don't
+/// restrict. `flag` is a single CLONE_NEW* bit.
+fn ll_ns_allow(t: &Task, flag: u64) -> bool {
+    for le in t.llayers[..t.nll as usize].iter() {
+        let ri = le.rs as usize;
+        let Some(Some(rs)) =
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri)
+        else {
+            // Fail CLOSED on a dangling layer index.
+            return false;
+        };
+        if rs.handled_perms & LL_PERM_NAMESPACE_USE == 0 {
+            continue;
+        }
+        if rs.ns_allowed & flag == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// landlock_create_ruleset(attr, size, flags): ABI v6 fs/net rights
 /// plus scope flags. flags: 0 create / VERSION(1) → return ABI
 /// version / ERRATA(2) → return errata mask (none for v6). attr is
@@ -32206,7 +32307,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
             return EINVAL;
         }
         if flags == 1 {
-            return 11; // LANDLOCK_CREATE_RULESET_VERSION → ABI v11
+            return 12; // LANDLOCK_CREATE_RULESET_VERSION → ABI v12
         }
         if flags == 2 {
             return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none apply
@@ -32214,10 +32315,11 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         return EINVAL;
     }
     // copy_min_struct_from_user ordering: NULL attr → EFAULT,
-    // size < 8 → EINVAL, size > PAGE_SIZE → E2BIG. The 48-byte
+    // size < 8 → EINVAL, size > PAGE_SIZE → E2BIG. The 56-byte
     // attr zero-fills — v10's quiet fields sit at offsets
-    // 24..48; anything past 48 (v12's handled_permissions) must
-    // be absent or all-zero like copy_struct_from_user's tail.
+    // 24..48, v12's handled_permissions at 48; anything past 56
+    // must be absent or all-zero like copy_struct_from_user's
+    // tail.
     if attr == 0 {
         return EFAULT;
     }
@@ -32230,9 +32332,10 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     let Some(t) = cur_mut() else { return EINVAL };
     // copy_struct_from_user validates the unknown tail BEFORE
     // copying the known struct, word-wise: the first nonzero word
-    // is E2BIG, the first unreadable word is EFAULT.
-    if size > 48 {
-        let mut off = 48u64;
+    // is E2BIG, the first unreadable word is EFAULT. The known
+    // struct is 56 bytes at ABI v12 (handled_permissions @48).
+    if size > 56 {
+        let mut off = 56u64;
         while off < size {
             let n = (size - off).min(8) as usize;
             let mut w = [0u8; 8];
@@ -32245,8 +32348,8 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
             off += n as u64;
         }
     }
-    let mut ab = [0u8; 48];
-    let head = size.min(48) as usize;
+    let mut ab = [0u8; 56];
+    let head = size.min(56) as usize;
     if !read_task_bytes(t.pml4, attr, &mut ab[..head]) {
         return EFAULT;
     }
@@ -32257,6 +32360,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     let quiet_fs = u64at(24);
     let quiet_net = u64at(32);
     let quiet_scoped = u64at(40);
+    let handled_perms = u64at(48);
     // Unknown handled bits → EINVAL (a ruleset may only claim rights
     // it can actually enforce).
     if handled_fs & !LL_FS_KNOWN != 0
@@ -32273,10 +32377,19 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     {
         return EINVAL;
     }
+    // ABI v12 permission mask — only NAMESPACE_USE is enforceable
+    // here; CAPABILITY_USE claims a right with no capable() model
+    // behind it, so it EINVALs like any unknown right.
+    if handled_perms & !LL_PERM_KNOWN != 0 {
+        return EINVAL;
+    }
     // Upstream: claiming no enforceable rights at all is ENOMSG —
-    // a net-only (v4) or scope-only (v6) ruleset is valid. Quiet
-    // fields can't rescue an empty ruleset (subset rule above).
-    if handled_fs == 0 && handled_net == 0 && scoped == 0 {
+    // a net-only (v4), scope-only (v6) or permission-only (v12)
+    // ruleset is valid. Quiet fields can't rescue an empty ruleset
+    // (subset rule above).
+    if handled_fs == 0 && handled_net == 0 && scoped == 0
+        && handled_perms == 0
+    {
         return (-42i64) as u64; // ENOMSG
     }
     let lls = unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) };
@@ -32290,6 +32403,8 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         quiet_fs,
         quiet_net,
         quiet_scoped,
+        handled_perms,
+        ns_allowed: 0,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
         net_rules: [const { None }; MAX_LL_RULES],
@@ -32306,10 +32421,12 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
 }
 
 /// landlock_add_rule(rs_fd, rule_type, attr, flags): PATH_BENEATH
-/// (type 1, packed 12-byte {allowed_access u64, parent_fd i32}) and
+/// (type 1, packed 12-byte {allowed_access u64, parent_fd i32}),
 /// NET_PORT (type 2, ABI v4, 16-byte {allowed_access u64, port u64}
-/// — port in host endianness). NAMESPACE/CAPABILITY/IOCTL_DEV rule
-/// types are newer ABIs → EINVAL.
+/// — port in host endianness) and NAMESPACE (type 3, ABI v12,
+/// 24-byte {permissions u64, allowed_namespace_types u64,
+/// quiet_namespace_types u64}). CAPABILITY/IOCTL_DEV rule types
+/// are newer ABIs → EINVAL.
 pub fn sys_landlock_add_rule(
     rs_fd: u64,
     rule_type: u64,
@@ -32323,13 +32440,23 @@ pub fn sys_landlock_add_rule(
     const EBUSY: u64 = (-16i64) as u64;
     const QUIET: u64 = 1; // LANDLOCK_ADD_RULE_QUIET (ABI v10)
     // Upstream validates flags before the ruleset lookup; only
-    // bit 0 exists (NAMESPACE/CAPABILITY rule types are ABI v12).
-    if flags & !QUIET != 0 || (rule_type != 1 && rule_type != 2) {
+    // bit 0 exists (CAPABILITY rule type is unimplemented ABI v12).
+    if flags & !QUIET != 0 || !(1..=3).contains(&rule_type) {
+        return EINVAL;
+    }
+    // NAMESPACE rules reject every add-rule flag — QUIET is
+    // filesystem/network only (upstream add_rule_namespace).
+    if rule_type == 3 && flags != 0 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
-    let mut ab = [0u8; 16];
-    if !read_task_bytes(t.pml4, attr, &mut ab[..if rule_type == 1 { 12 } else { 16 }]) {
+    let mut ab = [0u8; 24];
+    let need = match rule_type {
+        1 => 12,
+        2 => 16,
+        _ => 24,
+    };
+    if !read_task_bytes(t.pml4, attr, &mut ab[..need]) {
         return EFAULT;
     }
     let allowed = u64::from_le_bytes(ab[..8].try_into().unwrap());
@@ -32386,6 +32513,32 @@ pub fn sys_landlock_add_rule(
             allowed,
         });
         rs.nnet += 1;
+        return 0;
+    }
+    if rule_type == 3 {
+        // NAMESPACE (ABI v12): {permissions, allowed_namespace_types,
+        // quiet_namespace_types} — upstream add_rule_namespace.
+        // permissions must be exactly NAMESPACE_USE; the ruleset
+        // must handle it; raw allowed|quiet nonzero else ENOMSG;
+        // unknown CLONE_NEW* bits are silently masked off.
+        let perms = allowed;
+        let allowed_ns = u64::from_le_bytes(ab[8..16].try_into().unwrap());
+        let quiet_ns = u64::from_le_bytes(ab[16..24].try_into().unwrap());
+        if perms == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        if perms != LL_PERM_NAMESPACE_USE {
+            return EINVAL;
+        }
+        if rs.handled_perms & LL_PERM_NAMESPACE_USE == 0 {
+            return EINVAL;
+        }
+        if allowed_ns == 0 && quiet_ns == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        // quiet_namespace_types has no consumer (no audit infra)
+        // but still participates in the nonzero check above.
+        rs.ns_allowed |= allowed_ns & LL_CLONE_NS_ALL;
         return 0;
     }
     // allowed_access ⊆ handled_access_fs; empty is a useless
@@ -32450,8 +32603,9 @@ pub fn sys_landlock_add_rule(
 /// converge every thread of the group on the caller's post-merge
 /// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
 /// nnp on success instead of requiring it upfront). VERSION reports
-/// 11 (ABI v10 quiet masks + v11's NNP flag both landed; v12's
-/// permission rule types remain pending).
+/// 12 (v10 quiet masks, v11's NNP flag, v12's NAMESPACE rule type
+/// all landed; CAPABILITY_USE stays rejected — no capable() model
+/// exists to enforce it against).
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
