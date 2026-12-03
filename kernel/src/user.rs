@@ -1223,6 +1223,14 @@ struct LandlockRs {
     /// ABI v6: scope mask claimed at create_ruleset — applies to
     /// the domain layer this ruleset is pushed into.
     scoped: u64,
+    /// ABI v10: quiet masks — subsets of the handled masks above.
+    /// This kernel emits no Landlock audit records, so they only
+    /// gate whether LANDLOCK_ADD_RULE_QUIET is accepted.
+    quiet_fs: u64,
+    quiet_net: u64,
+    /// Stored for ABI completeness — no scope-audit consumer yet.
+    #[allow(dead_code)]
+    quiet_scoped: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
     net_rules: [Option<LlNetRule>; MAX_LL_RULES],
@@ -32190,42 +32198,84 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
-    if flags == 1 {
-        return 10; // LANDLOCK_CREATE_RULESET_VERSION → ABI v10
-    }
-    if flags == 2 {
-        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v10
-    }
-    if flags != 0 || (size != 8 && size != 16 && size != 24) {
+    const E2BIG: u64 = (-7i64) as u64;
+    // Upstream: VERSION/ERRATA require attr==NULL && size==0; any
+    // other nonzero flags combination is EINVAL.
+    if flags != 0 {
+        if attr != 0 || size != 0 {
+            return EINVAL;
+        }
+        if flags == 1 {
+            return 11; // LANDLOCK_CREATE_RULESET_VERSION → ABI v11
+        }
+        if flags == 2 {
+            return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none apply
+        }
         return EINVAL;
     }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let mut ab = [0u8; 24];
-    if !read_task_bytes(t.pml4, attr, &mut ab[..size as usize]) {
+    // copy_min_struct_from_user ordering: NULL attr → EFAULT,
+    // size < 8 → EINVAL, size > PAGE_SIZE → E2BIG. The 48-byte
+    // attr zero-fills — v10's quiet fields sit at offsets
+    // 24..48; anything past 48 (v12's handled_permissions) must
+    // be absent or all-zero like copy_struct_from_user's tail.
+    if attr == 0 {
         return EFAULT;
     }
-    let handled_fs = u64::from_le_bytes(ab[..8].try_into().unwrap());
-    let handled_net = if size >= 16 {
-        u64::from_le_bytes(ab[8..16].try_into().unwrap())
-    } else {
-        0
-    };
-    let scoped = if size == 24 {
-        u64::from_le_bytes(ab[16..24].try_into().unwrap())
-    } else {
-        0
-    };
+    if size < 8 {
+        return EINVAL;
+    }
+    if size > 4096 {
+        return E2BIG;
+    }
+    let Some(t) = cur_mut() else { return EINVAL };
+    // copy_struct_from_user validates the unknown tail BEFORE
+    // copying the known struct, word-wise: the first nonzero word
+    // is E2BIG, the first unreadable word is EFAULT.
+    if size > 48 {
+        let mut off = 48u64;
+        while off < size {
+            let n = (size - off).min(8) as usize;
+            let mut w = [0u8; 8];
+            if !read_task_bytes(t.pml4, attr + off, &mut w[..n]) {
+                return EFAULT;
+            }
+            if w[..n].iter().any(|b| *b != 0) {
+                return E2BIG;
+            }
+            off += n as u64;
+        }
+    }
+    let mut ab = [0u8; 48];
+    let head = size.min(48) as usize;
+    if !read_task_bytes(t.pml4, attr, &mut ab[..head]) {
+        return EFAULT;
+    }
+    let u64at = |o: usize| u64::from_le_bytes(ab[o..o + 8].try_into().unwrap());
+    let handled_fs = u64at(0);
+    let handled_net = u64at(8);
+    let scoped = u64at(16);
+    let quiet_fs = u64at(24);
+    let quiet_net = u64at(32);
+    let quiet_scoped = u64at(40);
     // Unknown handled bits → EINVAL (a ruleset may only claim rights
-    // it can actually enforce). Net rights need size >= 16 — the
-    // handled_access_net field sits at offset 8; scopes need 24.
+    // it can actually enforce).
     if handled_fs & !LL_FS_KNOWN != 0
         || handled_net & !LL_NET_KNOWN != 0
         || scoped & !LL_SCOPES_KNOWN != 0
     {
         return EINVAL;
     }
+    // ABI v10 quiet masks must be subsets of their handled masks —
+    // the subset check also proves they only carry valid bits.
+    if quiet_fs & !handled_fs != 0
+        || quiet_net & !handled_net != 0
+        || quiet_scoped & !scoped != 0
+    {
+        return EINVAL;
+    }
     // Upstream: claiming no enforceable rights at all is ENOMSG —
-    // a net-only (v4) or scope-only (v6) ruleset is valid.
+    // a net-only (v4) or scope-only (v6) ruleset is valid. Quiet
+    // fields can't rescue an empty ruleset (subset rule above).
     if handled_fs == 0 && handled_net == 0 && scoped == 0 {
         return (-42i64) as u64; // ENOMSG
     }
@@ -32237,6 +32287,9 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         handled_fs,
         handled_net,
         scoped,
+        quiet_fs,
+        quiet_net,
+        quiet_scoped,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
         net_rules: [const { None }; MAX_LL_RULES],
@@ -32268,7 +32321,10 @@ pub fn sys_landlock_add_rule(
     const EFAULT: u64 = (-14i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
     const EBUSY: u64 = (-16i64) as u64;
-    if flags != 0 || (rule_type != 1 && rule_type != 2) {
+    const QUIET: u64 = 1; // LANDLOCK_ADD_RULE_QUIET (ABI v10)
+    // Upstream validates flags before the ruleset lookup; only
+    // bit 0 exists (NAMESPACE/CAPABILITY rule types are ABI v12).
+    if flags & !QUIET != 0 || (rule_type != 1 && rule_type != 2) {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
@@ -32296,11 +32352,17 @@ pub fn sys_landlock_add_rule(
         // key — a wider value can never match a real port).
         let port = u64::from_le_bytes(ab[8..16].try_into().unwrap());
         // Upstream add_rule_net_port: an empty grant is a useless
-        // deny-rule → ENOMSG, not EINVAL.
-        if allowed == 0 {
+        // deny-rule → ENOMSG — unless QUIET makes it a quiet-only
+        // rule, which is legal.
+        if allowed == 0 && flags == 0 {
             return (-42i64) as u64; // ENOMSG
         }
         if allowed & !rs.handled_net != 0 {
+            return EINVAL;
+        }
+        // QUIET needs the ruleset's quiet_access_net mask — a
+        // quiet mark with nothing to suppress is EINVAL upstream.
+        if flags & QUIET != 0 && rs.quiet_net == 0 {
             return EINVAL;
         }
         if port > u16::MAX as u64 {
@@ -32327,11 +32389,16 @@ pub fn sys_landlock_add_rule(
         return 0;
     }
     // allowed_access ⊆ handled_access_fs; empty is a useless
-    // deny-rule → ENOMSG like upstream's add_rule_path_beneath.
-    if allowed == 0 {
+    // deny-rule → ENOMSG like upstream's add_rule_path_beneath —
+    // unless QUIET makes it a legal quiet-only rule.
+    if allowed == 0 && flags == 0 {
         return (-42i64) as u64; // ENOMSG
     }
     if allowed & !rs.handled_fs != 0 {
+        return EINVAL;
+    }
+    // QUIET needs the ruleset's quiet_access_fs mask.
+    if flags & QUIET != 0 && rs.quiet_fs == 0 {
         return EINVAL;
     }
     if rs.nrules >= MAX_LL_RULES {
@@ -32383,7 +32450,8 @@ pub fn sys_landlock_add_rule(
 /// converge every thread of the group on the caller's post-merge
 /// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
 /// nnp on success instead of requiring it upfront). VERSION reports
-/// 9 (ABI v9 RESOLVE_UNIX landed; v10 UDP rights pending).
+/// 11 (ABI v10 quiet masks + v11's NNP flag both landed; v12's
+/// permission rule types remain pending).
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;

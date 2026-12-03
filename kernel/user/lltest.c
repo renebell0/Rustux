@@ -79,6 +79,16 @@ struct ll_attr3 {
     uint64_t scoped;
 };
 
+// ABI v10 attr gains the three quiet u64s — size 48.
+struct ll_attr6 {
+    uint64_t handled_fs;
+    uint64_t handled_net;
+    uint64_t scoped;
+    uint64_t quiet_fs;
+    uint64_t quiet_net;
+    uint64_t quiet_scoped;
+};
+
 // landlock_path_beneath_attr is PACKED: u64 + s32 = 12 bytes.
 struct __attribute__((packed)) ll_beneath {
     uint64_t allowed_access;
@@ -98,6 +108,14 @@ static long ll_create(uint64_t fs, uint64_t net, uint64_t size, uint64_t flags) 
 static long ll_create6(uint64_t fs, uint64_t net, uint64_t scoped) {
     struct ll_attr3 a = { fs, net, scoped };
     return syscall(SYS_landlock_create_ruleset, &a, 24, 0);
+}
+static long ll_create48(uint64_t fs, uint64_t net, uint64_t scoped,
+                        uint64_t qfs, uint64_t qnet, uint64_t qsc) {
+    struct ll_attr6 a = { fs, net, scoped, qfs, qnet, qsc };
+    return syscall(SYS_landlock_create_ruleset, &a, 48, 0);
+}
+static long ll_create_raw(const void *buf, uint64_t size) {
+    return syscall(SYS_landlock_create_ruleset, buf, size, 0);
 }
 // Bind an AF_UNIX socket to an abstract (\0-prefixed) name.
 static int ll_ubind(int fd, const char *name, int namelen) {
@@ -176,22 +194,93 @@ static int ts_thr(void *a) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 10,
-          "create_ruleset VERSION flag returns ABI 10");
-    check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
+    // VERSION/ERRATA require attr==NULL && size==0 upstream.
+    check(syscall(SYS_landlock_create_ruleset, 0, 0, 1) == 11,
+          "create_ruleset VERSION flag returns ABI 11");
+    check(syscall(SYS_landlock_create_ruleset, 0, 0, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
+    check(llerr(ll_create(LL_ALL_FS, 0, 8, 1), EINVAL),
+          "create_ruleset VERSION with attr EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
           "create_ruleset bad flags EINVAL");
     check(llerr(ll_create(LL_ALL_FS, 0, 4, 0), EINVAL),
           "create_ruleset undersized attr EINVAL");
-    // ABI v6: size 24 is the scoped-attr size; 32 is still EINVAL.
+    // ABI v6: size 24 is the scoped-attr size.
     {
         long t6 = ll_create6(LL_ALL_FS, 0, 0);
         check(t6 >= 0, "create_ruleset v6-size attr ok");
         if (t6 >= 0) close(t6);
     }
-    check(llerr(ll_create(LL_ALL_FS, 0, 32, 0), EINVAL),
-          "create_ruleset oversized attr EINVAL");
+    // ABI v10/v11: attr sizes 8..=48 zero-fill (32/40 are the
+    // quiet-field sizes); past 48 the tail must be all-zero
+    // (v12's handled_permissions is unknown to this ABI) and
+    // >PAGE_SIZE is E2BIG. Quiet masks must be subsets.
+    {
+        uint64_t buf[8];
+        memset(buf, 0, sizeof buf);
+        buf[0] = LL_ALL_FS;
+        long t32 = ll_create_raw(buf, 32);
+        check(t32 >= 0, "create_ruleset v10-size attr ok");
+        if (t32 >= 0) close(t32);
+        long t56 = ll_create_raw(buf, 56);
+        check(t56 >= 0, "create_ruleset zero-tail 56B attr ok");
+        if (t56 >= 0) close(t56);
+        buf[6] = 1; // nonzero byte inside the 48..56 tail
+        check(llerr(ll_create_raw(buf, 56), E2BIG),
+              "create_ruleset nonzero tail E2BIG");
+        buf[6] = 0;
+        // A real zeroed page proves the >PAGE_SIZE cap fires
+        // before any tail read (buf is only 64B on the stack).
+        void *zpg = mmap(NULL, 8192, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(zpg != MAP_FAILED, "mmap zero page for size probes");
+        if (zpg != MAP_FAILED) {
+            ((uint64_t *)zpg)[0] = LL_ALL_FS;
+            long t4096 = ll_create_raw(zpg, 4096);
+            check(t4096 >= 0, "create_ruleset 4096B attr ok");
+            if (t4096 >= 0) close(t4096);
+            check(llerr(ll_create_raw(zpg, 4097), E2BIG),
+                  "create_ruleset >PAGE_SIZE attr E2BIG");
+            munmap(zpg, 8192);
+        }
+        check(llerr(ll_create_raw(buf, 7), EINVAL),
+              "create_ruleset size<8 EINVAL");
+        // Partial quiet-field parse: size 40 carries quiet_fs +
+        // quiet_net, quiet_scoped zero-fills.
+        {
+            uint64_t pbuf[5];
+            memset(pbuf, 0, sizeof pbuf);
+            pbuf[0] = LL_ALL_FS;
+            pbuf[3] = LL_READ_FILE; // quiet_fs
+            pbuf[4] = 1;            // quiet_net bit0 ⊆ handled? no —
+            // handled_net is 0 here → must EINVAL, proving the
+            // field at offset 32 was really parsed.
+            check(llerr(ll_create_raw(pbuf, 40), EINVAL),
+                  "create_ruleset partial quiet_net EINVAL");
+            pbuf[4] = 0;
+            long tp = ll_create_raw(pbuf, 40);
+            check(tp >= 0, "create_ruleset partial quiet attr ok");
+            if (tp >= 0) close(tp);
+        }
+    }
+    // quiet_access_fs must be a subset of handled_access_fs —
+    // here quiet claims WRITE_FILE the ruleset doesn't handle.
+    check(llerr(ll_create48(LL_READ_FILE, 0, 0,
+                            LL_WRITE_FILE, 0, 0), EINVAL),
+          "create_ruleset quiet_fs superset EINVAL");
+    check(llerr(ll_create48(0, 0, LL_SCOPE_SIGNAL,
+                            0, 0, LL_SCOPE_ABSTRACT_UNIX_SOCKET),
+                EINVAL),
+          "create_ruleset quiet_scoped superset EINVAL");
+    check(llerr(ll_create48(0, LL_NET_BIND_TCP, 0,
+                            0, LL_NET_CONNECT_TCP, 0), EINVAL),
+          "create_ruleset quiet_net superset EINVAL");
+    {
+        long tq = ll_create48(LL_ALL_FS, 0, 0,
+                              LL_READ_FILE, 0, 0);
+        check(tq >= 0, "create_ruleset quiet-subset attr ok");
+        if (tq >= 0) close(tq);
+    }
     // Unknown scope bits EINVAL; a scope-only ruleset is legal
     // (handled_fs==handled_net==0 but scoped!=0 → no ENOMSG).
     check(llerr(ll_create6(0, 0, 4), EINVAL),
@@ -234,7 +323,8 @@ int main(void) {
     struct ll_beneath bad = { LL_ALL_FS, -1 };
     check(llerr(ll_add(rs, 3, &bad, 0), EINVAL),
           "add_rule NAMESPACE type EINVAL");
-    check(llerr(ll_add(rs, 1, &bad, 1), EINVAL), "add_rule nonzero flags EINVAL");
+    check(llerr(ll_add(rs, 1, &bad, 2), EINVAL),
+          "add_rule unknown flag bit EINVAL");
     struct ll_beneath zero = { 0, 0 };
     check(llerr(ll_add(rs, 1, &zero, 0), ENOMSG),
           "add_rule empty allowed ENOMSG");
@@ -250,6 +340,66 @@ int main(void) {
         check(llerr(ll_add(rs, 1, &bp, 0), EINVAL),
               "add_rule non-dir parent EINVAL");
         close(ff);
+    }
+
+    // --- ABI v10 QUIET flag: bit 0 is the only legal flag; QUIET
+    // on a ruleset lacking the matching quiet mask is EINVAL, and
+    // a quiet-only rule (allowed==0) is legal where plain empty
+    // is ENOMSG. No audit infra exists — the masks only gate
+    // whether the flag is accepted.
+    long rs_q = ll_create48(LL_ALL_FS,
+                            LL_NET_BIND_TCP | LL_NET_CONNECT_TCP,
+                            0, LL_READ_FILE, LL_NET_BIND_TCP, 0);
+    check(rs_q >= 0, "create_ruleset quiet masks ok");
+    long rs_q2 = ll_create48(0, LL_NET_BIND_TCP, 0, 0, 0, 0);
+    check(rs_q2 >= 0, "create_ruleset net-no-quiet ok");
+    // Field-selection discriminators: rs_qA has quiet_net but no
+    // quiet_fs; rs_qB the reverse. A kernel checking the wrong
+    // quiet field for a rule type fails these.
+    long rs_qA = ll_create48(LL_ALL_FS, LL_NET_BIND_TCP, 0,
+                             0, LL_NET_BIND_TCP, 0);
+    long rs_qB = ll_create48(LL_ALL_FS, LL_NET_BIND_TCP, 0,
+                             LL_READ_FILE, 0, 0);
+    check(rs_qA >= 0 && rs_qB >= 0, "create_ruleset quiet split ok");
+    if (rs_q >= 0 && rs_q2 >= 0 && rs_qA >= 0 && rs_qB >= 0) {
+        int dq = open(".", O_RDONLY | O_DIRECTORY);
+        check(dq >= 0, "open . for quiet rule probes");
+        struct ll_beneath qr = { LL_READ_FILE, dq };
+        struct ll_beneath qw = { LL_WRITE_FILE, dq };
+        struct ll_beneath qz = { 0, dq };
+        struct ll_netport qn = { LL_NET_BIND_TCP, 4444 };
+        struct ll_netport qnz = { 0, 4445 };
+        struct ll_netport nq = { LL_NET_BIND_TCP, 4446 };
+        check(llerr(ll_add(rs, 1, &qr, 1), EINVAL),
+              "add_rule QUIET without quiet_fs EINVAL");
+        check(llerr(ll_add(rs_q2, 2, &nq, 1), EINVAL),
+              "add_rule QUIET without quiet_net EINVAL");
+        check(llerr(ll_add(rs_qA, 1, &qr, 1), EINVAL),
+              "add_rule QUIET fs needs quiet_fs EINVAL");
+        check(llerr(ll_add(rs_qB, 2, &qn, 1), EINVAL),
+              "add_rule QUIET net needs quiet_net EINVAL");
+        check(ll_add(rs_q, 1, &qr, 1) == 0,
+              "add_rule QUIET path rule ok");
+        // QUIET only needs the mask nonzero — allowed bits may
+        // exceed the quiet mask (upstream checks quiet_access
+        // for suppression scope, not as an allowed subset).
+        check(ll_add(rs_q, 1, &qw, 1) == 0,
+              "add_rule QUIET non-quiet right ok");
+        check(ll_add(rs_q, 1, &qz, 1) == 0,
+              "add_rule quiet-only fs rule ok");
+        check(ll_add(rs_q, 2, &qn, 1) == 0,
+              "add_rule QUIET net rule ok");
+        check(ll_add(rs_q, 2, &qnz, 1) == 0,
+              "add_rule quiet-only net rule ok");
+        check(ll_add(rs_qA, 2, &qn, 1) == 0,
+              "add_rule QUIET net on quiet_net-only ok");
+        check(ll_add(rs_qB, 1, &qr, 1) == 0,
+              "add_rule QUIET fs on quiet_fs-only ok");
+        if (dq >= 0) close(dq);
+        close(rs_q);
+        close(rs_q2);
+        close(rs_qA);
+        close(rs_qB);
     }
 
     // --- fixtures: two sibling dirs + files, made BEFORE sandboxing ---
