@@ -12803,3 +12803,37 @@ identification proof remains hardware-gated. Next: M2 native adapter layer —
 authoritative BAR sizing/resource ownership, dedicated UC/WC ioremap-style
 mapping, DMA/MSI/timer/firmware services; only then hardware validation and
 M3 GSP-RM bring-up.
+
+## nvdriver M2 — DMA64 backend adapter slice (Dec 3)
+
+First native adapter-layer service for nv_rs_core: `kernel/src/nvdriver.rs`
+implements the active `nv_rs_core::dma::Backend`, `CpuAccessBackend`, and
+`SystemMemoryBackend` traits over rustux's contiguous buddy frames and physmap.
+The boot proof drives the real lifecycle through `dma::Manager` rather than
+testing raw allocator plumbing: allocations at 4KiB and 64KiB alignment,
+CPU write/readback, GPU-mapping pin makes free busy, unpin permits unmap +
+release, out-of-range sync slices fail, double free/stale handles fail, and
+frame accounting remains zero-leak. Sync methods validate backing/mapping/
+range and use a conservative SeqCst fence; coherent x86 system memory needs
+no cache maintenance, but the fence is the compiler/CPU ordering boundary.
+The adapter currently identity-maps physical addresses as 64-bit DMA addresses
+and is not yet connected to a GPU; actual NVIDIA DMA width, segment,
+translation/IOMMU, memory-type, doorbell-ordering, quiesce, and TLB behavior
+remain hardware-integration facts for later M2 rungs.
+
+Security posture: scoped quick audit run-503 found no confirmed vulnerability
+in the final diff. An early hunter critique of the first draft — direct use
+of the legacy `mmu::transaction::DmaAllocator` surface without Manager pins —
+was resolved by redesigning onto `dma::Backend` + `dma::Manager`; a second
+ordering critique was resolved by explicit SeqCst fences in both sync paths.
+Three needs_validation records remain in
+`~/security-audit-skill/linux-rust/run-503/findings.json`: physical==device
+DMA identity is platform-dependent; future release safety depends on real GPU
+quiesce/TLB completion; actual device DMA mask/segment/coherence/order facts
+are unproven. cve-now classes swept: CVE-2026-99645, CVE-2026-98156,
+CVE-2026-46077, CVE-2024-57897, CVE-2026-143341, CVE-2024-41094, and
+CVE-2025-71089; none is a confirmed defect in the allocator-only selftest.
+
+Gate: cargo check passes; clippy has no warnings in the touched diff;
+`make run` exit 33, 148 tasks, frames 207053->207053 zero leak. QEMU proves
+only allocator/lifecycle/boot neutrality, not real NVIDIA hardware behavior.
