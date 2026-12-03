@@ -1161,17 +1161,21 @@ const LL_MAX_LAYERS: usize = 64;
 /// FS access rights we implement — ABI v1 set (bits 0..=12),
 /// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3),
 /// IOCTL_DEV (bit 15, ABI v5) and RESOLVE_UNIX (bit 16, ABI v9)
-/// are newer fs ABIs: rejected EINVAL so a ruleset can never claim
-/// enforcement we don't perform. Net rights live in a separate
-/// handled_access_net field (ABI v4+): only the two TCP bits are
-/// known — UDP/scoped/permission fields are newer still.
-const LL_FS_KNOWN: u64 = (1 << 15) - 1;
+/// are newer fs ABIs: RESOLVE_UNIX is rejected EINVAL so a ruleset
+/// can never claim enforcement we don't perform. Net rights live in
+/// a separate handled_access_net field (ABI v4+): only the two TCP
+/// bits are known — UDP/scoped/permission fields are newer still.
+const LL_FS_KNOWN: u64 = (1 << 16) - 1;
 /// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
 const LL_REFER: u64 = 1u64 << 13;
 /// LANDLOCK_ACCESS_FS_TRUNCATE — shrink/sparsify a file. Evaluated
 /// against the domain in force at open() and frozen on the OFD,
 /// like upstream's file->allowed_access.
 const LL_TRUNCATE: u64 = 1u64 << 14;
+/// LANDLOCK_ACCESS_FS_IOCTL_DEV — device-file ioctl() mediation.
+/// Same frozen-OFD-mask model as TRUNCATE: the right is requested
+/// at open() only for device inodes and frozen on the OFD.
+const LL_IOCTL_DEV: u64 = 1u64 << 15;
 /// Net rights (handled_access_net, ABI v4): TCP bind/connect only —
 /// the UDP rights are ABI v10, scopes ABI v6, permissions later.
 const LL_NET_BIND_TCP: u64 = 1;
@@ -17558,6 +17562,7 @@ pub fn stdin_pump() {
 /// doesn't speak them.
 pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
     const ENOTTY_: u64 = (-25i64) as u64;
+    const EACCES_: u64 = (-13i64) as u64;
     const TCGETS: u64 = 0x5401;
     const TCSETS: u64 = 0x5402;
     const TCSETSW: u64 = 0x5403;
@@ -17580,6 +17585,32 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
     let con_tty = matches!(o.kind, FdKind::Stdin | FdKind::Console)
         || matches!(&o.kind, FdKind::Dev(i)
             if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5));
+    // Landlock ABI v5 IOCTL_DEV: ioctl() on a device file needs the
+    // right frozen into the OFD's allowed-access mask at open()
+    // (upstream hook_file_ioctl). do_vfs_ioctl's fd/file/fs-targeted
+    // commands stay blanket-permitted (is_masked_device_ioctl —
+    // values verified against uapi headers; the compat variant adds
+    // nothing beyond FICLONE). Ordering: EACCES precedes ENOTTY,
+    // matching the LSM hook firing before ioctl dispatch.
+    let is_dev = ofd_is_device(&o.kind);
+    if is_dev
+        && o.ll_allowed & LL_IOCTL_DEV == 0
+        && !matches!(
+            req,
+            // FIONCLEX FIOCLEX FIONBIO FIOASYNC FIOQSIZE
+            0x5450 | 0x5451 | 0x5421 | 0x5452 | 0x5460
+            // FIFREEZE FITHAW FIGETBSZ
+            | 0xc0045877 | 0xc0045878 | 0x0002
+            // FS_IOC_FIEMAP
+            | 0xc020660b
+            // FICLONE FICLONERANGE FIDEDUPERANGE
+            | 0x40049409 | 0x4020940d | 0xc0189436
+            // FS_IOC_GETFSUUID FS_IOC_GETFSSYSFSPATH
+            | 0x80111500 | 0x80811501
+        )
+    {
+        return EACCES_;
+    }
     match req {
         TCGETS => {
             if !tty {
@@ -31705,9 +31736,9 @@ fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
     const EXDEV: u64 = (-18i64) as u64;
     const EACCES: u64 = (-13i64) as u64;
     // File-applicable rights (upstream ACCESS_FILE): EXECUTE/
-    // WRITE_FILE/READ_FILE plus TRUNCATE — IOCTL_DEV/RESOLVE_UNIX
-    // join when their ABIs land.
-    const LL_FILE_RIGHTS: u64 = 0x7 | LL_TRUNCATE;
+    // WRITE_FILE/READ_FILE plus TRUNCATE and IOCTL_DEV —
+    // RESOLVE_UNIX joins when its ABI lands.
+    const LL_FILE_RIGHTS: u64 = 0x7 | LL_TRUNCATE | LL_IOCTL_DEV;
     let Some(t) = cur_mut() else { return 0 };
     if t.nll == 0 {
         return 0;
@@ -31800,9 +31831,34 @@ fn ofd_ll_path(kind: &FdKind, out: &mut [u8]) -> Option<usize> {
             out[..nm.len()].copy_from_slice(nm);
             nm.len()
         }
+        FdKind::Tun(i) => {
+            // The tun slot stores the canonical open path (the Dev
+            // vfile index is discarded at mint) — same role as the
+            // vfile name for Dev/Ram.
+            let tuns = unsafe { &*core::ptr::addr_of!(TUNS) };
+            let tn = tuns.get(*i).and_then(|t| t.as_ref())?;
+            let n = (tn.plen as usize).min(out.len());
+            if n == 0 {
+                return None;
+            }
+            out[..n].copy_from_slice(&tn.path[..n]);
+            n
+        }
         _ => return None,
     };
     Some(n)
+}
+
+/// Landlock is_device() equivalent: the OFD's backing inode is a
+/// char or block device — the console tty pair, a Dev vfile with
+/// S_IFCHR/S_IFBLK fmt, or a tun (its inode stats S_IFCHR 10:200).
+fn ofd_is_device(kind: &FdKind) -> bool {
+    match kind {
+        FdKind::Stdin | FdKind::Console | FdKind::Tun(_) => true,
+        FdKind::Dev(i) => vfile(*i)
+            .is_some_and(|v| matches!(v.fmt, 0o20000 | 0o60000)),
+        _ => false,
+    }
 }
 
 /// OFD allowed-access mask for an explicit path — Landlock's
@@ -31882,7 +31938,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 4; // LANDLOCK_CREATE_RULESET_VERSION → ABI v4
+        return 5; // LANDLOCK_CREATE_RULESET_VERSION → ABI v5
     }
     if flags == 2 {
         return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v4
@@ -32037,10 +32093,10 @@ pub fn sys_landlock_add_rule(
         return EINVAL;
     }
     // Bits 3..=13 of LL_FS_KNOWN are the dir-only rights; bits
-    // 0..=2 (EXECUTE/WRITE_FILE/READ_FILE) and TRUNCATE are the
-    // file rights (upstream ACCESS_FILE). IOCTL_DEV/RESOLVE_UNIX
-    // join the file side when their ABIs land.
-    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !(0x7 | LL_TRUNCATE);
+    // 0..=2 (EXECUTE/WRITE_FILE/READ_FILE), TRUNCATE and IOCTL_DEV
+    // are the file rights (upstream ACCESS_FILE). RESOLVE_UNIX
+    // joins the file side when its ABI lands.
+    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !(0x7 | LL_TRUNCATE | LL_IOCTL_DEV);
     if !scoped_dir && allowed & LL_DIR_ONLY != 0 {
         return EINVAL;
     }
@@ -32367,6 +32423,16 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                 {
                     return (-13i64) as u64; // EACCES
                 }
+                // IOCTL_DEV freezes the same way (ABI v5): upstream
+                // re-runs hook_file_open for the proc-fd open under
+                // the caller's domain. Any accmode can ioctl, so
+                // unlike TRUNCATE there's no accmode gate.
+                if ofd_is_device(&o.kind)
+                    && o.ll_allowed & LL_IOCTL_DEV != 0
+                    && cm & LL_IOCTL_DEV == 0
+                {
+                    return (-13i64) as u64; // EACCES
+                }
             }
         }
         o.refs += 1;
@@ -32582,7 +32648,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                 if net_cur() != 0 {
                     return (-1i64) as u64; // EPERM
                 }
-                match tun_alloc() {
+                match tun_alloc(path) {
                     Some(ti) => FdKind::Tun(ti),
                     None => return EMFILE,
                 }
@@ -48872,6 +48938,12 @@ struct Tun {
     no_pi: bool,
     hd: u8,
     n: u8,
+    /// Canonical open path (upstream file->f_path) — the tun slot
+    /// replaces the Dev vfile index, so the path the OFD was
+    /// opened through rides here for landlock fd-mediated rechecks
+    /// (proc-fd shares, mask computation on re-derivation).
+    path: [u8; 300],
+    plen: u16,
 }
 static mut TUNS: [Option<Tun>; TUNS_N] = [None, None, None, None];
 /// Flat per-tun packet queue — slot ti*QD+k like the unix table.
@@ -48882,16 +48954,22 @@ static mut TUNQL: [u16; TUNS_N * TUN_QD] = [0; TUNS_N * TUN_QD];
 /// a syscall-context tun_route mid-push.
 static mut TUNBUSY: bool = false;
 
-/// Claim a free tun slot, unconfigured until TUNSETIFF.
-fn tun_alloc() -> Option<usize> {
+/// Claim a free tun slot, unconfigured until TUNSETIFF. `path` is
+/// the canonical open path stored for landlock re-derivation.
+fn tun_alloc(path: &[u8]) -> Option<usize> {
     let tuns = unsafe { &mut *core::ptr::addr_of_mut!(TUNS) };
     let i = tuns.iter().position(Option::is_none)?;
+    let mut p = [0u8; 300];
+    let n = path.len().min(300);
+    p[..n].copy_from_slice(&path[..n]);
     tuns[i] = Some(Tun {
         used: false,
         tap: false,
         no_pi: false,
         hd: 0,
         n: 0,
+        path: p,
+        plen: n as u16,
     });
     Some(i)
 }
