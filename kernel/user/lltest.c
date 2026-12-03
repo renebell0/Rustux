@@ -54,6 +54,7 @@ static int fails;
 #define LL_REFER        (1ULL << 13) // ABI v2
 #define LL_TRUNCATE     (1ULL << 14) // ABI v3
 #define LL_IOCTL_DEV    (1ULL << 15) // ABI v5
+#define LL_RESOLVE_UNIX (1ULL << 16) // ABI v9
 #define LL_ALL_FS       0x1fffULL
 
 // ABI v4 net rights (handled_access_net).
@@ -173,8 +174,8 @@ static int ts_thr(void *a) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 8,
-          "create_ruleset VERSION flag returns ABI 8");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 9,
+          "create_ruleset VERSION flag returns ABI 9");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -195,10 +196,13 @@ int main(void) {
           "create_ruleset unknown scope EINVAL");
     check(llerr(ll_create6(0, 0, 0), ENOMSG),
           "create_ruleset empty v6 attr ENOMSG");
-    // ABI v5: IOCTL_DEV (bit 15) is now known; RESOLVE_UNIX
-    // (bit 16, ABI v9) is the unknown-right probe.
-    check(llerr(ll_create(LL_ALL_FS | (1ULL << 16), 0, 8, 0), EINVAL),
+    // ABI v9: RESOLVE_UNIX (bit 16) is now known; bit 17 is the
+    // unknown-right probe.
+    check(llerr(ll_create(LL_ALL_FS | (1ULL << 17), 0, 8, 0), EINVAL),
           "create_ruleset unknown fs right EINVAL");
+    long rsx = ll_create(LL_RESOLVE_UNIX, 0, 16, 0);
+    check(rsx >= 0, "create_ruleset RESOLVE_UNIX-only ok");
+    if (rsx >= 0) close(rsx);
     long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
     check(rsr >= 0, "create_ruleset REFER right accepted");
     if (rsr >= 0) close(rsr);
@@ -1379,6 +1383,149 @@ int main(void) {
     close(rs_iog);
     close(rs_iod);
     close(rs_ion);
+    // The v6 scope rulesets are spent — their children all ran.
+    // Closing them keeps the inherited-fd count under MAX_FDS=16
+    // for the v9 children below.
+    close(rs_sig);
+    close(rs_abs);
+
+    // --- ABI v9 RESOLVE_UNIX fixtures: pathname unix endpoints
+    // under llru_root/ (the parent stays unconfined, so each
+    // socket's mint-time domain snapshot is empty — "outside the
+    // domain" for the restricted children) plus two rulesets: one
+    // handling only the right with zero grants, one granting it on
+    // the llru_root scope.
+    check(mkdir("llru_root", 0755) == 0, "llru_root mkdir ok");
+    int lsn_ru = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(lsn_ru >= 0
+          && ll_ubind_path(lsn_ru, "llru_root/out.sock") == 0
+          && listen(lsn_ru, 4) == 0,
+          "pathname listener llru_root/out ok");
+    int dgn_ru = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check(dgn_ru >= 0
+          && ll_ubind_path(dgn_ru, "llru_root/d.sock") == 0,
+          "pathname dgram llru_root/d ok");
+    long rs_ru = ll_create(LL_RESOLVE_UNIX, 0, 16, 0);
+    check(rs_ru >= 0, "create_ruleset v9 RESOLVE_UNIX ok");
+    long rs_rug = ll_create(LL_RESOLVE_UNIX, 0, 16, 0);
+    check(rs_rug >= 0
+          && ll_rule(rs_rug, "llru_root", LL_RESOLVE_UNIX, 0) == 0,
+          "rs_rug llru_root RESOLVE_UNIX rule ok");
+
+    // --- ABI v9 RESOLVE_UNIX deny child: a layer handling the
+    // right with no grants answers EACCES on connect/sendto to a
+    // pathname peer outside the domain — unless the listener was
+    // minted inside the same domain (unmask_scoped_access). The
+    // abstract scope is untouched: no SCOPE flag was claimed.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_ru, 0) == 0, "rs_ru restrict self");
+        struct sockaddr_un pu;
+        memset(&pu, 0, sizeof pu);
+        pu.sun_family = AF_UNIX;
+        // Stream connect to the parent's pathname listener —
+        // empty creator domain, no path grant → EACCES.
+        strcpy(pu.sun_path, "llru_root/out.sock");
+        socklen_t plen = offsetof(struct sockaddr_un, sun_path)
+                        + strlen("llru_root/out.sock") + 1;
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&pu, plen)
+            == -1 && errno == EACCES,
+              "connect pathname outside EACCES");
+        if (s >= 0) close(s);
+        // Dgram sendto + connect to the parent's pathname dgram.
+        int d = socket(AF_UNIX, SOCK_DGRAM, 0);
+        cchk(d >= 0, "dgram socket ok");
+        memset(&pu, 0, sizeof pu);
+        pu.sun_family = AF_UNIX;
+        strcpy(pu.sun_path, "llru_root/d.sock");
+        plen = offsetof(struct sockaddr_un, sun_path)
+               + strlen("llru_root/d.sock") + 1;
+        cchk(d >= 0 && sendto(d, "x", 1, 0,
+              (struct sockaddr *)&pu, plen) == -1
+            && errno == EACCES, "sendto pathname outside EACCES");
+        cchk(d >= 0 && connect(d, (struct sockaddr *)&pu, plen)
+            == -1 && errno == EACCES,
+              "dgram connect pathname EACCES");
+        if (d >= 0) close(d);
+        // Abstract names aren't path lookups — RESOLVE_UNIX must
+        // not mediate them, and no SCOPE flag was claimed. A dgram
+        // sendto is the clean probe: stream connect to a
+        // parent-bound listener can't complete in this kernel
+        // (pre-existing limitation the v6 scope probes never
+        // exercised), but sendto resolves + delivers directly.
+        struct sockaddr_un au;
+        memset(&au, 0, sizeof au);
+        au.sun_family = AF_UNIX;
+        au.sun_path[0] = 0;
+        memcpy(&au.sun_path[1], "lldg", 5);
+        int d0 = socket(AF_UNIX, SOCK_DGRAM, 0);
+        cchk(d0 >= 0 && sendto(d0, "x", 1, 0,
+              (struct sockaddr *)&au,
+              offsetof(struct sockaddr_un, sun_path) + 5) == 1,
+              "sendto abstract unaffected");
+        if (d0 >= 0) close(d0);
+        // Same-domain server: a listener minted INSIDE our domain
+        // snapshots our hierarchy node — connect passes via
+        // unmask_scoped_access even with zero path grants.
+        int ml = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(ml >= 0
+            && ll_ubind_path(ml, "llru_root/mine.sock") == 0
+            && listen(ml, 4) == 0, "own pathname listener ok");
+        memset(&pu, 0, sizeof pu);
+        pu.sun_family = AF_UNIX;
+        strcpy(pu.sun_path, "llru_root/mine.sock");
+        plen = offsetof(struct sockaddr_un, sun_path)
+               + strlen("llru_root/mine.sock") + 1;
+        s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&pu, plen)
+            == 0, "connect same-domain pathname ok");
+        if (s >= 0) close(s);
+        if (ml >= 0) close(ml);
+        _exit(205 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 205,
+          "RESOLVE_UNIX child: outside EACCES, same-domain ok");
+
+    // --- ABI v9 RESOLVE_UNIX grant child: the llru_root PATH_BENEATH
+    // rule grants the right on every socket path beneath it —
+    // connect succeeds there but still answers EACCES on
+    // lltest_pn.sock, which sits outside the granted scope.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_rug, 0) == 0, "rs_rug restrict self");
+        struct sockaddr_un pu;
+        memset(&pu, 0, sizeof pu);
+        pu.sun_family = AF_UNIX;
+        int s;
+        strcpy(pu.sun_path, "llru_root/out.sock");
+        socklen_t plen = offsetof(struct sockaddr_un, sun_path)
+                        + strlen("llru_root/out.sock") + 1;
+        s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&pu, plen)
+            == 0, "connect granted scope ok");
+        if (s >= 0) close(s);
+        memset(&pu, 0, sizeof pu);
+        pu.sun_family = AF_UNIX;
+        strcpy(pu.sun_path, "lltest_pn.sock");
+        plen = offsetof(struct sockaddr_un, sun_path)
+               + strlen("lltest_pn.sock") + 1;
+        s = socket(AF_UNIX, SOCK_STREAM, 0);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&pu, plen)
+            == -1 && errno == EACCES,
+              "connect outside granted scope EACCES");
+        if (s >= 0) close(s);
+        _exit(206 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 206,
+          "RESOLVE_UNIX grant child: scope prefix ok");
+    close(rs_ru);
+    close(rs_rug);
+
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
     // names are cleaned where a denied regression probe would have
@@ -1418,6 +1565,8 @@ int main(void) {
     rmdir("lltest_ndst/tree");
     rmdir("lltest_nsrc");
     rmdir("lltest_ndst");
+    // v9 unix-socket names are metadata-only — the dir is empty.
+    rmdir("llru_root");
     unlink("lltest_arcsrc/f");
     rmdir("lltest_arcsrc");
     unlink("lltest_io/f");

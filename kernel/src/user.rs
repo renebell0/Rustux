@@ -1160,12 +1160,11 @@ const LL_MAX_LAYERS: usize = 64;
 
 /// FS access rights we implement — ABI v1 set (bits 0..=12),
 /// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3),
-/// IOCTL_DEV (bit 15, ABI v5) and RESOLVE_UNIX (bit 16, ABI v9)
-/// are newer fs ABIs: RESOLVE_UNIX is rejected EINVAL so a ruleset
-/// can never claim enforcement we don't perform. Net rights live in
-/// a separate handled_access_net field (ABI v4+): only the two TCP
-/// bits are known — UDP/scoped/permission fields are newer still.
-const LL_FS_KNOWN: u64 = (1 << 16) - 1;
+/// IOCTL_DEV (bit 15, ABI v5), RESOLVE_UNIX (bit 16, ABI v9).
+/// Net rights live in a separate handled_access_net field
+/// (ABI v4+): only the two TCP bits are known — UDP/scoped/
+/// permission fields are newer still.
+const LL_FS_KNOWN: u64 = (1 << 17) - 1;
 /// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
 const LL_REFER: u64 = 1u64 << 13;
 /// LANDLOCK_ACCESS_FS_TRUNCATE — shrink/sparsify a file. Evaluated
@@ -1176,6 +1175,10 @@ const LL_TRUNCATE: u64 = 1u64 << 14;
 /// Same frozen-OFD-mask model as TRUNCATE: the right is requested
 /// at open() only for device inodes and frozen on the OFD.
 const LL_IOCTL_DEV: u64 = 1u64 << 15;
+/// LANDLOCK_ACCESS_FS_RESOLVE_UNIX — connect()/sendto() to a
+/// pathname unix socket outside the creator's domain subtree
+/// (ABI v9). Connect-time right, not frozen on OFDs.
+const LL_RESOLVE_UNIX: u64 = 1u64 << 16;
 /// Net rights (handled_access_net, ABI v4): TCP bind/connect only —
 /// the UDP rights are ABI v10, scopes ABI v6, permissions later.
 const LL_NET_BIND_TCP: u64 = 1;
@@ -1350,6 +1353,53 @@ fn ll_signal_denied(cli: &LlDom, t: &Task) -> bool {
     let mut sdom = LL_DOM_NONE;
     ll_task_dom(t, &mut sdom);
     ll_domain_scoped(cli, Some(&sdom), LL_SCOPE_SIGNAL)
+}
+
+/// ABI v9 RESOLVE_UNIX (hook_unix_find): connecting to a pathname
+/// unix socket answers EACCES unless every client layer handling
+/// the right is cleared by EITHER mechanism upstream applies:
+///
+/// - unmask_scoped_access: the listener creator's domain shares
+///   this layer's hierarchy node (same-domain/subtree reach —
+///   "newly created UNIX servers within the same Landlock domain
+///   continue to be accessible"), or
+/// - is_access_to_paths_allowed: a PATH_BENEATH rule in that layer
+///   grants RESOLVE_UNIX on the socket's path.
+///
+/// `srv` is the listener's mint-time domain snapshot (UnixSock.ll);
+/// `path` is the connect sockaddr's pathname with leading '/'s
+/// stripped to our canonical no-slash form. Abstract names never
+/// reach here — they're SCOPE territory, not path lookups.
+fn ll_resolve_unix_denied(t: &Task, path: &[u8], srv: &LlDom) -> bool {
+    const BIT: u64 = LL_RESOLVE_UNIX;
+    let cn = t.nll as usize;
+    let shared = cn.min(srv.n as usize);
+    for i in 0..cn {
+        let le = t.llayers[i];
+        // Fail CLOSED on a dangling layer index, like the other
+        // landlock walkers.
+        let Some(Some(rs)) =
+            (unsafe { &*core::ptr::addr_of!(LANDLOCKS) })
+                .get(le.rs as usize)
+        else {
+            return true;
+        };
+        if rs.handled_fs & BIT == 0 {
+            continue;
+        }
+        // Domain-membership clear: upstream aligns the two domain
+        // stacks by depth and compares hierarchy nodes pairwise —
+        // indices below min(client,server) depth only.
+        if i < shared && srv.e[i].node == le.node {
+            continue;
+        }
+        // Path allow-list clear.
+        if ll_grants(rs, path) & BIT != 0 {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 /// Landlock ptrace restriction (hook_ptrace_access_check /
@@ -31932,9 +31982,10 @@ fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
     const EXDEV: u64 = (-18i64) as u64;
     const EACCES: u64 = (-13i64) as u64;
     // File-applicable rights (upstream ACCESS_FILE): EXECUTE/
-    // WRITE_FILE/READ_FILE plus TRUNCATE and IOCTL_DEV —
-    // RESOLVE_UNIX joins when its ABI lands.
-    const LL_FILE_RIGHTS: u64 = 0x7 | LL_TRUNCATE | LL_IOCTL_DEV;
+    // WRITE_FILE/READ_FILE plus TRUNCATE, IOCTL_DEV and
+    // RESOLVE_UNIX.
+    const LL_FILE_RIGHTS: u64 =
+        0x7 | LL_TRUNCATE | LL_IOCTL_DEV | LL_RESOLVE_UNIX;
     let Some(t) = cur_mut() else { return 0 };
     if t.nll == 0 {
         return 0;
@@ -32136,10 +32187,10 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 8; // LANDLOCK_CREATE_RULESET_VERSION → ABI v8
+        return 9; // LANDLOCK_CREATE_RULESET_VERSION → ABI v9
     }
     if flags == 2 {
-        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v8
+        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v9
     }
     if flags != 0 || (size != 8 && size != 16 && size != 24) {
         return EINVAL;
@@ -32300,10 +32351,10 @@ pub fn sys_landlock_add_rule(
         return EINVAL;
     }
     // Bits 3..=13 of LL_FS_KNOWN are the dir-only rights; bits
-    // 0..=2 (EXECUTE/WRITE_FILE/READ_FILE), TRUNCATE and IOCTL_DEV
-    // are the file rights (upstream ACCESS_FILE). RESOLVE_UNIX
-    // joins the file side when its ABI lands.
-    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !(0x7 | LL_TRUNCATE | LL_IOCTL_DEV);
+    // 0..=2 (EXECUTE/WRITE_FILE/READ_FILE), TRUNCATE, IOCTL_DEV
+    // and RESOLVE_UNIX are the file rights (upstream ACCESS_FILE).
+    const LL_DIR_ONLY: u64 =
+        LL_FS_KNOWN & !(0x7 | LL_TRUNCATE | LL_IOCTL_DEV | LL_RESOLVE_UNIX);
     if !scoped_dir && allowed & LL_DIR_ONLY != 0 {
         return EINVAL;
     }
@@ -32328,7 +32379,7 @@ pub fn sys_landlock_add_rule(
 /// converge every thread of the group on the caller's post-merge
 /// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
 /// nnp on success instead of requiring it upfront). VERSION reports
-/// 8 pending the v9/v10 rights.
+/// 9 (ABI v9 RESOLVE_UNIX landed; v10 UDP rights pending).
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
@@ -46488,6 +46539,18 @@ fn unix_name_abstract(n: &UnixName) -> bool {
     n.len > 0 && n.addr[0] == 0
 }
 
+/// Pathname bytes of a non-abstract unix name in our canonical
+/// no-leading-'/' rule form ("/a/b" -> "a/b") for landlock path
+/// checks. Dot components aren't resolved — unix names are lookup
+/// keys here, not real dentries (documented flat-model divergence).
+fn unix_name_path(n: &UnixName) -> &[u8] {
+    let mut p = &n.addr[..n.len as usize];
+    while p.first() == Some(&b'/') {
+        p = &p[1..];
+    }
+    p
+}
+
 fn unix_find_name(n: &UnixName) -> Option<usize> {
     let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
     // NET-ns: abstract-name resolution is confined to the caller's
@@ -49863,18 +49926,33 @@ fn unix_send_dgram_core(
     // gate entirely — connect() already ran it (upstream's
     // unix_peer(sock->sk) == other->sk exemption), and SOCK_SEQPACKET
     // is exempt upstream (the sk_type check in unix_dgram_sendmsg).
-    if sa != 0 && !snd_seq {
+    // ABI v9 RESOLVE_UNIX (hook_unix_find) is a different hook on
+    // the address RESOLUTION itself: it fires for pathname
+    // destinations on every sendto-with-address (seqpacket
+    // included — unix_find_other precedes the type check) and
+    // answers EACCES.
+    if sa != 0 {
         let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
         if let Some(k) = socks.get(di).and_then(|s| s.as_ref()) {
-            if k.name.as_ref().is_some_and(unix_name_abstract) {
-                let mut cli = LL_DOM_NONE;
-                ll_task_dom(t, &mut cli);
-                if ll_scope_denied(
-                    &cli,
+            if let Some(nm) = &k.name {
+                if unix_name_abstract(nm) {
+                    if !snd_seq {
+                        let mut cli = LL_DOM_NONE;
+                        ll_task_dom(t, &mut cli);
+                        if ll_scope_denied(
+                            &cli,
+                            &k.ll,
+                            LL_SCOPE_ABSTRACT_UNIX_SOCKET,
+                        ) {
+                            bail!((-1i64) as u64); // EPERM
+                        }
+                    }
+                } else if ll_resolve_unix_denied(
+                    t,
+                    unix_name_path(nm),
                     &k.ll,
-                    LL_SCOPE_ABSTRACT_UNIX_SOCKET,
                 ) {
-                    bail!((-1i64) as u64); // EPERM
+                    bail!((-13i64) as u64); // EACCES
                 }
             }
         }
@@ -49994,11 +50072,14 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
         // destination outside the caller's scoped subtree answers
         // EPERM, unless the current pin already names that exact
         // sock (upstream's unix_peer(sock->sk) == other->sk).
+        // ABI v9 RESOLVE_UNIX (hook_unix_find): a pathname
+        // destination outside the caller's domain/path allow-list
+        // answers EACCES — no same-pin exemption upstream
+        // (unix_find_other re-resolves on every connect).
         {
             let dest = socks.get(pin.si).and_then(|s| s.as_ref());
-            let abs = dest
-                .and_then(|k| k.name.as_ref())
-                .is_some_and(unix_name_abstract);
+            let nm = dest.and_then(|k| k.name.as_ref());
+            let abs = nm.is_some_and(unix_name_abstract);
             if abs {
                 let same = socks[ui].as_ref().is_some_and(|k| {
                     matches!(&k.kind,
@@ -50018,6 +50099,10 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
                     }) {
                         return (-1i64) as u64; // EPERM
                     }
+                }
+            } else if let (Some(d), Some(n)) = (dest, nm) {
+                if ll_resolve_unix_denied(t, unix_name_path(n), &d.ll) {
+                    return (-13i64) as u64; // EACCES
                 }
             }
         }
@@ -50067,22 +50152,29 @@ fn unix_connect(ctx: &mut UCtx, ui: usize, sa: u64, len: u64, dw: bool) -> u64 {
     // connecting to an abstract-named listener whose creator domain
     // sits outside the caller's scoped subtree answers EPERM —
     // evaluated once here like the LSM hook, before queueing or
-    // the backlog-full sleep.
+    // the backlog-full sleep. ABI v9 RESOLVE_UNIX (hook_unix_find)
+    // adds the pathname side: a listener outside the caller's
+    // domain subtree and path allow-list answers EACCES.
     {
         let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
         if let Some(k) = socks.get(li).and_then(|s| s.as_ref()) {
-            if k.name
-                .as_ref()
-                .is_some_and(unix_name_abstract)
-            {
-                let mut cli = LL_DOM_NONE;
-                ll_task_dom(t, &mut cli);
-                if ll_scope_denied(
-                    &cli,
+            if let Some(nm) = &k.name {
+                if unix_name_abstract(nm) {
+                    let mut cli = LL_DOM_NONE;
+                    ll_task_dom(t, &mut cli);
+                    if ll_scope_denied(
+                        &cli,
+                        &k.ll,
+                        LL_SCOPE_ABSTRACT_UNIX_SOCKET,
+                    ) {
+                        return (-1i64) as u64; // EPERM
+                    }
+                } else if ll_resolve_unix_denied(
+                    t,
+                    unix_name_path(nm),
                     &k.ll,
-                    LL_SCOPE_ABSTRACT_UNIX_SOCKET,
                 ) {
-                    return (-1i64) as u64; // EPERM
+                    return (-13i64) as u64; // EACCES
                 }
             }
         }
