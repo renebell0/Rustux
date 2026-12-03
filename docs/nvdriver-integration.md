@@ -1,7 +1,8 @@
 # NVdriver integration path — design document
 
-Status: **design stage, no code vendored yet**. This document lays the path for
-integrating [nvdriver](https://github.com/QuixiAI/nvdriver) — the clean-room
+Status: **M0 vendored, M1 probe implemented; real-hardware proof pending**.
+This document lays the path for integrating
+[nvdriver](https://github.com/QuixiAI/nvdriver) — the clean-room
 `#![no_std]` Rust NVIDIA GPU kernel driver (MIT license) — into rustux.
 
 ## What nvdriver is (verified against the repo, commit-scan Dec 2025)
@@ -112,9 +113,15 @@ Consequences vs the original ladder:
   soft-float/no-SIMD/no-redzone constraints already match rustux's kernel
   build. Proof: kernel links, boots unchanged. License attribution lands here.
 - **M1 — PCI probe** (needs any NVIDIA GPU, read-only): enumerate the bus,
-  match vendor 0x10de, read `PMC_BOOT` through BAR0, run nvdriver's
-  `chip_arch` identification, log the arch family. Proof: boot log line
-  correctly identifying the card. Zero writes to hardware.
+  match vendor 0x10de display-class functions, read `PMC_BOOT` through BAR0,
+  run nvdriver's `chip_arch` identification, log the arch family. Implemented:
+  the scan records the first NVIDIA display function, rejects I/O and 64-bit
+  BAR0 forms, requires memory decode, validates the fixed register span against
+  conventional RAM and the physmap bound, and performs only two volatile reads
+  (`PMC_BOOT_0` and `PMC_BOOT_42`). Proof remaining: boot log line correctly
+  identifying the card on the RTX test machines. Zero writes to hardware;
+  because BAR sizing requires config writes, BAR-length/resource validation is
+  explicitly deferred to M2 hardware validation.
 - **M2 — adapter layer** (needs hardware): native-Rust implementations of the
   facility set — PCI/BAR access, DMA allocation, MSI registration, timers,
   firmware loading. Sized by the C shim's 7.5k lines but much of it is

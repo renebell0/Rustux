@@ -12752,3 +12752,42 @@ is forbid(unsafe), cannot express MMIO/unsafe; supply-chain mitigated by
 pin + vendored copy; cve-now: no entries for nvdriver, zero external crate
 deps. Next: M1 PCI probe (vendor 0x10de scan, PMC_BOOT read via BAR0) —
 qemu-verifiable structure, hardware-gated for real proof.
+
+
+## nvdriver M1 — read-only PCI probe structure (Dec 3)
+
+Milestone M1 of docs/nvdriver-integration.md implemented in the qemu-verifiable
+half of the ladder: PCI scan records the first vendor-0x10de function whose
+base class is 0x03 (display), avoiding the NVIDIA HDA/audio companion function;
+nvidia_probe() then decodes BAR0, rejects I/O or 64-bit BARs and zero bases,
+requires PCI memory decode, validates [base,base+0xa04) with checked arithmetic
+against both the conventional-RAM map and the physmap extent, and reads only
+PMC_BOOT_0 (BAR0+0) and PMC_BOOT_42 (BAR0+0xa00) through mm::pmap(). The values
+feed nv_rs_core::gpu::chip_arch::BootId and print either the family/gsp/firmware
+profile or the unknown-chip raw pair. No config-register or device-memory writes
+are made; hardware proof on the RTX 3090 Ti / RTX 2080 Super boxes is deferred
+per the user's instruction.
+
+Security posture: scoped quick audit run-502 found no confirmed vulnerability
+after three rounds of fixes (display-class selection, mem64 rejection,
+RAM-overlap validation, physmap-bound validation, pmap use). Three hardware-
+dependent needs_validation records remain and are written in
+~/security-audit-skill/linux-rust/run-502/findings.json: authoritative BAR0
+length is unavailable without config writes; host-bridge aperture ownership is
+not proven by RAM-nonoverlap; explicit UC/WC memory-type control is M2 adapter
+work and currently depends on firmware MTRR/PAT behavior, as in the existing
+nvme/e1000/virtio physmap users. These are malformed/hostile-hardware or
+firmware-assignment risks, not confirmed defects on authentic NVIDIA hardware.
+cve-now sweep: NVIDIA PCI/MMIO query empty; CVE-2026-98640 (validate BAR size
+before fixed MMIO offsets — same class as the deferred BAR-length validation),
+CVE-2026-46022 (hardware-controlled MMIO index OOB — N/A, only fixed offsets),
+CVE-2026-99924 (ordinary RAM as MMIO — mitigated by the conventional-RAM
+overlap gate, though not a full resource-ownership proof).
+
+Gate: cargo check passes; clippy has no new warnings in the touched diff;
+`make run` exit 33, 148 tasks, frames 207056->207056 zero leak. QEMU has no
+NVIDIA device, so this gate proves boot neutrality/control flow only; the chip
+identification proof remains hardware-gated. Next: M2 native adapter layer —
+authoritative BAR sizing/resource ownership, dedicated UC/WC ioremap-style
+mapping, DMA/MSI/timer/firmware services; only then hardware validation and
+M3 GSP-RM bring-up.

@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**641 unique CVEs recorded.**
+**644 unique CVEs recorded.**
 
 ## klib ports
 
@@ -762,6 +762,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-45866 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
 | CVE-2026-45975 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… | audit run-94 scoped quick (security-audit skill): 0 confirmed; cve-now io_uring class sweep — async-lifetime/fixed-table/provide-buffer/SQE-index classes mapped, all absent-by-con… |
 | CVE-2026-45990 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
+| CVE-2026-46022 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-46040 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… | 1479 n/a (Rust, single commit point); 46040 defensive pattern followed (slot rollback on anon_fd failure, single-assignment watch commit); 54119/89595 n/a by construction (single-… |
 | CVE-2026-46057 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
 | CVE-2026-46057 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… | audit run-72 scoped quick: 0 confirmed, 1 in-run fix (uid inheritance across fork/clone/thread); cve-now checked: CVE-2026-82474, CVE-2026-79918, CVE-2026-68187, CVE-2025-38260, C… |
@@ -1006,6 +1007,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98273 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
 | CVE-2026-98545 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
+| CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
+| CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-98655 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2026-98655 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-98726 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… | audit run-120 quick scoped via safe-anything MCP (kernel/ 119 files clean; security-audit skill still absent on disk — limitation recorded) + cve.now entities.search (parsing clas… |
@@ -1085,3 +1088,4 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… | audit run-59 scoped quick (security-audit skill): 0 confirmed, 5 fixed in-run; cve-now checked: CVE-2023-52646, CVE-2026-99703, CVE-2022-49077, CVE-2026-99652, CVE-2025-21696, CVE… |
 | CVE-2026-99725 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
 | CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
+| CVE-2026-99924 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
