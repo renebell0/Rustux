@@ -1,0 +1,318 @@
+//! nvdriver OS adapter layer.
+//!
+//! M2 starts with the piece QEMU can prove without a GPU: coherent DMA
+//! backing allocation. nv_rs_core is forbid(unsafe) and therefore models
+//! device access behind traits; this module owns the unsafe boundary to
+//! rustux's buddy allocator and physmap.
+
+use crate::{kalloc, mm};
+use core::sync::atomic::{fence, Ordering};
+use nv_rs_core::dma::{
+    Backend, BackendError, Backing, Constraints, CpuAccess, CpuAccessBackend, DeviceMapping,
+    Manager, PinKind, SystemMemoryBackend,
+};
+
+const PAGE: u64 = 4096;
+const SLOTS: usize = 32;
+const EINVAL: BackendError = BackendError(-22);
+const ENOMEM: BackendError = BackendError(-12);
+const EBUSY: BackendError = BackendError(-16);
+
+#[derive(Clone, Copy)]
+struct Slot {
+    phys: u64,
+    order: u8,
+    generation: u64,
+    bytes: u64,
+    alignment: u64,
+    live: bool,
+    mapped: bool,
+}
+
+impl Slot {
+    const fn empty() -> Self {
+        Self {
+            phys: 0,
+            order: 0,
+            generation: 1,
+            bytes: 0,
+            alignment: 0,
+            live: false,
+            mapped: false,
+        }
+    }
+}
+
+/// Coherent system-memory DMA backend for nv_rs_core's lifecycle Manager.
+/// rustux has no IOMMU layer yet, so device addresses identity-map physical
+/// addresses. x86 DMA is cache coherent, so sync performs validation plus an
+/// explicit ordering fence rather than cache maintenance. This backend is
+/// explicitly for a 64-bit DMA mask; narrower GPU
+/// masks must be represented in Manager constraints before use.
+pub struct Dma64 {
+    slots: [Slot; SLOTS],
+}
+
+impl Dma64 {
+    pub const fn new() -> Self {
+        Self {
+            slots: [Slot::empty(); SLOTS],
+        }
+    }
+
+    fn token(slot: usize, generation: u64) -> u64 {
+        (generation << 8) | (slot as u64 + 1)
+    }
+
+    fn lookup(&self, backing: &Backing) -> Result<usize, BackendError> {
+        let slotno = ((backing.token & 0xff) as usize).wrapping_sub(1);
+        if slotno >= SLOTS || backing.token >> 8 != self.slots[slotno].generation {
+            return Err(EINVAL);
+        }
+        let s = &self.slots[slotno];
+        if !s.live
+            || backing.bytes != s.bytes
+            || backing.alignment != s.alignment
+            || backing.cpu_token != s.phys
+            || !backing.coherent
+        {
+            return Err(EINVAL);
+        }
+        Ok(slotno)
+    }
+
+    fn lookup_mapping(
+        &self,
+        backing: &Backing,
+        mapping: &DeviceMapping,
+    ) -> Result<usize, BackendError> {
+        let slotno = self.lookup(backing)?;
+        let s = &self.slots[slotno];
+        if !s.mapped
+            || mapping.token != backing.token
+            || mapping.address != s.phys
+            || mapping.bytes != backing.bytes
+        {
+            return Err(EINVAL);
+        }
+        Ok(slotno)
+    }
+
+    fn slice(backing: &Backing, offset: u64, bytes: u64) -> Result<(), BackendError> {
+        if bytes == 0 || offset.checked_add(bytes).ok_or(EINVAL)? > backing.bytes {
+            return Err(EINVAL);
+        }
+        Ok(())
+    }
+}
+
+impl Backend for Dma64 {
+    fn allocate(&mut self, bytes: u64, alignment: u64) -> Result<Backing, BackendError> {
+        if bytes == 0 || alignment < PAGE || !alignment.is_power_of_two() {
+            return Err(EINVAL);
+        }
+        let pages = bytes.checked_add(PAGE - 1).ok_or(EINVAL)? / PAGE;
+        let max_block = PAGE << (mm::MAX_ORDER - 1);
+        if pages > (1u64 << (mm::MAX_ORDER - 1)) || alignment > max_block {
+            return Err(ENOMEM);
+        }
+        let align_order = (alignment.trailing_zeros() - PAGE.trailing_zeros()) as usize;
+        let mut order = 0usize;
+        while (1u64 << order) < pages {
+            order += 1;
+        }
+        order = order.max(align_order);
+        if order >= mm::MAX_ORDER {
+            return Err(ENOMEM);
+        }
+        let Some(slotno) = self
+            .slots
+            .iter()
+            .position(|s| !s.live && s.generation < (1u64 << 56)) else {
+            return Err(ENOMEM);
+        };
+        let Some(phys) = kalloc::alloc_frames(order) else {
+            return Err(ENOMEM);
+        };
+        if phys & (alignment - 1) != 0 {
+            kalloc::free_frames_order(phys, order);
+            return Err(ENOMEM);
+        }
+        let generation = self.slots[slotno].generation;
+        self.slots[slotno] = Slot {
+            phys,
+            order: order as u8,
+            generation,
+            bytes,
+            alignment,
+            live: true,
+            mapped: false,
+        };
+        Ok(Backing {
+            token: Self::token(slotno, generation),
+            cpu_token: phys,
+            bytes,
+            alignment,
+            coherent: true,
+        })
+    }
+
+    fn map(&mut self, backing: &Backing) -> Result<DeviceMapping, BackendError> {
+        let slotno = self.lookup(backing)?;
+        if self.slots[slotno].mapped {
+            return Err(EBUSY);
+        }
+        self.slots[slotno].mapped = true;
+        Ok(DeviceMapping {
+            token: backing.token,
+            address: self.slots[slotno].phys,
+            bytes: backing.bytes,
+        })
+    }
+
+    fn sync_for_device(
+        &mut self,
+        backing: &Backing,
+        mapping: &DeviceMapping,
+        offset: u64,
+        bytes: u64,
+    ) -> Result<(), BackendError> {
+        self.lookup_mapping(backing, mapping)?;
+        Self::slice(backing, offset, bytes)?;
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn sync_for_cpu(
+        &mut self,
+        backing: &Backing,
+        mapping: &DeviceMapping,
+        offset: u64,
+        bytes: u64,
+    ) -> Result<(), BackendError> {
+        self.lookup_mapping(backing, mapping)?;
+        Self::slice(backing, offset, bytes)?;
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn unmap(&mut self, backing: &Backing, mapping: &DeviceMapping) -> Result<(), BackendError> {
+        let slotno = self.lookup_mapping(backing, mapping)?;
+        self.slots[slotno].mapped = false;
+        Ok(())
+    }
+
+    fn release(&mut self, backing: &Backing) -> Result<(), BackendError> {
+        let slotno = self.lookup(backing)?;
+        if self.slots[slotno].mapped {
+            return Err(EBUSY);
+        }
+        let s = &mut self.slots[slotno];
+        let phys = s.phys;
+        let order = s.order as usize;
+        s.live = false;
+        s.phys = 0;
+        s.bytes = 0;
+        s.alignment = 0;
+        s.generation += 1;
+        kalloc::free_frames_order(phys, order);
+        Ok(())
+    }
+}
+
+impl CpuAccessBackend for Dma64 {
+    fn read_cpu(
+        &mut self,
+        access: CpuAccess<'_>,
+        offset: u64,
+        destination: &mut [u8],
+    ) -> Result<(), BackendError> {
+        let slotno = self.lookup(access.backing())?;
+        Self::slice(access.backing(), offset, destination.len() as u64)?;
+        let src = mm::pmap(self.slots[slotno].phys) + offset;
+        // SAFETY: token, live allocation, and byte range were validated above;
+        // destination is a valid caller slice for its length.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src as *const u8, destination.as_mut_ptr(), destination.len());
+        }
+        Ok(())
+    }
+
+    fn write_cpu(
+        &mut self,
+        access: CpuAccess<'_>,
+        offset: u64,
+        source: &[u8],
+    ) -> Result<(), BackendError> {
+        let slotno = self.lookup(access.backing())?;
+        Self::slice(access.backing(), offset, source.len() as u64)?;
+        let dst = mm::pmap(self.slots[slotno].phys) + offset;
+        // SAFETY: token, live allocation, and byte range were validated above;
+        // source is a valid caller slice for its length.
+        unsafe {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), dst as *mut u8, source.len());
+        }
+        Ok(())
+    }
+}
+
+impl SystemMemoryBackend for Dma64 {
+    fn flush_system_memory(&mut self, access: CpuAccess<'_>) -> Result<(), BackendError> {
+        self.lookup(access.backing())?;
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Boot-time adapter proof through nv_rs_core's lifecycle Manager: allocation,
+/// alignment, CPU access, pin/busy release ordering, slice validation,
+/// generation-checked free, and stale-handle rejection. No GPU is required.
+pub fn dma_selftest() -> bool {
+    let constraints = Constraints {
+        dma_bits: 64,
+        max_segment_bytes: PAGE << (mm::MAX_ORDER - 1),
+        segment_boundary_mask: u64::MAX,
+    };
+    let Ok(mut mgr) = Manager::<Dma64, 4>::new(Dma64::new(), constraints) else {
+        return false;
+    };
+    let Ok(a) = mgr.allocate(8193, 4096) else {
+        return false;
+    };
+    let Ok(b) = mgr.allocate(4096, 65536) else {
+        return false;
+    };
+    let Ok(bi) = mgr.info(b) else {
+        return false;
+    };
+    if bi.mapping.map_or(0, |m| m.address) & 65535 != 0 {
+        return false;
+    }
+    if mgr.write_cpu(a, 0, &[0x5a]).is_err()
+        || mgr.write_cpu(a, 8192, &[0xa5]).is_err()
+        || mgr.read_cpu(a, 8192, &mut [0u8]).is_err()
+    {
+        return false;
+    }
+    let mut byte = [0u8];
+    if mgr.read_cpu(a, 8192, &mut byte).is_err() || byte[0] != 0xa5 {
+        return false;
+    }
+    let Ok(pin) = mgr.pin(a, PinKind::GpuMapping) else {
+        return false;
+    };
+    if mgr.free(a).is_ok() || mgr.unpin(pin).is_err() {
+        return false;
+    }
+    if mgr.sync_for_device(a, 0, 4096).is_err()
+        || mgr.sync_for_cpu(a, 4096, 4097).is_err()
+        || mgr.sync_for_cpu(a, 4096, 4098).is_ok()
+        || mgr.flush_system_memory(a).is_err()
+    {
+        return false;
+    }
+    if mgr.free(a).is_err() || mgr.free(a).is_ok() || mgr.free(b).is_err() {
+        return false;
+    }
+    true
+}

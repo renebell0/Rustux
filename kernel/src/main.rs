@@ -28,6 +28,7 @@ mod cpio;
 mod e1000;
 mod ext2;
 mod nvme;
+mod nvdriver;
 mod virtio;
 mod elf;
 mod net;
@@ -1327,6 +1328,9 @@ pub(crate) fn rustux_main(
         "rustux: mm: Buddy canary/scrub/double-free/reserve-align selftest {buddy_ok}"
     );
     assert!(buddy_ok);
+    let nv_dma = nvdriver::dma_selftest();
+    kprintln!(con, "rustux: nvdriver: DMA64 adapter selftest {nv_dma}");
+    assert!(nv_dma);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);
