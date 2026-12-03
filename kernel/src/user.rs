@@ -1158,13 +1158,21 @@ const MAX_LL_RULES: usize = 16;
 /// Linux Landlock domain stack depth bound (LANDLOCK_STACK_DEPTH).
 const LL_MAX_LAYERS: usize = 64;
 
-/// FS access rights we implement — ABI v1 set (bits 0..=12) plus
-/// REFER (bit 13, ABI v2). TRUNCATE/IOCTL_DEV/RESOLVE_UNIX and all
-/// net/scoped/permission fields are newer ABIs: rejected EINVAL so
-/// a ruleset can never claim enforcement we don't perform.
-const LL_FS_KNOWN: u64 = (1 << 14) - 1;
+/// FS access rights we implement — ABI v1 set (bits 0..=12),
+/// REFER (bit 13, ABI v2), TRUNCATE (bit 14, ABI v3).
+/// IOCTL_DEV/RESOLVE_UNIX and all net/scoped/permission fields are
+/// newer ABIs: rejected EINVAL so a ruleset can never claim
+/// enforcement we don't perform.
+const LL_FS_KNOWN: u64 = (1 << 15) - 1;
 /// LANDLOCK_ACCESS_FS_REFER — link/rename across parent dirs.
 const LL_REFER: u64 = 1u64 << 13;
+/// LANDLOCK_ACCESS_FS_TRUNCATE — shrink/sparsify a file. Evaluated
+/// against the domain in force at open() and frozen on the OFD,
+/// like upstream's file->allowed_access.
+const LL_TRUNCATE: u64 = 1u64 << 14;
+/// OFD mask for kinds no path mediates (pipes, sockets, anon
+/// inodes, unlinked files) — every right passes.
+const LL_MASK_ALL: u64 = u64::MAX;
 
 #[derive(Clone, Copy)]
 struct LlRule {
@@ -3272,6 +3280,12 @@ struct OpenFile {
     /// O_ASYNC/FASYNC — readiness transitions raise own_sig to the
     /// owner (kill_fasync analogue).
     async_: bool,
+    /// Landlock allowed_access frozen at mint — the rights the
+    /// domain in force then permitted for this OFD's path
+    /// (ll_ofd_allowed). Pathless kinds carry LL_MASK_ALL. ABI v3+
+    /// optional rights (TRUNCATE today) consult this, not the
+    /// current domain — upstream's file->allowed_access model.
+    ll_allowed: u64,
 }
 
 /// A resident task: every resource it owns, in one owned bundle.
@@ -11031,6 +11045,7 @@ fn load(img: &[u8]) -> Option<Task> {
                 append: false,
                 nonblock: false,
                 accmode: if i == 0 { 0 } else { 1 },
+                ll_allowed: LL_MASK_ALL,
             });
             fdt(&t).fds[i] = Some(oi as u16);
         }
@@ -15234,6 +15249,10 @@ pub fn sys_fallocate(fd: u64, mode: u64, off: i64, len: i64) -> u64 {
             return e;
         }
     }
+    // No TRUNCATE gate here: upstream has no Landlock hook on the
+    // fallocate path — the right covers truncate-family ops only,
+    // and fallocate's write-class effect is already gated by the
+    // open-time accmode + the WRITE_FILE recheck above.
     let Some(need) = (off as usize).checked_add(len as usize) else {
         return EINVAL;
     };
@@ -18511,6 +18530,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             };
             p.sopen += 1;
             let kind = FdKind::Dev(svi);
+            let ll_allowed = ll_ofd_allowed(t, &kind);
             ofds[oi] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
                 async_: arg & O_ASYNC != 0 && fasync_capable(&kind),
@@ -18520,6 +18540,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 append: false,
                 nonblock: arg & 0o4000 != 0,
                 accmode: 2,
+                ll_allowed,
             });
             fdt(t).fds[fi] = Some(oi as u16);
             cloexec_set(t, fi, arg & 0x80000 != 0); // O_CLOEXEC bit
@@ -20336,6 +20357,7 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         }
     }
     // Mint the OFD + fd slot — the fd_open tail.
+    let ll_allowed = ll_ofd_allowed(t, &kind);
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
     let Some(oi) = ofds.iter().position(Option::is_none) else {
         return EMFILE;
@@ -20352,6 +20374,7 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         append: flags & O_APPEND != 0,
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
+        ll_allowed,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & O_CLOEXEC != 0);
@@ -20865,6 +20888,7 @@ fn mount_fd(t: &mut Task, slot: usize, cloexec: bool) -> u64 {
         append: false,
         nonblock: false,
         accmode: 0,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -21446,6 +21470,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         append: false,
         nonblock: false,
         accmode: 0,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & 0x1 != 0);
@@ -28662,6 +28687,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         append: false,
         nonblock: nb,
         accmode: 0,
+        ll_allowed: LL_MASK_ALL,
     });
     ofds[wo] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
@@ -28671,6 +28697,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         append: false,
         nonblock: nb,
         accmode: 1,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[rf] = Some(ro as u16);
     fdt(t).fds[wf] = Some(wo as u16);
@@ -31656,9 +31683,10 @@ fn ll_fs_check_t(t: &Task, path: &[u8], need: u64) -> u64 {
 fn ll_reparent(old: &[u8], new: &[u8], is_dir: bool, need_refer: bool) -> u64 {
     const EXDEV: u64 = (-18i64) as u64;
     const EACCES: u64 = (-13i64) as u64;
-    // ABI v2's file-applicable rights: EXECUTE/WRITE_FILE/READ_FILE.
-    // TRUNCATE/IOCTL_DEV/RESOLVE_UNIX join this mask when their ABIs land.
-    const LL_FILE_RIGHTS: u64 = 0x7;
+    // File-applicable rights (upstream ACCESS_FILE): EXECUTE/
+    // WRITE_FILE/READ_FILE plus TRUNCATE — IOCTL_DEV/RESOLVE_UNIX
+    // join when their ABIs land.
+    const LL_FILE_RIGHTS: u64 = 0x7 | LL_TRUNCATE;
     let Some(t) = cur_mut() else { return 0 };
     if t.nll == 0 {
         return 0;
@@ -31750,9 +31778,43 @@ fn ofd_ll_path(kind: &FdKind, out: &mut [u8]) -> Option<usize> {
     Some(n)
 }
 
-/// landlock_create_ruleset(attr, size, flags): ABI v2 fs rights.
+/// OFD allowed-access mask for an explicit path — Landlock's
+/// file->allowed_access model (ABI v3+): each implemented right's
+/// bit is set iff the domain in force RIGHT NOW permits it for the
+/// path. Rights no layer handles stay set (unmediated). The mask is
+/// recorded once at mint; later truncate/ioctl checks consult this
+/// frozen mask instead of re-walking the path or domain. Callers
+/// pass the path the fd was actually opened through (upstream's
+/// file->f_path) — for hardlink aliases that differs from the
+/// inode's primary name.
+fn ll_path_allowed(t: &Task, path: &[u8]) -> u64 {
+    let mut m = LL_FS_KNOWN;
+    let mut bit = 1u64;
+    while bit <= LL_FS_KNOWN {
+        // ll_layers_allow already passes rights no layer handles,
+        // so a cleared bit means some layer definitively denied it.
+        if !ll_layers_allow(t, path, bit) {
+            m &= !bit;
+        }
+        bit <<= 1;
+    }
+    m
+}
+
+/// OFD allowed-access mask derived from the OFD's kind — used where
+/// no open path exists (open_by_handle_at, TIOCGPTPEER). Pathless
+/// kinds get LL_MASK_ALL.
+fn ll_ofd_allowed(t: &Task, kind: &FdKind) -> u64 {
+    let mut pb = [0u8; 300];
+    let Some(n) = ofd_ll_path(kind, &mut pb) else {
+        return LL_MASK_ALL;
+    };
+    ll_path_allowed(t, &pb[..n])
+}
+
+/// landlock_create_ruleset(attr, size, flags): ABI v3 fs rights.
 /// flags: 0 create / VERSION(1) → return ABI version / ERRATA(2) →
-/// return errata mask (none for v2). attr is {handled_access_fs,
+/// return errata mask (none for v3). attr is {handled_access_fs,
 /// handled_access_net} — size 8 (v1) or 16 (v2+, net must be 0: we
 /// don't enforce net, so claiming it would be a silent hole).
 pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
@@ -31760,7 +31822,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 2; // LANDLOCK_CREATE_RULESET_VERSION → ABI v2
+        return 3; // LANDLOCK_CREATE_RULESET_VERSION → ABI v3
     }
     if flags == 2 {
         return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v1
@@ -31868,10 +31930,11 @@ pub fn sys_landlock_add_rule(
     if !scoped_dir && !is_file(sp) {
         return EINVAL;
     }
-    // Bits 3..=13 of LL_FS_KNOWN are the dir-only rights; bits 0..=2
-    // (EXECUTE/WRITE_FILE/READ_FILE) are the file rights. When
-    // TRUNCATE/IOCTL_DEV land they join the file side.
-    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !0x7u64;
+    // Bits 3..=13 of LL_FS_KNOWN are the dir-only rights; bits
+    // 0..=2 (EXECUTE/WRITE_FILE/READ_FILE) and TRUNCATE are the
+    // file rights (upstream ACCESS_FILE). IOCTL_DEV/RESOLVE_UNIX
+    // join the file side when their ABIs land.
+    const LL_DIR_ONLY: u64 = LL_FS_KNOWN & !(0x7 | LL_TRUNCATE);
     if !scoped_dir && allowed & LL_DIR_ONLY != 0 {
         return EINVAL;
     }
@@ -32028,6 +32091,16 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             if flags & O_TMPFILE_BIT != 0 {
                 need |= 1u64 << 8; // unnamed reg minted in this dir
             }
+            // O_TRUNC truncates at open — ABI v3's TRUNCATE right
+            // applies, but only when the accmode can write AND a
+            // pre-existing inode is actually truncated: upstream
+            // skips the right for O_CREAT-new files and O_TMPFILE's
+            // unnamed inode is born empty.
+            if flags & O_TRUNC != 0 && acc != 0 && exists
+                && flags & O_TMPFILE_BIT == 0
+            {
+                need |= LL_TRUNCATE;
+            }
             let e = ll_fs_check_t(t, path, need);
             if e != 0 {
                 return e;
@@ -32095,8 +32168,12 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             v.unlinked = true;
             vfile_stamp(v, mode, fst(t).umask);
         }
+        // O_TMPFILE reaches security_file_open upstream — the
+        // unnamed dentry's parent (this directory) decides
+        // allowed_access, so the frozen mask evaluates `path`.
+        let ll_allowed = ll_path_allowed(t, path);
         return memfd_mint_ofd(
-            t, i as usize,
+            t, ll_allowed, i as usize,
             flags & O_CLOEXEC != 0, acc as u8, flags & O_APPEND != 0,
         );
     }
@@ -32169,6 +32246,20 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                 let e = ll_fs_check_t(t, &pb[..pn], need);
                 if e != 0 {
                     return e;
+                }
+                // TRUNCATE rides the shared OFD's donor-frozen
+                // allowed_access — upstream mints a NEW struct file
+                // per proc-fd open and recomputes the mask under the
+                // caller's domain. The mask can't be split off a
+                // shared OFD, so fail closed when the caller's
+                // domain denies TRUNCATE the donor froze and this
+                // OFD can exercise it (accmode 0 can't truncate).
+                let cm = ll_path_allowed(t, &pb[..pn]);
+                if o.accmode != 0
+                    && o.ll_allowed & LL_TRUNCATE != 0
+                    && cm & LL_TRUNCATE == 0
+                {
+                    return (-13i64) as u64; // EACCES
                 }
             }
         }
@@ -32559,6 +32650,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }),
         _ => None,
     };
+    // Mask from the resolved open path (upstream file->f_path) —
+    // a hardlink alias must not inherit the primary name's grants.
+    let ll_allowed = ll_path_allowed(t, path);
     ofds[oi] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0,
         async_: flags & O_ASYNC != 0 && fasync_capable(&kind),
@@ -32568,6 +32662,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         append: flags & O_APPEND != 0,
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
+        ll_allowed,
     });
     if let Some(n) = slave_minor {
         if let Some(p) = unsafe {
@@ -32617,14 +32712,17 @@ fn opath_mint(t: &mut Task, path: &[u8], link: bool, cloexec: bool) -> u64 {
     let Some(fi) = fdt(t).fds.iter().position(Option::is_none) else {
         return EMFILE;
     };
+    let kind = FdKind::Path { p: DirPath::of(path), link };
+    let ll_allowed = ll_path_allowed(t, path);
     ofds[oi] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
-        kind: FdKind::Path { p: DirPath::of(path), link },
+        kind,
         pos: 0,
         refs: 1,
         append: false,
         nonblock: false,
         accmode: 0, // Linux's path fds carry no access mode
+        ll_allowed,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -32692,14 +32790,20 @@ pub fn fd_memfd_create(name: u64, flags: u64) -> u64 {
     }
     // Mint the OFD + fd slot — the fd_open tail, minus path lookup.
     let Some(t) = cur_mut() else { return EBADF };
-    memfd_mint_ofd(t, i, flags & MFD_CLOEXEC != 0, 2, false)
+    memfd_mint_ofd(t, LL_MASK_ALL, i, flags & MFD_CLOEXEC != 0, 2, false)
 }
 
 /// Mint an O_RDWR OFD + fd slot for an unlinked anonymous inode —
-/// the shared tail of memfd_create/memfd_secret. On EMFILE the
-/// orphan inode dies with its slot: nothing else names it.
+/// the shared tail of memfd_create/memfd_secret/O_TMPFILE. On
+/// EMFILE the orphan inode dies with its slot: nothing else names
+/// it. `ll_allowed` is the caller's frozen allowed_access —
+/// memfd_create/memfd_secret pass LL_MASK_ALL (upstream grants all
+/// rights to file_alloc_security inodes, no file_open hook), while
+/// O_TMPFILE went through security_file_open upstream and gets a
+/// mask evaluated on its naming directory.
 fn memfd_mint_ofd(
     t: &mut Task,
+    ll_allowed: u64,
     i: usize,
     cloexec: bool,
     accmode: u8,
@@ -32724,6 +32828,7 @@ fn memfd_mint_ofd(
         append,
         nonblock: false,
         accmode,
+        ll_allowed,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -32755,7 +32860,7 @@ pub fn fd_memfd_secret(flags: u64) -> u64 {
         vfile_stamp(v, 0o100777, 0);
     }
     let Some(t) = cur_mut() else { return EBADF };
-    memfd_mint_ofd(t, i, false, 2, false)
+    memfd_mint_ofd(t, LL_MASK_ALL, i, false, 2, false)
 }
 
 /// Does `path` name anything in either namespace — access(2)'s only
@@ -33559,8 +33664,9 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
     }
     // Landlock: the new name needs the MAKE_* right for the
     // inode's type. Cross-directory links additionally need REFER
-    // granted on both parents without gaining rights — EXDEV
-    // (hook_path_link, ABI v2).
+    // granted on both parents. Every link runs the flat-store no-gain
+    // ceiling, since even a same-parent path can rebind dormant rules
+    // to the linked inode — EXDEV (hook_path_link, ABI v2).
     let e = ll_fs_check(new, ll_make_bit(ofmt));
     if e != 0 {
         return e;
@@ -33994,8 +34100,11 @@ pub fn fs_truncate(path: &[u8], len: u64) -> u64 {
     if mount_ro(path) {
         return EROFS_;
     }
-    // Landlock: truncate is a write-class right in ABI v1.
-    let e = ll_fs_check(path, 1u64 << 1); // WRITE_FILE
+    // Landlock: truncate is a write-class right in ABI v1; ABI v3
+    // adds TRUNCATE — path form, so it checks the path's grants
+    // like every other right (the OFD-frozen mask only applies to
+    // fd-mediated truncates).
+    let e = ll_fs_check(path, (1u64 << 1) | LL_TRUNCATE);
     if e != 0 {
         return e;
     }
@@ -34049,6 +34158,14 @@ pub fn fd_ftruncate(fd: u64, len: u64) -> u64 {
         if e != 0 {
             return e;
         }
+    }
+    // Landlock TRUNCATE (ABI v3): the right is recorded on the OFD
+    // at open — upstream's file->allowed_access — so a domain that
+    // tightened after the open can't retroactively revoke it, and
+    // an unlinked inode keeps LL_MASK_ALL. Unhandled rights keep
+    // their bit, so this only bites when a layer manages TRUNCATE.
+    if o.ll_allowed & LL_TRUNCATE == 0 {
+        return (-13i64) as u64; // EACCES
     }
     // F_SEAL_SHRINK/F_SEAL_GROW freeze the size in their direction;
     // ftruncate is the only path that can still move v.len of a
@@ -39453,6 +39570,7 @@ pub fn fd_epoll_create(flags: u64, legacy_size: bool) -> u64 {
         append: false,
         nonblock: false,
         accmode: 2,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     if !legacy_size {
@@ -39737,6 +39855,7 @@ fn anon_fd(kind: FdKind, cloexec: bool) -> u64 {
         append: false,
         nonblock: false,
         accmode: 2,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -43360,6 +43479,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         append: false,
         nonblock: ty & SOCK_NONBLOCK != 0,
         accmode: 2,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ty & SOCK_CLOEXEC != 0);
@@ -47296,6 +47416,7 @@ fn unix_mint_fd(
         append: false,
         nonblock: false,
         accmode: 2,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
@@ -50081,6 +50202,7 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
         append: false,
         nonblock: false,
         accmode: 2,
+        ll_allowed: LL_MASK_ALL,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
