@@ -32136,10 +32136,10 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EFAULT: u64 = (-14i64) as u64;
     const EMFILE: u64 = (-24i64) as u64;
     if flags == 1 {
-        return 6; // LANDLOCK_CREATE_RULESET_VERSION → ABI v6
+        return 8; // LANDLOCK_CREATE_RULESET_VERSION → ABI v8
     }
     if flags == 2 {
-        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v6
+        return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none for v8
     }
     if flags != 0 || (size != 8 && size != 16 && size != 24) {
         return EINVAL;
@@ -32319,22 +32319,67 @@ pub fn sys_landlock_add_rule(
 }
 
 /// landlock_restrict_self(rs_fd, flags): push the ruleset as a new
-/// innermost domain layer. flags must be 0 (the LOG_*/TSYNC/
-/// NO_NEW_PRIVS flags are newer ABIs → EINVAL). The fd stays valid
-/// — closing it doesn't lift the layer (the task holds its own ref).
+/// innermost domain layer. The fd stays valid — closing it doesn't
+/// lift the layer (the task holds its own ref).
+///
+/// Flags (uapi landlock.h): LOG_SAME_EXEC_OFF/LOG_NEW_EXEC_ON/
+/// LOG_SUBDOMAINS_OFF (ABI v7 audit controls — accepted as no-ops,
+/// this kernel emits no Landlock audit records), TSYNC (ABI v8 —
+/// converge every thread of the group on the caller's post-merge
+/// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
+/// nnp on success instead of requiring it upfront). VERSION reports
+/// 8 pending the v9/v10 rights.
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
     const E2BIG: u64 = (-7i64) as u64;
     const EPERM: u64 = (-1i64) as u64;
-    if flags != 0 {
+    const F_LOG_SUBDOMAINS_OFF: u64 = 1 << 2;
+    const F_TSYNC: u64 = 1 << 3;
+    const F_NNP: u64 = 1 << 4;
+    const FMASK: u64 = 0x1f;
+    if flags & !FMASK != 0 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
     // Upstream gates on no_new_privs || CAP_SYS_ADMIN — uid 0 is
     // this kernel's capability stand-in (open_by_handle_at et al.).
-    if !t.nnp && t.uid != 0 {
+    // NO_NEW_PRIVS substitutes: it's set on success below.
+    if flags & F_NNP == 0 && !t.nnp && t.uid != 0 {
         return EPERM;
+    }
+    // Upstream's tsync set_no_new_privs is F_NNP || caller's
+    // existing nnp — TSYNC propagates either to every sibling.
+    let caller_nnp = t.nnp;
+    // Flags-only call: rs_fd == -1 with only LOG_SUBDOMAINS_OFF
+    // (±TSYNC) retunes subdomain logging upstream — we keep no log
+    // state, so the only observable effect is nnp propagation to
+    // the group when the caller already runs no_new_privs.
+    if rs_fd == u64::MAX && (flags & !F_TSYNC) == F_LOG_SUBDOMAINS_OFF {
+        if flags & F_TSYNC != 0 && caller_nnp {
+            let irq = crate::pio::irq_save();
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+            let tg = tasks
+                .get(cur)
+                .and_then(|s| s.as_ref())
+                .map(|t| t.tgid)
+                .unwrap_or(0);
+            for i in 0..MAX_TASKS {
+                if i == cur {
+                    continue;
+                }
+                let Some(st) = tasks.get_mut(i).and_then(|s| s.as_mut())
+                else {
+                    continue;
+                };
+                if st.tgid == tg && st.state != TaskState::Exited {
+                    st.nnp = true;
+                }
+            }
+            unsafe { crate::pio::irq_restore(irq) };
+        }
+        return 0;
     }
     let Some(o) = ofd(t, rs_fd) else { return EBADF };
     let FdKind::Landlock(ri) = o.kind else { return EBADF };
@@ -32356,8 +32401,88 @@ pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
         *seq = n.wrapping_add(1);
         n
     };
+    if flags & F_TSYNC != 0 {
+        // ABI v8: converge the whole thread group on the caller's
+        // post-merge domain (upstream copies new_cred's domain
+        // onto every sibling — per-thread divergence is discarded).
+        // UP + IF-masked gives upstream's all-or-nothing window
+        // synchronously: no sibling can run, exit, or spawn mid-
+        // update, so every same-tgid live task adopts the caller's
+        // new stack in one critical section.
+        let irq = crate::pio::irq_save();
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let tg = tasks
+            .get(cur)
+            .and_then(|s| s.as_ref())
+            .map(|t| t.tgid)
+            .unwrap_or(0);
+        // Caller push first — capacity was checked above and IRQs
+        // are masked, so nll can't move under us.
+        if let Some(ct) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            ct.llayers[ct.nll as usize] = LlLayer { rs: ri as u8, node };
+            ct.nll += 1;
+            if flags & F_NNP != 0 {
+                ct.nnp = true;
+            }
+        }
+        // Snapshot the caller's resulting stack as the convergence
+        // target (LlLayer is Copy; the array is 1KiB).
+        let mut newstk = [LlLayer { rs: 0, node: 0 }; LL_MAX_LAYERS];
+        let mut newn = 0u8;
+        if let Some(ct) = tasks.get(cur).and_then(|s| s.as_ref()) {
+            newstk = ct.llayers;
+            newn = ct.nll;
+        }
+        for i in 0..MAX_TASKS {
+            if i == cur {
+                continue;
+            }
+            let Some(st) = tasks.get_mut(i).and_then(|s| s.as_mut())
+            else {
+                continue;
+            };
+            // Same thread group, still live — upstream skips
+            // PF_EXITING threads; our Exited zombies keep their
+            // layers until reap and can't run anyway.
+            if st.tgid != tg || st.state == TaskState::Exited {
+                continue;
+            }
+            // Drop the sibling's whole old stack, adopt the
+            // caller's, and re-pin every adopted layer.
+            for le in st.llayers[..st.nll as usize].iter() {
+                landlock_release(le.rs as usize);
+            }
+            st.llayers = newstk;
+            st.nll = newn;
+            for le in st.llayers[..st.nll as usize].iter() {
+                if let Some(Some(rs)) =
+                    unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }
+                        .get_mut(le.rs as usize)
+                {
+                    rs.refs += 1;
+                }
+            }
+            // Sibling nnp: F_NNP flag OR the caller's pre-call nnp
+            // (upstream task_set_no_new_privs per thread).
+            if flags & F_NNP != 0 || caller_nnp {
+                st.nnp = true;
+            }
+        }
+        if let Some(Some(rs)) =
+            unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }.get_mut(ri)
+        {
+            rs.refs += 1;
+            rs.restricted = true;
+        }
+        unsafe { crate::pio::irq_restore(irq) };
+        return 0;
+    }
     t.llayers[t.nll as usize] = LlLayer { rs: ri as u8, node };
     t.nll += 1;
+    if flags & F_NNP != 0 {
+        t.nnp = true;
+    }
     if let Some(Some(rs)) =
         unsafe { &mut *core::ptr::addr_of_mut!(LANDLOCKS) }.get_mut(ri)
     {

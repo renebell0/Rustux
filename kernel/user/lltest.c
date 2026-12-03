@@ -23,6 +23,7 @@
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sched.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -148,10 +149,32 @@ static volatile int got_usr1_parent;
 static void usr1_self(int s) { (void)s; got_usr1_self++; }
 static void usr1_parent(int s) { (void)s; got_usr1_parent++; }
 
+// ABI v8 TSYNC probe thread: two-phase open() of a path the
+// caller's ruleset will deny — phase 1 must succeed (pre-domain),
+// phase 2 must answer EACCES once TSYNC converges the group.
+static volatile int ts_phase;
+static volatile long ts_e1, ts_e2;
+static volatile long ts_n1, ts_n2;
+static char ts_stk[65536] __attribute__((aligned(16)));
+static int ts_thr(void *a) {
+    (void)a;
+    while (ts_phase == 0) usleep(200);
+    int f = open("lltest_root.txt", O_RDONLY);
+    ts_e1 = f < 0 ? -errno : 0;
+    if (f >= 0) close(f);
+    ts_n1 = syscall(SYS_prctl, 39, 0, 0, 0, 0);
+    while (ts_phase == 1) usleep(200);
+    f = open("lltest_root.txt", O_RDONLY);
+    ts_e2 = f < 0 ? -errno : 0;
+    if (f >= 0) close(f);
+    ts_n2 = syscall(SYS_prctl, 39, 0, 0, 0, 0);
+    return 0;
+}
+
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 6,
-          "create_ruleset VERSION flag returns ABI 6");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 8,
+          "create_ruleset VERSION flag returns ABI 8");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -463,9 +486,23 @@ int main(void) {
     if (pid == 0) {
         int cf = 0;
         // Bad flags / bad fd must fail even sandboxed.
-        cchk(llerr(ll_restrict(rs, 1), EINVAL), "restrict bad flags");
+        // ABI v7-v11 restrict_self flags: bits 0-4 are known
+        // (LOG_*, TSYNC, NO_NEW_PRIVS) — bit 5+ stays EINVAL.
+        cchk(llerr(ll_restrict(rs, 32), EINVAL), "restrict bad flags");
+        cchk(llerr(ll_restrict(rs, ~0ULL), EINVAL), "restrict all-flags EINVAL");
         cchk(llerr(ll_restrict(9999, 0), EBADF), "restrict bad fd");
-        cchk(ll_restrict(rs, 0) == 0, "restrict self");
+        // Flags-only call: rs_fd -1 with just LOG_SUBDOMAINS_OFF
+        // (±TSYNC) is upstream's log-retune path — a success noop
+        // here since we keep no audit state. Other -1 combos hit
+        // the fd lookup and EBADF.
+        cchk(ll_restrict(-1, 4) == 0, "flags-only restrict noop");
+        cchk(ll_restrict(-1, 4 | 8) == 0, "flags-only TSYNC noop");
+        cchk(llerr(ll_restrict(-1, 0), EBADF), "restrict -1 fd EBADF");
+        // NO_NEW_PRIVS (flag bit 4): the call itself sets nnp on
+        // success — prctl must observe it afterwards.
+        cchk(ll_restrict(rs, 16) == 0, "restrict self NNP");
+        cchk(syscall(SYS_prctl, 39, 0, 0, 0, 0) == 1,
+              "NNP flag set no_new_privs");
         // The ruleset is frozen once it enforces — add_rule must
         // not widen live domains (upstream copies rules per-domain).
         struct ll_beneath post = { LL_READ_DIR, 0 };
@@ -1287,6 +1324,50 @@ int main(void) {
           "SIGIO child: self-domain delivered ok");
     check(got_usr1_parent == 0,
           "SIGIO fown: outside-domain signal dropped");
+
+    // --- ABI v8 TSYNC child: restrict_self(TSYNC) must converge
+    // every thread of the group on the caller's post-merge domain.
+    // A CLONE_THREAD sibling minted BEFORE the restrict keeps the
+    // pre-domain stack until the flag forces the sync — its phase-2
+    // probe answers EACCES like the caller's own.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        long rs_t = ll_create(LL_ALL_FS, 0, 16, 0);
+        cchk(rs_t >= 0, "rs_t create");
+        cchk(ll_rule(rs_t, "lltest_a", LL_ALL_FS, 0) == 0,
+              "rs_t rule lltest_a");
+        ts_phase = 0;
+        ts_e1 = ts_e2 = -999;
+        ts_n1 = ts_n2 = -999;
+        pid_t th = clone(ts_thr, ts_stk + sizeof(ts_stk),
+                         CLONE_VM | CLONE_SIGHAND | CLONE_THREAD |
+                         CLONE_FILES,
+                         0, 0, 0, 0);
+        cchk(th > 0, "tsync sibling clone");
+        ts_phase = 1;
+        for (int i = 0; i < 500 && ts_n1 == -999; i++) usleep(200);
+        cchk(ts_e1 == 0, "pre-domain sibling open ok");
+        cchk(ts_n1 == 0, "sibling nnp clear pre-sync");
+        // Caller arms no_new_privs itself, then TSYNCs WITHOUT the
+        // NNP flag — upstream propagates the caller's existing nnp
+        // to every sibling (set_no_new_privs = flag || caller nnp).
+        cchk(syscall(SYS_prctl, 38, 1, 0, 0, 0) == 0,
+              "caller PR_SET_NO_NEW_PRIVS");
+        // Flag 8 = LANDLOCK_RESTRICT_SELF_TSYNC.
+        cchk(ll_restrict(rs_t, 8) == 0, "TSYNC restrict self");
+        int f = open("lltest_root.txt", O_RDONLY);
+        cchk(f < 0 && errno == EACCES, "caller restricted by TSYNC");
+        if (f >= 0) close(f);
+        ts_phase = 2;
+        for (int i = 0; i < 500 && ts_n2 == -999; i++) usleep(200);
+        cchk(ts_e2 == -EACCES, "sibling converged EACCES");
+        cchk(ts_n2 == 1, "sibling nnp propagated by TSYNC");
+        _exit(204 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 204,
+          "TSYNC child: sibling domain converged");
 
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);
