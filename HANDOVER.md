@@ -12878,3 +12878,31 @@ Gate: cargo check passes; clippy has no warnings in the touched diff;
 `make run` exit 33, 148 tasks, frames 207053->207053 zero leak, BAR32
 arithmetic selftest true. QEMU has no NVIDIA device, so actual RTX BAR
 mutation/restoration remains explicitly hardware-gated.
+
+## run-502 — Landlock ABI v4: NET_PORT rules (TCP bind/connect by port)
+
+- **ABI surface bumps to v4**: create_ruleset VERSION returns 4; handled_access_net (attr offset 8, needs size>=16) accepts only the two TCP bits — BIND_TCP(1)/CONNECT_TCP(2); UDP rights (ABI v10), scopes (ABI v6), permissions and RESOLVE_UNIX/IOCTL_DEV fs bits still EINVAL. ENOMSG now requires handled_fs==0 AND handled_net==0 — a net-only ruleset (handled_fs=0) is legal, matching upstream.
+- **Storage**: LandlockRs gains handled_net + net_rules[16] {port u16 host order, allowed u64} + nnet. NET_PORT rules are ruleset-global (no path scope) — upstream keys them on the port and OR-merges same-port adds.
+- **add_rule type 2**: 16-byte attr {allowed_access u64, port u64}; allowed!=0 (empty → ENOMSG, upstream add_rule_net_port/path_beneath parity — the fs branch's EINVAL was the same latent bug, fixed too), allowed ⊆ handled_net else EINVAL, port > 0xFFFF → EINVAL, EBUSY post-restrict, ENOMEM at 16.
+- **Enforcement**: ll_net_allow(t, port, need) — per layer, want = need & handled_net; layers not handling the right auto-pass (~handled grant, upstream layer_masks); every handling layer must have a same-port rule whose OR'd allowed covers want, else deny. fd_bind TCP arm checks BIND_TCP on the REQUESTED port before ephemeral assignment/conflict scan (port 0 = the ephemeral wildcard, upstream checks the sockaddr port); fd_connect TCP arm checks CONNECT_TCP on dport before netns/routing/state — EACCES precedes ENETUNREACH/EHOSTUNREACH/EISCONN like upstream's security_socket_connect ordering. UDP bind/connect/sendto untouched (BIND_UDP/CONNECT_SEND_UDP are ABI v10).
+- **Audit round (scoped standard) — 2 CONFIRMED + 2 needs-validation, all addressed**: F1 empty allowed_access returned EINVAL → ENOMSG for BOTH rule types (verified against upstream v6.12 syscalls.c:329/365); F2 net-only ruleset (handled_fs=0) made ll_reparent apply implicit REFER denial to every cross-parent link/rename → EXDEV — now skips handled_fs==0 layers like ll_layers_allow does; NV1 ll_net_allow failed OPEN on a dangling layer index → fail-closed like its siblings; NV2 listen()-on-unbound implicit ephemeral bind skips the check — upstream-parity (no landlock hook on inet_autobind/security_socket_listen), documented not "fixed". Test gaps closed: exit-code 260→255 wrap bug (gate-caught), connect :8080 tightened to ==0, 7070 same-port merge probes (bind proves BIND half, connect proves CONNECT half), post-restrict NET_PORT EBUSY, net-only cross-parent rename regression.
+- cve-now `landlock` sweep: new hits are all upstream-LSM internals N/A to the flat model — CVE-2026-89560 (whiteout/overlayfs), CVE-2024-42318 (cred_transfer KEYCTL_SESSION_TO_PARENT — unimplemented), CVE-2026-72183 + CVE-2026-46057 (SCOPE_SIGNAL/LOG_SUBDOMAINS — ABI v6+/v10+), CVE-2025-38651 (KUnit). `net port bind connect` sweep empty.
+- Gate: `make run` exit 33, frames 207052->207052 zero leak (final-bits re-run), lltest exit(0) + children exit(100)/200/220/230/240/250/255 all probes ok.
+
+## merge integration — Landlock ABI v4 + nvdriver M2 BAR0 (Dec 3)
+
+The parallel Landlock ABI v4 branch merged into the nvdriver M2 BAR0 branch
+with conflicts confined to documentation/ledger files. The merged
+kernel/src/user.rs and kernel/user/lltest.c initially matched the audited
+origin/main implementation exactly; nvdriver/pci/mm had no overlapping merge
+hunks. Scoped quick integration audit run-505 found no confirmed security
+boundary violation or merge-dropped protection. Its one test-integration
+candidate was remediated before commit: lltest's TCP fixtures moved from
+7070/8080/9090 to dedicated ports 47070/48080/49090 because tcptest also
+uses 9090; verifier confirmed rule/use consistency, no cross-test collision,
+and unchanged exact-EACCES negative probes. ABI-v4 stale comments were
+corrected without executable effect. cve-now integration sweep found no new
+applicable Linux-kernel CVE; broader Landlock-network hits were Go/user-space
+advisories only. Prior hardware/platform validation gaps remain unchanged.
+Final gate after remediation: `make run` exit 33, 148 tasks, frames
+207050->207050 zero leak, lltest all ok, iotest 0 failures.

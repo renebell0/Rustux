@@ -1,9 +1,9 @@
-// lltest — Landlock ABI v2 proof: create_ruleset/add_rule/
+// lltest — Landlock ABI v4 proof: create_ruleset/add_rule/
 // restrict_self validation ladder + PATH_BENEATH enforcement +
-// REFER cross-directory link/rename semantics. The sandboxed
-// children restrict themselves and prove in-scope ops pass while
-// out-of-scope ops answer EACCES/EXDEV; the parent stays
-// unrestricted throughout.
+// REFER cross-directory link/rename semantics + NET_PORT TCP
+// bind/connect rules. The sandboxed children restrict themselves
+// and prove in-scope ops pass while out-of-scope ops answer
+// EACCES/EXDEV; the parent stays unrestricted throughout.
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +15,9 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -46,6 +49,10 @@ static int fails;
 #define LL_TRUNCATE     (1ULL << 14) // ABI v3
 #define LL_ALL_FS       0x1fffULL
 
+// ABI v4 net rights (handled_access_net).
+#define LL_NET_BIND_TCP     0x1
+#define LL_NET_CONNECT_TCP  0x2
+
 struct ll_attr {
     uint64_t handled_fs;
     uint64_t handled_net;
@@ -55,6 +62,12 @@ struct ll_attr {
 struct __attribute__((packed)) ll_beneath {
     uint64_t allowed_access;
     int32_t  parent_fd;
+};
+
+// landlock_net_port_attr: u64 allowed_access + u64 port (host order).
+struct ll_netport {
+    uint64_t allowed_access;
+    uint64_t port;
 };
 
 static long ll_create(uint64_t fs, uint64_t net, uint64_t size, uint64_t flags) {
@@ -89,8 +102,8 @@ static void tinyfile(const char *path) {
 
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
-    check(ll_create(LL_ALL_FS, 0, 8, 1) == 3,
-          "create_ruleset VERSION flag returns ABI 3");
+    check(ll_create(LL_ALL_FS, 0, 8, 1) == 4,
+          "create_ruleset VERSION flag returns ABI 4");
     check(ll_create(LL_ALL_FS, 0, 8, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 99), EINVAL),
@@ -104,8 +117,16 @@ int main(void) {
     long rsr = ll_create(LL_ALL_FS | LL_REFER, 0, 16, 0);
     check(rsr >= 0, "create_ruleset REFER right accepted");
     if (rsr >= 0) close(rsr);
-    check(llerr(ll_create(LL_ALL_FS, 1, 16, 0), EINVAL),
-          "create_ruleset net rights (unenforced) EINVAL");
+    // ABI v4: TCP net bits are known; the UDP bits (ABI v10) are
+    // still unclaimable, and a net-only ruleset is now legal.
+    check(llerr(ll_create(LL_ALL_FS, 4, 16, 0), EINVAL),
+          "create_ruleset BIND_UDP (ABI10) EINVAL");
+    long rsn0 = ll_create(0, LL_NET_BIND_TCP | LL_NET_CONNECT_TCP,
+                          16, 0);
+    check(rsn0 >= 0, "create_ruleset net-only ruleset ok");
+    if (rsn0 >= 0) close(rsn0);
+    check(llerr(ll_create(0, 0, 16, 0), ENOMSG),
+          "create_ruleset empty fs+net ENOMSG");
     long rs = ll_create(LL_ALL_FS, 0, 16, 0); // v2-sized attr, net=0
     check(rs >= 0, "create_ruleset v2-size attr ok");
     long rs8 = ll_create(LL_READ_FILE | LL_WRITE_FILE, 0, 8, 0);
@@ -115,10 +136,12 @@ int main(void) {
 
     // --- add_rule validation ladder ---
     struct ll_beneath bad = { LL_ALL_FS, -1 };
-    check(llerr(ll_add(rs, 2, &bad, 0), EINVAL), "add_rule NET_PORT type EINVAL");
+    check(llerr(ll_add(rs, 3, &bad, 0), EINVAL),
+          "add_rule NAMESPACE type EINVAL");
     check(llerr(ll_add(rs, 1, &bad, 1), EINVAL), "add_rule nonzero flags EINVAL");
     struct ll_beneath zero = { 0, 0 };
-    check(llerr(ll_add(rs, 1, &zero, 0), EINVAL), "add_rule empty allowed EINVAL");
+    check(llerr(ll_add(rs, 1, &zero, 0), ENOMSG),
+          "add_rule empty allowed ENOMSG");
     struct ll_beneath over = { 1ULL << 13, 0 };
     check(llerr(ll_add(rs, 1, &over, 0), EINVAL),
           "add_rule allowed outside handled EINVAL");
@@ -321,6 +344,57 @@ int main(void) {
                       | LL_MAKE_REG,
                       O_DIRECTORY) == 0, "rs3 rule lltest_a/tsub ok");
     }
+
+    // --- ABI v4 NET_PORT fixtures: rs_net handles TCP BIND+CONNECT.
+    // Port 0 grants ephemeral bind; 48080 CONNECT only; 49090 BIND
+    // only; 47070 gets two same-port rules that must merge. A
+    // parent-side loopback listener on :48080 lets the child's
+    // allowed connect complete the handshake without accept().
+    long rs_net = ll_create(0, LL_NET_BIND_TCP | LL_NET_CONNECT_TCP,
+                            16, 0);
+    check(rs_net >= 0, "create_ruleset v4 net ruleset ok");
+    if (rs_net >= 0) {
+        struct ll_netport np0 = { LL_NET_BIND_TCP, 0 };
+        check(ll_add(rs_net, 2, &np0, 0) == 0, "net rule port0 BIND ok");
+        struct ll_netport np8 = { LL_NET_CONNECT_TCP, 48080 };
+        check(ll_add(rs_net, 2, &np8, 0) == 0,
+              "net rule 48080 CONNECT ok");
+        struct ll_netport np9 = { LL_NET_BIND_TCP, 49090 };
+        check(ll_add(rs_net, 2, &np9, 0) == 0, "net rule 49090 BIND ok");
+        struct ll_netport nm1 = { LL_NET_CONNECT_TCP, 47070 };
+        struct ll_netport nm2 = { LL_NET_BIND_TCP, 47070 };
+        check(ll_add(rs_net, 2, &nm1, 0) == 0
+              && ll_add(rs_net, 2, &nm2, 0) == 0,
+              "net same-port rules merge ok");
+        // Validation ladder — all must fail before restrict.
+        struct ll_netport nbad = { 4, 1 }; // BIND_UDP ∉ handled
+        check(llerr(ll_add(rs_net, 2, &nbad, 0), EINVAL),
+              "net rule outside handled EINVAL");
+        struct ll_netport nwide = { LL_NET_BIND_TCP, 70000 };
+        check(llerr(ll_add(rs_net, 2, &nwide, 0), EINVAL),
+              "net rule port>65535 EINVAL");
+        struct ll_netport nzero = { 0, 1 };
+        check(llerr(ll_add(rs_net, 2, &nzero, 0), ENOMSG),
+              "net rule empty allowed ENOMSG");
+        check(llerr(ll_add(rs_net, 2, &np0, 1), EINVAL),
+              "net rule nonzero flags EINVAL");
+    }
+    int lsn = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in lla;
+    memset(&lla, 0, sizeof lla);
+    lla.sin_family = AF_INET;
+    lla.sin_port = htons(48080);
+    lla.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(lsn >= 0
+          && bind(lsn, (struct sockaddr *)&lla, sizeof lla) == 0
+          && listen(lsn, 4) == 0,
+          "net listener :48080 ok");
+    // A net-only layer handles no fs rights — cross-parent rename
+    // must NOT hit the implicit REFER denial (regression probe for
+    // the handled_fs==0 skip in ll_reparent).
+    mkdir("lltest_netA", 0755);
+    mkdir("lltest_netB", 0755);
+    tinyfile("lltest_netA/nf");
 
     // restrict_self is PERMANENT — run it in a sacrificial child.
     pid_t pid = fork();
@@ -631,6 +705,99 @@ int main(void) {
     check(WIFEXITED(st) && WEXITSTATUS(st) == 250,
           "TRUNCATE child: frozen mask ok, ungranted EACCES");
 
+    // --- ABI v4 child: NET_PORT rules gate TCP bind/connect by
+    // port and right — bind(0) needs the port-0 wildcard, UDP is
+    // untouched (its rights are ABI v10).
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_net, 0) == 0, "rs_net restrict self");
+        // Frozen ruleset — a post-restrict NET_PORT add must EBUSY.
+        struct ll_netport post = { LL_NET_BIND_TCP, 1234 };
+        cchk(llerr(ll_add(rs_net, 2, &post, 0), EBUSY),
+              "net add_rule frozen EBUSY");
+        struct sockaddr_in pa, da;
+        memset(&pa, 0, sizeof pa);
+        memset(&da, 0, sizeof da);
+        pa.sin_family = AF_INET;
+        da.sin_family = AF_INET;
+        pa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        da.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // bind(0) → ephemeral: only a port-0 BIND rule permits it.
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        cchk(s >= 0, "net child tcp socket");
+        pa.sin_port = htons(0);
+        cchk(s >= 0
+            && bind(s, (struct sockaddr *)&pa, sizeof pa) == 0,
+            "bind :0 ephemeral ok");
+        if (s >= 0) close(s);
+        // bind :49090 → BIND granted on that port.
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        pa.sin_port = htons(49090);
+        cchk(s >= 0
+            && bind(s, (struct sockaddr *)&pa, sizeof pa) == 0,
+            "bind :49090 BIND ok");
+        if (s >= 0) close(s);
+        // bind :48080 → CONNECT-only rule → EACCES.
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        pa.sin_port = htons(48080);
+        cchk(s >= 0 && bind(s, (struct sockaddr *)&pa, sizeof pa)
+            == -1 && errno == EACCES, "bind :48080 EACCES");
+        if (s >= 0) close(s);
+        // connect :48080 → CONNECT granted; the parent listener
+        // completes the loopback handshake (or at least gets past
+        // Landlock — any non-EACCES outcome proves the right).
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        da.sin_port = htons(48080);
+        int cr = s >= 0
+            ? connect(s, (struct sockaddr *)&da, sizeof da) : -1;
+        cchk(cr == 0, "connect :48080 ok");
+        if (s >= 0) close(s);
+        // Port 47070 got CONNECT then BIND as separate rules — the
+        // merge must leave BOTH rights: bind proves the BIND half.
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        pa.sin_port = htons(47070);
+        cchk(s >= 0
+            && bind(s, (struct sockaddr *)&pa, sizeof pa) == 0,
+            "bind :47070 merged BIND ok");
+        if (s >= 0) close(s);
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        da.sin_port = htons(47070);
+        cr = s >= 0
+            ? connect(s, (struct sockaddr *)&da, sizeof da) : -1;
+        cchk(cr == 0 || (cr == -1 && errno != EACCES),
+              "connect :47070 merged CONNECT ok");
+        if (s >= 0) close(s);
+        // connect :49090 → BIND-only rule → EACCES.
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        da.sin_port = htons(49090);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&da, sizeof da)
+            == -1 && errno == EACCES, "connect :49090 EACCES");
+        if (s >= 0) close(s);
+        // connect :80 → no rule at all → EACCES.
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        da.sin_port = htons(80);
+        cchk(s >= 0 && connect(s, (struct sockaddr *)&da, sizeof da)
+            == -1 && errno == EACCES, "connect :80 EACCES");
+        if (s >= 0) close(s);
+        // UDP bind is ABI v10 territory — the TCP-only handled mask
+        // must not mediate it.
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        pa.sin_port = htons(53);
+        cchk(u >= 0
+            && bind(u, (struct sockaddr *)&pa, sizeof pa) == 0,
+            "udp bind unaffected ok");
+        if (u >= 0) close(u);
+        // handled_fs==0 → no fs mediation at all: a cross-parent
+        // rename is neither REFER-denied nor grant-checked.
+        cchk(rename("lltest_netA/nf", "lltest_netB/nf") == 0,
+              "net-only layer fs rename ok");
+        _exit(255 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 255,
+          "net child: port rules enforced");
+
     // Parent is unrestricted — lltest_b still opens fine.
     int pf = open("lltest_b/in.txt", O_RDWR);
     check(pf >= 0, "parent unrestricted after child restrict_self");
@@ -643,6 +810,8 @@ int main(void) {
     close(rs_nest);
     close(rs_arc);
     close(rs3);
+    close(rs_net);
+    close(lsn);
     close(frd);
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
@@ -685,6 +854,9 @@ int main(void) {
     rmdir("lltest_ndst");
     unlink("lltest_arcsrc/f");
     rmdir("lltest_arcsrc");
+    unlink("lltest_netB/nf");
+    rmdir("lltest_netA");
+    rmdir("lltest_netB");
     printf("lltest: %s\n", fails ? "FAILURES" : "all ok");
     return fails;
 }

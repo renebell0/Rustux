@@ -681,7 +681,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         // number): uid-0 + double magic only. Deliberately faults the
         // kernel mid-syscall so the surgeon's KILL_TASK recovery can be
         // exercised end to end — the death is always self-directed.
-        // landlock trio (x86-64 444-446): ABI v1 fs rulesets.
+        // landlock trio (x86-64 444-446): ABI v4 fs/net rulesets.
         444 => user::sys_landlock_create_ruleset(a1, a2, a3),
         445 => user::sys_landlock_add_rule(a1, a2, a3, a4),
         446 => user::sys_landlock_restrict_self(a1, a2),
