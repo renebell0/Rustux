@@ -949,7 +949,7 @@ int main(void) {
             int dl = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
             check(dl > 0, "getdents /proc");
             int saw_self = 0, saw_pid = 0, saw_uptime = 0;
-            int saw_tself = 0, saw_kmsg = 0;
+            int saw_tself = 0, saw_kmsg = 0, saw_slab = 0;
             char pp[16];
             snprintf(pp, sizeof(pp), "%d", getpid());
             for (int off = 0; dl > 0 && off < dl; ) {
@@ -963,6 +963,7 @@ int main(void) {
                 if (strcmp(de->name, "uptime") == 0) saw_uptime = 1;
                 if (strcmp(de->name, "thread-self") == 0) saw_tself = 1;
                 if (strcmp(de->name, "kmsg") == 0) saw_kmsg = 1;
+                if (strcmp(de->name, "slabinfo") == 0) saw_slab = 1;
                 if (strcmp(de->name, pp) == 0) saw_pid = 1;
                 off += de->rlen;
             }
@@ -970,6 +971,7 @@ int main(void) {
             check(saw_pid, "proc lists own pid");
             check(saw_tself, "proc lists thread-self");
             check(saw_kmsg, "proc lists kmsg");
+            check(saw_slab, "proc lists slabinfo");
             close(dfd);
         }
 
@@ -1114,6 +1116,37 @@ int main(void) {
               strstr(gbuf, "CPU0") != NULL &&
               strstr(gbuf, "RCU") != NULL), "softirqs cpu+cols");
         if (fd >= 0) close(fd);
+
+        /* /proc/slabinfo — the kalloc size-class table. Root reads
+           the version header plus kmalloc-N rows; the file stats
+           0400 and a foreign uid gets EACCES like inode_permission. */
+        fd = open("/proc/slabinfo", O_RDONLY);
+        check(fd >= 0, "open /proc/slabinfo");
+        if (fd >= 0) {
+            check(fstat(fd, &pst) == 0 && S_ISREG(pst.st_mode) &&
+                  (pst.st_mode & 07777) == 0400,
+                  "slabinfo fstat 0400 reg");
+            n2 = read(fd, gbuf, sizeof(gbuf) - 1);
+            check(n2 > 0 && (gbuf[n2] = 0,
+                  strstr(gbuf, "slabinfo - version: 2.1") != NULL &&
+                  strstr(gbuf, "kmalloc-4096") != NULL &&
+                  strstr(gbuf, "kmalloc-32") != NULL &&
+                  strstr(gbuf, " : tunables ") != NULL &&
+                  strstr(gbuf, " : slabdata ") != NULL),
+                  "slabinfo rows");
+            close(fd);
+        }
+        pid_t sk = fork();
+        if (sk == 0) {
+            setuid(1000);
+            int sfd = open("/proc/slabinfo", O_RDONLY);
+            _exit(sfd < 0 && errno == EACCES ? 0 : 1);
+        } else if (sk > 0) {
+            int kst;
+            waitpid(sk, &kst, 0);
+            check(WIFEXITED(kst) && WEXITSTATUS(kst) == 0,
+                  "slabinfo nonroot EACCES");
+        }
 
         /* run-524: /proc/net pseudo-dir and its generated files. */
         fd = open("/proc/net", O_RDONLY | O_DIRECTORY);

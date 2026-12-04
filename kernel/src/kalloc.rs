@@ -58,11 +58,21 @@ struct Kalloc {
     /// Intrusive freelist head per class; first u64 of each free slot
     /// links to the next.
     cache: [u64; N_CLASSES],
+    /// /proc/slabinfo accounting per class: slots currently handed
+    /// out (live), total slots ever carved, buddy pages carved.
+    /// Live is tracked at the kmalloc/kfree boundary so freelist
+    /// corruption quarantines can't drift it.
+    cache_live: [u64; N_CLASSES],
+    cache_objs: [u64; N_CLASSES],
+    cache_pages: [u64; N_CLASSES],
 }
 
 static mut ALLOC: Kalloc = Kalloc {
     buddy: Buddy::new(),
     cache: [0; N_CLASSES],
+    cache_live: [0; N_CLASSES],
+    cache_objs: [0; N_CLASSES],
+    cache_pages: [0; N_CLASSES],
 };
 
 /// Conventional frames the memory map reported at init — the
@@ -110,6 +120,8 @@ fn refill(alloc: &mut Kalloc, c: usize) {
         }
         alloc.cache[c] = slot;
     }
+    alloc.cache_objs[c] += n;
+    alloc.cache_pages[c] += 1u64 << order;
 }
 
 /// Seed the heap's buddy with every conventional frame minus `reserved`
@@ -175,6 +187,7 @@ pub fn kmalloc(size: usize) -> *mut u8 {
                 ((slot + 8) as *mut u64)
                     .write_volatile(TAG_LIVE_SLAB ^ sec ^ slot ^ (c as u64));
             }
+            alloc.cache_live[c] += 1;
             slot + HDR
         } else {
             0
@@ -324,6 +337,7 @@ pub unsafe fn kfree(p: *mut u8) {
                 ((hdr + 8) as *mut u64).write_volatile(TAG_FREE ^ sec ^ hdr);
             }
             alloc.cache[c] = hdr;
+            alloc.cache_live[c] = alloc.cache_live[c].saturating_sub(1);
         } else {
             KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
             crate::log::printk(format_args!(
@@ -423,6 +437,18 @@ pub fn free_frames() -> u64 {
 /// Per-order free block counts for /proc/buddyinfo.
 pub fn buddy_order_counts() -> [u64; crate::mm::MAX_ORDER] {
     unsafe { (*core::ptr::addr_of!(ALLOC)).buddy.order_counts() }
+}
+
+/// Per-class slab accounting for /proc/slabinfo: (live objects,
+/// total carved objects, buddy pages carved) indexed by class —
+/// class c serves requests rounding into `32 << c` bytes.
+pub fn slab_rows() -> [(u64, u64, u64); N_CLASSES] {
+    let alloc = unsafe { &*core::ptr::addr_of!(ALLOC) };
+    let mut out = [(0u64, 0u64, 0u64); N_CLASSES];
+    for c in 0..N_CLASSES {
+        out[c] = (alloc.cache_live[c], alloc.cache_objs[c], alloc.cache_pages[c]);
+    }
+    out
 }
 
 /// Total conventional frames the firmware map reported (MemTotal).

@@ -665,8 +665,10 @@ enum FdKind {
     /// A generated /proc file — contents are rendered into a
     /// kernel frame at open (Linux's seq_file snapshot model), so
     /// reads and stats see one consistent image even if the task
-    /// it describes exits before the last read.
-    Proc { buf: u64, len: usize },
+    /// it describes exits before the last read. `mode` carries the
+    /// proc inode's st_mode (0400 for slabinfo/fdinfo, else 0444)
+    /// so fstat on the fd matches the path stat like Linux.
+    Proc { buf: u64, len: usize, mode: u32 },
     /// /proc/<pid>/mem — a live seekable window into the target
     /// task's address space, NOT a snapshot: reads/writes translate
     /// through the target's pml4 at the OFD position. Carries the
@@ -20609,9 +20611,10 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
             (mode, 0, (arc_n + *i) as u64 + 1)
         }
         // proc files stat as read-only regulars; the rendered
-        // length is the honest size of this snapshot.
-        FdKind::Proc { buf, len } => {
-            (0o100444, *len as u64, buf / 4096)
+        // length is the honest size of this snapshot. `mode` is
+        // the proc inode's own st_mode captured at open.
+        FdKind::Proc { buf, len, mode } => {
+            (*mode as u64, *len as u64, buf / 4096)
         }
         // /proc/<pid>/mem stats 0600 like Linux — owner-only even in
         // the metadata, size 0 (the window is unbounded).
@@ -29615,7 +29618,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             o.pos += n;
             n as u64
         }
-        FdKind::Proc { buf: kbuf, len: dlen } => {
+        FdKind::Proc { buf: kbuf, len: dlen, .. } => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
             }
@@ -30508,6 +30511,15 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // proc_create("kmsg", S_IRUSR).
             st[2] = 1;
             st[3] = 0o100400;
+        } else if let ProcEnt::Global(gi) = pe {
+            st[2] = 1;
+            // /proc/slabinfo carries SLABINFO_RIGHTS=0400 upstream —
+            // owner-read only; the rest of the globals stay 0444.
+            st[3] = if PROC_GFILES[gi] == &b"slabinfo"[..] {
+                0o100400
+            } else {
+                0o100444
+            };
         }
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
@@ -31855,10 +31867,10 @@ const PROC_TFILES: [&[u8]; 16] = [
     b"task", b"mem", b"ns",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 13] = [
+const PROC_GFILES: [&[u8]; 14] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
     b"filesystems", b"mounts", b"partitions", b"diskstats",
-    b"buddyinfo", b"interrupts", b"softirqs",
+    b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32539,6 +32551,47 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                       RCU:          0\n",
                 );
             }
+            b"slabinfo" => {
+                // /proc/slabinfo — upstream mm/slab_common.c
+                // cache_show layout, one row per kalloc size class
+                // (the kmalloc-N caches). active/num come from
+                // kalloc's live/carved counters; classes never
+                // exceed one order-0 page so pagesperslab is 1 and
+                // every carved page stays an active slab
+                // (active_slabs == num_slabs). Upstream's own
+                // get_slabinfo leaves tunables and sharedavail 0.
+                const NAMES: [&[u8]; 8] = [
+                    b"kmalloc-32\0", b"kmalloc-64\0", b"kmalloc-128\0",
+                    b"kmalloc-256\0", b"kmalloc-512\0", b"kmalloc-1024\0",
+                    b"kmalloc-2048\0", b"kmalloc-4096\0",
+                ];
+                s.puts(
+                    b"slabinfo - version: 2.1\n\
+                      # name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab> : tunables <limit> <batchcount> <sharedfactor> : slabdata <active_slabs> <num_slabs> <sharedavail>\n",
+                );
+                let rows = kalloc::slab_rows();
+                for c in 0..rows.len().min(NAMES.len()) {
+                    let (live, objs, pages) = rows[c];
+                    let obj = 32u64 << c;
+                    s.printf(
+                        b"%-17s %6u %6u %6u %4u %4u : tunables %4u %4u %4u : slabdata %6u %6u %6u\n",
+                        &[
+                            Arg::S(NAMES[c]),
+                            Arg::U(live),
+                            Arg::U(objs),
+                            Arg::U(obj),
+                            Arg::U(crate::mm::PAGE / obj),
+                            Arg::U(1),
+                            Arg::U(0),
+                            Arg::U(0),
+                            Arg::U(0),
+                            Arg::U(pages),
+                            Arg::U(pages),
+                            Arg::U(0),
+                        ],
+                    );
+                }
+            }
             _ => {}
         },
         ProcEnt::NetFile(name) => match name {
@@ -33162,7 +33215,17 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
         proc_fill(&ent, &mut s);
         s.used()
     };
-    Some(FdKind::Proc { buf, len })
+    // The fd's fstat reports the proc inode's own mode — fdinfo
+    // files are 0400 upstream and slabinfo carries
+    // SLABINFO_RIGHTS=0400; everything else is the usual 0444.
+    let mode: u32 = match ent {
+        ProcEnt::TaskFdi(..) => 0o100400,
+        ProcEnt::Global(gi) if PROC_GFILES[gi] == &b"slabinfo"[..] => {
+            0o100400
+        }
+        _ => 0o100444,
+    };
+    Some(FdKind::Proc { buf, len, mode })
 }
 
 /// The name a proc link resolves to — exe's "/"+image, cwd/root's
@@ -35214,6 +35277,15 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // capable() proxy) is required before any byte streams.
         if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && t.uid != 0 {
             return (-1i64) as u64; // EPERM
+        }
+        // /proc/slabinfo is SLABINFO_RIGHTS=0400 upstream — a
+        // mode-gated file, so a non-root opener gets EACCES like
+        // inode_permission, before any byte renders.
+        if t.uid != 0
+            && matches!(proc_parse(path), Some(ProcEnt::Global(gi))
+                if PROC_GFILES[gi] == &b"slabinfo"[..])
+        {
+            return (-13i64) as u64; // EACCES
         }
         let Some(kind) = proc_open(path) else {
             return (-12i64) as u64; // ENOMEM — the frame alloc failed
@@ -37483,7 +37555,7 @@ pub fn fd_pread(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     }
     let (data, dlen) = match &o.kind {
         FdKind::File(d) => (d.as_ptr(), d.len()),
-        FdKind::Proc { buf, len } => (*buf as *const u8, *len),
+        FdKind::Proc { buf, len, .. } => (*buf as *const u8, *len),
         FdKind::Ram(i) => match vfile(*i) {
             Some(v) => (v.data as *const u8, v.len),
             None => return EBADF,
