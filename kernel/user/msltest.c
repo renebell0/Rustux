@@ -110,25 +110,25 @@ int main(void) {
     struct cs_range r = { .off = 0, .len = 0x8000 };
     struct cstat cs;
     memset(&cs, 0xaa, sizeof(cs));
-    check(syscall(SYS_cachestat, fd, &r, &cs) == 0
+    check(syscall(SYS_cachestat, fd, &r, &cs, 0) == 0
           && cs.nr_cache == 5 /*0x5000 -> 5 pages*/
           && cs.nr_dirty == 0 && cs.nr_writeback == 0
           && cs.nr_evicted == 0 && cs.nr_evict2 == 0,
           "cachestat residency bits");
     r.off = 0x9000; // beyond EOF -> nothing resident
     memset(&cs, 0xaa, sizeof(cs));
-    check(syscall(SYS_cachestat, fd, &r, &cs) == 0
+    check(syscall(SYS_cachestat, fd, &r, &cs, 0) == 0
           && cs.nr_cache == 0, "cachestat past EOF -> 0");
     errno = 0;
-    check(syscall(SYS_cachestat, fd, (void *)1, &cs) < 0
+    check(syscall(SYS_cachestat, fd, (void *)1, &cs, 0) < 0
           && errno == EFAULT, "cachestat bad range EFAULT");
     errno = 0;
-    check(syscall(SYS_cachestat, fd, &r, (void *)1) < 0
+    check(syscall(SYS_cachestat, fd, &r, (void *)1, 0) < 0
           && errno == EFAULT, "cachestat bad out EFAULT");
     errno = 0;
     int pfd[2];
     pipe(pfd);
-    check(syscall(SYS_cachestat, pfd[0], &r, &cs) < 0
+    check(syscall(SYS_cachestat, pfd[0], &r, &cs, 0) < 0
           && errno == EBADF, "cachestat pipe EBADF");
     close(pfd[0]); close(pfd[1]);
     close(fd);

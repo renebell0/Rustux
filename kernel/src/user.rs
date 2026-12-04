@@ -16814,13 +16814,14 @@ pub fn sys_mseal(addr: u64, len: u64, flags: u64) -> u64 {
 /// VFile is RAM-resident (no eviction), so nr_cache is just the
 /// size-clamped page count; dirty/writeback/evicted stay 0.
 /// Non-regular fds EBADF like Linux.
-pub fn sys_cachestat(fd: u64, crange: u64, cstat: u64) -> u64 {
+pub fn sys_cachestat(fd: u64, crange: u64, cstat: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
-    if !range_ok(crange, 16) || !range_ok(cstat, 40) {
-        return EFAULT_;
-    }
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
+    if !range_ok(crange, 16) {
+        return EFAULT_;
+    }
     let size = match &o.kind {
         FdKind::File(d) => d.len() as u64,
         FdKind::Ram(i) => match vfile(*i) {
@@ -16829,6 +16830,12 @@ pub fn sys_cachestat(fd: u64, crange: u64, cstat: u64) -> u64 {
         },
         _ => return EBADF,
     };
+    if flags != 0 {
+        return EINVAL_;
+    }
+    if !range_ok_w(cstat, 40) {
+        return EFAULT_;
+    }
     // SAFETY: both user blocks validated above.
     let (off, len) = unsafe {
         (

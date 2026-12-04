@@ -2553,6 +2553,95 @@ void main32(void) {
         sc1(6, pfd);
     }
 
+    // run-514: the post-fchmodat2 tail — new-syscall numbers shared
+    // verbatim with the native table (syscall_32.tbl == 64.tbl for
+    // 451-466); every struct is arch-neutral so the native impls
+    // serve both ABIs. 453 map_shadow_stack stays ENOSYS (no CET).
+    {
+        // 451 cachestat(fd, crange, cstat): EFAULT bad ptrs,
+        // EBADF non-file fd, 0 + nr_cache>0 on a real file.
+        unsigned long long cr[2] = {0, 4096}, cs[5] = {0};
+        long xfd = sc6(295, -100, (long)"/motd.txt", 0, 0, 0, 0);
+        checkl(xfd >= 0, __LINE__);
+        // fd resolves before the range copy (upstream order):
+        // bad fd + bad range -> EBADF; good fd + bad range -> EFAULT.
+        checkl(sc4(451, 9999, 0x10, (long)cs, 0) == -9, __LINE__);
+        if (xfd >= 0) {
+            checkl(sc4(451, xfd, 0x10, (long)cs, 0) == -14, __LINE__);
+            checkl(sc4(451, xfd, (long)cr, (long)cs, 1) == -22, __LINE__);
+            checkl(sc4(451, xfd, (long)cr, (long)cs, 0) == 0, __LINE__);
+            checkl(cs[0] > 0, __LINE__);
+            sc1(6, xfd);
+        }
+        // 454 futex_wake / 455 futex_wait / 456 futex_requeue
+        // (futex2): flags must be futex2-valid (bit1 set, mask
+        // subset), val mismatch answers EAGAIN before any sleep.
+        volatile long fx = 0;
+        checkl(sc4(454, (long)&fx, 0, 1, 1) == -22, __LINE__);
+        checkl(sc4(454, (long)&fx, 0, 0, 2) == 0, __LINE__);
+        checkl(sc6(455, (long)&fx, 1, 0, 2, 0, 0) == -11, __LINE__);
+        checkl(sc4(456, 0, 0, 0, 0) == -22, __LINE__);
+        checkl(sc4(456, 0x10, 0, 0, 0) == -14, __LINE__);
+        // 457 statmount / 458 listmount: 24B req {u32 size, u32
+        // spare, u64 mid, u64 mask|last}; LSMT_ROOT (~0) enumerates
+        // the root mount's children.
+        struct { unsigned int sz, sp; unsigned long long mid, m; } sr;
+        sr.sz = 8; sr.sp = 0; sr.mid = 0; sr.m = 0;
+        unsigned long long sids[8] = {0};
+        checkl(sc4(457, (long)&sr, (long)sids, sizeof sids, 0) == -22,
+              __LINE__); // size < 24 -> EINVAL
+        sr.sz = 24;
+        checkl(sc4(457, (long)&sr, (long)sids, sizeof sids, 0) == -2,
+              __LINE__); // mid 0 -> ENOENT
+        struct { unsigned int sz, sp; unsigned long long mid, last; } lr;
+        lr.sz = 24; lr.sp = 0; lr.mid = ~0ull; lr.last = 0;
+        long ln = sc4(458, (long)&lr, (long)sids, 8, 0);
+        checkl(ln > 0, __LINE__);
+        if (ln > 0) {
+            // statmount on a real child id -> 0 + fst_type string.
+            sr.sz = 24; sr.sp = 0; sr.mid = sids[0]; sr.m = 0x20 | 0x8;
+            char sbuf[1024];
+            for (int i = 0; i < (int)sizeof sbuf; i++) sbuf[i] = 0;
+            checkl(sc4(457, (long)&sr, (long)sbuf, sizeof sbuf, 0) == 0,
+                  __LINE__);
+        }
+        // 462 mseal(addr, len, flags): unaligned addr or nonzero
+        // flags EINVAL; len 0 is a no-op 0.
+        checkl(sc3(462, 1, 0x1000, 0) == -22, __LINE__);
+        checkl(sc3(462, 0, 0, 0) == 0, __LINE__);
+        checkl(sc3(462, 0, 0x1000, 1) == -22, __LINE__);
+        // 463-466 xattrat(dfd, path, at_flags, ...): unknown
+        // at_flags EINVAL on all four; real user.* roundtrip on a
+        // scratch file (xattr_args {u64 value; u32 size; u32
+        // flags} + usize=16).
+        const char *xp = "/tmp_xa32";
+        sc2(10, (long)xp, 0); // unlink
+        long xfd2 = sc6(295, -100, (long)xp, 0100 | 01000, 0600, 0, 0);
+        checkl(xfd2 >= 0, __LINE__);
+        char xv[] = "v32";
+        struct { unsigned long long val; unsigned int sz, fl; } xa;
+        xa.val = (unsigned long long)(long)xv; xa.sz = 3; xa.fl = 0;
+        checkl(sc6(463, -100, (long)xp, 0x2000, (long)"user.k",
+                   (long)&xa, 16) == -22, __LINE__);
+        checkl(sc6(463, -100, (long)xp, 0, (long)"user.k",
+                   (long)&xa, 16) == 0, __LINE__);
+        char xbuf[16];
+        struct { unsigned long long val; unsigned int sz, fl; } xg;
+        xg.val = (unsigned long long)(long)xbuf; xg.sz = sizeof xbuf; xg.fl = 0;
+        checkl(sc6(464, -100, (long)xp, 0, (long)"user.k",
+                   (long)&xg, 16) == 3, __LINE__);
+        checkl(xbuf[0] == 'v' && xbuf[1] == '3', __LINE__);
+        checkl(sc5(465, -100, (long)xp, 0, (long)xbuf, sizeof xbuf) > 0,
+              __LINE__);
+        checkl(sc4(466, -100, (long)xp, 0, (long)"user.k") == 0, __LINE__);
+        // removed -> ENODATA on get (or ENOENT, fs-dependent).
+        long gone = sc6(464, -100, (long)xp, 0, (long)"user.k",
+                        (long)&xg, 16);
+        checkl(gone == -61 || gone == -2, __LINE__);
+        sc1(6, xfd2);
+        sc2(10, (long)xp, 0);
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

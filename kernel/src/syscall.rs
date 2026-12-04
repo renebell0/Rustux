@@ -878,7 +878,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_MUNLOCKALL => 0, // no args — rdi is user garbage
         NR_MLOCK2 => user::sys_mlock2(a1, a2, a3),
         NR_PROCESS_MADVISE => user::fd_process_madvise(a1, a2, a3, a4, a5, false),
-        NR_CACHESTAT => user::sys_cachestat(a1, a2, a3),
+        NR_CACHESTAT => user::sys_cachestat(a1, a2, a3, a4),
         NR_MSEAL => user::sys_mseal(a1, a2, a3),
         NR_CLONE => user::sys_clone(ctx, a1, a2, a3, a4, a5),
         NR_TGKILL => user::sys_tgkill(a1, a2, a3),
@@ -1583,6 +1583,23 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         433 => sys_fspick(a1, a2, a3),
         442 => sys_mount_setattr(a1, a2, a3, a4, a5),
         // v6.19 tail — i386 numbers coincide with x86-64 here.
+        // run-514: the post-fchmodat2 batch the int80 table shares
+        // with the native one — every struct is arch-neutral
+        // (cachestat_range/cachestat, futex waiter entries,
+        // mnt_id_req/mount_attr, mseal scalars, xattrat pointers)
+        // so the native impls serve both ABIs. 453
+        // map_shadow_stack stays ENOSYS — no CET substrate.
+        NR_CACHESTAT => user::sys_cachestat(a1, a2, a3, a4),
+        NR_FUTEX_WAKE => user::sys_futex_wake(a1, a2, a3, a4),
+        NR_FUTEX_WAIT => user::sys_futex_wait(ctx, a1, a2, a3, a4, a5, a6),
+        NR_FUTEX_REQUEUE => user::sys_futex_requeue(a1, a2, a3, a4),
+        457 => user::sys_statmount(a1, a2, a3, a4),
+        458 => user::sys_listmount(a1, a2, a3, a4),
+        NR_MSEAL => user::sys_mseal(a1, a2, a3),
+        463 => sys_setxattrat(a1, a2, a3, a4, a5, a6),
+        464 => sys_getxattrat(a1, a2, a3, a4, a5, a6),
+        465 => sys_listxattrat(a1, a2, a3, a4, a5),
+        466 => sys_removexattrat(a1, a2, a3, a4),
         467 => sys_open_tree_attr(a1, a2, a3, a4, a5),
         468 => sys_file_getattr(a1, a2, a3, a4, a5),
         469 => sys_file_setattr(a1, a2, a3, a4, a5),
