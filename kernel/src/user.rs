@@ -31823,7 +31823,8 @@ enum ProcEnt {
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 3] = [b"arp", b"dev", b"route"];
+const PROC_NFILES: [&[u8]; 5] =
+    [b"arp", b"dev", b"route", b"sockstat", b"unix"];
 
 /// A zombie nobody can still wait4 — collected via a wait4 wake
 /// (ppid zeroed) or orphaned of a dead parent — is dead to /proc
@@ -32458,6 +32459,109 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 s.puts(
                     b"IP address       HW type     Flags       HW address            Mask     Device\n",
                 );
+            }
+            b"sockstat" => {
+                // Live socket-table occupancy — "used" sums every
+                // socket kind; TCP/UDP inuse are the table counts.
+                // alloc mirrors inuse (no high-water tracking).
+                let udp = unsafe {
+                    (*core::ptr::addr_of!(UDPSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let tcp = unsafe {
+                    (*core::ptr::addr_of!(TCPSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let unix = unsafe {
+                    (*core::ptr::addr_of!(UNIXSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let pkt = unsafe {
+                    (*core::ptr::addr_of!(PKTSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let nl = unsafe {
+                    (*core::ptr::addr_of!(NLSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let used = udp + tcp + unix + pkt + nl;
+                s.printf(
+                    b"sockets: used %u\n\
+                      TCP: inuse %u orphan 0 tw 0 alloc %u mem 0\n\
+                      UDP: inuse %u mem 0\n\
+                      UDPLITE: inuse 0\n\
+                      RAW: inuse 0\n\
+                      FRAG: inuse 0 memory 0\n",
+                    &[
+                        Arg::U(used), Arg::U(tcp), Arg::U(tcp),
+                        Arg::U(udp),
+                    ],
+                );
+            }
+            b"unix" => {
+                // Bound unix endpoints — Num is the slot id (no
+                // kernel pointer is exposed), RefCount counts the
+                // OFD fd refs, Inode is a synthetic slot id.
+                s.puts(
+                    b"Num       RefCount Protocol Flags    Type St Inode Path\n",
+                );
+                let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                for (i, sk) in socks.iter().enumerate() {
+                    let Some(sk) = sk.as_ref() else { continue };
+                    let mut refs = 0u64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Unix(j) if j == i) {
+                            refs += 1;
+                        }
+                    }
+                    let (ty, st) = match sk.kind {
+                        UnixKind::Dgram { .. } => (2u64, 1u64),
+                        UnixKind::Listen { .. } => (1, 1),
+                        UnixKind::Stream { .. } => {
+                            (if sk.seq { 5 } else { 1 }, 3)
+                        }
+                        UnixKind::Fresh => (1, 2),
+                    };
+                    let ty = if matches!(sk.kind, UnixKind::Dgram { .. })
+                        && sk.seq
+                    {
+                        5
+                    } else {
+                        ty
+                    };
+                    s.printf(
+                        b"%016x: %08x %08x %08x %04x %02x %lu",
+                        &[
+                            Arg::U(i as u64), Arg::U(refs),
+                            Arg::U(0), Arg::U(0), Arg::U(ty),
+                            Arg::U(st), Arg::U(i as u64 + 1),
+                        ],
+                    );
+                    if let Some(nm) = sk.name.as_ref() {
+                        if nm.len > 0 {
+                            s.putc(b' ');
+                            if nm.addr[0] == 0 {
+                                // Abstract namespace — '@' prefix.
+                                s.putc(b'@');
+                                s.putmem(&nm.addr[1..nm.len as usize]);
+                            } else {
+                                s.putmem(&nm.addr[..nm.len as usize]);
+                            }
+                        }
+                    }
+                    s.putc(b'\n');
+                }
             }
             _ => {}
         },

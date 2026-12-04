@@ -438,6 +438,26 @@ int main(void) {
     alen = unabs(&un, "uxd2", 4);
     check(bind(db, (struct sockaddr *)&un, alen) == 0,
           "bind abstract b");
+
+    // run-525: /proc/net/{sockstat,unix} reflect the live tables —
+    // both abstract-bound dgram sockets must appear as @names.
+    {
+        char pb[4096];
+        int pfd2 = open("/proc/net/unix", O_RDONLY);
+        int pn = pfd2 >= 0 ? read(pfd2, pb, sizeof(pb) - 1) : -1;
+        check(pfd2 >= 0 && pn > 0 && (pb[pn] = 0,
+              strstr(pb, "Num") != NULL &&
+              strstr(pb, "@uxd1") != NULL &&
+              strstr(pb, "@uxd2") != NULL), "proc net unix rows");
+        if (pfd2 >= 0) close(pfd2);
+        pfd2 = open("/proc/net/sockstat", O_RDONLY);
+        pn = pfd2 >= 0 ? read(pfd2, pb, sizeof(pb) - 1) : -1;
+        check(pfd2 >= 0 && pn > 0 && (pb[pn] = 0,
+              strstr(pb, "sockets: used") != NULL &&
+              strstr(pb, "TCP: inuse") != NULL &&
+              strstr(pb, "UDP: inuse") != NULL), "proc net sockstat");
+        if (pfd2 >= 0) close(pfd2);
+    }
     check(send(db, "x", 1, 0) < 0 && errno == ENOTCONN,
           "send no dest");
     alen = unabs(&un, "nobody", 6);
