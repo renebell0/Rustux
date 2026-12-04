@@ -577,11 +577,15 @@ const _: () = assert!(MAX_FDS <= 16);
 pub struct DirPath {
     b: [u8; 128],
     n: u8,
+    /// The source path exceeded the 128-byte field — `bytes()` is a
+    /// prefix, not the real path. fd-anchored root/cwd changes must
+    /// fail closed rather than act on the wrong directory.
+    trunc: bool,
 }
 
 impl DirPath {
     fn of(path: &[u8]) -> DirPath {
-        let mut d = DirPath { b: [0; 128], n: 0 };
+        let mut d = DirPath { b: [0; 128], n: 0, trunc: path.len() > 128 };
         d.n = path.len().min(128) as u8;
         d.b[..d.n as usize].copy_from_slice(&path[..d.n as usize]);
         d
@@ -20275,6 +20279,15 @@ pub fn sys_rseq(uaddr: u64, len: u64, flags: u64, sig: u64) -> u64 {
     0
 }
 
+/// rseq_slice_yield(471): returns whether the caller gave up a
+/// granted rseq slice extension early. Upstream's slice extension
+/// (rseq v2 ABI, hrtimer grants, slice_ctrl handshake, syscall-entry
+/// work) has no counterpart here — a grant can never exist, so
+/// `yielded` is always false and the honest answer is 0.
+pub fn sys_rseq_slice_yield() -> u64 {
+    0
+}
+
 /// The (mode, size, ino) an OFD presents in stat — shared by
 /// sys_fstat and newfstatat's /proc/<pid>/fd/N followed-link arm so
 /// an fd link stats exactly like the fd itself.
@@ -24171,6 +24184,15 @@ pub fn sys_fchdir(fd: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     let is_path = matches!(o.kind, FdKind::Path { .. });
+    // A DirPath that silently truncated names a prefix, not the fd's
+    // directory — fail closed like fchroot rather than chdir there.
+    let trunc = match &o.kind {
+        FdKind::Dir(dp) | FdKind::Path { p: dp, .. } => dp.trunc,
+        _ => false,
+    };
+    if trunc {
+        return (-36i64) as u64; // ENAMETOOLONG
+    }
     let Some((pb, pn)) = fd_dir_path(fd) else {
         return ENOTDIR_;
     };
@@ -24222,6 +24244,64 @@ pub fn sys_chroot(path: &[u8]) -> u64 {
     let f = fst(t);
     f.root[..rn].copy_from_slice(&rb[..rn]);
     f.rootlen = rn as u8;
+    0
+}
+
+/// fchroot(472): the fd-based chroot — CLASS(fd_raw) upstream accepts
+/// O_PATH fds; ordering is flags → EBADF → ENOTDIR → permission →
+/// EPERM → set_fs_root. Our flat model re-resolves the fd's path
+/// (Dir/Path carry it, a Mount fd names its covered path); the
+/// upstream file_permission(MAY_EXEC|MAY_CHDIR) has no per-dir mode
+/// counterpart here, and FD_FAILFS_ROOT has no failfs substrate.
+pub fn sys_fchroot(fd: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const ENOENT_: u64 = (-2i64) as u64;
+    const EBADF: u64 = (-9i64) as u64;
+    const ENOTDIR_: u64 = (-20i64) as u64;
+    if flags != 0 {
+        return EINVAL_;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    // fd is int upstream — truncate like canon_path.
+    let Some(o) = ofd(t, fd as u32 as i32 as u64) else {
+        return EBADF
+    };
+    let mut pb = [0u8; 128];
+    let pn = match &o.kind {
+        FdKind::Dir(dp) | FdKind::Path { p: dp, .. } => {
+            // A truncated DirPath names a prefix — never root there.
+            if dp.trunc {
+                return (-36i64) as u64; // ENAMETOOLONG
+            }
+            let b = dp.bytes();
+            pb[..b.len()].copy_from_slice(b);
+            b.len()
+        }
+        FdKind::Mount(m) => {
+            let Some(mi) = mount_by_id(*m) else { return ENOENT_ };
+            let mm = mounts()[mi].as_ref().unwrap();
+            let n = mm.n as usize;
+            if n > 128 {
+                return (-36i64) as u64;
+            }
+            pb[..n].copy_from_slice(&mm.path[..n]);
+            n
+        }
+        _ => return ENOTDIR_,
+    };
+    if is_file(&pb[..pn]) {
+        return ENOTDIR_;
+    }
+    if !dir_exists(&pb[..pn]) {
+        return ENOENT_;
+    }
+    if t.uid != 0 {
+        return EPERM_;
+    }
+    let f = fst(t);
+    f.root[..pn].copy_from_slice(&pb[..pn]);
+    f.rootlen = pn as u8;
     0
 }
 

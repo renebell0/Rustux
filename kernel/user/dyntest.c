@@ -37,6 +37,9 @@ int main(int argc, char **argv) {
     errno = 0;
     check(syscall(SYS_rseq, NULL, 32, 0, 0x53053053) == -1 &&
           errno == EBUSY, "glibc rseq registered at startup");
+    /* rseq_slice_yield(471): no slice extension exists, so no
+       grant can ever be pending — upstream's never-granted 0. */
+    check(syscall(471) == 0, "rseq_slice_yield -> 0");
     check(getauxval(AT_ENTRY) != 0, "AT_ENTRY names the image entry");
     check(getauxval(AT_PHDR) != 0 && getauxval(AT_PHNUM) > 0,
           "AT_PHDR/AT_PHNUM set");

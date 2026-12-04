@@ -750,6 +750,10 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         468 => sys_file_getattr(a1, a2, a3, a4, a5),
         469 => sys_file_setattr(a1, a2, a3, a4, a5),
         470 => user::sys_listns(a1, a2, a3, a4),
+        // v6.19/7.x tail: rseq slice yield (no slice grants exist →
+        // 0) and fchroot.
+        471 => user::sys_rseq_slice_yield(),
+        472 => user::sys_fchroot(a1, a2),
         447 => user::fd_memfd_secret(a1),
         // small classics: select is pselect with a timeval
         // converted in place; msync validates then no-ops (eager
@@ -1583,6 +1587,8 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         468 => sys_file_getattr(a1, a2, a3, a4, a5),
         469 => sys_file_setattr(a1, a2, a3, a4, a5),
         470 => user::sys_listns(a1, a2, a3, a4),
+        471 => user::sys_rseq_slice_yield(),
+        472 => user::sys_fchroot(a1, a2),
         // run-494: clock/timex family. adjtimex(124) and
         // clock_adjtime(343) take old_timex32 (all s32 fields,
         // 120B); the _time64 nrs share the fixed-width

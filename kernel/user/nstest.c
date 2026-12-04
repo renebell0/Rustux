@@ -87,6 +87,10 @@ int main(void) {
     const char *kinds[] = { "uts", "ipc", "net", "mnt", "pid" };
     char lk[160], p[96];
 
+    // Private uts copy: sibling suite tasks sethostname on the shared
+    // boot slot — our nodename probes must not observe theirs.
+    sys_unshare(CLONE_NEWUTS);
+
     // ---- A: /proc/self/ns enumeration + link text ---------------
     check(dir_has_all("/proc/self/ns", kinds, 5),
           "getdents /proc/self/ns lists all five kinds");
@@ -414,7 +418,9 @@ int main(void) {
             uint32_t ns_type, spare2;
             uint64_t user_ns_id;
         } req;
-        uint64_t ids[80];
+        // Sized for the worst-case listns enumeration (5 kinds x
+        // MAX_TASKS slots) — see the covers-all-kinds probe below.
+        static uint64_t ids[1200];
         memset(&req, 0, sizeof req);
         req.size = 32;
         errno = 0;
@@ -435,8 +441,11 @@ int main(void) {
         check(syscall(470, &req, ids, 8, 0) < 0 && errno == EINVAL,
               "listns spare2 EINVAL");
         req.spare2 = 0;
-        // all types, init userns visible: every boot slot lists
-        long n = syscall(470, &req, ids, 64, 0);
+        // all types, init userns visible: every boot slot lists.
+        // The buffer must cover the worst case — 5 kinds x MAX_TASKS
+        // slots — or kind-major ordering starves the last kinds
+        // under concurrent suite load.
+        long n = syscall(470, &req, ids, 1150, 0);
         check(n >= 5, "listns all returns boot slots");
         int kinds[5] = {0};
         uint64_t prev = 0;

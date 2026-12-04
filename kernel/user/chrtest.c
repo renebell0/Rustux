@@ -2,6 +2,7 @@
 // '..' + root-aware getcwd + symlink targets re-rooted. Runs the
 // in-jail checks in a child so the parent suite stays un-jailed.
 // check() convention; exit = failures.
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,101 @@ int main(void) {
     int st = 0;
     waitpid(u, &st, 0);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "uid!=0 EPERM");
+
+    // ---- fchroot(472) --------------------------------------------------
+    // Error ladder first (un-jailed): flags, EBADF, ENOTDIR.
+    errno = 0;
+    check(syscall(472, AT_FDCWD, 1) == -1 && errno == EINVAL,
+          "fchroot flags EINVAL");
+    errno = 0;
+    check(syscall(472, 99, 0) == -1 && errno == EBADF,
+          "fchroot bad fd EBADF");
+    int ffd = open("/jail/etc/motd", O_RDONLY);
+    check(ffd >= 0, "fchroot file fd open");
+    errno = 0;
+    check(syscall(472, ffd, 0) == -1 && errno == ENOTDIR,
+          "fchroot file fd ENOTDIR");
+    if (ffd >= 0) close(ffd);
+    // Successful fchroots run in children — inside a jail "/" is the
+    // jail and there's no way back.
+    int dfd = open("/jail", O_RDONLY | O_DIRECTORY);
+    check(dfd >= 0, "fchroot dir fd open");
+    pid_t fc = fork();
+    if (fc == 0) {
+        _exit(syscall(472, dfd, 0) == 0 &&
+                      slurp("/etc/motd", buf, sizeof buf) == 7 &&
+                      strcmp(buf, "jailed!") == 0
+                  ? 0
+                  : 1);
+    }
+    st = 0;
+    waitpid(fc, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "fchroot(dirfd) jails");
+    // O_PATH fds qualify too — upstream CLASS(fd_raw) semantics.
+    int pfd = open("/jail", O_PATH);
+    check(pfd >= 0, "fchroot O_PATH open");
+    pid_t pc = fork();
+    if (pc == 0) {
+        _exit(syscall(472, pfd, 0) == 0 ? 0 : 1);
+    }
+    st = 0;
+    waitpid(pc, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "fchroot(O_PATH) ok");
+    if (pfd >= 0) close(pfd);
+    // EPERM for non-root on a valid dir fd.
+    pid_t fu = fork();
+    if (fu == 0) {
+        if (setuid(1000) != 0) _exit(9);
+        _exit(syscall(472, dfd, 0) == -1 && errno == EPERM ? 0 : 1);
+    }
+    st = 0;
+    waitpid(fu, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "fchroot uid!=0 EPERM");
+    if (dfd >= 0) close(dfd);
+
+    // DirPath boundary (run-513 audit): created paths cap at 128
+    // bytes — a >128 DirPath can only arrive via archive/proc deep
+    // names, where the kernel now fails fchroot/fchdir closed on the
+    // trunc flag. Probe the cap edge: a 126-byte dir is legal and
+    // fchroots; a 137-byte child name is ENAMETOOLONG.
+    {
+        char dp[256];
+        int dl = snprintf(dp, sizeof dp, "/jail");
+        for (int i = 0; i < 11; i++)
+            dl += snprintf(dp + dl, sizeof dp - dl, "/dddddddddd");
+        // dl == 126 — under the cap.
+        char cur[256];
+        int cl = snprintf(cur, sizeof cur, "/jail");
+        for (int i = 0; i < 11; i++) {
+            cl += snprintf(cur + cl, sizeof cur - cl, "/dddddddddd");
+            check(mkdir(cur, 0755) == 0, "deep jail dir mkdir");
+        }
+        int tfd = open(dp, O_PATH | O_DIRECTORY);
+        check(tfd >= 0, "126-byte dir O_PATH open");
+        pid_t tc = fork();
+        if (tc == 0) {
+            _exit(syscall(472, tfd, 0) == 0 ? 0 : 1);
+        }
+        st = 0;
+        waitpid(tc, &st, 0);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+              "fchroot 126-byte dirfd ok");
+        if (tfd >= 0) close(tfd);
+        cl = snprintf(cur, sizeof cur, "%s/eeeeeeeeee", dp);
+        errno = 0;
+        check(mkdir(cur, 0755) == -1 && errno == ENAMETOOLONG,
+              "mkdir >128 child ENAMETOOLONG");
+        for (int i = 10; i >= 0; i--) {
+            cl = snprintf(cur, sizeof cur, "/jail");
+            for (int j = 0; j <= i; j++)
+                cl += snprintf(cur + cl, sizeof cur - cl,
+                               "/dddddddddd");
+            rmdir(cur);
+        }
+    }
 
     // ---- in-jail checks (child so the suite stays un-jailed) ------------
     pid_t c = fork();
