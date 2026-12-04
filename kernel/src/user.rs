@@ -2168,9 +2168,22 @@ fn sigaction_fetch(t: &mut Task, i: usize) -> (u64, u32, u32) {
 /// POSIX 3.3.1.3 — an ignore-shaped disposition (SIG_IGN, or
 /// SIG_DFL on a default-ignore signal: CONT/CHLD/URG/WINCH) discards
 /// any pending instance of the signal across the caller's thread
-/// group, blocked or not. Takes the sighand slot + tgid by value so
-/// the TASKS walk below never aliases a live task borrow.
-fn sig_dispo_commit(sigh: u8, tgid: u64, i: usize, sig: usize, h: u64, m: u64, f: u64) {
+/// group, blocked or not; upstream's `else if (was_ignored)` tail
+/// then un-ignores parked posix-timer expirations when the old
+/// handler was literally SIG_IGN and the new one is not
+/// ignore-shaped. Takes the sighand slot + tgid by value so the
+/// TASKS walk below never aliases a live task borrow.
+#[allow(clippy::too_many_arguments)]
+fn sig_dispo_commit(
+    sigh: u8,
+    tgid: u64,
+    i: usize,
+    sig: usize,
+    h: u64,
+    m: u64,
+    f: u64,
+    was_ign: bool,
+) {
     let m = m & !((1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1)));
     unsafe {
         let s = &mut (*core::ptr::addr_of_mut!(SIGTABS))[sigh as usize];
@@ -2180,14 +2193,47 @@ fn sig_dispo_commit(sigh: u8, tgid: u64, i: usize, sig: usize, h: u64, m: u64, f
     }
     if h == SIG_IGN || (h == SIG_DFL && sig_default_ignore(sig)) {
         let bit = !(1u32 << (sig - 1));
-        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-        for s in tasks.iter_mut() {
-            let Some(o) = s else { continue };
-            if o.tgid == tgid {
-                o.pending &= bit;
-                o.pend_src[sig - 1] = SIGSRC_NONE;
+        let mut timer_pended = false;
+        {
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            for s in tasks.iter_mut() {
+                let Some(o) = s else { continue };
+                if o.tgid == tgid {
+                    // Upstream flush_sigqueue_mask routes a freed
+                    // SI_TIMER sigqueue through posixtimer_sig_ignore —
+                    // a PENDING timer notification is parked for
+                    // unignore, not destroyed. pend_src still names
+                    // the source before the clear.
+                    if o.pending & (1u32 << (sig - 1)) != 0
+                        && o.pend_src[sig - 1].code == SI_TIMER
+                    {
+                        timer_pended = true;
+                    }
+                    o.pending &= bit;
+                    o.pend_src[sig - 1] = SIGSRC_NONE;
+                }
             }
         }
+        if timer_pended {
+            // Which timer owned the pending sigqueue isn't recorded;
+            // mark every periodic timer in the group on this signo —
+            // unignore re-pends collapse to the same single pending
+            // bit either way (upstream parks per-sigqueue, our
+            // pending model is a set).
+            let ts = unsafe { &mut *core::ptr::addr_of_mut!(PTIMERS) };
+            for e in ts.iter_mut() {
+                if let Some(p) = e.as_mut() {
+                    if p.tgid == tgid
+                        && p.signo as usize == sig
+                        && p.interval != 0
+                    {
+                        p.parked = true;
+                    }
+                }
+            }
+        }
+    } else if was_ign {
+        ptimer_unignore(tgid, sig);
     }
 }
 
@@ -2246,7 +2292,16 @@ fn sigaction_abi(sig: u64, act: u64, oldact: u64, rt: bool) -> u64 {
     let old = sigaction_fetch(t, i);
     if act != 0 {
         let (sigh, tgid) = (t.sigh, t.tgid);
-        sig_dispo_commit(sigh, tgid, i, sig as usize, h, m as u64, f as u64);
+        sig_dispo_commit(
+            sigh,
+            tgid,
+            i,
+            sig as usize,
+            h,
+            m as u64,
+            f as u64,
+            old.0 == SIG_IGN,
+        );
     }
     if oldact != 0 {
         let sz = if rt { 20 } else { 16 };
@@ -2329,6 +2384,7 @@ pub fn sys_signal32(signo: u64, handler: u64) -> u64 {
         handler,
         0,
         (SA_RESETHAND | SA_NODEFER) as u64,
+        old == SIG_IGN,
     );
     old
 }
@@ -3629,7 +3685,7 @@ pub fn sigaction(sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64 {
     let old = sigaction_fetch(t, i);
     if let Some((h, f, m)) = new {
         let (sigh, tgid) = (t.sigh, t.tgid);
-        sig_dispo_commit(sigh, tgid, i, sig as usize, h, m, f);
+        sig_dispo_commit(sigh, tgid, i, sig as usize, h, m, f, old.0 == SIG_IGN);
     }
     if oldact != 0 {
         if !range_ok_w(oldact, 32) {
@@ -42766,6 +42822,11 @@ struct PTimer {
     interval: u64, // ticks, 0 = one-shot
     /// Expirations while the last notification still pends.
     overrun: i32,
+    /// A periodic expiry landed while the notify signal's
+    /// disposition was ignore-shaped — upstream parks the suppressed
+    /// sigqueue on ignored_posix_timers; our collapsed model keeps
+    /// one flag and re-pends a single notification on unignore.
+    parked: bool,
     clockid: u64,
 }
 
@@ -42819,21 +42880,31 @@ pub fn ptimer_expire() {
                     && t.tgid == p.tgid
                     && t.state != TaskState::Exited
             }) {
-                let bit = 1u32 << (p.signo - 1);
-                if t.pending & bit != 0 {
-                    p.overrun = p.overrun.saturating_add(1);
+                if sig_ignored(t, p.signo as u64) {
+                    // Upstream send_sigqueue drops on sig_ignored via
+                    // posixtimer_sig_ignore: a PERIODIC timer parks the
+                    // suppressed sigqueue for posixtimer_sig_unignore;
+                    // a one-shot's event is lost with the timer.
+                    if p.interval != 0 {
+                        p.parked = true;
+                    }
                 } else {
-                    let _ = pend_one(
-                        t,
-                        p.signo as u64,
-                        SigSrc {
-                            code: SI_TIMER,
-                            pid: 0,
-                            uid: 0,
-                            aux: p.sev_val as u64,
-                        },
-                    );
-                    p.overrun = 0;
+                    let bit = 1u32 << (p.signo - 1);
+                    if t.pending & bit != 0 {
+                        p.overrun = p.overrun.saturating_add(1);
+                    } else {
+                        let _ = pend_one(
+                            t,
+                            p.signo as u64,
+                            SigSrc {
+                                code: SI_TIMER,
+                                pid: 0,
+                                uid: 0,
+                                aux: p.sev_val as u64,
+                            },
+                        );
+                        p.overrun = 0;
+                    }
                 }
             }
         }
@@ -42843,6 +42914,38 @@ pub fn ptimer_expire() {
             p.deadline = p
                 .deadline
                 .saturating_add(p.interval.saturating_mul(missed + 1));
+        }
+    }
+}
+
+/// posixtimer_sig_unignore: a disposition moved off SIG_IGN —
+/// re-pend every parked periodic expiry for `sig` in the caller's
+/// thread group. The parked bit collapses upstream's per-sigqueue
+/// list into one pending instance (our pending model is a set, not
+/// a queue); a dead target drops the event like upstream's
+/// posixtimer_putref.
+fn ptimer_unignore(tgid: u64, sig: usize) {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(PTIMERS) };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for e in ts.iter_mut() {
+        let Some(p) = e.as_mut() else { continue };
+        if !p.parked || p.signo as usize != sig || p.tgid != tgid {
+            continue;
+        }
+        p.parked = false;
+        if let Some(t) = tasks.iter_mut().flatten().find(|t| {
+            t.pid == p.tid && t.tgid == p.tgid && t.state != TaskState::Exited
+        }) {
+            let _ = pend_one(
+                t,
+                p.signo as u64,
+                SigSrc {
+                    code: SI_TIMER,
+                    pid: 0,
+                    uid: 0,
+                    aux: p.sev_val as u64,
+                },
+            );
         }
     }
 }
@@ -42980,6 +43083,7 @@ pub fn sys_timer_create(
         deadline: 0,
         interval: 0,
         overrun: 0,
+        parked: false,
         clockid: clk,
     });
     write_task_u32(t.pml4, timerid, i as u32);

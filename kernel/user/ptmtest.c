@@ -229,6 +229,99 @@ int main(void) {
     check(clock_nanosleep(9, 0, &now, NULL) == EINVAL,
           "cns bad clock EINVAL");
 
+    timer_t tid3;
+    // --- posixtimer_sig_unignore: an expiry landing while the
+    //     notify signal is SIG_IGN parks (periodic) or drops
+    //     (one-shot); moving the disposition off SIG_IGN re-pends
+    //     the parked event exactly once. Disarm BEFORE unignoring
+    //     so the delivery can't be masked by natural refires.
+    sa.sa_handler = on_sig;
+    sigaction(SIGUSR2, &sa, NULL);
+
+    // periodic: several ignored expiries collapse to one parked flag
+    memset(&se, 0, sizeof se);
+    se.sigev_notify = SIGEV_SIGNAL;
+    se.sigev_signo = SIGUSR2;
+    check(timer_create(CLOCK_MONOTONIC, &se, &tid3) == 0,
+          "create parked USR2 periodic");
+    memset(&it, 0, sizeof it);
+    it.it_interval.tv_nsec = 20 * 1000 * 1000;
+    it.it_value.tv_nsec = 20 * 1000 * 1000;
+    sa.sa_handler = SIG_IGN;
+    sigaction(SIGUSR2, &sa, NULL);
+    hits = 0;
+    check(timer_settime(tid3, 0, &it, NULL) == 0, "arm ignored interval");
+    msleep(70);
+    check(hits == 0, "ignored USR2 no hits");
+    memset(&it, 0, sizeof it);
+    check(timer_settime(tid3, 0, &it, NULL) == 0, "disarm parked timer");
+    sa.sa_handler = on_sig;
+    sigaction(SIGUSR2, &sa, NULL);
+    msleep(50);
+    int parked_hits = hits;
+    check(parked_hits >= 1, "unignore re-pends parked expiry");
+    msleep(60);
+    check(hits == parked_hits, "parked delivery is single + disarmed");
+    check(timer_delete(tid3) == 0, "delete parked timer");
+
+    // one-shot: the suppressed event is lost upstream — unignoring
+    // must NOT fabricate a delivery.
+    memset(&se, 0, sizeof se);
+    se.sigev_notify = SIGEV_SIGNAL;
+    se.sigev_signo = SIGUSR2;
+    check(timer_create(CLOCK_MONOTONIC, &se, &tid3) == 0,
+          "create parked USR2 one-shot");
+    memset(&it, 0, sizeof it);
+    it.it_value.tv_nsec = 20 * 1000 * 1000;
+    sa.sa_handler = SIG_IGN;
+    sigaction(SIGUSR2, &sa, NULL);
+    hits = 0;
+    check(timer_settime(tid3, 0, &it, NULL) == 0, "arm ignored one-shot");
+    msleep(50);
+    check(hits == 0, "ignored one-shot no hits");
+    sa.sa_handler = on_sig;
+    sigaction(SIGUSR2, &sa, NULL);
+    msleep(50);
+    check(hits == 0, "one-shot suppressed event stays dropped");
+    check(timer_delete(tid3) == 0, "delete one-shot timer");
+
+    // pending-at-ignore: a timer notification already PENDING when
+    // SIG_IGN lands is parked upstream (flush_sigqueue_mask ->
+    // posixtimer_sig_ignore), not destroyed — unignore must still
+    // deliver it. Mask USR2 so the expiry pends without delivering,
+    // then IGN -> disarm -> handler -> unmask: only the parked
+    // requeue can produce a hit.
+    memset(&se, 0, sizeof se);
+    se.sigev_notify = SIGEV_SIGNAL;
+    se.sigev_signo = SIGUSR2;
+    check(timer_create(CLOCK_MONOTONIC, &se, &tid3) == 0,
+          "create pending-at-ignore USR2");
+    memset(&it, 0, sizeof it);
+    it.it_interval.tv_nsec = 20 * 1000 * 1000;
+    it.it_value.tv_nsec = 20 * 1000 * 1000;
+    sigset_t blk, oldblk;
+    sigemptyset(&blk);
+    sigaddset(&blk, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &blk, &oldblk);
+    hits = 0;
+    check(timer_settime(tid3, 0, &it, NULL) == 0,
+          "arm pending-at-ignore interval");
+    msleep(70); // expiry pends under the mask
+    sa.sa_handler = SIG_IGN;
+    sigaction(SIGUSR2, &sa, NULL);
+    memset(&it, 0, sizeof it);
+    check(timer_settime(tid3, 0, &it, NULL) == 0,
+          "disarm pending-at-ignore");
+    sa.sa_handler = on_sig;
+    sigaction(SIGUSR2, &sa, NULL); // was_ign -> parked re-pend
+    sigprocmask(SIG_SETMASK, &oldblk, NULL);
+    msleep(70);
+    int pend_hits = hits;
+    check(pend_hits >= 1, "pending SI_TIMER parked on ignore");
+    msleep(60);
+    check(hits == pend_hits, "parked pending delivery is single");
+    check(timer_delete(tid3) == 0, "delete pending-at-ignore");
+
     // --- overrun + delete
     check(timer_getoverrun(tid) == 0, "getoverrun 0");
     check(timer_delete(tid) == 0, "delete 2");
