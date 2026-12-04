@@ -13209,3 +13209,15 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `sysvipc proc shm msg sem information disclosure` + `ipc namespace proc` sweeps: no applicable CVEs (CVE-2026-142818 is nsfs tree registration under missing CONFIG_*_NS — our IPC ns is unconditional, N/A). Class: info disclosure — covered by ns-filtering and owner-visible metadata only.
 - Audit: scoped self-audit — format arg counts verified per row, filter triple (sysv/rmid/ns) checked per table, iteration bounded at 16 slots, non-yielding table reads. needs_validation: uid/gid/pid/time columns are structural zeros (documented, matches the no-accounting model); shm rss counts allocated frames not touched pages (no page-dirty tracking).
 - Gate: `make run` exit 33, frames 206785->206785 zero leak, ipctest exit(0) on all 6 instances, all probes green first run.
+
+## run-528 — /proc/net/{tcp,udp}: per-socket tables backed by live socket state
+
+- PROC_NFILES 5->7 adding tcp/udp — enumeration, stat, getdents, and the open gate ride the existing NetFile plumbing, zero new machinery.
+- Both renderers verified line-exact against upstream torvalds/linux net/ipv4/tcp_ipv4.c get_tcp4_sock (22-field row) and net/ipv4/udp.c udp4_format_sock (16-field row), including the upstream headers.
+- Real backing: one row per live TCPSOCKS/UDPSOCKS slot filtered by net_cur() ns; st maps TcpState->Linux TCP_* hex (Listen=0A, SynSent=02, SynRecv=03, Estab=01, CloseWait=08, FinWait=04, LastAck=09, Init/Closed=07); rx_queue is the real buffered length (TcpSock.rxl, UDP queued Dgram.len); retrnsmt=ctl_tries; refcount=1+OFD FdKind matches; inode=slot+1 synthetic (never a pointer); sl is a row counter.
+- Address honesty: bind discards the sockaddr IP (parse_sockaddr keeps only the port), so src emits 0.0.0.0 for Listen/Init/UDP-unconnected and 10.0.2.15 once connected/auto-bound; dest is peer_ip:peer_port ([0;4]-init when unset -> 00000000:0000).
+- Honest zeros: tx_queue (writes go straight to wire, no tx buffering), timer_active/tm->when, uid, timeout, rto/ato/quick/cwnd, UDP drops, tcp ssthresh=-1 for non-listeners / 0 for listeners per upstream's last-col convention.
+- Probes in nettest.c before the NIC-dependent section (loopback-only so plain `make run` exercises them): bound TCP listener must appear as "00000000:1193 00000000:0000 0A", bound UDP socket as "00000000:1192", plus header checks on both files.
+- cve-now `proc net tcp udp socket information disclosure` + `procfs leak kernel` sweeps: no applicable CVEs (all hits are scsi/mtd procfs or CPU-offline vector classes we don't implement). Class: info disclosure — covered by counters/state only, slot ids not pointers.
+- Audit: scoped self-audit — format arg counts verified (20/16), TcpState match exhaustive (build-enforced), peer_ip init verified, non-yielding table reads. needs_validation: tx_queue=0 approximation, timer/cwnd columns structural, UDP auto-bind src approximation.
+- Gate: `make run` exit 33, frames 206784->206784 zero leak, nettest exit(0) on all 34 instances, all 4 probes green first run.
