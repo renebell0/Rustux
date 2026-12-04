@@ -406,6 +406,93 @@ int main(void) {
               "mnt threaded-refusal child ok");
     }
 
+    // ---- listns(470) -------------------------------------------
+    {
+        struct __attribute__((packed)) {
+            uint32_t size, spare;
+            uint64_t ns_id;
+            uint32_t ns_type, spare2;
+            uint64_t user_ns_id;
+        } req;
+        uint64_t ids[80];
+        memset(&req, 0, sizeof req);
+        req.size = 32;
+        errno = 0;
+        check(syscall(470, &req, ids, 8, 1) < 0 && errno == EINVAL,
+              "listns flags EINVAL");
+        req.spare = 1;
+        errno = 0;
+        check(syscall(470, &req, ids, 8, 0) < 0 && errno == EINVAL,
+              "listns spare EINVAL");
+        req.spare = 0;
+        req.size = 24;
+        errno = 0;
+        check(syscall(470, &req, ids, 8, 0) < 0 && errno == EINVAL,
+              "listns short size EINVAL");
+        req.size = 32;
+        req.spare2 = 1;
+        errno = 0;
+        check(syscall(470, &req, ids, 8, 0) < 0 && errno == EINVAL,
+              "listns spare2 EINVAL");
+        req.spare2 = 0;
+        // all types, init userns visible: every boot slot lists
+        long n = syscall(470, &req, ids, 64, 0);
+        check(n >= 5, "listns all returns boot slots");
+        int kinds[5] = {0};
+        uint64_t prev = 0;
+        int sorted = 1;
+        for (long i = 0; i < n; i++) {
+            int k = (int)(ids[i] >> 32);
+            if (k < 0 || k > 4 || ids[i] <= prev) sorted = 0;
+            prev = ids[i];
+            if (k >= 0 && k <= 4) kinds[k]++;
+        }
+        check(sorted, "listns ids sorted unique kinds");
+        check(kinds[0] && kinds[1] && kinds[2] && kinds[3] && kinds[4],
+              "listns covers all five kinds");
+        // ns_type filter: MNT only (1<<17), PID only (1<<29)
+        req.ns_type = 1u << 17;
+        n = syscall(470, &req, ids, 64, 0);
+        check(n > 0, "listns MNT filter nonempty");
+        for (long i = 0; i < n; i++)
+            check((ids[i] >> 32) == 3, "listns MNT kind only");
+        req.ns_type = 1u << 29;
+        n = syscall(470, &req, ids, 64, 0);
+        check(n > 0, "listns PID filter nonempty");
+        for (long i = 0; i < n; i++)
+            check((ids[i] >> 32) == 4, "listns PID kind only");
+        req.ns_type = 0;
+        // user_ns_id: 0 and LISTNS_CURRENT_USER(-1) list all;
+        // any other value names a userns that cannot exist.
+        req.user_ns_id = 1;
+        check(syscall(470, &req, ids, 64, 0) == 0,
+              "listns foreign userns empty");
+        req.user_ns_id = ~0ULL;
+        n = syscall(470, &req, ids, 64, 0);
+        check(n >= 5, "listns current user lists");
+        req.user_ns_id = 0;
+        // nr=0 answers 0 after validation
+        check(syscall(470, &req, ids, 0, 0) == 0,
+              "listns nr=0");
+        // pagination: nr=1 walks the whole set strictly upward
+        req.ns_id = 0;
+        uint64_t last = 0;
+        int pages = 0;
+        for (;;) {
+            long c = syscall(470, &req, ids, 1, 0);
+            if (c <= 0) break;
+            check(c == 1, "listns page count sane");
+            check(ids[0] > last, "listns pagination increases");
+            last = ids[0];
+            req.ns_id = ids[0];
+            if (++pages > 300) {
+                check(0, "listns pagination terminates");
+                break;
+            }
+        }
+        check(pages >= 5, "listns paginated all slots");
+    }
+
     unlink("/t_ns_reg");
     printf("nstest: %d failures\n", fails);
     return fails;

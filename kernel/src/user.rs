@@ -21572,7 +21572,9 @@ fn mount_fd(t: &mut Task, slot: usize, cloexec: bool) -> u64 {
 /// OPEN_TREE_CLONE the fd references the same mount — a later
 /// move_mount detaches it from its point; with CLONE a private
 /// detached copy is minted (new id, same flags/fstype/source).
-pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
+fn open_tree_resolve(
+    dfd: u64, name: &[u8], flags: u64,
+) -> Result<(usize, bool), u64> {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
     const AT_EMPTY_PATH: u64 = 0x1000;
@@ -21584,20 +21586,23 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
         OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH
             | AT_SYMLINK_NOFOLLOW | AT_RECURSIVE;
     if flags & !KNOWN != 0 {
-        return EINVAL_;
+        return Err(EINVAL_);
     }
-    let Some(t) = cur_mut() else { return EINVAL_ };
+    let Some(t) = cur_mut() else { return Err(EINVAL_) };
     if t.uid != 0 {
-        return (-1i64) as u64; // CAP_SYS_ADMIN — a mount fd is privileged
+        return Err((-1i64) as u64); // CAP_SYS_ADMIN — a mount fd is privileged
     }
     // Resolve the covered path: EMPTY_PATH uses the dfd's own dir.
     let mut pb = [0u8; 256];
     let pn;
     if name.is_empty() {
         if flags & AT_EMPTY_PATH == 0 {
-            return ENOENT_;
+            return Err(ENOENT_);
         }
-        let Some(o) = ofd(t, dfd) else { return EBADF };
+        // dfd is an int upstream — truncate like canon_path.
+        let Some(o) = ofd(t, dfd as u32 as i32 as u64) else {
+            return Err(EBADF)
+        };
         match &o.kind {
             // O_PATH dirfds resolve like Dir — the fd carries the
             // path, the mount lookup re-finds it.
@@ -21609,16 +21614,17 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
             FdKind::Mount(m) => {
                 // Re-fd an already-held mount — the clone/attach
                 // choice rides the flags like on a path.
-                let Some(mi) = mount_by_id(*m) else { return ENOENT_ };
+                let Some(mi) = mount_by_id(*m) else {
+                    return Err(ENOENT_)
+                };
                 if flags & OPEN_TREE_CLONE == 0 {
-                    return mount_fd(t, mi,
-                                    flags & OPEN_TREE_CLOEXEC != 0);
+                    return Ok((mi, false));
                 }
                 // OPEN_TREE_CLONE allocates an anonymous mount
                 // namespace upstream (get_detached_copy →
                 // alloc_mnt_ns) → namespace_init → NAMESPACE_USE.
                 if !ll_ns_allow(t, 0x0002_0000 /* CLONE_NEWNS */) {
-                    return (-1i64) as u64; // EPERM
+                    return Err((-1i64) as u64); // EPERM
                 }
                 let ms = mounts();
                 let mm = ms[mi].as_ref().unwrap();
@@ -21626,7 +21632,7 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
                     let ms = mounts();
                     let Some(s) = ms.iter().position(Option::is_none)
                     else {
-                        return (-28i64) as u64; // ENOSPC
+                        return Err((-28i64) as u64); // ENOSPC
                     };
                     let mut c = mm.clone();
                     let id = unsafe { *core::ptr::addr_of!(MOUNT_ID) };
@@ -21638,43 +21644,36 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
                     mounts()[s] = Some(c);
                     s
                 };
-                return mount_fd(t, slot,
-                                flags & OPEN_TREE_CLOEXEC != 0);
+                return Ok((slot, true));
             }
-            _ => return EBADF,
+            _ => return Err(EBADF),
         }
     } else {
-        let (cb, cn) = match canon_path(dfd, name) {
-            Ok(x) => x,
-            Err(e) => return e,
-        };
-        let (rb, rn, _) = match resolve_links(
+        let (cb, cn) = canon_path(dfd, name)?;
+        let (rb, rn, _) = resolve_links(
             &cb[..cn],
             flags & AT_SYMLINK_NOFOLLOW == 0,
-        ) {
-            Ok(x) => x,
-            Err(e) => return e,
-        };
+        )?;
         pb[..rn].copy_from_slice(&rb[..rn]);
         pn = rn;
     }
     let p = &pb[..pn];
     if !dir_exists(p) && !is_file(p) {
-        return ENOENT_;
+        return Err(ENOENT_);
     }
-    let Some(mi) = mount_i(p) else { return ENOENT_ };
+    let Some(mi) = mount_i(p) else { return Err(ENOENT_) };
     if flags & OPEN_TREE_CLONE == 0 {
-        return mount_fd(t, mi, flags & OPEN_TREE_CLOEXEC != 0);
+        return Ok((mi, false));
     }
     // Clone: same identity fields, fresh id, detached. The clone
     // mints an anonymous mount namespace upstream → namespace_init
     // → NAMESPACE_USE (CLONE_NEWNS).
     if !ll_ns_allow(t, 0x0002_0000 /* CLONE_NEWNS */) {
-        return (-1i64) as u64; // EPERM
+        return Err((-1i64) as u64); // EPERM
     }
     let ms = mounts();
     let Some(s) = ms.iter().position(Option::is_none) else {
-        return (-28i64) as u64;
+        return Err((-28i64) as u64); // ENOSPC
     };
     let mut c = ms[mi].as_ref().unwrap().clone();
     let id = unsafe { *core::ptr::addr_of!(MOUNT_ID) };
@@ -21682,7 +21681,291 @@ pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
     c.id = id;
     c.detached = true;
     ms[s] = Some(c);
-    mount_fd(t, s, flags & OPEN_TREE_CLOEXEC != 0)
+    Ok((s, true))
+}
+
+/// open_tree(428): mint a mount fd for the mount covering `path`
+/// (or the dfd's own object under AT_EMPTY_PATH). Without
+/// OPEN_TREE_CLONE the fd references the same mount — a later
+/// move_mount detaches it from its point; with CLONE a private
+/// detached copy is minted (new id, same flags/fstype/source).
+pub fn sys_open_tree(dfd: u64, name: &[u8], flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const OPEN_TREE_CLOEXEC: u64 = 0o2000000;
+    let (mi, created) = match open_tree_resolve(dfd, name, flags) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let r = mount_fd(t, mi, flags & OPEN_TREE_CLOEXEC != 0);
+    // EMFILE after a clone minted its slot must not strand it.
+    if created && (r as i64) < 0 {
+        mounts()[mi] = None;
+    }
+    r
+}
+
+/// open_tree_attr(467): open_tree plus a mount_attr applied to the
+/// resolved mount before the fd publishes — the v6.19 addition.
+/// `uattr == NULL` requires `usize == 0`; the attr image follows
+/// wants_mount_setattr rules and is validated only after the tree
+/// resolves, so path errors outrank attr errors like upstream's
+/// FD_PREPARE ordering. A failed attr step drops an unpublished
+/// clone slot.
+pub fn sys_open_tree_attr(
+    dfd: u64, name: &[u8], flags: u64, uattr: u64, usize_: u64,
+) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const OPEN_TREE_CLOEXEC: u64 = 0o2000000;
+    const AT_RECURSIVE: u64 = 0x8000;
+    if uattr == 0 && usize_ != 0 {
+        return EINVAL_;
+    }
+    let (mi, created) = match open_tree_resolve(dfd, name, flags) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    macro_rules! bail {
+        ($e:expr) => {{
+            if created {
+                mounts()[mi] = None;
+            }
+            return $e;
+        }};
+    }
+    if uattr != 0 {
+        let k = match mount_attr_kattr(uattr, usize_) {
+            Err(e) => bail!(e),
+            Ok(k) => k,
+        };
+        if let Some((set_ms, clr_ms, prop)) = k {
+            mount_attr_commit(
+                mi, set_ms, clr_ms, prop,
+                flags & AT_RECURSIVE != 0,
+            );
+        }
+    }
+    let Some(t) = cur_mut() else {
+        bail!(EINVAL_);
+    };
+    let r = mount_fd(t, mi, flags & OPEN_TREE_CLOEXEC != 0);
+    if created && (r as i64) < 0 {
+        mounts()[mi] = None;
+    }
+    r
+}
+
+/// The file_getattr(468)/file_setattr(469) path half: dfd+filename,
+/// or the fd's own path under AT_EMPTY_PATH (a NULL name without
+/// it is EFAULT like getname_maybe_null). AT_FDCWD+EMPTY_PATH
+/// resolves the cwd upstream — always present here.
+fn fileattr_path(dfd: u64, name: &[u8], at_flags: u64) -> Result<(), u64> {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const ENOENT_: u64 = (-2i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EBADF: u64 = (-9i64) as u64;
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+    if name.is_empty() {
+        if at_flags & AT_EMPTY_PATH == 0 {
+            return Err(EFAULT_);
+        }
+        // Upstream uses the fd's f_path directly — any live fd
+        // qualifies; AT_FDCWD falls through to the cwd lookup.
+        let dfd_i = dfd as u32 as i32;
+        if dfd_i == -100 || dfd == u64::MAX {
+            return Ok(());
+        }
+        let Some(t) = cur_mut() else { return Err(EINVAL_) };
+        return if ofd(t, dfd as u32 as i32 as u64).is_some() {
+            Ok(())
+        } else {
+            Err(EBADF)
+        };
+    }
+    let (cb, cn) = canon_path(dfd, name)?;
+    let (rb, rn, _) =
+        resolve_links(&cb[..cn], at_flags & AT_SYMLINK_NOFOLLOW == 0)?;
+    if !dir_exists(&rb[..rn]) && !is_file(&rb[..rn]) {
+        return Err(ENOENT_);
+    }
+    Ok(())
+}
+
+/// file_getattr(468): the FS_IOC_FSGETXATTR successor — resolves
+/// dfd+filename (or the fd under AT_EMPTY_PATH) and asks the
+/// filesystem for a struct file_attr. Rustux's filesystems carry no
+/// fileattr state, so every successful lookup answers EOPNOTSUPP —
+/// exactly what upstream returns when ->fileattr_get is absent
+/// (ENOIOCTLCMD/ENOTTY map to EOPNOTSUPP).
+pub fn sys_file_getattr(
+    dfd: u64, name: &[u8], _ufattr: u64, usize_: u64, at_flags: u64,
+) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const E2BIG_: u64 = (-7i64) as u64;
+    const EOPNOTSUPP: u64 = (-95i64) as u64;
+    if at_flags & !(0x100 | 0x1000) != 0 {
+        return EINVAL_;
+    }
+    if usize_ > 4096 {
+        return E2BIG_;
+    }
+    if usize_ < 24 {
+        return EINVAL_;
+    }
+    match fileattr_path(dfd, name, at_flags) {
+        Ok(()) => EOPNOTSUPP,
+        Err(e) => e,
+    }
+}
+
+/// file_setattr(469): the FS_IOC_FSSETXATTR successor. Validates
+/// the 24-byte file_attr image (usize bounds, zero tail, xflags
+/// mask) before the path lookup like upstream's
+/// copy_struct_from_user + file_attr_to_fileattr ordering; the
+/// resolved object then answers EOPNOTSUPP — no filesystem here
+/// implements ->fileattr_set.
+pub fn sys_file_setattr(
+    dfd: u64, name: &[u8], ufattr: u64, usize_: u64, at_flags: u64,
+) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const E2BIG_: u64 = (-7i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EOPNOTSUPP: u64 = (-95i64) as u64;
+    // FS_XFLAGS_MASK — COMMON|RDONLY_MASK|VALUES_MASK|DIRONLY_MASK|
+    // MISC_MASK: bits 0-1,3-19 plus VERITY/CASEFOLD/CASENONPRESERVING
+    // and HASATTR (0x80000000).
+    const XFLAGS_MASK: u64 = 0x800ffffb;
+    if at_flags & !(0x100 | 0x1000) != 0 {
+        return EINVAL_;
+    }
+    if usize_ > 4096 {
+        return E2BIG_;
+    }
+    if usize_ < 24 {
+        return EINVAL_;
+    }
+    if !range_ok(ufattr, usize_) {
+        return EFAULT_;
+    }
+    // SAFETY: ufattr readable for usize_ bytes (checked).
+    let xflags = unsafe { (ufattr as *const u64).read_unaligned() };
+    if usize_ > 24 {
+        let mut off = 24usize;
+        while off < usize_ as usize {
+            // SAFETY: inside the range_ok window checked above.
+            if unsafe { (ufattr as *const u8).add(off).read() } != 0 {
+                return E2BIG_;
+            }
+            off += 1;
+        }
+    }
+    if xflags & !XFLAGS_MASK != 0 {
+        return EINVAL_;
+    }
+    match fileattr_path(dfd, name, at_flags) {
+        Ok(()) => EOPNOTSUPP,
+        Err(e) => e,
+    }
+}
+
+/// Liveness probe for one namespace slot — the tables are
+/// users-counted; a dead slot reads users == 0.
+fn ns_slot_live(k: u8, i: usize) -> bool {
+    match k {
+        NSK_UTS => unsafe {
+            (*core::ptr::addr_of!(UTSTABS))[i].users != 0
+        },
+        NSK_IPC => unsafe {
+            (*core::ptr::addr_of!(IPCTABS))[i].users != 0
+        },
+        NSK_NET => unsafe {
+            (*core::ptr::addr_of!(NETTABS))[i].users != 0
+        },
+        NSK_MNT => unsafe {
+            (*core::ptr::addr_of!(MNTTABS))[i].users != 0
+        },
+        _ => unsafe {
+            (*core::ptr::addr_of!(PIDTABS))[i].users != 0
+        },
+    }
+}
+
+/// listns(470): enumerate live namespace slots as ns_ids — the
+/// v6.19 nstree iterator. req is the 32-byte ns_id_req
+/// {size,spare,ns_id(last),ns_type,spare2,user_ns_id}; ns_ids
+/// receives packed kind<<32|slot ids — the same value nsfs stat
+/// reports as st_ino. ns_type is a mask of enum ns_type bits
+/// (the CLONE_NEW* bit positions); kinds this kernel lacks simply
+/// match nothing. Pagination emits ids strictly greater than
+/// req.ns_id, ascending, up to nr.
+pub fn sys_listns(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    if flags != 0 {
+        return EINVAL_;
+    }
+    if !range_ok(req, 32) {
+        return EFAULT_;
+    }
+    // SAFETY: req readable for 32 bytes (checked).
+    let (rsize, rspare, last, nstype, rspare2, userns_id) = unsafe {
+        (
+            (req as *const u32).read_unaligned() as usize,
+            (req as *const u32).add(1).read_unaligned(),
+            (req as *const u64).add(1).read_unaligned(),
+            (req as *const u32).add(4).read_unaligned(),
+            (req as *const u32).add(5).read_unaligned(),
+            (req as *const u64).add(3).read_unaligned(),
+        )
+    };
+    if rsize < 32 || rspare != 0 || rspare2 != 0 {
+        return EINVAL_;
+    }
+    // (kind, enum ns_type bit) — MNT 1<<17, UTS 1<<26, IPC 1<<27,
+    // PID 1<<29, NET 1<<30. USER/CGROUP/TIME can't exist here.
+    const KINDS: [(u8, u32); NSK_COUNT] = [
+        (NSK_UTS, 1 << 26),
+        (NSK_IPC, 1 << 27),
+        (NSK_NET, 1 << 30),
+        (NSK_MNT, 1 << 17),
+        (NSK_PID, 1 << 29),
+    ];
+    // user_ns_id: 0 lists everything, LISTNS_CURRENT_USER(-1) the
+    // caller's userns — init here, which owns every slot. Any
+    // other value names a userns that cannot exist: no ids.
+    let user_ok = userns_id == 0 || userns_id == u64::MAX;
+    if nr > 0 && !range_ok_w(ids, nr.saturating_mul(8)) {
+        return EFAULT_;
+    }
+    let mut written = 0u64;
+    'kinds: for &(k, bit) in &KINDS {
+        if nstype != 0 && nstype & bit == 0 {
+            continue;
+        }
+        if !user_ok {
+            break;
+        }
+        for i in 0..MAX_TASKS {
+            if !ns_slot_live(k, i) {
+                continue;
+            }
+            let id = (k as u64) << 32 | i as u64;
+            if id <= last {
+                continue;
+            }
+            if written >= nr {
+                break 'kinds;
+            }
+            // SAFETY: ids writable for nr*8 bytes (checked above);
+            // written < nr bounds the offset.
+            unsafe {
+                ((ids + written * 8) as *mut u64).write_unaligned(id);
+            }
+            written += 1;
+        }
+    }
+    written
 }
 
 /// fspick(433): like open_tree without the clone option — the
@@ -21706,7 +21989,9 @@ pub fn sys_fspick(dfd: u64, name: &[u8], flags: u64) -> u64 {
         if flags & FSPICK_EMPTY_PATH == 0 {
             return ENOENT_;
         }
-        let Some(o) = ofd(t, dfd) else { return EBADF };
+        let Some(o) = ofd(t, dfd as u32 as i32 as u64) else {
+            return EBADF
+        };
         match &o.kind {
             FdKind::Mount(m) => {
                 let Some(x) = mount_by_id(*m) else { return ENOENT_ };
@@ -21866,34 +22151,30 @@ pub fn sys_move_mount(
     0
 }
 
-/// mount_setattr(442): flip mount flags through the mount_attr
-/// struct {attr_set, attr_clr, propagation, userns_fd}. MOUNT_ATTR
-/// bits map onto the mount's MS_* word (RDONLY..NOEXEC coincide;
-/// NOATIME/STRICTATIME/NODIRATIME/NOSYMFOLLOW translate); the
-/// atime group encodes in attr_set as RELATIME=0/NOATIME=0x10/
-/// STRICTATIME=0x20. uid==0; AT_RECURSIVE applies to mounts
-/// nested under the target too.
-pub fn sys_mount_setattr(
-    dfd: u64, name: &[u8], flags: u64, attr: u64, size: u64,
-) -> u64 {
+/// The mount_attr image half of mount_setattr(442)/open_tree_attr
+/// (467) — upstream's wants_mount_setattr + build_mount_kattr plus
+/// the MOUNT_ATTR→MS_* translation. `usize_` follows
+/// copy_struct_from_user: >PAGE_SIZE E2BIG, <32 EINVAL, and a
+/// nonzero tail past the 32-byte VER0 struct is E2BIG. Ok(None) is
+/// upstream's all-zero nop short-circuit.
+fn mount_attr_kattr(attr: u64, usize_: u64) -> Result<Option<(u32, u32, u64)>, u64> {
     const EINVAL_: u64 = (-22i64) as u64;
-    const EPERM_: u64 = (-1i64) as u64;
+    const E2BIG_: u64 = (-7i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
-    const ENOENT_: u64 = (-2i64) as u64;
-    const AT_EMPTY_PATH: u64 = 0x1000;
-    const AT_RECURSIVE: u64 = 0x8000;
-    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
-    const KNOWN_FLAGS: u64 =
-        AT_EMPTY_PATH | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW;
-    const ATTR_KNOWN: u64 = 0x1 | 0x2 | 0x4 | 0x8 | 0x70 | 0x80 | 0x100;
-    if flags & !KNOWN_FLAGS != 0 || size < 32 {
-        return EINVAL_;
+    const ATTR_KNOWN: u64 =
+        0x1 | 0x2 | 0x4 | 0x8 | 0x70 | 0x80 | 0x100000 | 0x200000;
+    const PROP_KNOWN: u64 = 1 << 20 | 1 << 18 | 1 << 19 | 1 << 17;
+    if usize_ > 4096 {
+        return Err(E2BIG_);
     }
-    if !range_ok(attr, 32) {
-        return EFAULT_;
+    if usize_ < 32 {
+        return Err(EINVAL_);
     }
-    // SAFETY: attr readable for 32 bytes (checked).
-    let (aset, aclr, prop, userns_fd) = unsafe {
+    if !range_ok(attr, usize_) {
+        return Err(EFAULT_);
+    }
+    // SAFETY: attr readable for usize_ bytes (checked).
+    let (aset, aclr, prop, _userns_fd) = unsafe {
         (
             (attr as *const u64).read_unaligned(),
             (attr as *const u64).add(1).read_unaligned(),
@@ -21901,27 +22182,153 @@ pub fn sys_mount_setattr(
             (attr as *const u64).add(3).read_unaligned(),
         )
     };
-    if aset & aclr != 0 || (aset | aclr) & !ATTR_KNOWN != 0 {
-        return EINVAL_;
+    if usize_ > 32 {
+        let mut off = 32usize;
+        while off < usize_ as usize {
+            // SAFETY: inside the range_ok window checked above.
+            if unsafe { (attr as *const u8).add(off).read() } != 0 {
+                return Err(E2BIG_);
+            }
+            off += 1;
+        }
     }
-    // MOUNT_ATTR_IDMAP (0x100000) needs a userns — none exist.
-    if userns_fd != 0 && userns_fd != u64::MAX {
-        return EINVAL_;
+    if aset == 0 && aclr == 0 && prop == 0 {
+        return Ok(None);
+    }
+    if aset & aclr != 0 || (aset | aclr) & !ATTR_KNOWN != 0 {
+        return Err(EINVAL_);
+    }
+    // MOUNT_ATTR_IDMAP (0x100000) resolves userns_fd upstream — no
+    // user namespaces exist here, so the bit is always EINVAL.
+    if (aset | aclr) & 0x100000 != 0 {
+        return Err(EINVAL_);
     }
     // propagation must be one of the four MS_* group bits or 0.
-    const PROP_KNOWN: u64 =
-        1 << 20 | 1 << 18 | 1 << 19 | 1 << 17;
     if prop & !PROP_KNOWN != 0 || prop.count_ones() > 1 {
+        return Err(EINVAL_);
+    }
+    // Translate MOUNT_ATTR bits -> MS bits. The atime group in
+    // attr_set is a replace: RELATIME(0) clears both.
+    let mut set_ms = 0u32;
+    let mut clr_ms = 0u32;
+    for (ab, ms) in
+        [(0x1u64, 0x1u32), (0x2, 0x2), (0x4, 0x4), (0x8, 0x8),
+         (0x80, 0x800u32), (0x200000, 0x100u32)]
+    {
+        if aset & ab != 0 {
+            set_ms |= ms;
+        }
+        if aclr & ab != 0 {
+            clr_ms |= ms;
+        }
+    }
+    let atime_set = aset & 0x70;
+    if aset & 0x70 != 0 || aclr & 0x70 != 0 {
+        match atime_set {
+            0x10 => {
+                set_ms |= 0x400;
+                clr_ms |= 0x1000000;
+            }
+            0x20 => {
+                set_ms |= 0x1000000;
+                clr_ms |= 0x400;
+            }
+            _ => {
+                clr_ms |= 0x400 | 0x1000000; // RELATIME (or clear)
+            }
+        }
+    }
+    Ok(Some((set_ms, clr_ms, prop)))
+}
+
+/// The do_mount_setattr half: apply a parsed attr to mount `mi`,
+/// optionally to every mount nested under it in the same namespace
+/// (detached clones have no children, so recursion is a no-op
+/// there).
+fn mount_attr_commit(
+    mi: usize, set_ms: u32, clr_ms: u32, prop: u64, recursive: bool,
+) {
+    let apply = |m: &mut Mount| {
+        m.flags = (m.flags & !clr_ms) | set_ms;
+        if prop != 0 {
+            m.prop = prop;
+        }
+    };
+    apply(mounts()[mi].as_mut().unwrap());
+    // A detached clone carries a copied path but has no children —
+    // recursing by path prefix would hit live mounts under that
+    // path, which the caller never targeted.
+    if !recursive || mounts()[mi].as_ref().unwrap().detached {
+        return;
+    }
+    let root_id = mounts()[mi].as_ref().unwrap().id;
+    let root = {
+        let m = mounts()[mi].as_ref().unwrap();
+        let mut b = [0u8; 128];
+        b[..m.n as usize].copy_from_slice(&m.path[..m.n as usize]);
+        (b, m.n as usize)
+    };
+    let (rb, rn) = root;
+    let prop_ns = mnt_cur();
+    for m in mounts().iter_mut().flatten() {
+        if m.detached || m.ns != prop_ns {
+            continue;
+        }
+        let p = &m.path[..m.n as usize];
+        if m.id != root_id
+            && p.len() > rn
+            && p[..rn] == rb[..rn]
+            && p[rn] == b'/'
+        {
+            apply(m);
+        }
+    }
+}
+
+/// mount_setattr(442): flip mount flags through the mount_attr
+/// struct {attr_set, attr_clr, propagation, userns_fd}. uid==0;
+/// AT_RECURSIVE applies to mounts nested under the target too.
+/// Ordering follows upstream wants_mount_setattr: flag mask, size
+/// bounds, privilege, then the attr image — a nop attr returns 0
+/// without resolving the path.
+pub fn sys_mount_setattr(
+    dfd: u64, name: &[u8], flags: u64, attr: u64, size: u64,
+) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const ENOENT_: u64 = (-2i64) as u64;
+    const EBADF: u64 = (-9i64) as u64;
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    const AT_RECURSIVE: u64 = 0x8000;
+    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+    const KNOWN_FLAGS: u64 =
+        AT_EMPTY_PATH | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW;
+    if flags & !KNOWN_FLAGS != 0 {
+        return EINVAL_;
+    }
+    if size > 4096 {
+        return (-7i64) as u64; // E2BIG
+    }
+    if size < 32 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid != 0 {
         return EPERM_;
     }
+    let k = match mount_attr_kattr(attr, size) {
+        Err(e) => return e,
+        Ok(k) => k,
+    };
+    let Some((set_ms, clr_ms, prop)) = k else {
+        return 0; // all-zero attr — upstream's nop
+    };
     // Resolve the target mount: EMPTY_PATH accepts a Mount fd or
     // a Dir OFD's covering mount; else the mount covering path.
     let mi = if name.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        let Some(o) = ofd(t, dfd) else { return EBADF };
+        let Some(o) = ofd(t, dfd as u32 as i32 as u64) else {
+            return EBADF
+        };
         match &o.kind {
             FdKind::Mount(m) => {
                 match mount_by_id(*m) {
@@ -21958,67 +22365,9 @@ pub fn sys_mount_setattr(
     if mounts()[mi].is_none() {
         return ENOENT_;
     }
-    // Translate MOUNT_ATTR bits -> MS bits. The atime group in
-    // attr_set is a replace: RELATIME(0) clears both.
-    let mut set_ms = 0u32;
-    let mut clr_ms = 0u32;
-    for (ab, ms) in
-        [(0x1u64, 0x1u32), (0x2, 0x2), (0x4, 0x4), (0x8, 0x8),
-         (0x80, 0x800u32), (0x100, 0x100u32)]
-    {
-        if aset & ab != 0 {
-            set_ms |= ms;
-        }
-        if aclr & ab != 0 {
-            clr_ms |= ms;
-        }
-    }
-    let atime_set = aset & 0x70;
-    if aset & 0x70 != 0 || aclr & 0x70 != 0 {
-        match atime_set {
-            0x10 => {
-                set_ms |= 0x400;
-                clr_ms |= 0x1000000;
-            }
-            0x20 => {
-                set_ms |= 0x1000000;
-                clr_ms |= 0x400;
-            }
-            _ => {
-                clr_ms |= 0x400 | 0x1000000; // RELATIME (or clear)
-            }
-        }
-    }
-    let apply = |m: &mut Mount| {
-        m.flags = (m.flags & !clr_ms) | set_ms;
-        if prop != 0 {
-            m.prop = prop;
-        }
-    };
-    apply(mounts()[mi].as_mut().unwrap());
-    if flags & AT_RECURSIVE != 0 {
-        let root = {
-            let m = mounts()[mi].as_ref().unwrap();
-            let mut b = [0u8; 128];
-            b[..m.n as usize].copy_from_slice(&m.path[..m.n as usize]);
-            (b, m.n as usize)
-        };
-        let (rb, rn) = root;
-        let prop_ns = mnt_cur();
-        for m in mounts().iter_mut().flatten() {
-            if m.detached || m.ns != prop_ns {
-                continue;
-            }
-            let p = &m.path[..m.n as usize];
-            if m.id != mounts()[mi].as_ref().unwrap().id
-                && p.len() > rn
-                && p[..rn] == rb[..rn]
-                && p[rn] == b'/'
-            {
-                apply(m);
-            }
-        }
-    }
+    mount_attr_commit(
+        mi, set_ms, clr_ms, prop, flags & AT_RECURSIVE != 0,
+    );
     0
 }
 

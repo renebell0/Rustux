@@ -495,6 +495,151 @@ int main(void) {
               && rmdir("/t_mm2") == 0, "rmdir mount dirs");
     }
 
+    // ---- open_tree_attr(467)/file_getattr(468)/file_setattr(469)
+    {
+        unsigned long long attr[4];
+        unsigned long long fa[5];
+
+        check(mkdir("/t_oa", 0755) == 0, "mkdir /t_oa");
+        check(mkdir("/t_oa2", 0755) == 0, "mkdir /t_oa2");
+        check(mount("tmpfs", "/t_oa", "tmpfs", 0, 0) == 0,
+              "mount /t_oa");
+        // uattr NULL requires usize 0
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 0, 0, 32) < 0
+              && errno == EINVAL, "open_tree_attr null uattr EINVAL");
+        // path resolution runs before attr validation (FD_PREPARE)
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/no_such_x", 0,
+                      (unsigned long)attr, 8) < 0 && errno == ENOENT,
+              "open_tree_attr path beats attr");
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 0,
+                      (unsigned long)attr, 8) < 0 && errno == EINVAL,
+              "open_tree_attr short usize EINVAL");
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 0,
+                      (unsigned long)attr, 5000) < 0 && errno == E2BIG,
+              "open_tree_attr huge usize E2BIG");
+        // all-zero attr is a nop but still publishes the fd
+        memset(attr, 0, sizeof attr);
+        int nf = syscall(467, AT_FDCWD, "/t_oa", 0,
+                         (unsigned long)attr, 32);
+        check(nf >= 0, "open_tree_attr nop attr fd");
+        if (nf >= 0) close(nf);
+        // RDONLY through open_tree_attr on the attached mount
+        memset(attr, 0, sizeof attr);
+        attr[0] = 1;
+        int rf = syscall(467, AT_FDCWD, "/t_oa", 0,
+                         (unsigned long)attr, 32);
+        check(rf >= 0, "open_tree_attr rdonly fd");
+        if (rf >= 0) close(rf);
+        errno = 0;
+        check(open("/t_oa/x", O_CREAT | O_WRONLY, 0644) < 0
+              && errno == EROFS, "EROFS after open_tree_attr rdonly");
+        memset(attr, 0, sizeof attr);
+        attr[1] = 1; // attr_clr RDONLY
+        check(syscall(467, AT_FDCWD, "/t_oa", 0,
+                      (unsigned long)attr, 32) >= 0,
+              "open_tree_attr clr rdonly");
+        int wfd = open("/t_oa/x", O_CREAT | O_WRONLY, 0644);
+        check(wfd >= 0, "writable after open_tree_attr clr");
+        if (wfd >= 0) close(wfd);
+        // clone + attr: the detached copy carries the flags
+        memset(attr, 0, sizeof attr);
+        attr[0] = 8; // MOUNT_ATTR_NOEXEC
+        int cf = syscall(467, AT_FDCWD, "/t_oa", 1,
+                         (unsigned long)attr, 32);
+        check(cf >= 0, "open_tree_attr clone+noexec fd");
+        if (cf >= 0) {
+            check(syscall(429, cf, "", AT_FDCWD, "/t_oa2", 4) == 0,
+                  "move_mount noexec clone");
+            check(has_mount("tmpfs", "/t_oa2", "tmpfs", "noexec")
+                  || has_mount("tmpfs", "/t_oa2", "tmpfs", "rw,noexec"),
+                  "clone carries noexec");
+            close(cf);
+        }
+        // attr validation ladder (post-resolve)
+        attr[0] = 3; attr[1] = 3; // set & clr overlap
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 1,
+                      (unsigned long)attr, 32) < 0 && errno == EINVAL,
+              "open_tree_attr overlap EINVAL");
+        attr[0] = 0x200000; // NOSYMFOLLOW — known upstream bit
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 0,
+                      (unsigned long)attr, 32) >= 0,
+              "open_tree_attr nosymfollow ok");
+        attr[0] = 0x100; // undefined attr bit -> EINVAL
+        errno = 0;
+        check(syscall(467, AT_FDCWD, "/t_oa", 0,
+                      (unsigned long)attr, 32) < 0 && errno == EINVAL,
+              "open_tree_attr bad attr bit EINVAL");
+        // file_getattr(468): EOPNOTSUPP after a successful lookup
+        memset(fa, 0, sizeof fa);
+        errno = 0;
+        check(syscall(468, AT_FDCWD, "/t_oa/x", fa, 24, 0) < 0
+              && errno == EOPNOTSUPP, "file_getattr EOPNOTSUPP");
+        errno = 0;
+        check(syscall(468, AT_FDCWD, "/t_oa/x", fa, 8, 0) < 0
+              && errno == EINVAL, "file_getattr short usize EINVAL");
+        errno = 0;
+        check(syscall(468, AT_FDCWD, "/t_oa/x", fa, 5000, 0) < 0
+              && errno == E2BIG, "file_getattr huge usize E2BIG");
+        errno = 0;
+        check(syscall(468, AT_FDCWD, "/t_oa/x", fa, 24, 0x2000) < 0
+              && errno == EINVAL, "file_getattr bad at_flags EINVAL");
+        errno = 0;
+        check(syscall(468, AT_FDCWD, "/no_such_x", fa, 24, 0) < 0
+              && errno == ENOENT, "file_getattr ENOENT");
+        int xfd = open("/t_oa/x", O_RDONLY);
+        check(xfd >= 0, "open /t_oa/x for EMPTY_PATH");
+        errno = 0;
+        check(syscall(468, xfd, 0, fa, 24, 0x1000) < 0
+              && errno == EOPNOTSUPP, "file_getattr EMPTY_PATH fd");
+        errno = 0;
+        check(syscall(468, xfd, 0, fa, 24, 0) < 0
+              && errno == EFAULT, "file_getattr null name EFAULT");
+        if (xfd >= 0) close(xfd);
+        // file_setattr(469): struct validation precedes the lookup
+        memset(fa, 0, sizeof fa);
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 24, 0) < 0
+              && errno == EOPNOTSUPP, "file_setattr EOPNOTSUPP");
+        fa[0] = 1; // FS_XFLAG_REALTIME — inside the mask
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 24, 0) < 0
+              && errno == EOPNOTSUPP, "file_setattr xflags EOPNOTSUPP");
+        fa[0] = 0x80000000ULL; // HASATTR — inside FS_XFLAGS_MASK
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 24, 0) < 0
+              && errno == EOPNOTSUPP, "file_setattr HASATTR EOPNOTSUPP");
+        fa[0] = 4; // bit 2 is the one gap in FS_XFLAGS_MASK
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 24, 0) < 0
+              && errno == EINVAL, "file_setattr bad xflags EINVAL");
+        // usize>24: zero tail passes, nonzero tail is E2BIG — and
+        // struct validation beats a bad path like upstream.
+        memset(fa, 0, sizeof fa);
+        fa[0] = 1; fa[3] = 1;
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 32, 0) < 0
+              && errno == E2BIG, "file_setattr nonzero tail E2BIG");
+        fa[3] = 0;
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/t_oa/x", fa, 32, 0) < 0
+              && errno == EOPNOTSUPP, "file_setattr zero tail ok");
+        fa[0] = 4; // still EINVAL — struct validation beats lookup
+        errno = 0;
+        check(syscall(469, AT_FDCWD, "/no_such_x", fa, 24, 0) < 0
+              && errno == EINVAL, "file_setattr validate beats ENOENT");
+        check(umount2("/t_oa2", 0) == 0, "umount /t_oa2");
+        check(umount2("/t_oa", 0) == 0, "umount /t_oa");
+        check(unlink("/t_oa/x") == 0, "unlink attr file");
+        check(rmdir("/t_oa2") == 0 && rmdir("/t_oa") == 0,
+              "rmdir attr dirs");
+    }
+
     // ---- pivot_root(155) ---------------------------------------
     {
         check(mkdir("/t_pv", 0755) == 0, "mkdir /t_pv");

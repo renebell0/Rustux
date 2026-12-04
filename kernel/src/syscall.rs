@@ -744,6 +744,12 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         464 => sys_getxattrat(a1, a2, a3, a4, a5, a6),
         465 => sys_listxattrat(a1, a2, a3, a4, a5),
         466 => sys_removexattrat(a1, a2, a3, a4),
+        // v6.19 tail: open_tree+mount_attr, the fileattr pair
+        // (EOPNOTSUPP — no fs fileattr state), and listns.
+        467 => sys_open_tree_attr(a1, a2, a3, a4, a5),
+        468 => sys_file_getattr(a1, a2, a3, a4, a5),
+        469 => sys_file_setattr(a1, a2, a3, a4, a5),
+        470 => user::sys_listns(a1, a2, a3, a4),
         447 => user::fd_memfd_secret(a1),
         // small classics: select is pselect with a timeval
         // converted in place; msync validates then no-ops (eager
@@ -1572,6 +1578,11 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         432 => user::sys_fsmount(a1, a2, a3),
         433 => sys_fspick(a1, a2, a3),
         442 => sys_mount_setattr(a1, a2, a3, a4, a5),
+        // v6.19 tail — i386 numbers coincide with x86-64 here.
+        467 => sys_open_tree_attr(a1, a2, a3, a4, a5),
+        468 => sys_file_getattr(a1, a2, a3, a4, a5),
+        469 => sys_file_setattr(a1, a2, a3, a4, a5),
+        470 => user::sys_listns(a1, a2, a3, a4),
         // run-494: clock/timex family. adjtimex(124) and
         // clock_adjtime(343) take old_timex32 (all s32 fields,
         // 120B); the _time64 nrs share the fixed-width
@@ -2592,6 +2603,56 @@ fn sys_open_tree(dfd: u64, path: u64, flags: u64) -> u64 {
         Err(e) => return e,
     };
     user::sys_open_tree(dfd, &name[..n], flags)
+}
+
+/// open_tree_attr(467): open_tree plus a trailing mount_attr —
+/// path is NULL-tolerant like open_tree's.
+fn sys_open_tree_attr(
+    dfd: u64, path: u64, flags: u64, uattr: u64, usize_: u64,
+) -> u64 {
+    let mut name = [0u8; 257];
+    let n = if path == 0 {
+        0
+    } else {
+        match copy_user_path(path, &mut name) {
+            Ok(n) => n,
+            Err(e) => return e,
+        }
+    };
+    user::sys_open_tree_attr(dfd, &name[..n], flags, uattr, usize_)
+}
+
+/// file_getattr(468)/file_setattr(469): dfd-relative path lookup
+/// feeding a struct file_attr; the path pointer may be NULL (the
+/// fd's own path answers under AT_EMPTY_PATH).
+fn sys_file_getattr(
+    dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64,
+) -> u64 {
+    let mut name = [0u8; 257];
+    let n = if path == 0 {
+        0
+    } else {
+        match copy_user_path(path, &mut name) {
+            Ok(n) => n,
+            Err(e) => return e,
+        }
+    };
+    user::sys_file_getattr(dfd, &name[..n], ufattr, usize_, at_flags)
+}
+
+fn sys_file_setattr(
+    dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64,
+) -> u64 {
+    let mut name = [0u8; 257];
+    let n = if path == 0 {
+        0
+    } else {
+        match copy_user_path(path, &mut name) {
+            Ok(n) => n,
+            Err(e) => return e,
+        }
+    };
+    user::sys_file_setattr(dfd, &name[..n], ufattr, usize_, at_flags)
 }
 
 /// move_mount(429): two dirfd+path pairs, both NULL-tolerant under
