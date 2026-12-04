@@ -915,6 +915,7 @@ int main(void) {
             int dl = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
             check(dl > 0, "getdents /proc");
             int saw_self = 0, saw_pid = 0, saw_uptime = 0;
+            int saw_tself = 0;
             char pp[16];
             snprintf(pp, sizeof(pp), "%d", getpid());
             for (int off = 0; dl > 0 && off < dl; ) {
@@ -926,11 +927,13 @@ int main(void) {
                 } *de = (void *)(dbuf + off);
                 if (strcmp(de->name, "self") == 0) saw_self = 1;
                 if (strcmp(de->name, "uptime") == 0) saw_uptime = 1;
+                if (strcmp(de->name, "thread-self") == 0) saw_tself = 1;
                 if (strcmp(de->name, pp) == 0) saw_pid = 1;
                 off += de->rlen;
             }
             check(saw_self && saw_uptime, "proc lists self+uptime");
             check(saw_pid, "proc lists own pid");
+            check(saw_tself, "proc lists thread-self");
             close(dfd);
         }
 
@@ -1180,6 +1183,51 @@ int main(void) {
         check(n2 == 1 && pbuf[0] == '/', "readlink cwd -> /");
         n2 = readlink("/proc/self/root", pbuf, sizeof(pbuf) - 1);
         check(n2 == 1 && pbuf[0] == '/', "readlink root -> /");
+
+        /* run-526: /proc/thread-self — the per-thread magic link.
+           Single-threaded here, so tgid == tid == getpid(). */
+        {
+            char want[64];
+            snprintf(want, sizeof(want), "/proc/%d/task/%d",
+                     getpid(), getpid());
+            n2 = readlink("/proc/thread-self", pbuf,
+                          sizeof(pbuf) - 1);
+            check(n2 > 0 && (pbuf[n2] = 0,
+                  strcmp(pbuf, want) == 0),
+                  "readlink thread-self -> tid dir");
+            struct stat tst, lst;
+            check(lstat("/proc/thread-self", &lst) == 0 &&
+                  S_ISLNK(lst.st_mode), "lstat thread-self link");
+            check(stat("/proc/thread-self", &tst) == 0 &&
+                  S_ISDIR(tst.st_mode), "stat thread-self dir");
+            fd = open("/proc/thread-self/stat", O_RDONLY);
+            n2 = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
+            check(fd >= 0 && n2 > 0 && (pbuf[n2] = 0,
+                  strstr(pbuf, "iotest") != NULL),
+                  "thread-self/stat comm");
+            if (fd >= 0) close(fd);
+            fd = open("/proc/thread-self", O_RDONLY | O_DIRECTORY);
+            check(fd >= 0, "open thread-self dir");
+            if (fd >= 0) {
+                char tdb[1024];
+                int tdl = syscall(SYS_getdents64, fd, tdb,
+                                  sizeof(tdb));
+                int sawcomm = 0, sawtask = 0;
+                for (int o = 0; tdl > 0 && o < tdl;) {
+                    struct {
+                        unsigned long ino, off2;
+                        unsigned short rlen;
+                        unsigned char type;
+                        char name[];
+                    } *de = (void *)(tdb + o);
+                    if (!strcmp(de->name, "comm")) sawcomm = 1;
+                    if (!strcmp(de->name, "task")) sawtask = 1;
+                    o += de->rlen;
+                }
+                check(sawcomm && !sawtask, "thread-self leaves");
+                close(fd);
+            }
+        }
 
         /* fd dir: our std streams appear by number. */
         fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY);

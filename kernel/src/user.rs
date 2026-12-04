@@ -28081,6 +28081,7 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc");
     dir_add(dpath, &mut names, &mut n, b"proc/self");
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
+    dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
@@ -30316,6 +30317,7 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
     // Linux; stat (follow) resolves them instead.
     if nofollow {
         let is_link = path == b"proc/self"
+            || path == b"proc/thread-self"
             || match proc_parse(path) {
                 Some(ProcEnt::Task(_, l)) => {
                     l == b"exe" || l == b"cwd" || l == b"root"
@@ -31713,7 +31715,10 @@ fn is_file(p: &[u8]) -> bool {
     // fd links stat/open their target, so they count as files.
     !matches!(
         proc_parse(p),
-        Some(ProcEnt::TaskDir) | Some(ProcEnt::NetDir) | None
+        Some(ProcEnt::TaskDir)
+            | Some(ProcEnt::NetDir)
+            | Some(ProcEnt::ThreadSelf)
+            | None
     )
 }
 
@@ -31735,7 +31740,11 @@ fn dir_exists(p: &[u8]) -> bool {
     if p.is_empty() || vdir_find(p).is_some() {
         return true;
     }
-    if p == b"proc" || p == b"proc/self" || p == b"proc/net" {
+    if p == b"proc"
+        || p == b"proc/self"
+        || p == b"proc/net"
+        || p == b"proc/thread-self"
+    {
         return true;
     }
     // "proc/<pid>" is a dir while the task lives (zombies included,
@@ -31818,6 +31827,11 @@ enum ProcEnt {
     NetDir,
     /// proc/net/<file> — a generated file from PROC_NFILES.
     NetFile(&'static [u8]),
+    /// proc/thread-self — the caller's own tid dir. Like proc/self
+    /// it's a magic link, but scoped to the THREAD: upstream
+    /// resolves it to /proc/<tgid>/task/<tid>, never the bare tgid
+    /// dir. Bare path only — leaves parse straight to Task(CUR_I).
+    ThreadSelf,
 }
 
 /// Synthetic files under /proc/net — the subset with real backing
@@ -31920,6 +31934,29 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .iter()
             .find(|f| **f == leaf)
             .map(|f| ProcEnt::NetFile(*f));
+    }
+    // /proc/thread-self — upstream's per-thread magic link. The
+    // caller's slot IS its tid, so leaf access mirrors the
+    // task/<tid> subset (no nested task/ns, no fd dirs).
+    if rest == b"thread-self" {
+        return Some(ProcEnt::ThreadSelf);
+    }
+    if let Some(leaf) = rest.strip_prefix(b"thread-self/") {
+        if leaf.is_empty() || leaf.contains(&b'/') {
+            return None;
+        }
+        return PROC_TFILES
+            .iter()
+            .find(|f| {
+                **f == leaf
+                    && **f != b"fd"
+                    && **f != b"fdinfo"
+                    && **f != b"task"
+                    && **f != b"ns"
+            })
+            .map(|f| {
+                ProcEnt::Task(unsafe { *core::ptr::addr_of!(CUR_I) }, *f)
+            });
     }
     let Some(i) = rest.iter().position(|&c| c == b'/') else {
         return PROC_GFILES
@@ -32731,7 +32768,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         ProcEnt::TaskFd(..)
         | ProcEnt::TaskDir
         | ProcEnt::Ns(..)
-        | ProcEnt::NetDir => {}
+        | ProcEnt::NetDir
+        | ProcEnt::ThreadSelf => {}
     }
 }
 
@@ -32837,6 +32875,19 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let t = tasks.get(cur)?.as_ref()?;
         let mut s = klib::seqbuf::SeqBuf::new(out);
+        s.printf(b"%d", &[klib::fmt::Arg::I(t.pid as i64)]);
+        return Some(s.used());
+    }
+    if path == b"proc/thread-self" {
+        // Upstream's link text is the tid dir's absolute path —
+        // /proc/<tgid>/task/<tid> in the global pid numbers.
+        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let t = tasks.get(cur)?.as_ref()?;
+        let mut s = klib::seqbuf::SeqBuf::new(out);
+        s.puts(b"/proc/");
+        s.printf(b"%d", &[klib::fmt::Arg::I(t.tgid as i64)]);
+        s.puts(b"/task/");
         s.printf(b"%d", &[klib::fmt::Arg::I(t.pid as i64)]);
         return Some(s.used());
     }
@@ -34830,7 +34881,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         FdKind::File(crate::cpio::find(arc, path).unwrap())
     } else if !matches!(
         proc_parse(path),
-        None | Some(ProcEnt::TaskDir) | Some(ProcEnt::NetDir)
+        None
+            | Some(ProcEnt::TaskDir)
+            | Some(ProcEnt::NetDir)
+            | Some(ProcEnt::ThreadSelf)
     ) {
         // Generated /proc files are read-only like the archive —
         // checked BEFORE the snapshot frame is rendered so an
@@ -55240,6 +55294,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc");
     dir_add(dpath, &mut names, &mut n, b"proc/self");
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
+    dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
@@ -55303,6 +55358,21 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         if rest == b"net" {
             // /proc/net — the PROC_NFILES leaves.
             for f in PROC_NFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"thread-self" {
+            // The caller's tid dir — the task/<tid> leaf subset.
+            for f in PROC_TFILES {
+                if f == b"fd".as_slice()
+                    || f == b"fdinfo".as_slice()
+                    || f == b"task".as_slice()
+                    || f == b"ns".as_slice()
+                {
+                    continue;
+                }
                 if n < names.len() {
                     names[n] = Some(f);
                     n += 1;
