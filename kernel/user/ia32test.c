@@ -2820,6 +2820,68 @@ void main32(void) {
         }
     }
 
+    // run-517: last int80 reuses — reboot magic check, old_mmap(90)
+    // struct unpack, ioperm/iopl under their i386 numbers (101/110,
+    // not the x86-64 173/172), vhangup(111).
+    {
+        // reboot(88): bad magic -> EINVAL before any state change;
+        // never probe a real cmd.
+        checkl(sc3(88, 0, 0, 0) == -22, __LINE__);
+        checkl(sc3(88, 0xfee1dead, 0x1234, 0) == -22, __LINE__); // bad magic2
+        // old_mmap(90): 24B mmap_arg_struct {addr,len,prot,flags,
+        // fd,pgoff-in-pages} -> anonymous private RW mapping.
+        struct { unsigned int a, l, p, f, d, o; } ma;
+        ma.a = 0; ma.l = 0x1000; ma.p = 3; ma.f = 0x22;
+        ma.d = 0xffffffff; ma.o = 0;
+        long om = sc1(90, (long)&ma);
+        checkl(om > 0 && (om & 0xfff) == 0, __LINE__);
+        if (om > 0) {
+            *(volatile int *)om = 0x1234;
+            checkl(*(volatile int *)om == 0x1234, __LINE__);
+            checkl(sc3(91, om, 0x1000, 0) == 0, __LINE__); // munmap
+        }
+        // EFAULT on a short/bad struct pointer.
+        checkl(sc1(90, 0x10) == -14, __LINE__);
+        // ioperm(101)/iopl(110): out-of-range ioperm EINVALs without
+        // touching the bitmap; iopl(4) EINVALs; iopl(0) lowers to
+        // an always-allowed level.
+        checkl(sc3(101, 70000, 1, 1) == -22, __LINE__);
+        checkl(sc3(101, 0xf800, 0x2000, 1) == -22, __LINE__); // end > 64k
+        checkl(sc3(101, 0x3f8, 1, 0) == 0, __LINE__); // revoke: already denied
+        checkl(sc1(110, 4) == -22, __LINE__);
+        checkl(sc1(110, 0) == 0, __LINE__);
+        // vhangup(111): calling it in-session would SIGHUP the
+        // console foreground pgrp for real — every spawned task sits
+        // in session 1 == CONSOLE_SID. Probe through forked children
+        // instead: setsid escapes the console session -> clean 0;
+        // setuid(1) hits the uid gate -> EPERM. Neither reaches the
+        // kill path.
+        long vh = sc0(2);
+        if (vh == 0) {
+            int bad = 0;
+            sc1(66, 0); // setsid — child is no pgrp leader post-fork
+            if (sc0(111) != 0) bad |= 1;
+            sc1(1, bad);
+        }
+        if (vh > 0) {
+            int wst = -1;
+            sc3(7, vh, (long)&wst, 0);
+            checkl(wst == 0, __LINE__);
+        }
+        long vh2 = sc0(2);
+        if (vh2 == 0) {
+            int bad = 0;
+            sc1(213, 1); // setuid32(1)
+            if (sc0(111) != (long)-1) bad |= 1;
+            sc1(1, bad);
+        }
+        if (vh2 > 0) {
+            int wst = -1;
+            sc3(7, vh2, (long)&wst, 0);
+            checkl(wst == 0, __LINE__);
+        }
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

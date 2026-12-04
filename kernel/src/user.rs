@@ -12296,6 +12296,41 @@ pub fn sys_mmap(
     va
 }
 
+/// old_mmap(90): the pre-mmap2 i386 entry — a pointer to
+/// struct mmap_arg_struct {addr,len,prot,flags,fd,pgoff}, six u32s.
+/// pgoff is in page units like mmap2's, so it shifts 12 into the
+/// byte offset sys_mmap expects.
+pub fn sys_old_mmap32(arg: u64) -> u64 {
+    const ENOMEM: u64 = (-12i64) as u64;
+    const EFAULT: u64 = (-14i64) as u64;
+    if !range_ok(arg, 24) {
+        return EFAULT;
+    }
+    // SAFETY: validated readable user range (24 bytes).
+    let a = unsafe {
+        let p = arg as *const u32;
+        [
+            p.read_unaligned(),
+            p.add(1).read_unaligned(),
+            p.add(2).read_unaligned(),
+            p.add(3).read_unaligned(),
+            p.add(4).read_unaligned(),
+            p.add(5).read_unaligned(),
+        ]
+    };
+    match (a[5] as u64).checked_shl(12) {
+        Some(off) => sys_mmap(
+            a[0] as u64,
+            a[1] as u64,
+            a[2] as u64,
+            a[3] as u64,
+            a[4] as u64,
+            off,
+        ),
+        None => ENOMEM,
+    }
+}
+
 /// Map `phys` into `t`'s user space at `va` — map_page's twin for a
 /// caller-supplied frame (shm segments own the frames, the task only
 /// references them). Intermediates allocate like map_page.
@@ -59092,7 +59127,11 @@ pub fn sys_ioperm(from: u64, num: u64, on: u64) -> u64 {
     if uid != 0 {
         return EPERM_;
     }
-    if from.checked_add(num).is_none_or(|end| end <= from || end > 65536) {
+    // Upstream validates from+num <= IO_BITMAP_BITS and from <=
+    // IO_BITMAP_BITS — num==0 is a legal no-op, not EINVAL.
+    if from > 65536
+        || from.checked_add(num).is_none_or(|end| end > 65536)
+    {
         return EINVAL;
     }
     let i = match iops().iter().position(|c| matches!(c, Some(c) if c.tgid == tgid))

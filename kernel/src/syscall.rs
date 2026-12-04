@@ -1657,6 +1657,16 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         470 => user::sys_listns(a1, a2, a3, a4),
         471 => user::sys_rseq_slice_yield(),
         472 => user::sys_fchroot(a1, a2),
+        // run-517: the last implementable int80 reuses — numbers
+        // differ from x86-64 here (i386 ioperm/iopl are 101/110,
+        // vhangup 111, reboot 88). old_mmap(90) unpacks the 24B
+        // mmap_arg_struct; ustat(62) stays ENOSYS — it needs a
+        // dev_t->superblock lookup our flat fs model lacks.
+        88 => user::sys_reboot(a1, a2, a3),
+        90 => user::sys_old_mmap32(a1),
+        101 => user::sys_ioperm(a1, a2, a3),
+        110 => user::sys_iopl(ctx, a1),
+        111 => user::sys_vhangup(),
         // run-494: clock/timex family. adjtimex(124) and
         // clock_adjtime(343) take old_timex32 (all s32 fields,
         // 120B); the _time64 nrs share the fixed-width
