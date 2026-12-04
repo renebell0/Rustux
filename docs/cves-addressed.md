@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**675 unique CVEs recorded.**
+**678 unique CVEs recorded.**
 
 ## klib ports
 
@@ -34,6 +34,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2001-1384 | run-422 | proof-completed in-tree — the SEIZE+file-flag choreography now validates end-to-end: victim drops to uid 1000 via `setresuid(1000,1000,0)`, the same-uid tracer `PTRACE_SEIZE`s suc… |
 | CVE-2001-1384 | run-422 | proof-completed in-tree — the SEIZE+file-flag choreography now validates end-to-end: victim drops to uid 1000 via `setresuid(1000,1000,0)`, the same-uid tracer `PTRACE_SEIZE`s suc… |
 | CVE-2001-1384 | run-422 | proof-completed in-tree — the SEIZE+file-flag choreography now validates end-to-end: victim drops to uid 1000 via `setresuid(1000,1000,0)`, the same-uid tracer `PTRACE_SEIZE`s suc… |
+| CVE-2002-1571 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2004-0001 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2004-0997 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2004-1070 | PT_INTERP dynamic ELF: Elf::interp() (first-PT_INTERP-only, absolute NUL path bounded 4Ki… | RUN-TIME BUG CAUGHT BY REAL ld.so: glibc ld.so dedupes shared objects by (st_dev,st_ino) — sys_fstat reported ino=0 for every cpio member, so libc.so.6 aliased ld.so's own object,… |
@@ -657,6 +658,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38314 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… | audit run-24 scoped quick (security-audit skill): 0 confirmed; nv-24-1 RECOVER tolerated recorded; cve-now checked: CVE-2026-34961, CVE-2025-38314, CVE-2026-99682, CVE-2026-80808,… |
 | CVE-2025-38314 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… | audit run-24 scoped quick (security-audit skill): 0 confirmed; nv-24-1 RECOVER tolerated recorded; cve-now checked: CVE-2026-34961, CVE-2025-38314, CVE-2026-99682, CVE-2026-80808,… |
 | CVE-2025-38314 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… | audit run-25 scoped quick (security-audit skill): 0 confirmed; clamp hardening applied in-run; cve-now checked: CVE-2025-40292, CVE-2025-38551, CVE-2010-0741, CVE-2025-38314 class… |
+| CVE-2025-38345 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2025-38349 | epoll: create(213)/create1(291)/ctl(233)/wait(232)/pwait(281) — interest pins OFD index (… | all n/a by construction: single-threaded kernel so no refcount-under-lock; interests pin OFD indices validated per scan and purged at OFD teardown (no dangling epitem); fixed-slot… |
 | CVE-2025-38352 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
 | CVE-2025-38432 | udp/dhcp (ipv4) | csum field zeroed before csum4 (CVE-2025-38432 fix shape); no MSG_PEEK/socket layer — 2016-10229 n/a; malformed csums dropped-and-reposted not error-looped (2015-5364/66 class abs… |
@@ -1047,6 +1049,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-9494 | run-430 |  |
 | CVE-2026-97594 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-97594 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
+| CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… | audit run-38 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-97986, CVE-2026-97987, CVE-2026-13216 — handled or n/a. Verified: make run exit 33, 78 tas… |
