@@ -23018,6 +23018,11 @@ fn ring_writable(t: &Task, ri: usize) -> bool {
 static mut KEYS: [Option<Key>; MAX_KEYS] = [const { None }; MAX_KEYS];
 static mut KEYRINGS: [Option<Keyring>; MAX_KEYRINGS] =
     [const { None }; MAX_KEYRINGS];
+
+/// Creator gid per KEYS slot for /proc/keys — a parallel array so
+/// Key stays bit-identical (the run-531 .bss-layout lesson); written
+/// at mint alongside the key, read only for live slots.
+static mut KEY_GIDS: [u32; MAX_KEYS] = [0; MAX_KEYS];
 static mut KEY_SER: u32 = 0x100;
 
 fn keys() -> &'static mut [Option<Key>; MAX_KEYS] {
@@ -23211,6 +23216,9 @@ pub fn sys_add_key(
         };
     }
     ks[i] = Some(k);
+    unsafe {
+        (*core::ptr::addr_of_mut!(KEY_GIDS))[i] = t.egid;
+    }
     ks[i].as_ref().unwrap().serial as u64
 }
 
@@ -31875,10 +31883,11 @@ const PROC_TFILES: [&[u8]; 16] = [
     b"task", b"mem", b"ns",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 15] = [
+const PROC_GFILES: [&[u8]; 16] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
     b"filesystems", b"mounts", b"partitions", b"diskstats",
     b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo", b"vmstat",
+    b"keys",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32730,6 +32739,54 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 v[181] = bdef; // balloon_deflate
                 for i in 0..197 {
                     s.printf(b"%s %u\n", &[Arg::S(VMN[i]), Arg::U(v[i])]);
+                }
+            }
+            b"keys" => {
+                // /proc/keys — upstream security/keys/proc.c
+                // proc_keys_show layout: "%08x %c%c%c%c%c%c%c %5d
+                // %4s %08x %5d %5d %-9.9s " then the type describe
+                // (the user-key description) and '\n'. Rows pass the
+                // KEY_NEED_VIEW gate like upstream's
+                // key_task_permission — possessor/user/other view
+                // bits, revoked keys still listed (they read
+                // negative -> 'N'+'R'). Keyrings aren't keys in this
+                // model, so only real KEYS entries appear; gid comes
+                // from the KEY_GIDS parallel array (creator egid).
+                let Some(t) = cur_mut() else { return };
+                let ks = keys();
+                let kg = unsafe { &*core::ptr::addr_of!(KEY_GIDS) };
+                for (i, slot) in ks.iter().enumerate() {
+                    let Some(k) = slot else { continue };
+                    // VIEW need=0x1, same nibble positions as
+                    // key_usable but WITHOUT its revoked gate —
+                    // upstream lists revoked keys too.
+                    let view = (key_possessed(t, k) && (k.perm >> 24) & 1 != 0)
+                        || (k.owner == t.uid && (k.perm >> 16) & 1 != 0)
+                        || (k.perm & 1) != 0;
+                    if !view {
+                        continue;
+                    }
+                    s.printf(
+                        b"%08x %c%c%c%c%c%c%c %5d %4s %08x %5d %5d %-9.9s ",
+                        &[
+                            Arg::U(k.serial as u64),
+                            Arg::C(b'I' as i64), // instantiated at mint
+                            Arg::C(if k.revoked { b'R' } else { b'-' } as i64),
+                            Arg::C(b'-' as i64), // dead — unmodeled
+                            Arg::C(b'-' as i64), // in-quota — no quota accounting
+                            Arg::C(b'U' as i64), // user-constructed (add_key)
+                            Arg::C(if k.revoked { b'N' } else { b'-' } as i64),
+                            Arg::C(b'-' as i64), // invalidated — unmodeled
+                            Arg::I(k.rings.count_ones() as i64),
+                            Arg::S(b"perm"),
+                            Arg::U(k.perm as u64),
+                            Arg::I(k.owner as i64),
+                            Arg::I(kg[i] as i64),
+                            Arg::S(&k.typ[..k.typlen as usize]),
+                        ],
+                    );
+                    s.putmem(&k.desc[..k.dlen as usize]);
+                    s.putc(b'\n');
                 }
             }
             _ => {}

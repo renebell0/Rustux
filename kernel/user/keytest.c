@@ -9,6 +9,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/types.h>
+#include <fcntl.h>
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -118,6 +119,30 @@ int main(void) {
     // re-add after revoke -> fresh serial
     k1 = addkey("user", "k1", "again", 5, K_PROCESS);
     check(k1 > 0, "re-add after revoke");
+
+    // ---- /proc/keys ------------------------------------------
+    // Upstream proc_keys_show rows: serial flags usage perm
+    // permhex uid gid type description. k1 ("k1" desc) and k2
+    // ("k2" desc) are both live and viewable by this uid.
+    {
+        char kbuf[2048];
+        char shex[16];
+        int kfd = open("/proc/keys", O_RDONLY);
+        check(kfd >= 0, "open /proc/keys");
+        long kn = kfd >= 0 ? read(kfd, kbuf, sizeof(kbuf) - 1) : -1;
+        if (kfd >= 0) close(kfd);
+        kbuf[kn > 0 ? kn : 0] = 0;
+        snprintf(shex, sizeof(shex), "%08x", (unsigned)k1);
+        check(kn > 0 && strstr(kbuf, shex) != NULL &&
+              strstr(kbuf, "user") != NULL &&
+              strstr(kbuf, "k1") != NULL && strstr(kbuf, "k2") != NULL,
+              "proc/keys rows");
+        // The flags field must carry the instantiated 'I' and the
+        // user-constructed 'U' at their upstream positions.
+        char *row = strstr(kbuf, shex);
+        check(row != NULL && row[8] == ' ' && row[9] == 'I' &&
+              row[13] == 'U', "proc/keys flags");
+    }
 
     // ---- SEARCH / LINK / UNLINK / CLEAR -----------------------
     long sr = keyctl(10, pr, "user", "k1", 0);
