@@ -206,6 +206,52 @@ int main(void) {
        they now correctly raise — real programs ignore it. */
     signal(SIGPIPE, SIG_IGN);
 
+    /* /proc/net/{tcp,udp} rows for live bound sockets — loopback
+       only, runs even when the wire NIC is absent (make run). */
+    {
+        static char pbuf[8192];
+        struct sockaddr_in pa, pu;
+        memset(&pa, 0, sizeof pa);
+        pa.sin_family = AF_INET;
+        pa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        pa.sin_port = htons(4499);
+        memset(&pu, 0, sizeof pu);
+        pu.sin_family = AF_INET;
+        pu.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        pu.sin_port = htons(4498);
+        int lp = socket(AF_INET, SOCK_STREAM, 0);
+        int ul3 = socket(AF_INET, SOCK_DGRAM, 0);
+        if (lp >= 0 && bind(lp, (struct sockaddr *)&pa, sizeof pa) == 0 &&
+            listen(lp, 1) == 0) {
+            int fd = open("/proc/net/tcp", O_RDONLY);
+            long n = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
+            if (fd >= 0) close(fd);
+            check(n > 0, "proc net tcp read");
+            if (n > 0) {
+                pbuf[n] = 0;
+                check(strstr(pbuf, "local_address") != NULL &&
+                      strstr(pbuf, "00000000:1193") != NULL &&
+                      strstr(pbuf, "00000000:1193 00000000:0000 0A ") !=
+                          NULL,
+                      "proc net tcp listener row");
+            }
+        }
+        if (ul3 >= 0 && bind(ul3, (struct sockaddr *)&pu, sizeof pu) == 0) {
+            int fd = open("/proc/net/udp", O_RDONLY);
+            long n = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
+            if (fd >= 0) close(fd);
+            check(n > 0, "proc net udp read");
+            if (n > 0) {
+                pbuf[n] = 0;
+                check(strstr(pbuf, "local_address") != NULL &&
+                      strstr(pbuf, "00000000:1192") != NULL,
+                      "proc net udp bound row");
+            }
+        }
+        if (lp >= 0) close(lp);
+        if (ul3 >= 0) close(ul3);
+    }
+
     /* DNS query for deb.debian.org -> slirp's resolver 10.0.2.3. */
     const char *qname = "deb.debian.org";
     uint8_t q[256];

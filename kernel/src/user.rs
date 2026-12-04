@@ -31848,8 +31848,9 @@ enum ProcEnt {
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 5] =
-    [b"arp", b"dev", b"route", b"sockstat", b"unix"];
+const PROC_NFILES: [&[u8]; 7] = [
+    b"arp", b"dev", b"route", b"sockstat", b"tcp", b"udp", b"unix",
+];
 
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
 /// object tables (msg queues, shm segments, sem sets), all real.
@@ -32627,6 +32628,121 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         }
                     }
                     s.putc(b'\n');
+                }
+            }
+            b"tcp" => {
+                // net/ipv4/tcp_ipv4.c get_tcp4_sock — one row per
+                // live TCPSOCKS slot in the caller's netns.
+                // src is 0.0.0.0 while the socket is wildcard-bound
+                // (Listen/Init — our bind discards the address) and
+                // our_ip once connect() auto-bound it; tx_queue has
+                // no model (writes go straight to wire) -> 0,
+                // rx_queue is the real buffered length rxl.
+                s.puts(
+                    b"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+                );
+                let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                let ns = net_cur();
+                let mut sl = 0u64;
+                for (i, k) in socks.iter().enumerate() {
+                    let Some(k) = k.as_ref() else { continue };
+                    if k.ns != ns {
+                        continue;
+                    }
+                    sl += 1;
+                    let st = match k.state {
+                        TcpState::Init => 0x07u64,
+                        TcpState::Listen => 0x0a,
+                        TcpState::SynSent => 0x02,
+                        TcpState::SynRecv => 0x03,
+                        TcpState::Estab => 0x01,
+                        TcpState::CloseWait => 0x08,
+                        TcpState::FinWait => 0x04,
+                        TcpState::LastAck => 0x09,
+                        TcpState::Closed => 0x07,
+                    };
+                    let bound = matches!(
+                        k.state,
+                        TcpState::Listen | TcpState::Init
+                    );
+                    let src = if bound {
+                        0u32
+                    } else {
+                        u32::from_le_bytes([10, 0, 2, 15])
+                    };
+                    let mut refs = 1i64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Tcp(j) if j == i) {
+                            refs += 1;
+                        }
+                    }
+                    let last = if matches!(k.state, TcpState::Listen) {
+                        0i64
+                    } else {
+                        -1
+                    };
+                    s.printf(
+                        b"%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08lX %08X %5u %8d %llu %d 0 %lu %lu %u %u %d\n",
+                        &[
+                            Arg::U(sl), Arg::U(src as u64),
+                            Arg::U(k.port as u64),
+                            Arg::U(u32::from_le_bytes(k.peer_ip) as u64),
+                            Arg::U(k.peer_port as u64), Arg::U(st),
+                            Arg::U(0), Arg::U(k.rxl as u64), Arg::U(0),
+                            Arg::U(0), Arg::U(k.ctl_tries as u64),
+                            Arg::U(0), Arg::I(0), Arg::U(i as u64 + 1),
+                            Arg::I(refs), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::I(last),
+                        ],
+                    );
+                }
+            }
+            b"udp" => {
+                // net/ipv4/udp.c udp4_format_sock — UDP is
+                // stateless so st is always 07; src is 0.0.0.0
+                // unless connect() pinned a peer (auto-bound);
+                // rx_queue is the queued datagram's length.
+                s.puts(
+                    b"   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n",
+                );
+                let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                let ns = net_cur();
+                let mut sl = 0u64;
+                for (i, k) in socks.iter().enumerate() {
+                    let Some(k) = k.as_ref() else { continue };
+                    if k.ns != ns {
+                        continue;
+                    }
+                    sl += 1;
+                    let src = if k.peer.is_some() {
+                        u32::from_le_bytes([10, 0, 2, 15])
+                    } else {
+                        0u32
+                    };
+                    let (dst, dstp) = k
+                        .peer
+                        .map(|(p, ip)| (u32::from_le_bytes(ip), p))
+                        .unwrap_or((0, 0));
+                    let rx = k.q.as_ref().map(|d| d.len as u64).unwrap_or(0);
+                    let mut refs = 1i64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Udp(j) if j == i) {
+                            refs += 1;
+                        }
+                    }
+                    s.printf(
+                        b"%5d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08lX %08X %5u %8d %llu %d 0 %u\n",
+                        &[
+                            Arg::U(sl), Arg::U(src as u64),
+                            Arg::U(k.port as u64), Arg::U(dst as u64),
+                            Arg::U(dstp as u64), Arg::U(7), Arg::U(0),
+                            Arg::U(rx), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::I(0), Arg::U(i as u64 + 1),
+                            Arg::I(refs), Arg::U(0),
+                        ],
+                    );
                 }
             }
             _ => {}
