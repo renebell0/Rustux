@@ -1927,7 +1927,7 @@ fn sys_open(path: u64, flags: u64, mode: u64) -> u64 {
 /// happen inside canon_path — AT_FDCWD or absolute resolve against
 /// cwd/root, a real dirfd against the dir it names (EBADF bad fd,
 /// ENOTDIR non-dir). The canonical flat name feeds fd_open.
-fn sys_openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> u64 {
+pub(crate) fn sys_openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,

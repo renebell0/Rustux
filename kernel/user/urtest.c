@@ -160,6 +160,66 @@ int main(void) {
         check(res == -EINVAL, "bad opcode -> cqe EINVAL");
     }
 
+    // ---------- run-520 opcode batch ----------
+    // SQ head==tail==4 here (3+1 consumed). Slots wrap at 8; CQ tail
+    // is 4 and head stays 0 (never consumed) — read cqe slots by
+    // (cq_tail_before + i) & 15.
+    {
+        int rfd2 = open("/motd.txt", O_RDONLY);
+        check(rfd2 >= 0, "batchA: reopen motd");
+        char path[] = "/motd.txt";
+        // sqe indices 0..6 land in ring slots (4+i)&7
+        static const int slot[7] = {4, 5, 6, 7, 0, 1, 2};
+        put_sqe(sqes, 0, 7, -1, 0, 0, 0, 0, 0x700);   // POLL_REMOVE -> -ENOENT
+        put_sqe(sqes, 1, 14, -1, 0, 0, 0, 0, 0x701);  // ASYNC_CANCEL -> -ENOENT
+        put_sqe(sqes, 2, 8, rfd2, 0, 0, 0, 8, 0x702);  // SYNC_FILE_RANGE bad flags -> -EINVAL
+        put_sqe(sqes, 3, 8, rfd2, 0, 0, 0, 0, 0x703);  // SYNC_FILE_RANGE ok -> 0
+        put_sqe(sqes, 4, 18, -100, 0, (uint64_t)path, 0, 0, 0x704); // OPENAT -> fd
+        put_sqe(sqes, 5, 17, rfd2, 0, 4096, 0, 0, 0x705); // FALLOCATE rdonly -> -EBADF
+        put_sqe(sqes, 6, 45, 1, 2, 0, 0, 0, 0x706);    // SOCKET AF_UNIX/DGRAM -> fd
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 7; i++) arr[slot[i]] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 11); // sq tail 4 -> 11
+        long r = uring_enter(fd, 7, 0, 0);
+        check(r == 7, "batchA: enter 7");
+        int32_t res[7];
+        for (int i = 0; i < 7; i++)
+            res[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(res[0] == -ENOENT, "POLL_REMOVE -> -ENOENT");
+        check(res[1] == -ENOENT, "ASYNC_CANCEL -> -ENOENT");
+        check(res[2] == -EINVAL, "SFR bad flags -> -EINVAL");
+        check(res[3] == 0, "SFR ok -> 0");
+        check(res[4] >= 0, "OPENAT motd -> fd");
+        check(res[5] == -EBADF, "FALLOCATE rdonly -> -EBADF");
+        check(res[6] >= 0, "SOCKET unix dgram -> fd");
+        int ofd_ = res[4], sock = res[6];
+
+        // batch B: CLOSE(openfd), BIND(sock), CLOSE(sock) — slots 3,4,5
+        struct sockaddr_un_min { uint16_t fam; char path[108]; } sa;
+        memset(&sa, 0, sizeof sa);
+        sa.fam = 1;
+        const char *pp = "/ur_bnd";
+        for (int i = 0; pp[i]; i++) sa.path[i] = pp[i];
+        put_sqe(sqes, 0, 19, ofd_, 0, 0, 0, 0, 0x710);       // CLOSE -> 0
+        put_sqe(sqes, 1, 56, sock, sizeof(sa), (uint64_t)&sa, 0, 0, 0x711); // BIND -> 0
+        put_sqe(sqes, 2, 19, sock, 0, 0, 0, 0, 0x712);       // CLOSE -> 0
+        arr[3] = 0; arr[4] = 1; arr[5] = 2;
+        ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 14); // sq tail 11 -> 14
+        r = uring_enter(fd, 3, 0, 0);
+        check(r == 3, "batchB: enter 3");
+        int32_t rb[3];
+        for (int i = 0; i < 3; i++)
+            rb[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rb[0] == 0, "CLOSE openfd -> 0");
+        check(rb[1] == 0, "BIND unix dgram -> 0");
+        check(rb[2] == 0, "CLOSE sock -> 0");
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        close(rfd2);
+        unlink("/ur_bnd");
+    }
+
     // ---------- enter arg surface ----------
     {
         errno = 0;
@@ -194,9 +254,15 @@ int main(void) {
         uint32_t *arr = (uint32_t *)((char *)sq + 32);
         uint32_t t = rd32((char *)sq + 4);
         put_sqe(sqes, 4, 0, -1, 0, 0, 0, 0, 0xeee);
-        arr[4] = 4;
+        arr[t & 7] = 4; // ring slot is tail&7 — head==tail==14 here
         wr32((char *)sq + 4, t + 1);
         check(uring_enter(fd, 1, 0, 0) == 1, "enter: eventfd batch");
+        // Assert the cqe is really the NOP — a wrong-slot submit would
+        // post a stale sqe's result and still bump the eventfd.
+        uint32_t ct = rd32((char *)cq + 4);
+        check(*(uint64_t *)((char *)cq + 32 + 16 * ((ct - 1) & 15)) == 0xeee
+              && *(int32_t *)((char *)cq + 32 + 16 * ((ct - 1) & 15) + 8) == 0,
+              "eventfd cqe is the NOP");
         uint64_t cnt = 0;
         check(read(efd, &cnt, 8) == 8 && cnt == 1,
               "eventfd: +1 per cqe batch");

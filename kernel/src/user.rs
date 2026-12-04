@@ -60473,26 +60473,84 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
 /// Run one SQE through the fd layer — the synchronous model means a
 /// cqe lands immediately with the op's result.
 fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
-    let (op, fd, off, addr, len, rwf, ud) = unsafe {
+    let (op, fd, ioprio, off, addr, len, rwf, ud, bufidx, fidx, a3) = unsafe {
         (
             s[0],
             (s.as_ptr().add(4) as *const i32).read_unaligned(),
+            (s.as_ptr().add(2) as *const u16).read_unaligned(),
             (s.as_ptr().add(8) as *const i64).read_unaligned(),
             (s.as_ptr().add(16) as *const u64).read_unaligned(),
             (s.as_ptr().add(24) as *const u32).read_unaligned(),
             (s.as_ptr().add(28) as *const u32).read_unaligned(),
             (s.as_ptr().add(32) as *const u64).read_unaligned(),
+            (s.as_ptr().add(40) as *const u16).read_unaligned(),
+            (s.as_ptr().add(44) as *const u32).read_unaligned(),
+            (s.as_ptr().add(48) as *const u64).read_unaligned(),
         )
     };
     let _ = ud;
+    let _ = a3;
+    // Field aliases per io_uring_sqe: off@8 doubles as addr2, rwf@28
+    // as the per-op flags word, fidx@44 as file_index/splice_fd_in/
+    // optlen, bufidx@40 as buf_index/buf_group. Layouts verified
+    // against upstream io_uring/{net,openclose,sync}.c *_prep.
     match op {
         0 => 0,                                                  // NOP
         1 => fd_preadv2(fd as u64, addr, len as u64, off, 0, false) as i64, // READV
         2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64, // WRITEV
         3 => fd_fsync(fd as u64) as i64,                         // FSYNC
         6 => poll_revents(t, fd, rwf as u16) as i64,             // POLL_ADD
+        7 | 14 => -2, // POLL_REMOVE/ASYNC_CANCEL: nothing parks — -ENOENT
+        8 => {                                                   // SYNC_FILE_RANGE
+            if addr != 0 || bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
+                EINVAL as i64
+            } else {
+                fd_fsync(fd as u64) as i64
+            }
+        }
         9 => fd_sendmsg(ctx, fd as u64, addr, rwf as u64) as i64, // SENDMSG
         10 => fd_recvmsg(ctx, fd as u64, addr, rwf as u64) as i64, // RECVMSG
+        13 => {                                                  // ACCEPT
+            if len != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_accept(ctx, fd as u64, addr, off as u64, rwf as u64) as i64
+            }
+        }
+        16 => {                                                  // CONNECT
+            if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_connect(ctx, fd as u64, addr, off as u64) as i64
+            }
+        }
+        17 => {                                                  // FALLOCATE
+            if bufidx != 0 || rwf != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                sys_fallocate(fd as u64, len as u64, off, addr as i64) as i64
+            }
+        }
+        18 => {                                                  // OPENAT
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                // dirfd arrives zero-extended like the syscall ABI —
+                // sign-extending would turn -1 into u64::MAX, which
+                // canon_path reads as the cwd sentinel (upstream
+                // EBADFs every negative dirfd but -100).
+                crate::syscall::sys_openat((fd as u32) as u64, addr, rwf as u64, len as u64) as i64
+            }
+        }
+        19 => {                                                  // CLOSE
+            if off != 0 || addr != 0 || len != 0 || rwf != 0
+                || bufidx != 0 || fidx != 0
+            {
+                EINVAL as i64
+            } else {
+                fd_close(fd as u64) as i64
+            }
+        }
         22 => {
             if off == -1 { fd_read(ctx, fd as u64, addr, len as u64) as i64 }
             else { fd_pread(fd as u64, addr, len as u64, off) as i64 }
@@ -60501,6 +60559,60 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
             if off == -1 { fd_write(ctx, fd as u64, addr, len as u64) as i64 }
             else { fd_pwrite(fd as u64, addr, len as u64, off) as i64 }
         }                                                        // WRITE
+        26 => {                                                  // SEND
+            // fidx@44 = addr_len u16@44 + __pad3 u16@46 — upstream
+            // EINVALs a nonzero pad3 word.
+            if ioprio != 0 || bufidx != 0 || (len as i32) < 0 || fidx >> 16 != 0 {
+                EINVAL as i64
+            } else {
+                fd_sendto(
+                    ctx,
+                    fd as u64,
+                    addr,
+                    len as u64,
+                    rwf as u64 | MSG_NOSIGNAL,
+                    off as u64,
+                    (fidx & 0xffff) as u64,
+                ) as i64
+            }
+        }
+        27 => {                                                  // RECV
+            if ioprio != 0 || off != 0 || bufidx != 0 || fidx != 0
+                || (len as i32) < 0
+            {
+                EINVAL as i64
+            } else {
+                fd_recvfrom(ctx, fd as u64, addr, len as u64, rwf as u64, 0, 0) as i64
+            }
+        }
+        34 => {                                                  // SHUTDOWN
+            if off != 0 || addr != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_shutdown(fd as u64, len as u64) as i64
+            }
+        }
+        45 => {                                                  // SOCKET
+            if addr != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_socket(fd as u64, off as u64, len as u64) as i64
+            }
+        }
+        56 => {                                                  // BIND
+            if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_bind(fd as u64, addr, off as u64) as i64
+            }
+        }
+        57 => {                                                  // LISTEN
+            if addr != 0 || off != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_listen(fd as u64, len as u64) as i64
+            }
+        }
         _ => EINVAL as i64, // unknown opcode completes EINVAL like Linux
     }
 }
