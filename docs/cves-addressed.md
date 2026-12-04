@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**667 unique CVEs recorded.**
+**670 unique CVEs recorded.**
 
 ## klib ports
 
@@ -573,6 +573,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2024-50066 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
+| CVE-2024-50126 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2024-50182 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2024-50182 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
@@ -732,6 +733,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… | audit run-38 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-97986, CVE-2026-97987, CVE-2026-13216 — handled or n/a. Verified: make run exit 33, 78 tas… |
 | CVE-2026-13478 | installed-root pivot rung: the mounted ext2 root is copied whole into the RAM fs at boot… | audit run-258 scoped quick (security-audit skill): verified the walk bounds, the callback re-entrancy claim, the exact-name gate, and the underlay ordering. No findings. needs_val… |
 | CVE-2026-139274 | run-518 | fixed in-tree — shared sig_dispo_commit across native sigaction + ia32 sigaction_abi + signal(48): mask strip bits 8/18, ignore-shaped flush over all same-tgid tasks; audit also f… |
+| CVE-2026-143196 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2026-19669 | run-364 | fixed in-tree — arrays static + exit_bookkeeping depth-gated deferral queue (recursion structurally impossible) |
 | CVE-2026-22983 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
@@ -766,6 +768,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31613 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… | audit run-120 quick scoped via safe-anything MCP (kernel/ 119 files clean; security-audit skill still absent on disk — limitation recorded) + cve.now entities.search (parsing clas… |
+| CVE-2026-31692 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-31717 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-31721 | epoll EPOLLET+EPOLLONESHOT (depth rung — syscall surface already wired): the documented "… | audit run-99 scoped quick (security-audit skill): 0 confirmed; cve-now epoll class sweep — all kernel epoll CVEs are nesting/lifetime classes absent in the OFD-pin model; ET/ONESH… |
 | CVE-2026-32147 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… | audit run-78 scoped quick (security-audit skill): 0 confirmed, 11-item escape checklist verified. cve-now checked: CVE-2026-35368, CVE-2026-102643, CVE-2014-2383, CVE-2026-55554,… |
