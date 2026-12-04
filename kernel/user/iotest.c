@@ -901,6 +901,37 @@ int main(void) {
         }
         if (fd >= 0) close(fd);
 
+        /* /proc/kmsg — the CAP_SYSLOG-gated printk stream. Root
+           reads pending ring records off the shared cursor; the
+           file stats 0400 and a foreign uid never opens it. */
+        fd = open("/proc/kmsg", O_RDONLY);
+        check(fd >= 0, "open /proc/kmsg");
+        if (fd >= 0) {
+            check(fstat(fd, &pst) == 0 && S_ISREG(pst.st_mode) &&
+                  (pst.st_mode & 07777) == 0400,
+                  "kmsg fstat 0400 reg");
+            static char kb[2048];
+            long kn = read(fd, kb, sizeof(kb) - 1);
+            check(kn > 0, "kmsg read records");
+            if (kn > 0) {
+                kb[kn] = 0;
+                check(strstr(kb, "rustux") != NULL,
+                      "kmsg record text");
+            }
+            close(fd);
+        }
+        pid_t kk = fork();
+        if (kk == 0) {
+            setuid(1000);
+            int kfd = open("/proc/kmsg", O_RDONLY);
+            _exit(kfd < 0 && errno == EPERM ? 0 : 1);
+        } else if (kk > 0) {
+            int kst;
+            waitpid(kk, &kst, 0);
+            check(WIFEXITED(kst) && WEXITSTATUS(kst) == 0,
+                  "kmsg nonroot EPERM");
+        }
+
         /* Directory shapes. */
         check(stat("/proc", &pst) == 0 && S_ISDIR(pst.st_mode),
               "stat /proc dir");
@@ -911,11 +942,14 @@ int main(void) {
         int dfd = open("/proc", O_RDONLY | O_DIRECTORY);
         check(dfd >= 0, "open /proc dir");
         if (dfd >= 0) {
-            char dbuf[1024];
+            /* 4K: the /proc listing now exceeds 1K of dirents — a
+               small buffer truncated the tail (own-pid dir included)
+               and flaked saw_pid on late-spawned instances. */
+            char dbuf[4096];
             int dl = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
             check(dl > 0, "getdents /proc");
             int saw_self = 0, saw_pid = 0, saw_uptime = 0;
-            int saw_tself = 0;
+            int saw_tself = 0, saw_kmsg = 0;
             char pp[16];
             snprintf(pp, sizeof(pp), "%d", getpid());
             for (int off = 0; dl > 0 && off < dl; ) {
@@ -928,12 +962,14 @@ int main(void) {
                 if (strcmp(de->name, "self") == 0) saw_self = 1;
                 if (strcmp(de->name, "uptime") == 0) saw_uptime = 1;
                 if (strcmp(de->name, "thread-self") == 0) saw_tself = 1;
+                if (strcmp(de->name, "kmsg") == 0) saw_kmsg = 1;
                 if (strcmp(de->name, pp) == 0) saw_pid = 1;
                 off += de->rlen;
             }
             check(saw_self && saw_uptime, "proc lists self+uptime");
             check(saw_pid, "proc lists own pid");
             check(saw_tself, "proc lists thread-self");
+            check(saw_kmsg, "proc lists kmsg");
             close(dfd);
         }
 

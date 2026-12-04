@@ -672,6 +672,10 @@ enum FdKind {
     /// through the target's pml4 at the OFD position. Carries the
     /// task slot; a dead target answers EIO like Linux.
     ProcMem(usize),
+    /// /proc/kmsg — the printk ring as a stream. No per-fd state:
+    /// upstream routes every reader through the shared syslog_seq
+    /// cursor, so this fd shares position with syslog(2) readers too.
+    Kmsg,
     /// A character-device node — VFILES[i] holds the node (name,
     /// metadata, rdev). Data lives in driver semantics: null/zero/
     /// full/random sink or mint bytes, tty/console bridge the
@@ -2688,6 +2692,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Landlock(_) => "Landlock",
         FdKind::Proc { .. } => "Proc",
         FdKind::ProcMem(_) => "ProcMem",
+        FdKind::Kmsg => "Kmsg",
         FdKind::Dev(_) => "Dev",
         FdKind::Mount(_) => "Mount",
         FdKind::FsCtx(_) => "FsCtx",
@@ -19471,8 +19476,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                     len.saturating_sub(o.pos) as u64
                 }
                 // mem is a VA window, not a stream — no readable
-                // count exists to report.
-                FdKind::ProcMem(_) => 0,
+                // count exists to report; kmsg likewise (the shared
+                // cursor's pending bytes aren't this fd's to size).
+                FdKind::ProcMem(_) | FdKind::Kmsg => 0,
                 FdKind::Ram(i) => vfile(*i)
                     .map_or(0, |v| v.len.saturating_sub(o.pos))
                     as u64,
@@ -20610,6 +20616,9 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         // /proc/<pid>/mem stats 0600 like Linux — owner-only even in
         // the metadata, size 0 (the window is unbounded).
         FdKind::ProcMem(_) => (0o100600, 0, 0),
+        // /proc/kmsg stats 0400 owner-read like its proc_create mode;
+        // size 0 — it's a live stream, not a snapshot.
+        FdKind::Kmsg => (0o100400, 0, 0),
         FdKind::Pipe { .. } => (0o10644, 0, 0), // S_IFIFO
         FdKind::Udp(_)
         | FdKind::Tcp(_)
@@ -24093,6 +24102,105 @@ unsafe fn adjtimex_fields(b: *mut u8, modes: u32) -> u64 {
 /// woken by kmsg_expire on the tick service — READ_ALL(3) dumps the
 /// live ring without moving the read cursor... except it shares the
 /// same emit path, so it DOES move it (Linux's READ_ALL also consumes
+/// do_syslog's READ/READ_ALL/READ_CLEAR body — shared verbatim by
+/// the syslog(2) syscall and /proc/kmsg reads (upstream routes both
+/// through the same function, so every reader shares syslog_seq
+/// position). `typ` picks the cursor start (READ resumes it, ALL and
+/// CLEAR start at the oldest live record) and CLEAR's post-dump
+/// advance. An empty READ blocks on WaitOn::Kmsg — woken by
+/// kmsg_expire on each commit — unless `nonblock` (the /proc/kmsg
+/// O_NONBLOCK arm) answers EAGAIN.
+fn kmsg_syslog_read(ctx: &mut UCtx, typ: u64, buf: u64, len: u64, nonblock: bool) -> u64 {
+    const EAGAIN_: u64 = (-11i64) as u64;
+    const EINTR_: u64 = (-4i64) as u64;
+    // Upstream's do_syslog arg checks precede the ring walk:
+    // !buf -> EINVAL, len == 0 -> 0, then access_ok -> EFAULT.
+    if buf == 0 {
+        return EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if !range_ok_w(buf, len) {
+        return EFAULT;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    // READ resumes the shared cursor; READ_ALL/READ_CLEAR
+    // start at the oldest live record (seq 0 self-clamps).
+    let seq = if typ == 2 { crate::log::syslog_seq() } else { 0 };
+    let mut off = 0u64;
+    let (n, _q) =
+        crate::log::kmsg_render(seq, len as usize, &mut |line| {
+            // SAFETY: [buf, buf+len) validated writable and
+            // off+line.len() <= len by render's cap accounting.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    (buf + off) as *mut u8,
+                    line.len(),
+                );
+            }
+            off += line.len() as u64;
+        });
+    if typ == 4 {
+        crate::log::syslog_clear();
+    } else if typ == 2 && n > 0 {
+        crate::log::syslog_set_seq(_q);
+    }
+    if n > 0 || typ != 2 {
+        return n as u64;
+    }
+    if nonblock {
+        return EAGAIN_;
+    }
+    if deliverable(t) {
+        return EINTR_;
+    }
+    // Nothing pending: block until the next commit wakes
+    // kmsg_expire, or a signal lands (generic wake -> -EINTR).
+    let seq0 = crate::log::syslog_seq();
+    t.wait_on = WaitOn::Kmsg(seq0);
+    t.wait_ptr = buf;
+    t.wait_len = len;
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    // Armed recheck — a commit or signal between the render
+    // and the arm must not leave us asleep on a done wait.
+    if t.state == TaskState::Blocked {
+        if crate::log::kmsg_next() <= seq0 {
+            block_switch();
+        }
+        // A commit raced the arm: disarm, render below.
+        t.wait_on = WaitOn::None;
+        t.wait_ptr = 0;
+        t.wait_len = 0;
+        t.state = TaskState::Runnable;
+    } else {
+        // Woken between arm and recheck — the waker already
+        // deposited the result (records or -EINTR).
+        return t.ctx.rax;
+    }
+    // Render what the racing commit left pending.
+    let mut off = 0u64;
+    let (n, q2) = crate::log::kmsg_render(
+        seq0,
+        len as usize,
+        &mut |line| {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    line.as_ptr(),
+                    (buf + off) as *mut u8,
+                    line.len(),
+                );
+            }
+            off += line.len() as u64;
+        },
+    );
+    if n > 0 {
+        crate::log::syslog_set_seq(q2);
+    }
+    n as u64}
+
 /// via syslog_seq); READ_CLEAR(4) dumps then clears. CLEAR(5) only
 /// advances the cursor. 6/7/8 are accepted console-level no-ops (no
 /// loglevel machinery — records carry no level). 9 reports unread
@@ -24102,7 +24210,6 @@ unsafe fn adjtimex_fields(b: *mut u8, modes: u32) -> u64 {
 pub fn sys_syslog(ctx: &mut UCtx, typ: u64, buf: u64, len: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
-    const EINTR_: u64 = (-4i64) as u64;
     let Some(t) = cur_mut() else { return ESRCH_ };
     if typ > 10 {
         return EINVAL;
@@ -24113,83 +24220,7 @@ pub fn sys_syslog(ctx: &mut UCtx, typ: u64, buf: u64, len: u64) -> u64 {
     match typ {
         // close/open: no per-reader state exists to flip.
         0 | 1 => 0,
-        2..=4 => {
-            if len > 0 && !range_ok_w(buf, len) {
-                return EFAULT;
-            }
-            // READ resumes the shared cursor; READ_ALL/READ_CLEAR
-            // start at the oldest live record (seq 0 self-clamps).
-            let seq = if typ == 2 { crate::log::syslog_seq() } else { 0 };
-            let mut off = 0u64;
-            let (n, _q) =
-                crate::log::kmsg_render(seq, len as usize, &mut |line| {
-                    // SAFETY: [buf, buf+len) validated writable and
-                    // off+line.len() <= len by render's cap accounting.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            line.as_ptr(),
-                            (buf + off) as *mut u8,
-                            line.len(),
-                        );
-                    }
-                    off += line.len() as u64;
-                });
-            if typ == 4 {
-                crate::log::syslog_clear();
-            } else if typ == 2 && n > 0 {
-                crate::log::syslog_set_seq(_q);
-            }
-            if n > 0 || typ != 2 {
-                return n as u64;
-            }
-            if deliverable(t) {
-                return EINTR_;
-            }
-            // Nothing pending: block until the next commit wakes
-            // kmsg_expire, or a signal lands (generic wake -> -EINTR).
-            let seq0 = crate::log::syslog_seq();
-            t.wait_on = WaitOn::Kmsg(seq0);
-            t.wait_ptr = buf;
-            t.wait_len = len;
-            t.ctx = *ctx;
-            t.state = TaskState::Blocked;
-            // Armed recheck — a commit or signal between the render
-            // and the arm must not leave us asleep on a done wait.
-            if t.state == TaskState::Blocked {
-                if crate::log::kmsg_next() <= seq0 {
-                    block_switch();
-                }
-                // A commit raced the arm: disarm, render below.
-                t.wait_on = WaitOn::None;
-                t.wait_ptr = 0;
-                t.wait_len = 0;
-                t.state = TaskState::Runnable;
-            } else {
-                // Woken between arm and recheck — the waker already
-                // deposited the result (records or -EINTR).
-                return t.ctx.rax;
-            }
-            // Render what the racing commit left pending.
-            let mut off = 0u64;
-            let (n, q2) = crate::log::kmsg_render(
-                seq0,
-                len as usize,
-                &mut |line| {
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            line.as_ptr(),
-                            (buf + off) as *mut u8,
-                            line.len(),
-                        );
-                    }
-                    off += line.len() as u64;
-                },
-            );
-            if n > 0 {
-                crate::log::syslog_set_seq(q2);
-            }
-            n as u64
-        }
+        2..=4 => kmsg_syslog_read(ctx, typ, buf, len, false),
         5 => {
             crate::log::syslog_clear();
             0
@@ -24981,7 +25012,7 @@ pub fn sys_fstatfs(fd: u64, buf: u64, fmt: u8) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     let mi = match &o.kind {
-        FdKind::Proc { .. } => 1, // the seeded proc mount
+        FdKind::Proc { .. } | FdKind::Kmsg => 1, // the seeded proc mount
         FdKind::Dir(d) => mount_i(d.bytes()).unwrap_or(0),
         _ => 0,
     };
@@ -28084,6 +28115,7 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
+    dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
             dir_add(dpath, &mut names, &mut n, name);
@@ -29331,11 +29363,22 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         o.pos = pos;
         return r;
     }
+    if let FdKind::Kmsg = &o.kind {
+        if o.accmode == 1 {
+            return EBADF; // O_WRONLY
+        }
+        // /proc/kmsg reads ride the shared syslog_seq — upstream's
+        // kmsg_read is literally do_syslog(SYSLOG_ACTION_READ).
+        // The OFD borrow ends here so the block path can re-acquire
+        // the task for WaitOn::Kmsg.
+        let nb = o.nonblock;
+        return kmsg_syslog_read(ctx, 2, buf, len, nb);
+    }
     match &o.kind {
         FdKind::Stdin => tty_input_read(t, ctx, buf, len, o.nonblock),
         FdKind::Console => EBADF,
-        // Unreachable — ProcMem early-dispatches above the match.
-        FdKind::ProcMem(_) => EBADF,
+        // Unreachable — ProcMem/Kmsg early-dispatch above the match.
+        FdKind::ProcMem(_) | FdKind::Kmsg => EBADF,
         FdKind::Dev(i) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -30460,6 +30503,11 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // Same for the sysvipc tables.
             st[2] = 1;
             st[3] = 0o100444;
+        } else if let ProcEnt::Kmsg = pe {
+            // /proc/kmsg stats 0400 — owner-read only, like Linux's
+            // proc_create("kmsg", S_IRUSR).
+            st[2] = 1;
+            st[3] = 0o100400;
         }
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
@@ -31843,6 +31891,10 @@ enum ProcEnt {
     /// resolves it to /proc/<tgid>/task/<tid>, never the bare tgid
     /// dir. Bare path only — leaves parse straight to Task(CUR_I).
     ThreadSelf,
+    /// proc/kmsg — upstream's do_syslog(SYSLOG_ACTION_*) stream:
+    /// record-per-buffer-fill reads off the shared syslog_seq,
+    /// CAP_SYSLOG-gated at open. Not a snapshot file.
+    Kmsg,
 }
 
 /// Synthetic files under /proc/net — the subset with real backing
@@ -31970,6 +32022,11 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
     // task/<tid> subset (no nested task/ns, no fd dirs).
     if rest == b"thread-self" {
         return Some(ProcEnt::ThreadSelf);
+    }
+    // /proc/kmsg — a stream file, not a snapshot; must precede the
+    // GFILES fallback (it's deliberately not a PROC_GFILES member).
+    if rest == b"kmsg" {
+        return Some(ProcEnt::Kmsg);
     }
     if let Some(leaf) = rest.strip_prefix(b"thread-self/") {
         if leaf.is_empty() || leaf.contains(&b'/') {
@@ -33006,7 +33063,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         | ProcEnt::Ns(..)
         | ProcEnt::NetDir
         | ProcEnt::IpcDir
-        | ProcEnt::ThreadSelf => {}
+        | ProcEnt::ThreadSelf
+        | ProcEnt::Kmsg => {}
     }
 }
 
@@ -33073,6 +33131,11 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
         }
         nsfd_share(k, i);
         return Some(FdKind::NsFd { k, i });
+    }
+    if let ProcEnt::Kmsg = ent {
+        // Stream file — the OFD carries no state; reads ride the
+        // shared syslog_seq like upstream's do_syslog path.
+        return Some(FdKind::Kmsg);
     }
     if let ProcEnt::Task(slot, b"mem") = ent {
         // /proc/<pid>/mem is a live window, not a snapshot — the OFD
@@ -33303,7 +33366,7 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         FdKind::FsCtx(_) => {
             s.puts(b"anon_inode:[fscontext]");
         }
-        FdKind::Proc { .. } => {
+        FdKind::Proc { .. } | FdKind::Kmsg => {
             s.puts(b"anon_inode:[proc]");
         }
     }
@@ -35144,6 +35207,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             if proc_leaf_sensitive(leaf) && !proc_task_access(slot) {
                 return (-13i64) as u64; // EACCES
             }
+        }
+        // /proc/kmsg is CAP_SYSLOG-gated at open upstream —
+        // check_syslog_permissions marks SYSLOG_ACTION_OPEN
+        // restricted unconditionally, so uid 0 (this model's
+        // capable() proxy) is required before any byte streams.
+        if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && t.uid != 0 {
+            return (-1i64) as u64; // EPERM
         }
         let Some(kind) = proc_open(path) else {
             return (-12i64) as u64; // ENOMEM — the frame alloc failed
@@ -39782,6 +39852,16 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
             }
         }
         FdKind::Console => POLLOUT,
+        // /proc/kmsg polls readable only while the ring has records
+        // past the shared cursor — upstream's kmsg_poll answers
+        // EPOLLIN iff SYSLOG_ACTION_SIZE_UNREAD is nonzero.
+        FdKind::Kmsg => {
+            if crate::log::kmsg_unread() > 0 {
+                POLLIN
+            } else {
+                0
+            }
+        }
         // File, dir and proc reads never block (EOF reads return 0).
         FdKind::File(_) | FdKind::Dir(_) | FdKind::Proc { .. } => POLLIN,
         // A RAM file is a regular file: reads never block at EOF and
@@ -55535,6 +55615,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
+    dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
     // rendered pid names names[] borrows; files under a pid dir are
