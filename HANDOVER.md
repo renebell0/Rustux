@@ -13127,3 +13127,14 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `io_uring opcode kernel CVE`: CVE-2025-21863 (speculation — N/A), CVE-2026-99096 (register restrictions — N/A, register already ENXIO), CVE-2026-80946 (fuse — N/A), CVE-2022-48983 (task_work — N/A).
 - Audit (scoped standard): field offsets verified exact vs upstream prep; every callee re-validates; 2 CONFIRMED + 1 validation gap all fixed pre-commit; second gate PASS.
 - Gate: `make run` exit 33, frames 206788->206788 zero leak (slab 2), urtest 0 failures.
+
+## run-521 — io_uring opcode batch 2: xattr family + PIPE (22 -> 27 ops)
+
+- uring_run gains 5 arms with layouts verified against upstream io_uring/xattr.c + openclose.c *_prep: FSETXATTR(41)/SETXATTR(42) -> sys_fsetxattr/sys_setxattr (name=addr@16, value=addr2@8==off, size=len@24, xattr_flags@28==rwf, path=addr3@48 for the path variant — resolved AT_FDCWD upstream, fd field unused); FGETXATTR(43)/GETXATTR(44) same field map with rwf==0 required (upstream `if (ix->ctx.flags) return -EINVAL`); PIPE(62) -> fd_pipe(addr=fds@16, flags=pipe_flags@28==rwf) with upstream's fd==0/off==0/addr3==0/file_index==0 guards.
+- The four xattr syscall wrappers went pub(crate) in syscall.rs — visibility only, bodies untouched (already audited via the syscall path).
+- Field aliasing reused: off@8 doubles as addr2 (xattr value ptr), rwf@28 as xattr_flags/pipe_flags, a3@48 as the path pointer, fidx@44 as file_index.
+- Accepted divergences (fail-safe): bufidx/fidx rejected on all five ops where upstream generic SQE validation handles it differently; path-variant fd field ignored entirely like upstream; PIPE flags limited by fd_pipe's own O_CLOEXEC|O_NONBLOCK mask (stricter than upstream pipe2's O_DIRECT|O_NOTIFICATION_PIPE); remaining ops (timeouts, link chains, fixed buffers/files, MSG_RING, splice/tee, epoll, futex, waitid, multishot) still EINVAL — they need real async/blocking substrate.
+- urtest.c batch C: 8 sqes — PIPE ok + fd!=0 EINVAL, FSETXATTR ok + file_index EINVAL, FGETXATTR ok + flags EINVAL, SETXATTR/GETXATTR path variants via addr3, then a real pipe write/read roundtrip through the minted fds; xattr value roundtrip asserted.
+- cve-now `io_uring xattr pipe` + `io_uring pipe` sweeps: only CVE-2026-99959 (mshv_vtl poll waitqueue corruption — no mshv/poll-table model, N/A).
+- Audit: scoped run attempted but the audit subagent failed on provider availability — self-audit performed against upstream prep sources instead: field offsets, guard polarity, sign handling on fd (i32->u64 consistent with existing arms), pointer bounds via the shared translate helpers, and fd_pipe's own flag validation all verified; test-side bug found by gate (setxattr returns 0 not length; roundtrip index off-by-4) fixed before commit.
+- Gate: `make run` exit 33, frames 206788->206788 zero leak (slab 2), urtest 0 failures.

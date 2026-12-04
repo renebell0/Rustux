@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**666 unique CVEs recorded.**
+**667 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1157,3 +1157,4 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99924 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-99924 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-99924 | nvdriver-m2-regio | implemented in-tree — Bar0Io requires the validated sized NVIDIA BAR0 type, enforces dword alignment and end bounds before volatile physmap access, uses checked base arithmetic, C… |
+| CVE-2026-99959 | run-521 | fixed in-tree — 5 new opcode arms in uring_run with upstream-verified layouts (addr2@8 value ptr, xattr_flags@28==rwf with GET-variant zero requirement, addr3@48 path resolved AT_… |
