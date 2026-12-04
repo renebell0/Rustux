@@ -283,6 +283,10 @@ pub struct Buddy {
     /// intrusive lists. Kept in lockstep by push/unlink/alloc.
     order_free: [u64; MAX_ORDER],
     free: u64,
+    /// Lifetime page-allocator traffic in pages — /proc/vmstat's
+    /// pgalloc/pgfree (upstream counts every __alloc_pages/__free_pages).
+    pub pgalloc: u64,
+    pub pgfree: u64,
     min_phys: u64,
     max_phys: u64,
 }
@@ -293,6 +297,8 @@ impl Buddy {
             free_area: [0; MAX_ORDER],
             order_free: [0; MAX_ORDER],
             free: 0,
+            pgalloc: 0,
+            pgfree: 0,
             min_phys: u64::MAX,
             max_phys: 0,
         }
@@ -452,6 +458,7 @@ impl Buddy {
                         self.push(o, a + (PAGE << o));
                     }
                     self.free -= 1 << order;
+                    self.pgalloc += 1 << order;
                     return Some(a);
                 }
             }
@@ -483,6 +490,7 @@ impl Buddy {
             return; // double-free refused!
         }
         self.free += 1 << order;
+        self.pgfree += 1 << order;
         while order + 1 < MAX_ORDER {
             let buddy = addr ^ (PAGE << order);
             if !self.unlink(order, buddy) {
@@ -496,6 +504,12 @@ impl Buddy {
 
     pub fn free_count(&self) -> u64 {
         self.free
+    }
+
+    /// Live free blocks across all orders — /proc/vmstat's
+    /// nr_free_pages_blocks and a buddyinfo cross-check.
+    pub fn free_blocks(&self) -> u64 {
+        self.order_free.iter().sum()
     }
 
     /// Per-order free block counts for /proc/buddyinfo.

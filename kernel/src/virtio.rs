@@ -1971,6 +1971,10 @@ static mut BAL_PAGE: u64 = 0;
 /// a frame the balloon doesn't own.
 static mut BAL_HELD: [u32; BAL_MAX] = [0; BAL_MAX];
 static mut BAL_HELD_N: usize = 0;
+/// Lifetime balloon traffic for /proc/vmstat balloon_inflate/
+/// balloon_deflate — pages the host took / gave back.
+static mut BAL_INFLATED: u64 = 0;
+static mut BAL_DEFLATED: u64 = 0;
 static mut BAL_IO: u16 = 0;
 /// Deflate used-ring position (absolute idx).
 static mut BAL_SEEN: u16 = 0;
@@ -1989,6 +1993,13 @@ static BAL_DEF_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// mid-suite (the run-333 flake).
 pub fn balloon_held() -> u64 {
     unsafe { *core::ptr::addr_of!(BAL_HELD_N) as u64 }
+}
+
+/// (inflate, deflate) page totals for /proc/vmstat.
+pub fn balloon_counts() -> (u64, u64) {
+    unsafe {
+        (*core::ptr::addr_of!(BAL_INFLATED), *core::ptr::addr_of!(BAL_DEFLATED))
+    }
 }
 
 /// Remove `pfn` from the held registry — returns true when the
@@ -2060,6 +2071,7 @@ fn balloon_pump_inner(io: u16) {
             break; // allocator empty — can't reach the target
         }
         unsafe { *core::ptr::addr_of_mut!(BAL_HELD_N) = held + n };
+        unsafe { *core::ptr::addr_of_mut!(BAL_INFLATED) += n as u64 };
         if let Some(iv) = unsafe { (*core::ptr::addr_of!(BAL_IV)).as_ref() } {
             iv.put_desc(0, page, (n * 4) as u32, 0, 0);
             iv.poll_once(0);
@@ -2095,6 +2107,7 @@ fn balloon_pump_inner(io: u16) {
             }
         }
         unsafe { *core::ptr::addr_of_mut!(BAL_DEF_PEND) = 0 };
+        unsafe { *core::ptr::addr_of_mut!(BAL_DEFLATED) += freed as u64 };
         bal_report();
         if freed > 0 && BAL_DEF_LOGGED.swap(1, Ordering::Relaxed) == 0 {
             crate::log::printk(format_args!(

@@ -1148,6 +1148,33 @@ int main(void) {
                   "slabinfo nonroot EACCES");
         }
 
+        /* /proc/vmstat — upstream's 197-field order. The first
+           line is nr_free_pages with a live nonzero count; every
+           canonical name must appear exactly once. */
+        fd = open("/proc/vmstat", O_RDONLY);
+        check(fd >= 0, "open /proc/vmstat");
+        if (fd >= 0) {
+            char vbuf[6144];
+            n2 = read(fd, vbuf, sizeof(vbuf) - 1);
+            check(n2 > 0 && (vbuf[n2] = 0,
+                  strncmp(vbuf, "nr_free_pages ", 14) == 0 &&
+                  strstr(vbuf, "pgalloc_normal ") != NULL &&
+                  strstr(vbuf, "pgfree ") != NULL &&
+                  strstr(vbuf, "pgfault ") != NULL &&
+                  strstr(vbuf, "nr_slab_unreclaimable ") != NULL &&
+                  strstr(vbuf, "nr_kernel_stack ") != NULL &&
+                  strstr(vbuf, "nr_shmem ") != NULL &&
+                  strstr(vbuf, "nr_balloon_pages ") != NULL &&
+                  strstr(vbuf, "balloon_inflate ") != NULL &&
+                  strstr(vbuf, "nr_unstable ") != NULL),
+                  "vmstat fields");
+            int lines = 0;
+            for (int i = 0; i < n2; i++)
+                if (vbuf[i] == '\n') lines++;
+            check(lines == 197, "vmstat 197 fields");
+            close(fd);
+        }
+
         /* run-524: /proc/net pseudo-dir and its generated files. */
         fd = open("/proc/net", O_RDONLY | O_DIRECTORY);
         check(fd >= 0, "open /proc/net dir");

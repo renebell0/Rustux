@@ -424,6 +424,8 @@ pub fn hardened_selftest() -> bool {
 
 static mut SLAB_PAGES: u64 = 0;
 /// Debug accounting: buddy pages carved into slab caches since boot.
+/// Slab pages never return to the buddy, so cumulative == live —
+/// /proc/vmstat nr_slab_unreclaimable (all caches are unreclaimable).
 pub fn slab_pages() -> u64 {
     unsafe { *core::ptr::addr_of!(SLAB_PAGES) }
 }
@@ -432,6 +434,19 @@ pub fn slab_pages() -> u64 {
 /// are cache-owned and not counted, matching slab semantics).
 pub fn free_frames() -> u64 {
     unsafe { (*core::ptr::addr_of!(ALLOC)).buddy.free_count() }
+}
+
+/// Buddy free-block count across all orders (/proc/vmstat
+/// nr_free_pages_blocks).
+pub fn free_blocks() -> u64 {
+    unsafe { (*core::ptr::addr_of!(ALLOC)).buddy.free_blocks() }
+}
+
+/// Lifetime buddy alloc/free page traffic (/proc/vmstat
+/// pgalloc_normal/pgfree).
+pub fn pg_counts() -> (u64, u64) {
+    let buddy = &unsafe { &*core::ptr::addr_of!(ALLOC) }.buddy;
+    (buddy.pgalloc, buddy.pgfree)
 }
 
 /// Per-order free block counts for /proc/buddyinfo.

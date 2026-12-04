@@ -194,6 +194,14 @@ static mut SHMSEGS: [Option<ShmSeg>; MAX_SHM_SEGS] =
 /// a stale id. Bumped on each shmget mint.
 static mut SHMGEN: [u16; MAX_SHM_SEGS] = [0; MAX_SHM_SEGS];
 
+/// Live shared-segment pages for /proc/vmstat nr_shmem — sums every
+/// SHMSEGS slot's populated frames (sysv and shared-anon alike,
+/// matching upstream's all-shmem page count).
+fn shm_live_pages() -> u64 {
+    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+    segs.iter().flatten().map(|s| s.nframes as u64).sum()
+}
+
 /// Does `va` lie in one of `t`'s shared-anon VMAs? Pages that do are
 /// owned by the segment — never the task's private copy/free set.
 /// Is the frame mapped at `va` under `t` actually segment-owned?
@@ -6538,7 +6546,7 @@ impl Task {
         mq_clear_notify(self.pid);
         if self.kstack_base != 0 {
             // SAFETY: kstack_base came from kmalloc, freed once here.
-            unsafe { kalloc::kfree(self.kstack_base as *mut u8) };
+            kstack_kfree(self.kstack_base);
             self.kstack_base = 0;
             self.kstack_top = 0;
         }
@@ -11715,7 +11723,7 @@ fn load(img: &[u8]) -> Option<Task> {
         t.reap();
         return None;
     }
-    let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
+    let ks = kstack_alloc();
     if ks == 0 {
         t.reap();
         return None;
@@ -27646,12 +27654,12 @@ pub fn nt_thread_create(
         return None;
     };
     let p = tasks.get_mut(cur)?.as_mut()?;
-    let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
+    let ks = kstack_alloc();
     if ks == 0 {
         return None;
     }
     if !mm_share(p.pml4) {
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         return None;
     }
     // Threads share every refcounted table: files, signal
@@ -27690,7 +27698,7 @@ pub fn nt_thread_create(
         fdtab_release(cfdi);
         sigtab_release(csigh);
         mm_release(p.pml4);
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         return None;
     };
     let (stack, teb) = (win, win + ssz);
@@ -27908,7 +27916,7 @@ pub fn nt_thread_create(
         fdtab_release(cfdi);
         sigtab_release(csigh);
         mm_release(pml4);
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         c.release_ll();
         return None;
     }
@@ -27937,7 +27945,7 @@ pub fn nt_thread_create(
             fdtab_release(cfdi);
             sigtab_release(csigh);
             mm_release(pml4);
-            unsafe { kalloc::kfree(ks as *mut u8) };
+            kstack_kfree(ks);
             c.release_ll();
             return None;
         }
@@ -27954,7 +27962,7 @@ pub fn nt_thread_create(
         fdtab_release(cfdi);
         sigtab_release(csigh);
         mm_release(pml4);
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         c.release_ll();
         return None;
     };
@@ -31867,10 +31875,10 @@ const PROC_TFILES: [&[u8]; 16] = [
     b"task", b"mem", b"ns",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 14] = [
+const PROC_GFILES: [&[u8]; 15] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
     b"filesystems", b"mounts", b"partitions", b"diskstats",
-    b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo",
+    b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo", b"vmstat",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32591,6 +32599,137 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                             Arg::U(0),
                         ],
                     );
+                }
+            }
+            b"vmstat" => {
+                // /proc/vmstat — upstream's fixed field order
+                // (fs/proc/vmstat.c vmstat_text, 197 names). Single
+                // node/zone, no swap, no LRU: real counters where a
+                // backing exists, honest zeros elsewhere (the
+                // softirqs precedent). pgalloc counts every buddy
+                // alloc; pgfault counts every #PF delivery; IO
+                // sectors fold to pages at 512B-sector granularity.
+                const VMN: [&[u8]; 197] = [
+                    b"nr_free_pages", b"nr_free_pages_blocks",
+                    b"nr_zone_inactive_anon", b"nr_zone_active_anon",
+                    b"nr_zone_inactive_file", b"nr_zone_active_file",
+                    b"nr_zone_unevictable", b"nr_zone_write_pending",
+                    b"nr_mlock", b"nr_zspages", b"nr_free_cma",
+                    b"nr_unaccepted", b"numa_hit", b"numa_miss",
+                    b"numa_foreign", b"numa_interleave", b"numa_local",
+                    b"numa_other", b"nr_inactive_anon", b"nr_active_anon",
+                    b"nr_inactive_file", b"nr_active_file",
+                    b"nr_unevictable", b"nr_slab_reclaimable",
+                    b"nr_slab_unreclaimable", b"nr_isolated_anon",
+                    b"nr_isolated_file", b"workingset_nodes",
+                    b"workingset_refault_anon", b"workingset_refault_file",
+                    b"workingset_activate_anon", b"workingset_activate_file",
+                    b"workingset_restore_anon", b"workingset_restore_file",
+                    b"workingset_nodereclaim", b"nr_anon_pages",
+                    b"nr_mapped", b"nr_file_pages", b"nr_dirty",
+                    b"nr_writeback", b"nr_shmem", b"nr_shmem_hugepages",
+                    b"nr_shmem_pmdmapped", b"nr_file_hugepages",
+                    b"nr_file_pmdmapped", b"nr_anon_transparent_hugepages",
+                    b"nr_vmscan_write", b"nr_vmscan_immediate_reclaim",
+                    b"nr_dirtied", b"nr_written", b"nr_throttled_written",
+                    b"nr_kernel_misc_reclaimable", b"nr_foll_pin_acquired",
+                    b"nr_foll_pin_released", b"nr_kernel_stack",
+                    b"nr_page_table_pages", b"nr_sec_page_table_pages",
+                    b"nr_iommu_pages", b"nr_swapcached", b"pgpromote_success",
+                    b"pgpromote_candidate", b"pgpromote_candidate_nrl",
+                    b"pgdemote_kswapd", b"pgdemote_direct",
+                    b"pgdemote_khugepaged", b"pgdemote_proactive",
+                    b"nr_hugetlb", b"nr_balloon_pages",
+                    b"nr_kernel_file_pages", b"nr_gpu_active",
+                    b"nr_gpu_reclaim", b"nr_dirty_threshold",
+                    b"nr_dirty_background_threshold", b"nr_memmap_pages",
+                    b"nr_memmap_boot_pages", b"pgpgin", b"pgpgout",
+                    b"pswpin", b"pswpout", b"pgalloc_dma",
+                    b"pgalloc_dma32", b"pgalloc_normal", b"pgalloc_movable",
+                    b"pgalloc_device", b"allocstall_dma",
+                    b"allocstall_dma32", b"allocstall_normal",
+                    b"allocstall_movable", b"allocstall_device",
+                    b"pgskip_dma", b"pgskip_dma32", b"pgskip_normal",
+                    b"pgskip_movable", b"pgskip_device", b"pgfree",
+                    b"pgactivate", b"pgdeactivate", b"pglazyfree",
+                    b"pgfault", b"pgmajfault", b"pglazyfreed", b"pgrefill",
+                    b"pgreuse", b"pgsteal_kswapd", b"pgsteal_direct",
+                    b"pgsteal_khugepaged", b"pgsteal_proactive",
+                    b"pgscan_kswapd", b"pgscan_direct", b"pgscan_khugepaged",
+                    b"pgscan_proactive", b"pgscan_direct_throttle",
+                    b"pgscan_anon", b"pgscan_file", b"pgsteal_anon",
+                    b"pgsteal_file", b"zone_reclaim_success",
+                    b"zone_reclaim_failed", b"pginodesteal", b"slabs_scanned",
+                    b"kswapd_inodesteal", b"kswapd_low_wmark_hit_quickly",
+                    b"kswapd_high_wmark_hit_quickly", b"pageoutrun",
+                    b"pgrotated", b"drop_pagecache", b"drop_slab",
+                    b"oom_kill", b"numa_pte_updates",
+                    b"numa_huge_pte_updates", b"numa_hint_faults",
+                    b"numa_hint_faults_local", b"numa_pages_migrated",
+                    b"pgmigrate_success", b"pgmigrate_fail",
+                    b"thp_migration_success", b"thp_migration_fail",
+                    b"thp_migration_split", b"compact_migrate_scanned",
+                    b"compact_free_scanned", b"compact_isolated",
+                    b"compact_stall", b"compact_fail", b"compact_success",
+                    b"compact_daemon_wake", b"compact_daemon_migrate_scanned",
+                    b"compact_daemon_free_scanned", b"htlb_buddy_alloc_success",
+                    b"htlb_buddy_alloc_fail", b"cma_alloc_success",
+                    b"cma_alloc_fail", b"unevictable_pgs_culled",
+                    b"unevictable_pgs_scanned", b"unevictable_pgs_rescued",
+                    b"unevictable_pgs_mlocked", b"unevictable_pgs_munlocked",
+                    b"unevictable_pgs_cleared", b"unevictable_pgs_stranded",
+                    b"thp_fault_alloc", b"thp_fault_fallback",
+                    b"thp_fault_fallback_charge", b"thp_collapse_alloc",
+                    b"thp_collapse_alloc_failed", b"thp_file_alloc",
+                    b"thp_file_fallback", b"thp_file_fallback_charge",
+                    b"thp_file_mapped", b"thp_split_page",
+                    b"thp_split_page_failed", b"thp_deferred_split_page",
+                    b"thp_underused_split_page", b"thp_split_pmd",
+                    b"thp_scan_exceed_none_pte", b"thp_scan_exceed_swap_pte",
+                    b"thp_scan_exceed_share_pte", b"thp_split_pud",
+                    b"thp_zero_page_alloc", b"thp_zero_page_alloc_failed",
+                    b"thp_swpout", b"thp_swpout_fallback",
+                    b"balloon_inflate", b"balloon_deflate",
+                    b"balloon_migrate", b"swap_ra", b"swap_ra_hit",
+                    b"swpin_zero", b"swpout_zero", b"ksm_swpin_copy",
+                    b"cow_ksm", b"zswpin", b"zswpout", b"zswpwb",
+                    b"direct_map_level2_splits", b"direct_map_level3_splits",
+                    b"direct_map_level2_collapses",
+                    b"direct_map_level3_collapses", b"nr_unstable",
+                ];
+                let (pgalloc, pgfree) = kalloc::pg_counts();
+                let mut rin = 0u64;
+                let mut wout = 0u64;
+                for i in 0..crate::virtio::disks() as usize {
+                    let (_, _, rs, ws, _) = crate::virtio::io_counts(i);
+                    rin += rs;
+                    wout += ws;
+                }
+                for i in 0..crate::nvme::disks() as usize {
+                    let (_, _, rs, ws, _) = crate::nvme::io_counts(i);
+                    rin += rs;
+                    wout += ws;
+                }
+                let (binf, bdef) = crate::virtio::balloon_counts();
+                let mut v = [0u64; 197];
+                v[0] = kalloc::free_frames();
+                v[1] = kalloc::free_blocks();
+                v[12] = pgalloc; // numa_hit — single node: every alloc is local
+                v[16] = pgalloc; // numa_local
+                v[24] = kalloc::slab_pages(); // nr_slab_unreclaimable
+                v[40] = shm_live_pages(); // nr_shmem
+                v[54] = unsafe { *core::ptr::addr_of!(KSTACK_LIVE) }
+                    * KSTACK_PAGES;
+                v[67] = crate::virtio::balloon_held(); // nr_balloon_pages
+                v[75] = rin * 512 / 4096; // pgpgin
+                v[76] = wout * 512 / 4096; // pgpgout
+                v[81] = pgalloc; // pgalloc_normal
+                v[94] = pgfree;
+                v[98] = unsafe { *core::ptr::addr_of!(VM_PFAULT) };
+                v[180] = binf; // balloon_inflate
+                v[181] = bdef; // balloon_deflate
+                for i in 0..197 {
+                    s.printf(b"%s %u\n", &[Arg::S(VMN[i]), Arg::U(v[i])]);
                 }
             }
             _ => {}
@@ -58436,7 +58575,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         c.release_ll();
         return ENOMEM;
     }
-    let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
+    let ks = kstack_alloc();
     if ks == 0 {
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
@@ -58476,7 +58615,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fdtab_release(cfdi);
         sigtab_release(csigh);
         c.release_ll();
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         return EAGAIN;
     };
     tasks[slot] = Some(c);
@@ -58503,13 +58642,13 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
     let Some(p) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         return EAGAIN;
     };
-    let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
+    let ks = kstack_alloc();
     if ks == 0 {
         return ENOMEM;
     }
     if !mm_share(p.pml4) {
         // SAFETY: ks was kmalloc'd above; freed once here.
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         return ENOMEM;
     }
     // Same table rule as fork — FILES shares, else a bumped copy.
@@ -58522,7 +58661,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
             Some(i) => i,
             None => {
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58537,7 +58676,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 // mm_share's +1 must go back — the child never ran.
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58552,7 +58691,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 fdtab_release(cfdi);
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58565,7 +58704,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 fdtab_release(cfdi);
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58582,7 +58721,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 fdtab_release(cfdi);
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58600,7 +58739,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 fdtab_release(cfdi);
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58619,7 +58758,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
                 fdtab_release(cfdi);
                 sigtab_release(csigh);
                 mm_release(p.pml4);
-                unsafe { kalloc::kfree(ks as *mut u8) };
+                kstack_kfree(ks);
                 return ENOMEM;
             }
         }
@@ -58636,7 +58775,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         fdtab_release(cfdi);
         sigtab_release(csigh);
         mm_release(p.pml4);
-        unsafe { kalloc::kfree(ks as *mut u8) };
+        kstack_kfree(ks);
         return ENOMEM;
     }
     let newpid_eff = (newpid || p.pidns_pending) && !thread;
@@ -58660,7 +58799,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
             fdtab_release(cfdi);
             sigtab_release(csigh);
             mm_release(p.pml4);
-            unsafe { kalloc::kfree(ks as *mut u8) };
+            kstack_kfree(ks);
             return EINVAL;
         };
         pidtab_share(c); // pidni + pidcni each hold a ref
@@ -62639,8 +62778,37 @@ const PERF_HW_CYCLES: u64 = 0;
 
 /// #PF accounting hook — cpu.rs calls this on the vector-14 route.
 pub fn note_pfault() {
+    unsafe { *core::ptr::addr_of_mut!(VM_PFAULT) += 1 };
     if let Some(t) = cur_mut() {
         t.pfaults += 1;
+    }
+}
+
+/// Lifetime page-fault count for /proc/vmstat pgfault — bumped on
+/// every #PF delivery, matching upstream's count_page_fault coverage
+/// (minor faults only here: no swap/device-fault distinction exists).
+static mut VM_PFAULT: u64 = 0;
+/// Live kernel stacks for /proc/vmstat nr_kernel_stack — the gauge
+/// counts stacks; the renderer multiplies by KSTACK_PAGES, the
+/// buddy order kmalloc(KSTACK_SIZE) actually consumes.
+static mut KSTACK_LIVE: u64 = 0;
+/// Buddy pages per kstack: KSTACK_SIZE+HDR = 49168B needs 13 pages,
+/// which the direct-alloc path rounds to order-4 (16 pages).
+const KSTACK_PAGES: u64 = 16;
+
+fn kstack_alloc() -> u64 {
+    let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
+    if ks != 0 {
+        unsafe { *core::ptr::addr_of_mut!(KSTACK_LIVE) += 1 };
+    }
+    ks
+}
+
+fn kstack_kfree(ks: u64) {
+    unsafe {
+        *core::ptr::addr_of_mut!(KSTACK_LIVE) =
+            core::ptr::addr_of!(KSTACK_LIVE).read().saturating_sub(1);
+        kalloc::kfree(ks as *mut u8);
     }
 }
 
