@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**659 unique CVEs recorded.**
+**661 unique CVEs recorded.**
 
 ## klib ports
 
@@ -66,6 +66,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2007-3848 | PR_SET_PDEATHSIG / PR_GET_PDEATHSIG — parent-death signal posted when the real parent THR… | audit run-114 scoped quick (security-audit skill): hunter DOCUMENT — F-1 LOW si_pid must be dying TGID (fixed, host-verified shape); critic PASS (fix verified end-to-end incl. rec… |
 | CVE-2007-4573 | ia32 compat foundation: ELFCLASS32/EM_386 static ELF32 loading + IA-32e compat-mode execu… | audit run-121 quick scoped + cve.now MCP (entities.search on ia32/compat classes — analogs above): verified int80 mask covers nr+a1..a6 (a REX-literate compat task can't smuggle h… |
 | CVE-2007-4573 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT |
+| CVE-2007-4774 | run-516 | fixed in-tree — signal() BSD install on SigTab (SA_RESETHAND |
 | CVE-2007-5497 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… | audit run-259 scoped quick (security-audit skill): cve-now e2fsprogs class — CVE-2022-1304, CVE-2019-5188, CVE-2019-5094, CVE-2015-0247, CVE-2015-1572, CVE-2007-5497 all crafted-i… |
 | CVE-2008-1294 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… | audit run-79 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-74359, CVE-2025-38051, CVE-2017-1000365, CVE-2008-1294, CVE-2026-98127, CVE-2026-93243 — c… |
 | CVE-2008-1294 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… | audit run-79 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-74359, CVE-2025-38051, CVE-2017-1000365, CVE-2008-1294, CVE-2026-98127, CVE-2026-93243 — c… |
@@ -697,6 +698,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40292 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… | audit run-25 scoped quick (security-audit skill): 0 confirmed; clamp hardening applied in-run; cve-now checked: CVE-2025-40292, CVE-2025-38551, CVE-2010-0741, CVE-2025-38314 class… |
 | CVE-2025-40292 | virtio-net socket wiring rung (NIC abstraction): e1000.rs becomes the NIC-agnostic IP sta… | audit run-26 scoped quick (security-audit skill): 0 confirmed; in-run fixes (malformed-entry repost, arrival-NIC ARP answers, gw ARP fallback); cve-now checked: CVE-2025-40292 re-… |
 | CVE-2025-40295 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… | audit run-30 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2026-64318 (handled by design), CVE-2025-40295 (fscrypt i_blkbits — n/a, fixed 512B sectors). V… |
+| CVE-2025-40341 | run-516 | fixed in-tree — signal() BSD install on SigTab (SA_RESETHAND |
 | CVE-2025-68146 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
 | CVE-2025-68219 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-68247 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… | audit run-75 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (expire tgid guard vs pid reuse, orphaned-slot release at exec+reap, disarmed-gettime stale deadline,… |
