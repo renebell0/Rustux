@@ -75,6 +75,47 @@ static NS_SECTORS: [AtomicU64; 4] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
 ];
+/// Per-namespace I/O counters for /proc/diskstats — completed ops
+/// and sectors, counted only on full success (a mid-loop submit
+/// failure reports false and is not a completed I/O).
+static IO_READS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_WRITES: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_RSEC: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_WSEC: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_DISCARDS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+/// (reads, writes, rsectors, wsectors, discards) for diskstats.
+pub fn io_counts(i: usize) -> (u64, u64, u64, u64, u64) {
+    if i >= 4 {
+        return (0, 0, 0, 0, 0);
+    }
+    let g = |a: &[AtomicU64; 4]| a[i].load(Ordering::Relaxed);
+    (g(&IO_READS), g(&IO_WRITES), g(&IO_RSEC), g(&IO_WSEC), g(&IO_DISCARDS))
+}
 /// Bound disk index -> real nsid (inactive/unsupported namespaces
 /// are skipped, so index i is NOT necessarily nsid i+1).
 static NSID: [AtomicU32; 4] = [
@@ -627,6 +668,8 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
         }
         done += n;
     }
+    IO_READS[i].fetch_add(1, Ordering::Relaxed);
+    IO_RSEC[i].fetch_add(count as u64, Ordering::Relaxed);
     true
 }
 
@@ -675,6 +718,8 @@ pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
         }
         done += n;
     }
+    IO_WRITES[i].fetch_add(1, Ordering::Relaxed);
+    IO_WSEC[i].fetch_add(count as u64, Ordering::Relaxed);
     true
 }
 
@@ -726,6 +771,7 @@ pub fn discard(i: usize, lba: u64, nsec: usize) -> bool {
         }
         done += ranges * 1024;
     }
+    IO_DISCARDS[i].fetch_add(1, Ordering::Relaxed);
     true
 }
 

@@ -1040,6 +1040,42 @@ int main(void) {
               strstr(pbuf, "/proc") != NULL), "mounts has proc");
         if (fd >= 0) close(fd);
 
+        /* run-523: global coverage files backed by real counters. */
+        char gbuf[2048];
+        fd = open("/proc/partitions", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "nvme0n1") != NULL &&
+              strstr(gbuf, "vda") != NULL), "partitions disks");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/diskstats", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "nvme0n1") != NULL &&
+              strstr(gbuf, "vda") != NULL), "diskstats disks");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/buddyinfo", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Node 0") != NULL), "buddyinfo node");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/interrupts", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "CPU0") != NULL &&
+              strstr(gbuf, "timer") != NULL), "interrupts cpu+timer");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/softirqs", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "CPU0") != NULL &&
+              strstr(gbuf, "RCU") != NULL), "softirqs cpu+cols");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/self/statm", O_RDONLY);
         n2 = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0, "open+read statm");

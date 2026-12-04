@@ -31783,9 +31783,10 @@ const PROC_TFILES: [&[u8]; 16] = [
     b"task", b"mem", b"ns",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 8] = [
+const PROC_GFILES: [&[u8]; 13] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
-    b"filesystems", b"mounts",
+    b"filesystems", b"mounts", b"partitions", b"diskstats",
+    b"buddyinfo", b"interrupts", b"softirqs",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32243,6 +32244,144 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     }
                     s.puts(b",relatime 0 0\n");
                 }
+            }
+            b"partitions" => {
+                // major minor #blocks name — #blocks is 1KiB units.
+                // Only transports with real capacity+io accounting
+                // are listed (virtio-blk 254, nvme 259); ata/ahci,
+                // virtio-scsi and loop have no per-disk io counters.
+                s.puts(b"major minor  #blocks  name\n\n");
+                for i in 0..crate::virtio::disks() as usize {
+                    let mut nm = [0u8; 4];
+                    nm[0] = b'v';
+                    nm[1] = b'd';
+                    nm[2] = b'a' + i as u8;
+                    s.printf(
+                        b"%4u %4u %9u %s\n",
+                        &[
+                            Arg::U(254),
+                            Arg::U(i as u64),
+                            Arg::U(crate::virtio::disk_capacity(i) / 1024),
+                            Arg::S(&nm),
+                        ],
+                    );
+                }
+                for i in 0..crate::nvme::disks() as usize {
+                    let mut nm = [0u8; 8];
+                    nm[..6].copy_from_slice(b"nvme0n");
+                    nm[6] = b'1' + i as u8;
+                    s.printf(
+                        b"%4u %4u %9u %s\n",
+                        &[
+                            Arg::U(259),
+                            Arg::U(i as u64),
+                            Arg::U(crate::nvme::disk_capacity(i) / 1024),
+                            Arg::S(&nm),
+                        ],
+                    );
+                }
+            }
+            b"diskstats" => {
+                // major minor name then the classic 11 fields:
+                // reads, reads_merged, sectors_read, ms_reading,
+                // writes, writes_merged, sectors_written, ms_writing,
+                // ios_in_progress, io_ms, weighted_io_ms. Merge and
+                // time accounting don't exist — honest zeros.
+                for i in 0..crate::virtio::disks() as usize {
+                    let (r, w, rs, ws, _) = crate::virtio::io_counts(i);
+                    let mut nm = [0u8; 4];
+                    nm[0] = b'v';
+                    nm[1] = b'd';
+                    nm[2] = b'a' + i as u8;
+                    s.printf(
+                        b"%4u %7u %-8s%u %u %u 0 %u %u %u 0 0 0 0\n",
+                        &[
+                            Arg::U(254),
+                            Arg::U(i as u64),
+                            Arg::S(&nm),
+                            Arg::U(r),
+                            Arg::U(0),
+                            Arg::U(rs),
+                            Arg::U(w),
+                            Arg::U(0),
+                            Arg::U(ws),
+                        ],
+                    );
+                }
+                for i in 0..crate::nvme::disks() as usize {
+                    let (r, w, rs, ws, _) = crate::nvme::io_counts(i);
+                    let mut nm = [0u8; 8];
+                    nm[..6].copy_from_slice(b"nvme0n");
+                    nm[6] = b'1' + i as u8;
+                    s.printf(
+                        b"%4u %7u %-8s%u %u %u 0 %u %u %u 0 0 0 0\n",
+                        &[
+                            Arg::U(259),
+                            Arg::U(i as u64),
+                            Arg::S(&nm),
+                            Arg::U(r),
+                            Arg::U(0),
+                            Arg::U(rs),
+                            Arg::U(w),
+                            Arg::U(0),
+                            Arg::U(ws),
+                        ],
+                    );
+                }
+            }
+            b"buddyinfo" => {
+                // Node 0, zone Normal — single-zone model; one
+                // count per buddy order (0..MAX_ORDER-1).
+                let orders = kalloc::buddy_order_counts();
+                s.puts(b"Node 0, zone   Normal");
+                for c in orders {
+                    s.printf(b" %5u", &[Arg::U(c)]);
+                }
+                s.putc(b'\n');
+            }
+            b"interrupts" => {
+                // LAPIC vectors, not IO-APIC lines; the timer count
+                // is TICKS (its vector bypasses irq_dispatch_inner).
+                s.puts(b"            CPU0\n");
+                let t = crate::apic::TICKS
+                    .load(core::sync::atomic::Ordering::Relaxed);
+                s.printf(
+                    b"  %3u: %10u   LocalAPIC    edge      timer\n",
+                    &[Arg::U(0xf0), Arg::U(t)],
+                );
+                const NAMES: [&[u8]; 6] = [
+                    b"PIT\0", b"keyboard\0", b"e1000\0", b"virtio-net\0",
+                    b"nvme\0", b"spurious\0",
+                ];
+                const VECS: [u64; 6] =
+                    [0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xff];
+                for (k, &v) in VECS.iter().enumerate() {
+                    let c =
+                        crate::apic::IRQ_COUNT[(v - 0xf0) as usize]
+                            .load(core::sync::atomic::Ordering::Relaxed);
+                    s.printf(
+                        b"  %3u: %10u   LocalAPIC    edge      %s\n",
+                        &[Arg::U(v), Arg::U(c), Arg::S(NAMES[k])],
+                    );
+                }
+            }
+            b"softirqs" => {
+                // No softirq (bottom-half) layer exists — every
+                // handler runs in hardirq context, so the standard
+                // column set is honestly all zeros.
+                s.puts(
+                    b"                    CPU0\n\
+                      HI:          0\n\
+                   TIMER:          0\n\
+                  NET_TX:          0\n\
+                  NET_RX:          0\n\
+                   BLOCK:          0\n\
+                IRQ_POLL:          0\n\
+                 TASKLET:          0\n\
+                   SCHED:          0\n\
+                  HRTIMER:          0\n\
+                      RCU:          0\n",
+                );
             }
             _ => {}
         },

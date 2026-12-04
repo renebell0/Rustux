@@ -420,6 +420,11 @@ pub fn free_frames() -> u64 {
     unsafe { (*core::ptr::addr_of!(ALLOC)).buddy.free_count() }
 }
 
+/// Per-order free block counts for /proc/buddyinfo.
+pub fn buddy_order_counts() -> [u64; crate::mm::MAX_ORDER] {
+    unsafe { (*core::ptr::addr_of!(ALLOC)).buddy.order_counts() }
+}
+
 /// Total conventional frames the firmware map reported (MemTotal).
 pub fn total_frames() -> u64 {
     unsafe { *core::ptr::addr_of!(TOTAL_FRAMES) }

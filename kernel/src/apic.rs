@@ -127,7 +127,16 @@ pub fn irq_dispatch(vec: u64) {
     crate::surgeon::irq_exit();
 }
 
+/// Per-vector delivery counts (index = vector - IRQ_TIMER) for
+/// /proc/interrupts. The timer vector bypasses irq_dispatch_inner
+/// (its count is TICKS), so slot 0 stays unused.
+pub static IRQ_COUNT: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
 fn irq_dispatch_inner(vec: u64) {
+    let idx = vec.wrapping_sub(IRQ_TIMER) as usize;
+    if idx < IRQ_COUNT.len() {
+        IRQ_COUNT[idx].fetch_add(1, Ordering::Relaxed);
+    }
     match vec {
         IRQ_PIT => {
             PIT_TICKS.fetch_add(1, Ordering::Relaxed);

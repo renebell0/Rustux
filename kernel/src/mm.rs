@@ -278,6 +278,10 @@ const BUDDY_FREE_MAGIC: u64 = 0xb0dd_1fee_5a17_c0de;
 /// Linux __free_pages(page, order).
 pub struct Buddy {
     free_area: [u64; MAX_ORDER],
+    /// Live block count per order — mirrors each free_area list's
+    /// length so /proc/buddyinfo reads O(1) instead of walking the
+    /// intrusive lists. Kept in lockstep by push/unlink/alloc.
+    order_free: [u64; MAX_ORDER],
     free: u64,
     min_phys: u64,
     max_phys: u64,
@@ -287,6 +291,7 @@ impl Buddy {
     pub const fn new() -> Self {
         Self {
             free_area: [0; MAX_ORDER],
+            order_free: [0; MAX_ORDER],
             free: 0,
             min_phys: u64::MAX,
             max_phys: 0,
@@ -301,6 +306,7 @@ impl Buddy {
             write64(addr + 8, BUDDY_FREE_MAGIC ^ (order as u64));
         }
         self.free_area[order] = addr;
+        self.order_free[order] += 1;
     }
 
     fn contains(&self, order: usize, addr: u64) -> bool {
@@ -337,6 +343,7 @@ impl Buddy {
                     write64(cur, 0);
                     write64(cur + 8, 0);
                 }
+                self.order_free[order] -= 1;
                 return true;
             }
             prev = cur;
@@ -431,9 +438,11 @@ impl Buddy {
                     // Corrupted freelist head/tail: detach rather than handing
                     // out an untagged or wrong-order physical address.
                     self.free_area[o] = 0;
+                    self.order_free[o] = 0;
                 } else {
                     let nxt = unsafe { read64(a) };
                     self.free_area[o] = nxt;
+                    self.order_free[o] -= 1;
                     unsafe {
                         write64(a, 0);
                         write64(a + 8, 0);
@@ -487,6 +496,11 @@ impl Buddy {
 
     pub fn free_count(&self) -> u64 {
         self.free
+    }
+
+    /// Per-order free block counts for /proc/buddyinfo.
+    pub fn order_counts(&self) -> [u64; MAX_ORDER] {
+        self.order_free
     }
 }
 

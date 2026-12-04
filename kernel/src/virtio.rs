@@ -24,7 +24,7 @@
 //! it, so pmap() is the only address translation needed.
 
 use crate::{kalloc, mm, pci, pio};
-use core::sync::atomic::{AtomicU32, Ordering, fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 const VENDOR: u16 = 0x1af4;
 const DEV_BLK: u16 = 0x1001;
@@ -370,6 +370,40 @@ struct VDisk {
 }
 
 static NDISKS: AtomicU32 = AtomicU32::new(0);
+/// Per-disk I/O counters for /proc/diskstats — completed ops and
+/// sectors, counted only on full success.
+static IO_READS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_WRITES: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_RSEC: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static IO_WSEC: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+/// (reads, writes, rsectors, wsectors, discards) for diskstats.
+pub fn io_counts(i: usize) -> (u64, u64, u64, u64, u64) {
+    if i >= 4 {
+        return (0, 0, 0, 0, 0);
+    }
+    let g = |a: &[AtomicU64; 4]| a[i].load(Ordering::Relaxed);
+    (g(&IO_READS), g(&IO_WRITES), g(&IO_RSEC), g(&IO_WSEC), 0)
+}
 static mut DISKS: [Option<VDisk>; 4] = [None, None, None, None];
 
 fn disk_for(i: usize) -> Option<&'static VDisk> {
@@ -523,6 +557,8 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
         }
         done += n;
     }
+    IO_READS[i].fetch_add(1, Ordering::Relaxed);
+    IO_RSEC[i].fetch_add(count as u64, Ordering::Relaxed);
     true
 }
 
@@ -551,6 +587,8 @@ pub fn write_range(i: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
         }
         done += n;
     }
+    IO_WRITES[i].fetch_add(1, Ordering::Relaxed);
+    IO_WSEC[i].fetch_add(count as u64, Ordering::Relaxed);
     true
 }
 
