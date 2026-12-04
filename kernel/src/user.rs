@@ -2157,15 +2157,38 @@ pub fn rt_sigreturn32(ctx: &mut UCtx) -> u64 {
 /// mask@12 as an 8B compat_sigset_t} and demands sigsetsize == 8.
 /// The restorer is not stored — delivery always uses the in-frame
 /// trampoline.
-fn sigaction_store(t: &mut Task, i: usize, h: u64, m: u32, f: u32) {
-    let s = sigt(t);
-    s.handlers[i] = h;
-    s.flags[i] = f;
-    s.masks[i] = m;
-}
 fn sigaction_fetch(t: &mut Task, i: usize) -> (u64, u32, u32) {
     let s = sigt(t);
     (s.handlers[i], s.flags[i], s.masks[i])
+}
+
+/// Shared disposition commit for every sigaction-family entry —
+/// upstream do_sigaction's tail: strip the unblockable pair from
+/// the stored sa_mask (sigdelsetmask SIGKILL|SIGSTOP), then apply
+/// POSIX 3.3.1.3 — an ignore-shaped disposition (SIG_IGN, or
+/// SIG_DFL on a default-ignore signal: CONT/CHLD/URG/WINCH) discards
+/// any pending instance of the signal across the caller's thread
+/// group, blocked or not. Takes the sighand slot + tgid by value so
+/// the TASKS walk below never aliases a live task borrow.
+fn sig_dispo_commit(sigh: u8, tgid: u64, i: usize, sig: usize, h: u64, m: u64, f: u64) {
+    let m = m & !((1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1)));
+    unsafe {
+        let s = &mut (*core::ptr::addr_of_mut!(SIGTABS))[sigh as usize];
+        s.handlers[i] = h;
+        s.flags[i] = f as u32;
+        s.masks[i] = m as u32;
+    }
+    if h == SIG_IGN || (h == SIG_DFL && sig_default_ignore(sig)) {
+        let bit = !(1u32 << (sig - 1));
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for s in tasks.iter_mut() {
+            let Some(o) = s else { continue };
+            if o.tgid == tgid {
+                o.pending &= bit;
+                o.pend_src[sig - 1] = SIGSRC_NONE;
+            }
+        }
+    }
 }
 
 pub fn sigaction32(sig: u64, act: u64, oldact: u64) -> u64 {
@@ -2181,8 +2204,9 @@ pub fn sigaction32_rt(sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64 {
 
 fn sigaction_abi(sig: u64, act: u64, oldact: u64, rt: bool) -> u64 {
     // Upstream do_sigaction validates the signo before touching
-    // user memory: range, then the kernel-only pair.
-    if sig == 0 || sig > 31 || sig as usize == SIGKILL || sig as usize == SIGSTOP {
+    // user memory: range first; the kernel-only pair only refuses
+    // an actual install — a query (act==NULL) still answers.
+    if sig == 0 || sig > 31 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EINVAL };
@@ -2214,11 +2238,15 @@ fn sigaction_abi(sig: u64, act: u64, oldact: u64, rt: bool) -> u64 {
     } else {
         (0, 0, 0)
     };
+    if act != 0 && (sig as usize == SIGKILL || sig as usize == SIGSTOP) {
+        return EINVAL;
+    }
     // Commit happens before the oact write like upstream
     // (do_sigaction installs, then the compat wrapper serializes).
     let old = sigaction_fetch(t, i);
     if act != 0 {
-        sigaction_store(t, i, h, m, f);
+        let (sigh, tgid) = (t.sigh, t.tgid);
+        sig_dispo_commit(sigh, tgid, i, sig as usize, h, m as u64, f as u64);
     }
     if oldact != 0 {
         let sz = if rt { 20 } else { 16 };
@@ -2291,11 +2319,17 @@ pub fn sys_signal32(signo: u64, handler: u64) -> u64 {
     }
     let Some(t) = cur_mut() else { return u64::MAX };
     let i = (signo - 1) as usize;
-    let s = sigt(t);
-    let old = s.handlers[i];
-    s.handlers[i] = handler;
-    s.flags[i] = SA_RESETHAND | SA_NODEFER;
-    s.masks[i] = 0;
+    let old = sigaction_fetch(t, i).0;
+    let (sigh, tgid) = (t.sigh, t.tgid);
+    sig_dispo_commit(
+        sigh,
+        tgid,
+        i,
+        signo as usize,
+        handler,
+        0,
+        (SA_RESETHAND | SA_NODEFER) as u64,
+    );
     old
 }
 
@@ -3567,27 +3601,11 @@ pub fn sigaction(sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64 {
     }
     let Some(t) = cur_mut() else { return EINVAL };
     let i = (sig - 1) as usize;
-    if oldact != 0 {
-        if !range_ok_w(oldact, 32) {
-            return EFAULT;
-        }
-        let (h, f, m) = {
-            let s = sigt(t);
-            (
-                s.handlers[i],
-                s.flags.get(i).copied().unwrap_or(0) as u64,
-                s.masks.get(i).copied().unwrap_or(0) as u64,
-            )
-        };
-        // SAFETY: validated writable user range.
-        unsafe {
-            (oldact as *mut u64).write_unaligned(h);
-            (oldact as *mut u64).add(1).write_unaligned(f);
-            (oldact as *mut u64).add(2).write_unaligned(0);
-            (oldact as *mut u64).add(3).write_unaligned(m);
-        }
-    }
-    if act != 0 {
+    // Parse act first like upstream — the compat wrapper reads the
+    // new action before do_sigaction captures/writes the old one,
+    // so a bad act pointer EFAULTs without touching oldact and an
+    // act==oldact alias installs what was actually passed.
+    let new = if act != 0 {
         if !range_ok(act, 32) {
             return EFAULT;
         }
@@ -3604,10 +3622,26 @@ pub fn sigaction(sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64 {
         if sig as usize == SIGKILL || sig as usize == SIGSTOP {
             return EINVAL;
         }
-        let s = sigt(t);
-        s.handlers[i] = h;
-        s.flags[i] = f as u32;
-        s.masks[i] = m as u32;
+        Some((h, f, m))
+    } else {
+        None
+    };
+    let old = sigaction_fetch(t, i);
+    if let Some((h, f, m)) = new {
+        let (sigh, tgid) = (t.sigh, t.tgid);
+        sig_dispo_commit(sigh, tgid, i, sig as usize, h, m, f);
+    }
+    if oldact != 0 {
+        if !range_ok_w(oldact, 32) {
+            return EFAULT;
+        }
+        // SAFETY: validated writable user range.
+        unsafe {
+            (oldact as *mut u64).write_unaligned(old.0);
+            (oldact as *mut u64).add(1).write_unaligned(old.1 as u64);
+            (oldact as *mut u64).add(2).write_unaligned(0);
+            (oldact as *mut u64).add(3).write_unaligned(old.2 as u64);
+        }
     }
     0
 }

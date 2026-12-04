@@ -2882,6 +2882,36 @@ void main32(void) {
         }
     }
 
+    // run-518: do_sigaction pending-flush (POSIX 3.3.1.3) — an
+    // ignore-shaped disposition discards a pending instance of the
+    // signal, blocked or not. The probe reads sigpending while the
+    // signal is STILL masked, so only the install-time flush can
+    // have cleared the bit (delivery can't run masked).
+    {
+        sc1(69, 0); // normalize mask
+        // SIG_IGN install flushes: block USR1, pend it, read back
+        // pending, install SIG_IGN, pending must be gone.
+        checkl(sc1(69, 0x200) == 0, __LINE__);
+        checkl(sc3(37, sc0(20), 10, 0) == 0, __LINE__);
+        unsigned int pd = 0;
+        checkl(sc1(73, (long)&pd) == 0 && (pd & 0x200) != 0, __LINE__);
+        checkl(sc2(48, 10, 1) != -1, __LINE__); // signal(USR1, SIG_IGN)
+        pd = 0;
+        checkl(sc1(73, (long)&pd) == 0 && (pd & 0x200) == 0, __LINE__);
+        checkl(sc2(48, 10, 0) == 1, __LINE__);  // restore DFL; returns SIG_IGN
+        // SIG_DFL on a default-ignore signal flushes too: SIGURG(23)
+        // is in the kernel-ignore set. Block bit22, pend, install
+        // SIG_DFL, pending must be gone.
+        checkl(sc1(69, 0x400000) == 0, __LINE__);
+        checkl(sc3(37, sc0(20), 23, 0) == 0, __LINE__);
+        pd = 0;
+        checkl(sc1(73, (long)&pd) == 0 && (pd & 0x400000) != 0, __LINE__);
+        checkl(sc2(48, 23, 0) == 0, __LINE__);  // signal(URG, SIG_DFL)
+        pd = 0;
+        checkl(sc1(73, (long)&pd) == 0 && (pd & 0x400000) == 0, __LINE__);
+        sc1(69, 0); // restore mask
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

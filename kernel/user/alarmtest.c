@@ -156,6 +156,45 @@ int main(void) {
           "fork does not inherit timer");
     alarm(0); /* consume nothing — parent's own alarm may hit */
 
+    /* do_sigaction pending flush (run-518, POSIX 3.3.1.3): an
+     * ignore-shaped disposition discards a pending signal even
+     * while blocked. Probed while still masked — only the
+     * install-time flush can clear the bit. */
+    {
+        sigset_t blk, old, pd;
+        sigemptyset(&blk);
+        sigaddset(&blk, SIGUSR1);
+        sigprocmask(SIG_BLOCK, &blk, &old);
+        kill(getpid(), SIGUSR1);
+        sigemptyset(&pd);
+        sigpending(&pd);
+        check(sigismember(&pd, SIGUSR1) == 1,
+              "USR1 pends while masked");
+        struct sigaction ign;
+        memset(&ign, 0, sizeof(ign));
+        ign.sa_handler = SIG_IGN;
+        sigaction(SIGUSR1, &ign, NULL);
+        sigemptyset(&pd);
+        sigpending(&pd);
+        check(sigismember(&pd, SIGUSR1) == 0,
+              "SIG_IGN install flushes pending");
+        /* Negative control: SIG_DFL on a signal that is NOT
+         * default-ignore must keep the pending bit — pend first,
+         * then install, then read while still masked. */
+        kill(getpid(), SIGUSR1);
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof(dfl));
+        sigaction(SIGUSR1, &dfl, NULL);
+        sigemptyset(&pd);
+        sigpending(&pd);
+        check(sigismember(&pd, SIGUSR1) == 1,
+              "SIG_DFL keeps pending (non-ignore sig)");
+        /* Re-ignore to flush the re-pended bit, then unblock —
+         * nothing may deliver. */
+        sigaction(SIGUSR1, &ign, NULL);
+        sigprocmask(SIG_SETMASK, &old, NULL);
+    }
+
     char buf[64];
     snprintf(buf, sizeof(buf), "alarmtest: %d failures\n", fails);
     say(buf);
