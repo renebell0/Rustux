@@ -50546,9 +50546,8 @@ fn nl_patch_len(out: &mut [u8], n: usize) {
 
 /// Interface table: lo (ifindex 1) + eth0 (ifindex 2), the same
 /// pair AF_PACKET exposes.
-fn nl_put_link(out: &mut [u8], seq: u32, idx: usize) -> usize {
-    // NLM_F_MULTI — every dump member but the DONE terminator.
-    let p = nl_put_hdr(out, 16, 2, seq); // RTM_NEWLINK
+fn nl_put_link(out: &mut [u8], seq: u32, idx: usize, nl_flags: u16) -> usize {
+    let p = nl_put_hdr(out, 16, nl_flags, seq); // RTM_NEWLINK
     let (name, index, flags, mtu, mac): (&[u8], u32, u32, u32, [u8; 6]) =
         if idx == 0 {
             (b"lo", 1, 0x1 | 0x8 | 0x40 | 0x10000, 65536, [0; 6])
@@ -50644,9 +50643,10 @@ fn nl_put_route(
     (a + 3) & !3
 }
 
-/// NLMSG_DONE terminator for a dump (error field 0).
+/// NLMSG_DONE terminator for a dump (error field 0). Upstream
+/// stamps NLM_F_MULTI|answer_flags on it like the members.
 fn nl_put_done(out: &mut [u8], seq: u32) -> usize {
-    let p = nl_put_hdr(out, 3, 0, seq);
+    let p = nl_put_hdr(out, 3, 2, seq);
     out[p..p + 4].copy_from_slice(&0i32.to_le_bytes());
     nl_patch_len(out, p + 4);
     p + 4
@@ -50669,56 +50669,144 @@ fn nl_put_error(
 }
 
 /// Build the reply blob for one request nlmsghdr into `out`;
-/// returns its length. Handles the three dump types + ACK +
-/// unknown-type EOPNOTSUPP.
+/// returns its length (0 = silently consumed). Mirrors
+/// netlink_rcv_skb + rtnetlink_rcv_msg: REQUEST/type pre-filters,
+/// the NLM_F_DUMP split, the CAP_NET_ADMIN gate on non-GET kinds,
+/// single-get RTM_GETLINK, and ACK placement (a dump's ACK{0}
+/// precedes the member stream; a doit's follows its reply).
 fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
+    const EOPNOTSUPP: i32 = -95;
+    const ENODEV: i32 = -19;
+    const EINVAL_: i32 = -22;
+    const EPERM_: i32 = -1;
     let ty = u16::from_le_bytes([req[4], req[5]]);
     let flags = u16::from_le_bytes([req[6], req[7]]);
     let seq = u32::from_le_bytes([req[8], req[9], req[10], req[11]]);
-    let mut n = 0usize;
-    match ty {
-        18 => {
-            // RTM_GETLINK
-            for i in 0..2 {
-                n += nl_put_link(&mut out[n..], seq, i);
-            }
-            n += nl_put_done(&mut out[n..], seq);
-        }
-        22 => {
-            // RTM_GETADDR
-            n += nl_put_addr(
-                &mut out[n..], seq, 1, b"lo", [127, 0, 0, 1], 8, 0xfe,
-            );
-            n += nl_put_addr(
-                &mut out[n..], seq, 2, b"eth0",
-                [10, 0, 2, 15], 24, 0,
-            );
-            n += nl_put_done(&mut out[n..], seq);
-        }
-        26 => {
-            // RTM_GETROUTE — main table: link subnet, default,
-            // loopback.
-            n += nl_put_route(
-                &mut out[n..], seq, [10, 0, 2, 0], 24, None, 2,
-                253, 2,
-            );
-            n += nl_put_route(
-                &mut out[n..], seq, [0; 4], 0,
-                Some([10, 0, 2, 2]), 2, 0, 3,
-            );
-            n += nl_put_route(
-                &mut out[n..], seq, [127, 0, 0, 0], 8, None, 1,
-                254, 2,
-            );
-            n += nl_put_done(&mut out[n..], seq);
-        }
-        _ => {
-            n += nl_put_error(&mut out[n..], seq, -95, req);
-        }
+    // netlink_rcv_skb: non-REQUEST and control types (<NLMSG_MIN_
+    // TYPE) never reach the handler — silent, or ACK{0} on request.
+    if ty < 16 || flags & 1 == 0 {
+        return if flags & 4 != 0 {
+            nl_put_error(out, seq, 0, req)
+        } else {
+            0
+        };
     }
-    if flags & 4 != 0 && !matches!(ty, 18 | 22 | 26) {
-        // NLM_F_ACK wants a trailing NLMSG_ERROR{0} — dumps
-        // terminate on DONE, so only non-dump requests get it.
+    // rtnetlink_rcv_msg: type > RTM_MAX(123) -> EOPNOTSUPP first.
+    if ty > 123 {
+        return nl_put_error(out, seq, EOPNOTSUPP, req);
+    }
+    // rtgenmsg: payload under 1 byte is consumed with no reply
+    // (the generic ack rule still applies).
+    if req.len() <= 16 {
+        return if flags & 4 != 0 {
+            nl_put_error(out, seq, 0, req)
+        } else {
+            0
+        };
+    }
+    // rtnl_msgtype_kind = (type-RTM_BASE)&3: GET==2. Non-GET kinds
+    // demand CAP_NET_ADMIN upstream before the doit lookup.
+    let get = (ty - 16) & 3 == 2;
+    if !get {
+        let uid = cur_mut().map(|t| t.uid).unwrap_or(u32::MAX);
+        return nl_put_error(
+            out,
+            seq,
+            if uid == 0 { EOPNOTSUPP } else { EPERM_ },
+            req,
+        );
+    }
+    let dump = flags & 0x300 != 0; // NLM_F_DUMP = ROOT|MATCH
+    if dump {
+        let mut n = 0usize;
+        if flags & 4 != 0 {
+            // The dump-start ACK skb precedes the member stream.
+            n += nl_put_error(&mut out[n..], seq, 0, req);
+        }
+        match ty {
+            18 => {
+                for i in 0..2 {
+                    n += nl_put_link(&mut out[n..], seq, i, 2);
+                }
+            }
+            22 => {
+                n += nl_put_addr(
+                    &mut out[n..], seq, 1, b"lo", [127, 0, 0, 1], 8, 0xfe,
+                );
+                n += nl_put_addr(
+                    &mut out[n..], seq, 2, b"eth0",
+                    [10, 0, 2, 15], 24, 0,
+                );
+            }
+            26 => {
+                n += nl_put_route(
+                    &mut out[n..], seq, [10, 0, 2, 0], 24, None, 2,
+                    253, 2,
+                );
+                n += nl_put_route(
+                    &mut out[n..], seq, [0; 4], 0,
+                    Some([10, 0, 2, 2]), 2, 0, 3,
+                );
+                n += nl_put_route(
+                    &mut out[n..], seq, [127, 0, 0, 0], 8, None, 1,
+                    254, 2,
+                );
+            }
+            _ => {} // unmodelled GET tables answer an empty dump
+        }
+        n += nl_put_done(&mut out[n..], seq);
+        return n;
+    }
+    // Non-dump GET: only RTM_GETLINK has a doit upstream — every
+    // other GET type (GETADDR/GETROUTE/GETNEIGH/...) answers
+    // EOPNOTSUPP.
+    if ty != 18 {
+        return nl_put_error(out, seq, EOPNOTSUPP, req);
+    }
+    // rtnl_getlink: ifinfomsg (16B) is mandatory.
+    if req.len() - 16 < 16 {
+        return nl_put_error(out, seq, EINVAL_, req);
+    }
+    let idx = i32::from_le_bytes([req[20], req[21], req[22], req[23]]);
+    let lidx: i32 = if idx > 0 {
+        match idx {
+            1 => 0,
+            2 => 1,
+            _ => -1,
+        }
+    } else {
+        // IFLA_IFNAME attr walk over the attrs after ifinfomsg.
+        let mut name: Option<&[u8]> = None;
+        let mut a = 32usize;
+        while a + 4 <= req.len() {
+            let al = u16::from_le_bytes([req[a], req[a + 1]]) as usize;
+            if al < 4 || a + al > req.len() {
+                break;
+            }
+            let at = u16::from_le_bytes([req[a + 2], req[a + 3]]);
+            if at == 3 {
+                name = Some(&req[a + 4..a + al]);
+                break;
+            }
+            a += (al + 3) & !3;
+        }
+        let Some(nm) = name else {
+            return nl_put_error(out, seq, EINVAL_, req);
+        };
+        let nm = if nm.last() == Some(&0) { &nm[..nm.len() - 1] } else { nm };
+        if nm == b"lo" {
+            0
+        } else if nm == b"eth0" {
+            1
+        } else {
+            -1
+        }
+    };
+    if lidx < 0 {
+        return nl_put_error(out, seq, ENODEV, req);
+    }
+    let mut n = nl_put_link(out, seq, lidx as usize, 0);
+    if flags & 4 != 0 {
         n += nl_put_error(&mut out[n..], seq, 0, req);
     }
     n
@@ -50777,17 +50865,24 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
 /// Parse the request datagram: walk nlmsghdrs, build each reply,
 /// deliver/queue it. Returns bytes consumed or an errno.
 fn nl_route_req(si: usize, pay: &[u8]) -> u64 {
-    const EINVAL_: u64 = (-22i64) as u64;
     let mut off = 0usize;
     let mut out = [0u8; NL_BLOB];
     while off + 16 <= pay.len() {
         let len = u32::from_le_bytes(
             [pay[off], pay[off + 1], pay[off + 2], pay[off + 3]],
         ) as usize;
+        // netlink_rcv_skb: a short/oversized nlmsg_len stops the
+        // walk silently — no error reaches the sender.
         if len < 16 || off + len > pay.len() {
-            return EINVAL_;
+            break;
         }
         let n = nl_route_reply(&mut out, &pay[off..off + len]);
+        if n == 0 {
+            // Silently consumed (non-REQUEST, control type, or
+            // sub-rtgenmsg payload) — upstream drops it whole.
+            off += core::cmp::min((len + 3) & !3, pay.len() - off);
+            continue;
+        }
         // Kernel semantics: each reply's nlmsg_pid is the
         // destination port id — the receiver's bound pid — not
         // the request's own pid field. Consumers (busybox
@@ -50811,11 +50906,12 @@ fn nl_route_req(si: usize, pay: &[u8]) -> u64 {
             w += (l + 3) & !3;
         }
         nl_deliver(si, &out[..n]);
-        off += (len + 3) & !3;
+        // NLMSG_ALIGN overshoot on the tail message clamps to the
+        // datagram end like upstream's `msglen > skb->len` pull.
+        off += core::cmp::min((len + 3) & !3, pay.len() - off);
     }
-    if off != pay.len() {
-        return EINVAL_; // trailing partial header
-    }
+    // Trailing bytes too short for a header are ignored upstream
+    // (the while condition just never matches them).
     pay.len() as u64
 }
 

@@ -249,6 +249,140 @@ int main(void) {
     nl_walk(blob, n > 0 ? n : 0, done_cb, &E);
     check(E.err == -EOPNOTSUPP, "unknown -> EOPNOTSUPP");
 
+    // ---------- run-522: NLM_F_DUMP split, single-get, ack paths --
+    // Non-dump RTM_GETLINK with ifi_index -> ONE RTM_NEWLINK reply
+    // (flags 0, no MULTI, no DONE) — upstream rtnl_getlink.
+    {
+        struct ifinfomsg g;
+        memset(&g, 0, sizeof g);
+        g.ifi_index = 1;
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST, 10, &g, sizeof g,
+                   blob, sizeof(blob));
+        int nl = 0, nd = 0, nmulti = 0, nerr = -999;
+        for (int o = 0; o + 16 <= (n > 0 ? n : 0); ) {
+            struct nlmsghdr *h = (struct nlmsghdr *)(blob + o);
+            if (h->nlmsg_len < 16 || o + h->nlmsg_len > n) break;
+            if (h->nlmsg_type == RTM_NEWLINK) {
+                nl++;
+                if (h->nlmsg_flags & NLM_F_MULTI) nmulti = 1;
+            }
+            if (h->nlmsg_type == NLMSG_DONE) nd = 1;
+            if (h->nlmsg_type == NLMSG_ERROR)
+                memcpy(&nerr, (char *)h + 16, 4);
+            o += NLMSG_ALIGN(h->nlmsg_len);
+        }
+        check(nl == 1 && !nd && !nmulti && nerr == -999,
+              "getlink single: one NEWLINK, no MULTI/DONE");
+        // ifi_index=2 -> eth0; bogus index -> ENODEV; zero index with
+        // no attrs -> EINVAL.
+        g.ifi_index = 2;
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST, 11, &g, sizeof g,
+                   blob, sizeof(blob));
+        check(n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+              == RTM_NEWLINK, "getlink single eth0");
+        g.ifi_index = 99;
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST, 12, &g, sizeof g,
+                   blob, sizeof(blob));
+        struct done E2 = {0, 0};
+        nl_walk(blob, n > 0 ? n : 0, done_cb, &E2);
+        check(E2.err == -ENODEV, "getlink bad index -> ENODEV");
+        memset(&g, 0, sizeof g);
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST, 13, &g, sizeof g,
+                   blob, sizeof(blob));
+        struct done E3 = {0, 0};
+        nl_walk(blob, n > 0 ? n : 0, done_cb, &E3);
+        check(E3.err == -EINVAL, "getlink no index/name -> EINVAL");
+        // IFLA_IFNAME attr path: ifinfomsg + rtattr{len,type=3,"eth0\0"}.
+        char nmreq[64];
+        memset(nmreq, 0, sizeof nmreq);
+        struct rtattr *ra = (struct rtattr *)(nmreq + 16);
+        ra->rta_len = 4 + 5; /* "eth0\0" */
+        ra->rta_type = 3; /* IFLA_IFNAME */
+        memcpy((char *)ra + 4, "eth0", 5);
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST, 14, nmreq,
+                   16 + RTA_ALIGN(ra->rta_len), blob, sizeof(blob));
+        check(n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+              == RTM_NEWLINK, "getlink ifname eth0");
+        // Non-dump GETADDR has no doit upstream -> EOPNOTSUPP.
+        struct ifaddrmsg ia2;
+        memset(&ia2, 0, sizeof ia2);
+        n = nl_req(fd, RTM_GETADDR, NLM_F_REQUEST, 15, &ia2,
+                   sizeof ia2, blob, sizeof(blob));
+        struct done E4 = {0, 0};
+        nl_walk(blob, n > 0 ? n : 0, done_cb, &E4);
+        check(E4.err == -EOPNOTSUPP, "getaddr non-dump -> EOPNOTSUPP");
+        // Unmodelled GET table dump -> DONE-only (empty upstream
+        // table for us): RTM_GETNEIGH.
+        n = nl_req(fd, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, 16,
+                   &g, 4, blob, sizeof(blob));
+        check(n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+              == NLMSG_DONE, "getneigh dump -> DONE only");
+        // Dump + NLM_F_ACK: the ACK{0} precedes the member stream.
+        n = nl_req(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP
+                   | NLM_F_ACK, 17, &g, sizeof g, blob, sizeof(blob));
+        check(n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+              == NLMSG_ERROR, "dump+ACK: ACK first");
+        if (n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+            == NLMSG_ERROR) {
+            int e0; memcpy(&e0, (char *)blob + 16, 4);
+            check(e0 == 0, "dump+ACK err==0");
+        }
+        // Non-GET kind: uid0 -> EOPNOTSUPP (no handlers), else EPERM.
+        n = nl_req(fd, RTM_NEWLINK, NLM_F_REQUEST, 18, &g, sizeof g,
+                   blob, sizeof(blob));
+        struct done E5 = {0, 0};
+        nl_walk(blob, n > 0 ? n : 0, done_cb, &E5);
+        check(E5.err == -EOPNOTSUPP || E5.err == -EPERM,
+              "newlink non-get -> EOPNOTSUPP/EPERM");
+        // ty > RTM_MAX -> EOPNOTSUPP even with empty payload.
+        n = nl_req(fd, 200, NLM_F_REQUEST, 19, NULL, 0,
+                   blob, sizeof(blob));
+        struct done E6 = {0, 0};
+        nl_walk(blob, n > 0 ? n : 0, done_cb, &E6);
+        check(E6.err == -EOPNOTSUPP, "ty>RTM_MAX -> EOPNOTSUPP");
+    }
+
+    // Silent-consumption paths: send-only + poll (a blocking
+    // nl_req would hang). non-REQUEST, ty<16, empty payload.
+    {
+        // Drain any straggler gram first so poll/recv below measure
+        // only what these probes produce.
+        fcntl(fd, F_SETFL, O_NONBLOCK);
+        while (recv(fd, blob, sizeof(blob), 0) > 0) {}
+        fcntl(fd, F_SETFL, 0);
+        char sq[64];
+        struct pollfd pfd;
+        memset(&pfd, 0, sizeof pfd);
+        pfd.fd = fd; pfd.events = POLLIN;
+        // non-REQUEST GETLINK dump -> consumed silently.
+        memset(sq, 0, sizeof sq);
+        struct nlmsghdr *h = (struct nlmsghdr *)sq;
+        h->nlmsg_len = 16 + 16; h->nlmsg_type = RTM_GETLINK;
+        h->nlmsg_flags = NLM_F_DUMP; h->nlmsg_seq = 30;
+        struct iovec io = { sq, h->nlmsg_len };
+        struct msghdr mh; memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &io; mh.msg_iovlen = 1;
+        check(sendmsg(fd, &mh, 0) > 0, "send non-REQUEST");
+        check(poll(&pfd, 1, 300) == 0, "non-REQUEST silent");
+        // ty < NLMSG_MIN_TYPE with REQUEST -> silent too.
+        h->nlmsg_len = 16; h->nlmsg_type = 5;
+        h->nlmsg_flags = NLM_F_REQUEST; h->nlmsg_seq = 31;
+        io.iov_len = 16;
+        check(sendmsg(fd, &mh, 0) > 0, "send ty<16");
+        check(poll(&pfd, 1, 300) == 0, "ty<16 silent");
+        // empty payload (rtgenmsg <1B) non-dump GETLINK -> silent.
+        h->nlmsg_len = 16; h->nlmsg_type = RTM_GETLINK;
+        h->nlmsg_flags = NLM_F_REQUEST; h->nlmsg_seq = 32;
+        check(sendmsg(fd, &mh, 0) > 0, "send empty payload");
+        check(poll(&pfd, 1, 300) == 0, "empty payload silent");
+        // same + NLM_F_ACK -> ACK{0} reply.
+        h->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK; h->nlmsg_seq = 33;
+        check(sendmsg(fd, &mh, 0) > 0, "send empty+ACK");
+        n = recv(fd, blob, sizeof(blob), 0);
+        check(n > 0 && ((struct nlmsghdr *)blob)->nlmsg_type
+              == NLMSG_ERROR, "empty+ACK -> ACK{0}");
+    }
+
     // Nonblock recv on the drained queue -> EAGAIN.
     fcntl(fd, F_SETFL, O_NONBLOCK);
     check(recv(fd, blob, sizeof(blob), 0) < 0 && errno == EAGAIN,
