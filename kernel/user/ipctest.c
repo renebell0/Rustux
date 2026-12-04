@@ -85,6 +85,46 @@ int main(void) {
     check(waitkid(p3) == 0);
     printf("ipctest: clone(CLONE_NEWIPC) proof — isolated at birth\n");
 
+    // run-527: /proc/sysvipc/{msg,shm,sem} render the live boot-ns
+    // tables — all three key-4321 objects must appear.
+    {
+        char pb[2048];
+        const char *paths[3] = {
+            "/proc/sysvipc/shm", "/proc/sysvipc/msg",
+            "/proc/sysvipc/sem",
+        };
+        const char *hdr[3] = { "shmid", "msqid", "semid" };
+        for (int i = 0; i < 3; i++) {
+            int fd = open(paths[i], O_RDONLY);
+            int n = fd >= 0 ? read(fd, pb, sizeof(pb) - 1) : -1;
+            check(fd >= 0 && n > 0 && (pb[n] = 0,
+                  strstr(pb, hdr[i]) != NULL &&
+                  strstr(pb, "4321") != NULL));
+            if (fd >= 0) close(fd);
+        }
+        int sd = open("/proc/sysvipc", O_RDONLY | O_DIRECTORY);
+        check(sd >= 0);
+        if (sd >= 0) {
+            char db[1024];
+            int dl = syscall(SYS_getdents64, sd, db, sizeof(db));
+            int sawm = 0, saws = 0, sawh = 0;
+            for (int o = 0; dl > 0 && o < dl;) {
+                struct {
+                    unsigned long ino, off2;
+                    unsigned short rlen;
+                    unsigned char type;
+                    char name[];
+                } *de = (void *)(db + o);
+                if (!strcmp(de->name, "msg")) sawm = 1;
+                if (!strcmp(de->name, "shm")) saws = 1;
+                if (!strcmp(de->name, "sem")) sawh = 1;
+                o += de->rlen;
+            }
+            check(sawm && saws && sawh);
+            close(sd);
+        }
+    }
+
     // proof 4: posix mq names scoped — parent creates /ipctest_q
     xmqunlink("ipctq");
     long mq = xmqopen("ipctq", O_CREAT | O_RDWR, 0600, 0);

@@ -28083,6 +28083,7 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
+    dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
             dir_add(dpath, &mut names, &mut n, name);
@@ -30455,6 +30456,10 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // Generated net files share the proc 0444 regular shape.
             st[2] = 1;
             st[3] = 0o100444;
+        } else if let ProcEnt::IpcFile(_) = pe {
+            // Same for the sysvipc tables.
+            st[2] = 1;
+            st[3] = 0o100444;
         }
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
@@ -31717,6 +31722,7 @@ fn is_file(p: &[u8]) -> bool {
         proc_parse(p),
         Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
+            | Some(ProcEnt::IpcDir)
             | Some(ProcEnt::ThreadSelf)
             | None
     )
@@ -31743,6 +31749,7 @@ fn dir_exists(p: &[u8]) -> bool {
     if p == b"proc"
         || p == b"proc/self"
         || p == b"proc/net"
+        || p == b"proc/sysvipc"
         || p == b"proc/thread-self"
     {
         return true;
@@ -31827,6 +31834,10 @@ enum ProcEnt {
     NetDir,
     /// proc/net/<file> — a generated file from PROC_NFILES.
     NetFile(&'static [u8]),
+    /// proc/sysvipc — the SysV IPC pseudo-dir.
+    IpcDir,
+    /// proc/sysvipc/<file> — a generated file from PROC_SFILES.
+    IpcFile(&'static [u8]),
     /// proc/thread-self — the caller's own tid dir. Like proc/self
     /// it's a magic link, but scoped to the THREAD: upstream
     /// resolves it to /proc/<tgid>/task/<tid>, never the bare tgid
@@ -31839,6 +31850,10 @@ enum ProcEnt {
 /// neigh table). Upstream's full /proc/net/* surface is larger.
 const PROC_NFILES: [&[u8]; 5] =
     [b"arp", b"dev", b"route", b"sockstat", b"unix"];
+
+/// Synthetic files under /proc/sysvipc — the three SysV IPC
+/// object tables (msg queues, shm segments, sem sets), all real.
+const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
 
 /// A zombie nobody can still wait4 — collected via a wait4 wake
 /// (ppid zeroed) or orphaned of a dead parent — is dead to /proc
@@ -31934,6 +31949,20 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .iter()
             .find(|f| **f == leaf)
             .map(|f| ProcEnt::NetFile(*f));
+    }
+    // /proc/sysvipc — same pseudo-dir shape as /proc/net; "sysvipc"
+    // is not a pid so this precedes the pid-component split too.
+    if rest == b"sysvipc" {
+        return Some(ProcEnt::IpcDir);
+    }
+    if let Some(leaf) = rest.strip_prefix(b"sysvipc/") {
+        if leaf.contains(&b'/') || leaf.is_empty() {
+            return None;
+        }
+        return PROC_SFILES
+            .iter()
+            .find(|f| **f == leaf)
+            .map(|f| ProcEnt::IpcFile(*f));
     }
     // /proc/thread-self — upstream's per-thread magic link. The
     // caller's slot IS its tid, so leaf access mirrors the
@@ -32602,6 +32631,97 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             _ => {}
         },
+        ProcEnt::IpcFile(name) => match name {
+            b"shm" => {
+                // Upstream's sysvipc_shm_proc_show — real key/id/
+                // mode/size/nattch/rmid from SHMSEGS; creator uid/
+                // pids/timestamps aren't modeled (honest 0), rss is
+                // the eagerly-allocated frame count (no swap exists),
+                // swp honest 0. rmid'd objects are hidden like
+                // upstream's idr removal.
+                s.puts(
+                    b"       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime                   rss                  swap\n",
+                );
+                let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+                let ns = ipc_cur();
+                for (i, sg) in segs.iter().enumerate() {
+                    let Some(sg) = sg.as_ref() else { continue };
+                    if !sg.sysv || sg.rmid || sg.ns != ns {
+                        continue;
+                    }
+                    let id = ((sg.gen as u64) << 16) | i as u64;
+                    s.printf(
+                        b"%10d %10u  %4o %21u %5u %5u  %5u %5u %5u %5u %5u %10u %10u %10u %21u %21u\n",
+                        &[
+                            Arg::I(sg.key as i64), Arg::U(id),
+                            Arg::U(sg.mode as u64), Arg::U(sg.size),
+                            Arg::U(0), Arg::U(0), Arg::U(sg.refs as u64),
+                            Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(sg.nframes as u64 * 4096),
+                            Arg::U(0),
+                        ],
+                    );
+                }
+            }
+            b"msg" => {
+                // sysvipc_msg_proc_show — cbytes/qnum are real
+                // (queued payload bytes / live message count);
+                // lspid/lrpid/uids/times unmodeled (honest 0).
+                s.puts(
+                    b"       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n",
+                );
+                let qs = unsafe { &*core::ptr::addr_of!(MSGQS) };
+                let gens = unsafe { &*core::ptr::addr_of!(MSGQGEN) };
+                let ns = ipc_cur();
+                for (i, q) in qs.iter().enumerate() {
+                    let Some(q) = q.as_ref() else { continue };
+                    if q.rmid || q.ns != ns {
+                        continue;
+                    }
+                    let id = ((gens[i] as u64) << 16) | i as u64;
+                    let qnum = q.msgs.iter().flatten().count() as u64;
+                    s.printf(
+                        b"%10d %10u  %4o  %10u %10u %5u %5u %5u %5u %5u %5u %10u %10u %10u\n",
+                        &[
+                            Arg::I(q.key), Arg::U(id),
+                            Arg::U(q.mode as u64), Arg::U(q.used as u64),
+                            Arg::U(qnum), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::U(0),
+                        ],
+                    );
+                }
+            }
+            b"sem" => {
+                // sysvipc_sem_proc_show — nsems real; uids/times
+                // unmodeled (honest 0).
+                s.puts(
+                    b"       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n",
+                );
+                let sets = unsafe { &*core::ptr::addr_of!(SEMSETS) };
+                let gens = unsafe { &*core::ptr::addr_of!(SEMGEN) };
+                let ns = ipc_cur();
+                for (i, st) in sets.iter().enumerate() {
+                    let Some(st) = st.as_ref() else { continue };
+                    if st.rmid || st.ns != ns {
+                        continue;
+                    }
+                    let id = ((gens[i] as u64) << 16) | i as u64;
+                    s.printf(
+                        b"%10d %10u  %4o %10u %5u %5u %5u %5u %10u %10u\n",
+                        &[
+                            Arg::I(st.key), Arg::U(id),
+                            Arg::U(st.mode as u64),
+                            Arg::U(st.nsems as u64), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0),
+                        ],
+                    );
+                }
+            }
+            _ => {}
+        },
         ProcEnt::Task(slot, leaf) => {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
             let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) else {
@@ -32769,6 +32889,7 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         | ProcEnt::TaskDir
         | ProcEnt::Ns(..)
         | ProcEnt::NetDir
+        | ProcEnt::IpcDir
         | ProcEnt::ThreadSelf => {}
     }
 }
@@ -34884,6 +35005,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         None
             | Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
+            | Some(ProcEnt::IpcDir)
             | Some(ProcEnt::ThreadSelf)
     ) {
         // Generated /proc files are read-only like the archive —
@@ -55296,6 +55418,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
+    dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
     // rendered pid names names[] borrows; files under a pid dir are
@@ -55358,6 +55481,14 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         if rest == b"net" {
             // /proc/net — the PROC_NFILES leaves.
             for f in PROC_NFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"sysvipc" {
+            // /proc/sysvipc — the PROC_SFILES leaves.
+            for f in PROC_SFILES {
                 if n < names.len() {
                     names[n] = Some(f);
                     n += 1;
