@@ -1156,6 +1156,7 @@ int main(void) {
             int dl = syscall(SYS_getdents64, fd, db, sizeof(db));
             int sawdev = 0, sawroute = 0, sawarp = 0;
             int sawsock = 0, sawunix = 0;
+            int sawnl = 0, sawpkt = 0;
             for (int o = 0; dl > 0 && o < dl;) {
                 struct {
                     unsigned long ino, off2;
@@ -1168,10 +1169,12 @@ int main(void) {
                 if (!strcmp(de->name, "arp")) sawarp = 1;
                 if (!strcmp(de->name, "sockstat")) sawsock = 1;
                 if (!strcmp(de->name, "unix")) sawunix = 1;
+                if (!strcmp(de->name, "netlink")) sawnl = 1;
+                if (!strcmp(de->name, "packet")) sawpkt = 1;
                 o += de->rlen;
             }
-            check(sawdev && sawroute && sawarp && sawsock && sawunix,
-                  "net dir lists files");
+            check(sawdev && sawroute && sawarp && sawsock && sawunix &&
+                  sawnl && sawpkt, "net dir lists files");
             close(fd);
         }
         struct stat nst;
@@ -1213,6 +1216,19 @@ int main(void) {
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
               strstr(gbuf, "Num") != NULL &&
               strstr(gbuf, "RefCount") != NULL), "net/unix header");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/netlink", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "sk Eth Pid") != NULL), "net/netlink hdr");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/packet", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "sk RefCnt Type Proto") != NULL),
+              "net/packet hdr");
         if (fd >= 0) close(fd);
 
         fd = open("/proc/self/statm", O_RDONLY);

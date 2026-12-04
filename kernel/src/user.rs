@@ -31912,8 +31912,9 @@ enum ProcEnt {
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 7] = [
-    b"arp", b"dev", b"route", b"sockstat", b"tcp", b"udp", b"unix",
+const PROC_NFILES: [&[u8]; 9] = [
+    b"arp", b"dev", b"netlink", b"packet", b"route", b"sockstat",
+    b"tcp", b"udp", b"unix",
 ];
 
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
@@ -32738,6 +32739,110 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         }
                     }
                     s.putc(b'\n');
+                }
+            }
+            b"netlink" => {
+                // net/netlink/af_netlink.c netlink_native_seq_show —
+                // the route-protocol table. NLSOCKS creation refuses
+                // non-root netns (EAFNOSUPPORT), so every entry is
+                // ns-0: a child-ns viewer sees the header only, like
+                // upstream's empty per-netns table. Eth is the
+                // protocol — NETLINK_ROUTE(0) is the only protocol
+                // this kernel speaks; Wmem is 0 (sends are
+                // synchronous, no tx queue); Dump is cb_running (no
+                // dump state) -> 0; Locks carries upstream's
+                // refcount-in-the-locks-column quirk verbatim.
+                s.puts(
+                    b"sk Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n",
+                );
+                if net_cur() == 0 {
+                    let socks =
+                        unsafe { &*core::ptr::addr_of!(NLSOCKS) };
+                    let ofds =
+                        unsafe { &*core::ptr::addr_of!(OFDS) };
+                    let drops =
+                        unsafe { &*core::ptr::addr_of!(NL_DROPS) };
+                    for (i, k) in socks.iter().enumerate() {
+                        let Some(k) = k.as_ref() else { continue };
+                        let mut refs = 0u64;
+                        for o in ofds.iter().flatten() {
+                            if matches!(o.kind, FdKind::Nl(j) if j == i)
+                            {
+                                refs += 1;
+                            }
+                        }
+                        let mut rmem = 0u64;
+                        for g in nl_q(i).iter().flatten() {
+                            rmem += g.len as u64;
+                        }
+                        s.printf(
+                            b"0  %-3d %-10u %08x %-8d %-8d %-5d %-8d %-8u %-8u\n",
+                            &[
+                                Arg::U(0),
+                                Arg::U(k.pid as u64),
+                                Arg::U(k.groups as u64),
+                                Arg::U(rmem),
+                                Arg::U(0),
+                                Arg::U(0),
+                                Arg::U(refs),
+                                Arg::U(drops[i] as u64),
+                                Arg::U(i as u64 + 1),
+                            ],
+                        );
+                    }
+                }
+            }
+            b"packet" => {
+                // net/packet/af_packet.c packet_seq_show — one row
+                // per live PKTSOCKS slot in the caller's netns. The
+                // leading "0" is upstream's %pK slot (we never
+                // expose a kernel address); Type is sk_type
+                // (SOCK_DGRAM=2 cooked / SOCK_RAW=3); Proto prints
+                // the host-order ethertype like upstream's ntohs;
+                // R approximates PACKET_SOCK_RUNNING by a bound
+                // ifindex; Rmem sums the ring's queued bytes;
+                // Inode is a synthetic slot id.
+                s.puts(
+                    b"sk RefCnt Type Proto  Iface R Rmem   User   Inode\n",
+                );
+                let socks =
+                    unsafe { &*core::ptr::addr_of!(PKTSOCKS) };
+                let ofds =
+                    unsafe { &*core::ptr::addr_of!(OFDS) };
+                let pns =
+                    unsafe { &*core::ptr::addr_of!(PKT_NS) };
+                let puid =
+                    unsafe { &*core::ptr::addr_of!(PKT_UID) };
+                let ns = net_cur();
+                for (i, k) in socks.iter().enumerate() {
+                    let Some(k) = k.as_ref() else { continue };
+                    if pns[i] != ns {
+                        continue;
+                    }
+                    let mut refs = 0u64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Packet(j) if j == i)
+                        {
+                            refs += 1;
+                        }
+                    }
+                    let mut rmem = 0u64;
+                    for f in 0..k.n {
+                        rmem += k.q[(k.rd + f) % PKT_QCAP].len as u64;
+                    }
+                    s.printf(
+                        b"0  %-6d %-4d %04x   %-5d %1d %-6u %-6u %-6u\n",
+                        &[
+                            Arg::U(refs),
+                            Arg::U(if k.cooked { 2 } else { 3 }),
+                            Arg::U(k.proto as u64),
+                            Arg::U(k.ifindex.max(0) as u64),
+                            Arg::U((k.ifindex != 0) as u64),
+                            Arg::U(rmem),
+                            Arg::U(puid[i] as u64),
+                            Arg::U(i as u64 + 1),
+                        ],
+                    );
                 }
             }
             b"tcp" => {
@@ -46291,12 +46396,14 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             o: SockO::default(),
             gen: sock_next_gen(),
         });
+        unsafe { (*core::ptr::addr_of_mut!(NL_DROPS))[si] = 0; }
         FdKind::Nl(si)
     } else if domain == 17 {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(PKTSOCKS) };
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        let pktns = net_cur();
         socks[si] = Some(PktSock {
             // The proto arg arrives htons'd — host order here.
             proto: (_proto as u16).swap_bytes(),
@@ -46310,6 +46417,12 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             o: SockO::default(),
             gen: sock_next_gen(),
         });
+        // Per-slot proc metadata lives outside PktSock — growing the
+        // capture struct shifted .bss enough to trip a latent leak.
+        unsafe {
+            (*core::ptr::addr_of_mut!(PKT_NS))[si] = pktns;
+            (*core::ptr::addr_of_mut!(PKT_UID))[si] = t.uid;
+        }
         FdKind::Packet(si)
     } else if base == 2 {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
@@ -51619,6 +51732,12 @@ fn nl_deliver(si: usize, blob: &[u8]) -> bool {
         }
     }
     let Some(slot) = nl_q(si).iter_mut().find(|s| s.is_none()) else {
+        // Queue full — the reply datagram drops, upstream's
+        // sk_drops accounting for /proc/net/netlink.
+        unsafe {
+            let d = &mut *core::ptr::addr_of_mut!(NL_DROPS);
+            d[si] = d[si].wrapping_add(1);
+        }
         return false;
     };
     let mut g = NlGram { len: 0, data: [0u8; NL_BLOB] };
@@ -52724,6 +52843,14 @@ struct PktSock {
 
 static mut PKTSOCKS: [Option<PktSock>; MAX_PKTS] =
     [const { None }; MAX_PKTS];
+/// Per-slot packet-socket proc metadata — kept out of PktSock so
+/// the capture struct's size/stride stay put (/proc/net/packet's
+/// netns filter + User column).
+static mut PKT_NS: [u8; MAX_PKTS] = [0; MAX_PKTS];
+static mut PKT_UID: [u32; MAX_PKTS] = [0; MAX_PKTS];
+/// Per-slot netlink reply-drop counters — /proc/net/netlink's
+/// Drops column (upstream's sk_drops).
+static mut NL_DROPS: [u32; MAX_NL] = [0; MAX_NL];
 
 /// Re-entrancy guard for pkt_tap: the tap runs from syscall paths
 /// (recv's pre-drain) and from the timer tick — an IRQ landing mid

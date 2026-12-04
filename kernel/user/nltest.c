@@ -209,6 +209,25 @@ int main(void) {
           errno == EADDRINUSE, "pid collision EADDRINUSE");
     close(fd2);
 
+    /* /proc/net/netlink — the bound fd's row carries its portid
+       (this pid) and the groups bitmap; header is upstream's. */
+    {
+        int nfd = open("/proc/net/netlink", O_RDONLY);
+        check(nfd >= 0, "open /proc/net/netlink");
+        if (nfd >= 0) {
+            static char nb[2048];
+            long nn = read(nfd, nb, sizeof(nb) - 1);
+            nb[nn > 0 ? nn : 0] = 0;
+            char pd[16];
+            snprintf(pd, sizeof(pd), "%d", getpid());
+            check(nn > 0 && strstr(nb, "sk Eth Pid") != NULL &&
+                  strstr(nb, pd) != NULL &&
+                  strstr(nb, "00000000") != NULL,
+                  "netlink row portid+groups");
+            close(nfd);
+        }
+    }
+
     // RTM_GETLINK dump: ifinfomsg tail, NLM_F_DUMP.
     struct ifinfomsg ii;
     memset(&ii, 0, sizeof(ii));

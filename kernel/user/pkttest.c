@@ -125,6 +125,24 @@ int main(void) {
     check(recvfrom(v6, fr, sizeof(fr), 0, NULL, NULL) < 0 &&
           errno == EAGAIN, "ipv6 filter sees nothing");
 
+    /* /proc/net/packet — one row per live packet socket in this
+       netns: p is SOCK_RAW ETH_P_ALL (type 3, proto 0003) and v6
+       is ETH_P_IPV6 (proto 86dd); header is upstream's. */
+    {
+        int nfd = open("/proc/net/packet", O_RDONLY);
+        check(nfd >= 0, "open /proc/net/packet");
+        if (nfd >= 0) {
+            static char pb[2048];
+            long pn = read(nfd, pb, sizeof(pb) - 1);
+            pb[pn > 0 ? pn : 0] = 0;
+            check(pn > 0 && strstr(pb, "sk RefCnt Type Proto") != NULL &&
+                  strstr(pb, "0003") != NULL &&
+                  strstr(pb, "86dd") != NULL,
+                  "packet rows proto+type");
+            close(nfd);
+        }
+    }
+
     // poll() readability after a fresh TX.
     tx_udp();
     pfd.fd = p;
