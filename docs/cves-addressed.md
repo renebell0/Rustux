@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**657 unique CVEs recorded.**
+**659 unique CVEs recorded.**
 
 ## klib ports
 
@@ -44,6 +44,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2004-1072 | ring-3 userspace (elf/user/syscall) | every phdr field validated before use (2004-1070/71/72 class: checked mul/add on all extents, filesz<=memsz, file+VA ranges bounded, entry confined to user PML4 slots 128-255); ke… |
 | CVE-2005-0756 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
 | CVE-2005-1763 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… | audit run-93 scoped quick (security-audit skill): 0 confirmed; cve-now ptrace class sweep — 19 CVEs mapped, all absent-subsystem/absent-construct or mitigated. Verified: minimal i… |
+| CVE-2005-1765 | run-514 | fixed in-tree — 11 dispatch arms reuse native impls (numbers coincide per syscall_32.tbl); 453 map_shadow_stack stays ENOSYS (no CET); older gaps surveyed = deliberate (obsolete A… |
 | CVE-2005-2098 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2005-2098 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… | audit run-88 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2014-0102, CVE-2016-0728, CVE-2017-7472, CVE-2006-1522, CVE-2010-1437, CVE-2013-1792, CVE-2010-… |
 | CVE-2005-2194 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
@@ -544,6 +545,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-41098 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… | audit run-86 scoped quick: 0 confirmed, 1 needs_validation (real-hardware COMRESET phy recovery past CLO — QEMU cannot validate). Verified: isolated QEMU gate PASS (private esp/so… |
 | CVE-2024-41932 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2024-41932 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
+| CVE-2024-42084 | run-514 | fixed in-tree — 11 dispatch arms reuse native impls (numbers coincide per syscall_32.tbl); 453 map_shadow_stack stays ENOSYS (no CET); older gaps surveyed = deliberate (obsolete A… |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… | audit run-47 scoped quick (security-audit skill): 0 confirmed; cve-now checked: CVE-2018-10940, CVE-2018-16658, CVE-2018-18710, CVE-2013-2164, CVE-2026-68184, CVE-2024-42136 — han… |
 | CVE-2024-42318 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
@@ -991,6 +993,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89600 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2026-89635 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-89638 | run-410 | fixed in-tree — `Task` gains `ruid`/`suid` with fork/clone inheritance and exec `suid = euid` snapshot, root `setuid` rewrites r/e/s while non-root may only reach its own r/e/s va… |
+| CVE-2026-89638 | run-515 | fixed in-tree — 17 uid16/gid16 arms via shared 32-bit impls + u16 get/setgroups16 + getres*16 triple-validate; misc reuses on audited impls (fchmodat2-era dispatch); setgroups/set… |
 | CVE-2026-89651 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… | audit run-61 scoped quick (security-audit skill): 0 confirmed, 1 fixed in-run; cve-now checked: CVE-2017-18221, CVE-2026-89757, CVE-2018-1000200, CVE-2024-50066, CVE-2025-38195 —… |
