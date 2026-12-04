@@ -220,6 +220,77 @@ int main(void) {
         unlink("/ur_bnd");
     }
 
+    // ---------- run-521 batch: PIPE + xattr family ----------
+    // SQ tail is 14 -> ring slots (14+i)&7 = {6,7,0,1,2,3,4,5}.
+    {
+        int fxfd = open("/xur", O_CREAT | O_RDWR, 0666);
+        check(fxfd >= 0, "batchC: create /xur");
+        int pfd[2] = {-1, -1};
+        char xname[] = "user.uring";
+        char xval[16] = "uring-value!";
+        char xbuf[16];
+        memset(xbuf, 0, sizeof xbuf);
+        char xpath[] = "/xur";
+        struct sqe *s0 = (struct sqe *)sqes;
+        // sqe0: PIPE ok -> 0, fills pfd
+        put_sqe(sqes, 0, 62, 0, 0, (uint64_t)pfd, 0, 0, 0xc00);
+        // sqe1: PIPE with fd!=0 -> EINVAL
+        put_sqe(sqes, 1, 62, 1, 0, (uint64_t)pfd, 0, 0, 0xc01);
+        // sqe2: FSETXATTR -> len
+        put_sqe(sqes, 2, 41, fxfd, (uint64_t)xval, (uint64_t)xname,
+                sizeof xval, 0, 0xc02);
+        // sqe3: FSETXATTR with file_index!=0 -> EINVAL
+        put_sqe(sqes, 3, 41, fxfd, (uint64_t)xval, (uint64_t)xname,
+                sizeof xval, 0, 0xc03);
+        s0[3].splice_fd_in = 1;
+        // sqe4: FGETXATTR -> len, xbuf filled
+        put_sqe(sqes, 4, 43, fxfd, (uint64_t)xbuf, (uint64_t)xname,
+                sizeof xbuf, 0, 0xc04);
+        // sqe5: FGETXATTR with xattr_flags!=0 -> EINVAL
+        put_sqe(sqes, 5, 43, fxfd, (uint64_t)xbuf, (uint64_t)xname,
+                sizeof xbuf, 1, 0xc05);
+        // sqe6: SETXATTR (path variant, addr3@48) -> len
+        put_sqe(sqes, 6, 42, -1, (uint64_t)xval, (uint64_t)xname,
+                sizeof xval, 0, 0xc06);
+        s0[6].__pad2[0] = (uint64_t)xpath;
+        // sqe7: GETXATTR (path variant) -> len
+        put_sqe(sqes, 7, 44, -1, (uint64_t)xbuf, (uint64_t)xname,
+                sizeof xbuf, 0, 0xc07);
+        s0[7].__pad2[0] = (uint64_t)xpath;
+        static const int cslot[8] = {6, 7, 0, 1, 2, 3, 4, 5};
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 8; i++) arr[cslot[i]] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 22); // sq tail 14 -> 22
+        long r = uring_enter(fd, 8, 0, 0);
+        check(r == 8, "batchC: enter 8");
+        int32_t rc[8];
+        for (int i = 0; i < 8; i++)
+            rc[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rc[0] == 0 && pfd[0] >= 0 && pfd[1] >= 0, "PIPE -> fds");
+        check(rc[1] == -EINVAL, "PIPE fd!=0 -> EINVAL");
+        check(rc[2] == 0, "FSETXATTR -> 0");
+        check(rc[3] == -EINVAL, "FSETXATTR fidx -> EINVAL");
+        check(rc[4] == (int32_t)sizeof xval, "FGETXATTR -> len");
+        check(rc[5] == -EINVAL, "FGETXATTR flags -> EINVAL");
+        check(rc[6] == 0, "SETXATTR -> 0");
+        check(rc[7] == (int32_t)sizeof xval, "GETXATTR -> len");
+        check(xbuf[0] == 'u' && xbuf[11] == '!', "xattr value roundtrip");
+        // PIPE data path: write one end, read the other
+        if (pfd[0] >= 0 && pfd[1] >= 0) {
+            char pb[8] = "pipegood";
+            check(write(pfd[1], pb, 8) == 8, "pipe write");
+            char pr[8];
+            check(read(pfd[0], pr, 8) == 8
+                  && pr[0] == 'p' && pr[7] == 'd', "pipe read");
+            close(pfd[0]);
+            close(pfd[1]);
+        }
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        close(fxfd);
+        unlink("/xur");
+    }
+
     // ---------- enter arg surface ----------
     {
         errno = 0;

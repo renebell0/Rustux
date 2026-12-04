@@ -2992,7 +2992,7 @@ fn xattr_path(path: u64, name: u64, follow: bool) -> Result<(usize, [u8; 256], u
     Ok((vfi, nb, nn))
 }
 
-fn sys_setxattr(path: u64, name: u64, value: u64, size: u64, flags: u64) -> u64 {
+pub(crate) fn sys_setxattr(path: u64, name: u64, value: u64, size: u64, flags: u64) -> u64 {
     match xattr_path(path, name, true) {
         Ok((vfi, nb, nn)) => user::fs_setxattr(vfi, &nb[..nn], value, size, flags),
         Err(e) => e,
@@ -3006,7 +3006,7 @@ fn sys_lsetxattr(path: u64, name: u64, value: u64, size: u64, flags: u64) -> u64
     }
 }
 
-fn sys_fsetxattr(fd: u64, name: u64, value: u64, size: u64, flags: u64) -> u64 {
+pub(crate) fn sys_fsetxattr(fd: u64, name: u64, value: u64, size: u64, flags: u64) -> u64 {
     let mut nb = [0u8; 256];
     let nn = match copy_user_name(name, &mut nb) {
         Ok(n) => n,
@@ -3018,7 +3018,7 @@ fn sys_fsetxattr(fd: u64, name: u64, value: u64, size: u64, flags: u64) -> u64 {
     }
 }
 
-fn sys_getxattr(path: u64, name: u64, value: u64, size: u64) -> u64 {
+pub(crate) fn sys_getxattr(path: u64, name: u64, value: u64, size: u64) -> u64 {
     match xattr_path(path, name, true) {
         Ok((vfi, nb, nn)) => user::fs_getxattr(vfi, &nb[..nn], value, size),
         Err(e) => e,
@@ -3032,7 +3032,7 @@ fn sys_lgetxattr(path: u64, name: u64, value: u64, size: u64) -> u64 {
     }
 }
 
-fn sys_fgetxattr(fd: u64, name: u64, value: u64, size: u64) -> u64 {
+pub(crate) fn sys_fgetxattr(fd: u64, name: u64, value: u64, size: u64) -> u64 {
     let mut nb = [0u8; 256];
     let nn = match copy_user_name(name, &mut nb) {
         Ok(n) => n,

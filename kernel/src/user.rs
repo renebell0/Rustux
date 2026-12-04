@@ -60489,7 +60489,6 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
         )
     };
     let _ = ud;
-    let _ = a3;
     // Field aliases per io_uring_sqe: off@8 doubles as addr2, rwf@28
     // as the per-op flags word, fidx@44 as file_index/splice_fd_in/
     // optlen, bufidx@40 as buf_index/buf_group. Layouts verified
@@ -60599,6 +60598,34 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 fd_socket(fd as u64, off as u64, len as u64) as i64
             }
         }
+        41 => {                                                  // FSETXATTR
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_fsetxattr(fd as u64, addr, off as u64, len as u64, rwf as u64) as i64
+            }
+        }
+        42 => {                                                  // SETXATTR
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_setxattr(a3, addr, off as u64, len as u64, rwf as u64) as i64
+            }
+        }
+        43 => {                                                  // FGETXATTR
+            if rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_fgetxattr(fd as u64, addr, off as u64, len as u64) as i64
+            }
+        }
+        44 => {                                                  // GETXATTR
+            if rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_getxattr(a3, addr, off as u64, len as u64) as i64
+            }
+        }
         56 => {                                                  // BIND
             if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
                 EINVAL as i64
@@ -60611,6 +60638,15 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 EINVAL as i64
             } else {
                 fd_listen(fd as u64, len as u64) as i64
+            }
+        }
+        62 => {                                                  // PIPE
+            // io_pipe_prep: fds=addr@16, flags=pipe_flags@28,
+            // fd/off/addr3 must be 0, file_slot=file_index@44.
+            if fd != 0 || off != 0 || a3 != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_pipe(addr, rwf as u64) as i64
             }
         }
         _ => EINVAL as i64, // unknown opcode completes EINVAL like Linux
