@@ -2150,54 +2150,96 @@ pub fn rt_sigreturn32(ctx: &mut UCtx) -> u64 {
     0
 }
 
-/// sigaction/rt_sigaction for i386: 16-byte struct sigaction
-/// (handler, mask, flags, restorer). The restorer is not stored —
-/// delivery always uses the in-frame trampoline.
+/// sigaction family for i386. Two distinct wire layouts
+/// (include/linux/compat.h): nr 67's compat_old_sigaction is
+/// 16B {handler@0, mask@4, flags@8, restorer@12}; nr 174's
+/// compat_sigaction is 20B {handler@0, flags@4, restorer@8,
+/// mask@12 as an 8B compat_sigset_t} and demands sigsetsize == 8.
+/// The restorer is not stored — delivery always uses the in-frame
+/// trampoline.
+fn sigaction_store(t: &mut Task, i: usize, h: u64, m: u32, f: u32) {
+    let s = sigt(t);
+    s.handlers[i] = h;
+    s.flags[i] = f;
+    s.masks[i] = m;
+}
+fn sigaction_fetch(t: &mut Task, i: usize) -> (u64, u32, u32) {
+    let s = sigt(t);
+    (s.handlers[i], s.flags[i], s.masks[i])
+}
+
 pub fn sigaction32(sig: u64, act: u64, oldact: u64) -> u64 {
-    if sig == 0 || sig > 31 {
+    sigaction_abi(sig, act, oldact, false)
+}
+
+pub fn sigaction32_rt(sig: u64, act: u64, oldact: u64, sigsetsize: u64) -> u64 {
+    if sigsetsize != 8 {
+        return EINVAL; // sizeof(compat_sigset_t)
+    }
+    sigaction_abi(sig, act, oldact, true)
+}
+
+fn sigaction_abi(sig: u64, act: u64, oldact: u64, rt: bool) -> u64 {
+    // Upstream do_sigaction validates the signo before touching
+    // user memory: range, then the kernel-only pair.
+    if sig == 0 || sig > 31 || sig as usize == SIGKILL || sig as usize == SIGSTOP {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EINVAL };
     let i = (sig - 1) as usize;
-    if oldact != 0 {
-        if !range_ok_w(oldact, 16) {
-            return EFAULT;
-        }
-        let (h, f, m) = {
-            let s = sigt(t);
-            (
-                s.handlers[i],
-                s.flags.get(i).copied().unwrap_or(0) as u32,
-                s.masks.get(i).copied().unwrap_or(0) as u32,
-            )
-        };
-        // SAFETY: validated writable user range (16 bytes).
-        unsafe {
-            (oldact as *mut u32).write_unaligned(h as u32);
-            (oldact as *mut u32).add(1).write_unaligned(m);
-            (oldact as *mut u32).add(2).write_unaligned(f);
-            (oldact as *mut u32).add(3).write_unaligned(0);
-        }
-    }
-    if act != 0 {
-        if !range_ok(act, 16) {
+    // Parse act per ABI. mask is u32-meaningful on both (signals
+    // 32+ unsupported); the rt form reads the low word of the
+    // 8-byte compat_sigset_t.
+    let (h, m, f) = if act != 0 {
+        let sz = if rt { 20 } else { 16 };
+        if !range_ok(act, sz) {
             return EFAULT;
         }
         // SAFETY: validated readable user range.
-        let (h, m, f) = unsafe {
-            (
-                (act as *const u32).read_unaligned() as u64,
-                (act as *const u32).add(1).read_unaligned(),
-                (act as *const u32).add(2).read_unaligned(),
-            )
-        };
-        if sig as usize == SIGKILL || sig as usize == SIGSTOP {
-            return EINVAL;
+        unsafe {
+            if rt {
+                (
+                    (act as *const u32).read_unaligned() as u64, // handler@0
+                    (act as *const u32).add(3).read_unaligned(), // mask@12 lo
+                    (act as *const u32).add(1).read_unaligned(), // flags@4
+                )
+            } else {
+                (
+                    (act as *const u32).read_unaligned() as u64, // handler@0
+                    (act as *const u32).add(1).read_unaligned(), // mask@4
+                    (act as *const u32).add(2).read_unaligned(), // flags@8
+                )
+            }
         }
-        let s = sigt(t);
-        s.handlers[i] = h;
-        s.flags[i] = f;
-        s.masks[i] = m;
+    } else {
+        (0, 0, 0)
+    };
+    // Commit happens before the oact write like upstream
+    // (do_sigaction installs, then the compat wrapper serializes).
+    let old = sigaction_fetch(t, i);
+    if act != 0 {
+        sigaction_store(t, i, h, m, f);
+    }
+    if oldact != 0 {
+        let sz = if rt { 20 } else { 16 };
+        if !range_ok_w(oldact, sz) {
+            return EFAULT;
+        }
+        // SAFETY: validated writable user range.
+        unsafe {
+            if rt {
+                (oldact as *mut u32).write_unaligned(old.0 as u32); // handler@0
+                (oldact as *mut u32).add(1).write_unaligned(old.1); // flags@4
+                (oldact as *mut u32).add(2).write_unaligned(0); // restorer@8
+                (oldact as *mut u32).add(3).write_unaligned(old.2); // mask@12 lo
+                (oldact as *mut u32).add(4).write_unaligned(0); // mask@16 hi
+            } else {
+                (oldact as *mut u32).write_unaligned(old.0 as u32); // handler@0
+                (oldact as *mut u32).add(1).write_unaligned(old.2); // mask@4
+                (oldact as *mut u32).add(2).write_unaligned(old.1); // flags@8
+                (oldact as *mut u32).add(3).write_unaligned(0); // restorer@12
+            }
+        }
     }
     0
 }
@@ -2232,6 +2274,92 @@ pub fn rt_sigprocmask32(how: u64, set: u64, old: u64, sigsetsize: u64) -> u64 {
             _ => return EINVAL,
         };
     }
+    0
+}
+
+/// signal(48): the pre-POSIX BSD entry — sigaction with
+/// SA_RESETHAND|SA_NODEFER (= SA_ONESHOT|SA_NOMASK) and an empty
+/// mask. Returns the previous handler, SIG_ERR (-1) on a bad signo
+/// or the uncatchable pair.
+pub fn sys_signal32(signo: u64, handler: u64) -> u64 {
+    if signo == 0
+        || signo > 31
+        || signo as usize == SIGKILL
+        || signo as usize == SIGSTOP
+    {
+        return u64::MAX; // SIG_ERR
+    }
+    let Some(t) = cur_mut() else { return u64::MAX };
+    let i = (signo - 1) as usize;
+    let s = sigt(t);
+    let old = s.handlers[i];
+    s.handlers[i] = handler;
+    s.flags[i] = SA_RESETHAND | SA_NODEFER;
+    s.masks[i] = 0;
+    old
+}
+
+/// sgetmask(68)/ssetmask(69): the pre-POSIX mask accessors — the
+/// mask is a by-value old_sigset_t (u32 on i386). ssetmask is
+/// SIG_SETMASK with the previous mask as its return.
+pub fn sys_sgetmask32() -> u64 {
+    cur_mut().map(|t| t.sigmask as u64).unwrap_or(0)
+}
+pub fn sys_ssetmask32(mask: u64) -> u64 {
+    let Some(t) = cur_mut() else { return 0 };
+    let old = t.sigmask;
+    t.sigmask = mask as u32 & !PEND_FORCE;
+    old as u64
+}
+
+/// sigpending(73): old_sigpending — the pending set as a 4-byte
+/// old_sigset_t (same source as the rt form, u32 width).
+pub fn sys_sigpending32(set: u64) -> u64 {
+    if !range_ok_w(set, 4) {
+        return EFAULT;
+    }
+    let Some(t) = cur_mut() else { return EINVAL };
+    // SAFETY: validated writable user range.
+    unsafe { (set as *mut u32).write_unaligned(t.pending) };
+    0
+}
+
+/// nice(34): pre-POSIX priority bump. No nice value is stored
+/// (same stub level as get/setpriority), so the result is
+/// clamp(increment,-20,19); lowering below 0 needs CAP_SYS_NICE.
+/// Returns 0 on success like upstream sys_nice — only failures
+/// return -1.
+pub fn sys_nice32(inc: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    let niceval = (inc as u32 as i32 as i64).clamp(-20, 19);
+    if niceval < 0 && cur_mut().is_none_or(|t| t.uid != 0) {
+        return EPERM_;
+    }
+    0
+}
+
+/// stime(25): the pre-settimeofday clock setter — time_t* (i32 on
+/// i386), same CAP_SYS_TIME gate and wall_set commit. Upstream
+/// reads the user word first, so EFAULT precedes EPERM.
+pub fn sys_stime32(t: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    if !range_ok(t, 4) {
+        return EFAULT_;
+    }
+    let Some(cur) = cur_mut() else { return EINVAL_ };
+    if cur.uid != 0 {
+        return EPERM_; // CAP_SYS_TIME
+    }
+    let Some(s) = read_task_u32(cur.pml4, t) else {
+        return EFAULT_;
+    };
+    let sec = s as i32 as i64;
+    if sec < 0 {
+        return EINVAL_;
+    }
+    wall_set(sec as u64);
     0
 }
 
@@ -40091,16 +40219,30 @@ pub fn sys_pause(ctx: &mut UCtx) -> u64 {
 /// waits. The saved mask rides psel_mask so the shared restore path
 /// puts it back on the signal wake; the return is always -EINTR.
 pub fn sys_sigsuspend(ctx: &mut UCtx, mask: u64, sigsize: u64) -> u64 {
-    const EINTR: u64 = (-4i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
     if sigsize != 8 {
-        return EINVAL;
+        return EINVAL_;
     }
     if !range_ok(mask, 8) {
         return EFAULT;
     }
-    let Some(t) = cur_mut() else { return EINVAL };
     // SAFETY: validated user sigset under cur cr3.
     let newmask = unsafe { (mask as *const u64).read_unaligned() } as u32;
+    sigsuspend_core(ctx, newmask)
+}
+
+/// sigsuspend(72): the pre-POSIX form — the mask arrives BY VALUE
+/// as an old_sigset_t (u32 on i386), not through a pointer.
+pub fn sys_sigsuspend_old32(ctx: &mut UCtx, mask: u64) -> u64 {
+    sigsuspend_core(ctx, mask as u32)
+}
+
+/// Shared suspend core: swap sigmask to `newmask`, sleep until a
+/// deliverable signal — the saved mask rides psel_mask so the
+/// shared restore path puts it back on the signal wake.
+fn sigsuspend_core(ctx: &mut UCtx, newmask: u32) -> u64 {
+    const EINTR: u64 = (-4i64) as u64;
+    let Some(t) = cur_mut() else { return EINVAL };
     let saved = t.sigmask;
     t.sigmask = newmask & !PEND_FORCE;
     if deliverable(t) {

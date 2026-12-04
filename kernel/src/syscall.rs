@@ -1116,8 +1116,23 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // i386 signal surface: sigaction(67), sigprocmask(126),
         // sigreturn(119), rt_sigaction(174), rt_sigprocmask(175),
         // rt_sigreturn(173). Struct sigaction is 16 bytes and the
-        // sigset is 4 bytes under this ABI.
-        67 | 174 => user::sigaction32(a1, a2, a3),
+        // sigset is 4 bytes under this ABI. rt_sigaction carries a
+        // sigsetsize arg the old form lacks.
+        67 => user::sigaction32(a1, a2, a3),
+        174 => user::sigaction32_rt(a1, a2, a3, a4),
+        // Pre-POSIX signal tail (upstream kernel/signal.c compat):
+        // signal(48) BSD install, sgetmask/ssetmask(68/69) by-value
+        // u32 masks, sigsuspend(72) mask-by-value, sigpending(73)
+        // 4-byte write — same SigTab/sigmask machinery, old widths.
+        48 => user::sys_signal32(a1, a2),
+        68 => user::sys_sgetmask32(),
+        69 => user::sys_ssetmask32(a1),
+        72 => user::sys_sigsuspend_old32(ctx, a3),
+        73 => user::sys_sigpending32(a1),
+        // stime(25)/nice(34): the pre-settimeofday clock setter and
+        // the pre-POSIX priority bump (clamped nice return).
+        25 => user::sys_stime32(a1),
+        34 => user::sys_nice32(a1),
         // compat struct shims: timeval32/timespec32 are two i32,
         // iovec32 is 8 bytes, and struct pollfd is ABI-identical.
         78 => user::sys_gettimeofday32(a1, a2),

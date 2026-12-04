@@ -331,14 +331,16 @@ void main32(void) {
     check(rb == 'T');
 
     // ---- signals: rt_sigaction (174) + rt_sigreturn (173).
-    // i386 struct sigaction: handler, mask, flags, restorer.
+    // i386 compat_sigaction is 20B: handler@0, flags@4, restorer@8,
+    // mask@12 as an 8-byte compat_sigset_t.
     {
-        unsigned int sa[4];
-        sa[0] = (unsigned int)(long)on_usr1;
-        sa[1] = 0;
-        sa[2] = 0;
-        sa[3] = 0;
-        check(sc6(174, 10, (long)sa, 0, 4, 0, 0) == 0); // SIGUSR1
+        struct { unsigned int h, f, r, m0, m1; } sa;
+        sa.h = (unsigned int)(long)on_usr1;
+        sa.f = 0;
+        sa.r = 0;
+        sa.m0 = 0;
+        sa.m1 = 0;
+        check(sc6(174, 10, (long)&sa, 0, 8, 0, 0) == 0); // SIGUSR1
     }
     check(sc3(37, sc0(20), 10, 0) == 0); // kill(self, SIGUSR1)
     // The handler runs before the kill syscall returns to user mode.
@@ -2730,6 +2732,92 @@ void main32(void) {
         }
         sc2(10, (long)"/ft32", 0);
         checkl(sc1(27, 0) == 0, __LINE__); // alarm(0) disarms -> 0
+    }
+
+    // run-516: pre-POSIX signal/mask tail + stime/nice.
+    {
+        // Normalize the mask first — earlier probes may have set it.
+        sc1(69, 0);
+        // ssetmask(69)/sgetmask(68): by-value u32 masks, old returned.
+        checkl(sc1(69, 0x200) == 0, __LINE__);   // block SIGUSR1
+        checkl(sc0(68) == 0x200, __LINE__);
+        checkl(sc1(69, 0) == 0x200, __LINE__);    // restore
+        checkl(sc0(68) == 0, __LINE__);
+        // sigpending(73): SIGUSR1 pends while masked — bit 9.
+        checkl(sc1(69, 0x200) == 0, __LINE__);
+        checkl(sc3(37, sc0(20), 10, 0) == 0, __LINE__); // kill(self, SIGUSR1)
+        unsigned int pend = 0;
+        checkl(sc1(73, (long)&pend) == 0, __LINE__);
+        checkl(pend & 0x200, __LINE__);
+        checkl(sc1(69, 0) == 0x200, __LINE__);    // unblock -> on_usr1 runs
+        // signal(48): BSD install — handler + SA_RESETHAND|
+        // SA_NODEFER + empty mask, read back through sigaction(67)'s
+        // oldact (16-byte compat_old_sigaction layout).
+        checkl(sc2(48, 12, (long)on_usr1) != -1, __LINE__); // != SIG_ERR
+        struct { unsigned int h, m, f, r; } sa48;
+        sa48.h = 0; sa48.m = 0; sa48.f = 0; sa48.r = 0;
+        checkl(sc3(67, 12, 0, (long)&sa48) == 0, __LINE__);
+        checkl(sa48.h == (unsigned int)(long)on_usr1
+               && (sa48.f & 0x80000000) != 0, __LINE__); // SA_RESETHAND
+        checkl(sc2(48, 12, 0) == (long)on_usr1, __LINE__); // restore DFL
+        // sigsuspend(72): mask by value in arg3 (edx) — a child
+        // parked under a full mask can only die to SIGKILL
+        // (force-deliverable); proves the call blocked rather than
+        // ENOSYS/EINTR-returning.
+        long scap = sc0(2);
+        if (scap == 0) {
+            sc3(72, 0, 0, 0xffffffff);
+            sc1(1, 0); // unreachable if suspend blocked
+        }
+        if (scap > 0) {
+            int ts[2] = {0, 100000000};
+            sc2(162, (long)ts, 0);                 // nanosleep32
+            sc2(37, scap, 9);                     // kill(child, SIGKILL)
+            int wst = -1;
+            sc3(7, scap, (long)&wst, 0);
+            checkl(wst == 9, __LINE__);
+        }
+        // nice(34): no stored nice — upstream returns 0 on success;
+        // the CAP_SYS_NICE gate only fires on negative results
+        // (we run uid 0, so even -25 succeeds).
+        checkl(sc1(34, 5) == 0, __LINE__);
+        checkl(sc1(34, 200) == 0, __LINE__);
+        checkl(sc1(34, -25) == 0, __LINE__);
+        // stime(25): set the clock to its CURRENT second (read via
+        // gettimeofday32 — wall time must not visibly move).
+        int tv[2] = {0, 0};
+        checkl(sc2(78, (long)tv, 0) == 0, __LINE__);
+        checkl(sc1(25, (long)&tv[0]) == 0, __LINE__);
+        checkl(sc1(25, 0x10) == -14, __LINE__);     // EFAULT
+        int neg = -1;
+        checkl(sc1(25, (long)&neg) == -22, __LINE__); // negative -> EINVAL
+        // rt_sigaction(174): sigsetsize must be sizeof(compat_sigset_t)
+        // = 8 exactly; the act struct is the 20-byte compat_sigaction
+        // {handler@0, flags@4, restorer@8, mask@12 lo, mask@16 hi}.
+        checkl(sc4(174, 12, 0, 0, 8) == 0, __LINE__);
+        checkl(sc4(174, 12, 0, 0, 0) == -22, __LINE__);
+        checkl(sc4(174, 12, 0, 0, 4) == -22, __LINE__);
+        {
+            struct { unsigned int h, f, r, m0, m1; } nsa, osa;
+            nsa.h = (unsigned int)(long)on_usr1;
+            nsa.f = 0x10000000; // SA_RESTART — must land in flags
+            nsa.r = 0;
+            nsa.m0 = 0x1234;    // arbitrary mask bits
+            nsa.m1 = 0;
+            checkl(sc4(174, 12, (long)&nsa, (long)&osa, 8) == 0, __LINE__);
+            checkl(osa.h == 0 && osa.m0 == 0 && osa.m1 == 0, __LINE__);
+            // Read back through sigaction(67)'s 16B old layout —
+            // proves the rt field offsets decoded correctly.
+            struct { unsigned int h, m, f, r; } rb;
+            rb.h = 0; rb.m = 0; rb.f = 0; rb.r = 0;
+            checkl(sc3(67, 12, 0, (long)&rb) == 0, __LINE__);
+            checkl(rb.h == nsa.h && rb.m == 0x1234
+                   && rb.f == 0x10000000, __LINE__);
+            // Reset SIGUSR2 to a clean default.
+            struct { unsigned int h, f, r, m0, m1; } dfl;
+            dfl.h = 0; dfl.f = 0; dfl.r = 0; dfl.m0 = 0; dfl.m1 = 0;
+            checkl(sc4(174, 12, (long)&dfl, 0, 8) == 0, __LINE__);
+        }
     }
 
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
