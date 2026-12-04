@@ -1179,7 +1179,11 @@ pub fn net_tx(frame: &[u8]) -> bool {
         0,
         0,
     );
-    n.tx.poll_once(slot)
+    let ok = n.tx.poll_once(slot);
+    if ok {
+        crate::e1000::dev_tx(2, plen);
+    }
+    ok
 }
 
 /// ARP round-trip: request 10.0.2.2 (slirp gateway) and drain RX for

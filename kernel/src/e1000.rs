@@ -305,6 +305,9 @@ pub fn tx_once(base: usize, frame: &[u8]) -> bool {
             frame.len()
         ));
     }
+    if done {
+        dev_tx(2, frame.len());
+    }
     done
 }
 
@@ -363,6 +366,49 @@ pub static UDP_TX_OK: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 pub static UDP_TX_FAIL: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
+/// /proc/net/dev counters indexed by ifindex (1=lo, 2=eth0),
+/// columns [rx_packets, rx_bytes, tx_packets, tx_bytes]. Counted at
+/// the driver choke points: e1000/virtio rx drains, tx_once and
+/// virtio::net_tx egress, the LO_Q producers, and lo_drain.
+pub static DEV_STATS: [[core::sync::atomic::AtomicU64; 4]; 3] = [
+    [
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+    ],
+    [
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+    ],
+    [
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+    ],
+];
+
+/// (rx_packets, rx_bytes, tx_packets, tx_bytes) for /proc/net/dev.
+pub fn dev_stats(ifindex: u8) -> (u64, u64, u64, u64) {
+    let i = (ifindex as usize).min(2);
+    (
+        DEV_STATS[i][0].load(Ordering::Relaxed),
+        DEV_STATS[i][1].load(Ordering::Relaxed),
+        DEV_STATS[i][2].load(Ordering::Relaxed),
+        DEV_STATS[i][3].load(Ordering::Relaxed),
+    )
+}
+
+/// Record one transmitted frame on `ifindex` — called by the tx
+/// choke points (tx_once here, virtio::net_tx for the virtio NIC).
+pub fn dev_tx(ifindex: u8, len: usize) {
+    let i = (ifindex as usize).min(2);
+    DEV_STATS[i][2].fetch_add(1, Ordering::Relaxed);
+    DEV_STATS[i][3].fetch_add(len as u64, Ordering::Relaxed);
+}
 
 /// Interrupt-driven receive: enable MSI-X (per-vector message writes
 /// to the LAPIC instead of an IOAPIC line), IVAR-map the RXQ0 cause to
@@ -1978,6 +2024,8 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
         return None;
     }
     RX_FRAMES.fetch_add(1, Ordering::Relaxed);
+    DEV_STATS[2][0].fetch_add(1, Ordering::Relaxed);
+    DEV_STATS[2][1].fetch_add(len as u64, Ordering::Relaxed);
     let mut out = None;
     if sta & RXD_STA_EOP != 0 && len >= 14 && len as usize <= RX_BUF {
         let p = unsafe { bufs.add(d * RX_BUF) };
@@ -2081,6 +2129,8 @@ fn nic_live() -> bool {
 fn virtio_rx_one() -> Option<([u8; 4], [u8; 6])> {
     let fr = unsafe { &mut *core::ptr::addr_of_mut!(VDRAIN_F) };
     let n = crate::virtio::net_rx(fr)?;
+    DEV_STATS[2][0].fetch_add(1, Ordering::Relaxed);
+    DEV_STATS[2][1].fetch_add(n as u64, Ordering::Relaxed);
     if n < 14 {
         return None;
     }
@@ -2240,6 +2290,8 @@ fn lo_drain() {
         let l = l as usize;
         if l >= 14 {
             crate::user::pkt_tap(&fr[..l], 1, false);
+            DEV_STATS[1][0].fetch_add(1, Ordering::Relaxed);
+            DEV_STATS[1][1].fetch_add(l as u64, Ordering::Relaxed);
             let mut m = [0u8; 6];
             m.copy_from_slice(&fr[6..12]);
             ip_demux(&fr[14..l], m, tag);
@@ -2303,6 +2355,7 @@ pub fn tcp_tx(
                 q[len].1 = n as u16;
                 q[len].2 = txns;
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
+                dev_tx(1, n);
             }
         }
         lo_drain();
@@ -2423,6 +2476,7 @@ pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload
                 q[len].1 = n as u16;
                 q[len].2 = txns;
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
+                dev_tx(1, n);
             }
         }
         lo_drain();

@@ -28081,6 +28081,7 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc");
     dir_add(dpath, &mut names, &mut n, b"proc/self");
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
+    dir_add(dpath, &mut names, &mut n, b"proc/net");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
             dir_add(dpath, &mut names, &mut n, name);
@@ -30448,6 +30449,10 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             }
             st[2] = 1;
             st[3] = 0o100444;
+        } else if let ProcEnt::NetFile(_) = pe {
+            // Generated net files share the proc 0444 regular shape.
+            st[2] = 1;
+            st[3] = 0o100444;
         }
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
@@ -31706,7 +31711,10 @@ fn is_file(p: &[u8]) -> bool {
     }
     // Every proc ent is openable except the synthetic subdirs —
     // fd links stat/open their target, so they count as files.
-    !matches!(proc_parse(p), Some(ProcEnt::TaskDir) | None)
+    !matches!(
+        proc_parse(p),
+        Some(ProcEnt::TaskDir) | Some(ProcEnt::NetDir) | None
+    )
 }
 
 /// Is `path` an archive member — the read-only namespace? RAM
@@ -31727,7 +31735,7 @@ fn dir_exists(p: &[u8]) -> bool {
     if p.is_empty() || vdir_find(p).is_some() {
         return true;
     }
-    if p == b"proc" || p == b"proc/self" {
+    if p == b"proc" || p == b"proc/self" || p == b"proc/net" {
         return true;
     }
     // "proc/<pid>" is a dir while the task lives (zombies included,
@@ -31806,7 +31814,16 @@ enum ProcEnt {
     /// proc/<pid>/ns/<type> — an nsfs magic link; open() pins the
     /// target task's CURRENT slot for that namespace kind (NSK_*).
     Ns(usize, u8),
+    /// proc/net — the network pseudo-dir.
+    NetDir,
+    /// proc/net/<file> — a generated file from PROC_NFILES.
+    NetFile(&'static [u8]),
 }
+
+/// Synthetic files under /proc/net — the subset with real backing
+/// (interface counters, the hardcoded route/addr model, an empty
+/// neigh table). Upstream's full /proc/net/* surface is larger.
+const PROC_NFILES: [&[u8]; 3] = [b"arp", b"dev", b"route"];
 
 /// A zombie nobody can still wait4 — collected via a wait4 wake
 /// (ppid zeroed) or orphaned of a dead parent — is dead to /proc
@@ -31889,6 +31906,20 @@ fn proc_visible(t: &Task, viewer: u8) -> bool {
 /// the target's live fd table — a closed fd number is ENOENT.
 fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
     let rest = p.strip_prefix(b"proc/")?;
+    // /proc/net — the pseudo-dir and its generated files; "net" is
+    // not a pid so this must precede the pid-component split.
+    if rest == b"net" {
+        return Some(ProcEnt::NetDir);
+    }
+    if let Some(leaf) = rest.strip_prefix(b"net/") {
+        if leaf.contains(&b'/') || leaf.is_empty() {
+            return None;
+        }
+        return PROC_NFILES
+            .iter()
+            .find(|f| **f == leaf)
+            .map(|f| ProcEnt::NetFile(*f));
+    }
     let Some(i) = rest.iter().position(|&c| c == b'/') else {
         return PROC_GFILES
             .iter()
@@ -32385,6 +32416,51 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             _ => {}
         },
+        ProcEnt::NetFile(name) => match name {
+            b"dev" => {
+                // Upstream's two-line header then one row per
+                // iface; only packets/bytes are tracked — the
+                // error/drop/fifo/multicast columns are honest 0.
+                s.puts(
+                    b"Inter-|   Receive                                                |  Transmit\n\
+                       face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
+                );
+                for (nm, idx) in [(b"lo\0".as_slice(), 1u8), (b"eth0\0".as_slice(), 2u8)] {
+                    let (rp, rb, tp, tb) = crate::e1000::dev_stats(idx);
+                    s.printf(
+                        b"%8s: %10u %10u %4u %4u %4u %6u %10u %9u %10u %10u %4u %4u %4u %6u %8u %10u\n",
+                        &[
+                            Arg::S(nm), Arg::U(rb), Arg::U(rp),
+                            Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::U(tb), Arg::U(tp),
+                            Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0),
+                        ],
+                    );
+                }
+            }
+            b"route" => {
+                // The same three routes the rtnetlink dump emits —
+                // hex fields are the little-endian u32 rendering
+                // upstream uses. No MTU model: honest 0.
+                s.puts(
+                    b"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n",
+                );
+                s.puts(
+                    b"eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+                      eth0\t00000000\t0202000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n\
+                      lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n",
+                );
+            }
+            b"arp" => {
+                // No neighbour table exists — the header only,
+                // like an upstream box with an empty ARP cache.
+                s.puts(
+                    b"IP address       HW type     Flags       HW address            Mask     Device\n",
+                );
+            }
+            _ => {}
+        },
         ProcEnt::Task(slot, leaf) => {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
             let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) else {
@@ -32548,7 +32624,10 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         }
         // fd links, subdirs, and ns links have no content of their
         // own (proc_open intercepts Ns before fill anyway).
-        ProcEnt::TaskFd(..) | ProcEnt::TaskDir | ProcEnt::Ns(..) => {}
+        ProcEnt::TaskFd(..)
+        | ProcEnt::TaskDir
+        | ProcEnt::Ns(..)
+        | ProcEnt::NetDir => {}
     }
 }
 
@@ -34645,8 +34724,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             }
         }
         FdKind::File(crate::cpio::find(arc, path).unwrap())
-    } else if !matches!(proc_parse(path), None | Some(ProcEnt::TaskDir))
-    {
+    } else if !matches!(
+        proc_parse(path),
+        None | Some(ProcEnt::TaskDir) | Some(ProcEnt::NetDir)
+    ) {
         // Generated /proc files are read-only like the archive —
         // checked BEFORE the snapshot frame is rendered so an
         // EROFS/EEXIST miss never owns one. TaskDir parses too but
@@ -55055,6 +55136,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc");
     dir_add(dpath, &mut names, &mut n, b"proc/self");
     dir_add(dpath, &mut names, &mut n, b"proc/self/exe");
+    dir_add(dpath, &mut names, &mut n, b"proc/net");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
     // rendered pid names names[] borrows; files under a pid dir are
@@ -55114,7 +55196,15 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         // ".../fdinfo" list the target's live fd numbers — the same
         // contents, fdinfo's names just stat as 0400 files.
         let j = rest.iter().position(|&c| c == b'/').unwrap_or(rest.len());
-        if let Some(slot) = proc_pid_slot(&rest[..j]) {
+        if rest == b"net" {
+            // /proc/net — the PROC_NFILES leaves.
+            for f in PROC_NFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if let Some(slot) = proc_pid_slot(&rest[..j]) {
             if j == rest.len() {
                 // A live pid dir — bare leaf names, pushed directly
                 // (add() extracts components of FULL paths).

@@ -1076,6 +1076,55 @@ int main(void) {
               strstr(gbuf, "RCU") != NULL), "softirqs cpu+cols");
         if (fd >= 0) close(fd);
 
+        /* run-524: /proc/net pseudo-dir and its generated files. */
+        fd = open("/proc/net", O_RDONLY | O_DIRECTORY);
+        check(fd >= 0, "open /proc/net dir");
+        if (fd >= 0) {
+            char db[1024];
+            int dl = syscall(SYS_getdents64, fd, db, sizeof(db));
+            int sawdev = 0, sawroute = 0, sawarp = 0;
+            for (int o = 0; dl > 0 && o < dl;) {
+                struct {
+                    unsigned long ino, off2;
+                    unsigned short rlen;
+                    unsigned char type;
+                    char name[];
+                } *de = (void *)(db + o);
+                if (!strcmp(de->name, "dev")) sawdev = 1;
+                if (!strcmp(de->name, "route")) sawroute = 1;
+                if (!strcmp(de->name, "arp")) sawarp = 1;
+                o += de->rlen;
+            }
+            check(sawdev && sawroute && sawarp, "net dir lists files");
+            close(fd);
+        }
+        struct stat nst;
+        check(stat("/proc/net", &nst) == 0 && S_ISDIR(nst.st_mode),
+              "stat /proc/net dir");
+        check(stat("/proc/net/dev", &nst) == 0 && S_ISREG(nst.st_mode),
+              "stat /proc/net/dev reg");
+
+        fd = open("/proc/net/dev", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Inter-|") != NULL &&
+              strstr(gbuf, "lo:") != NULL &&
+              strstr(gbuf, "eth0:") != NULL), "net/dev ifaces");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/route", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Iface") != NULL &&
+              strstr(gbuf, "0202000A") != NULL), "net/route gw");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/arp", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "IP address") != NULL), "net/arp header");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/self/statm", O_RDONLY);
         n2 = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0, "open+read statm");
