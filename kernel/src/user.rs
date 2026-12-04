@@ -693,6 +693,11 @@ enum FdKind {
     /// Only add_rule/restrict_self/close have meaning; every I/O op
     /// answers EBADF like Linux's anon-inode ruleset fd.
     Landlock(usize),
+    /// An nsfs namespace fd (proc/<pid>/ns/<type> open, or a
+    /// setns-able handle): pins one users-counted namespace-table
+    /// slot. `k` selects the table (NSK_*), `i` the slot — the
+    /// table's users count keeps the namespace alive until close.
+    NsFd { k: u8, i: u8 },
 }
 
 /// Max concurrent pipes — a hard bound on kernel frame pressure,
@@ -2464,6 +2469,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Dev(_) => "Dev",
         FdKind::Mount(_) => "Mount",
         FdKind::FsCtx(_) => "FsCtx",
+        FdKind::NsFd { .. } => "NsFd",
     }
 }
 
@@ -3626,6 +3632,11 @@ pub struct Task {
     netni: u8,
     mnti: u8,
     pidni: u8,
+    /// pid namespace for CHILDREN (upstream pid_ns_for_children):
+    /// the ns subsequently created children join. Defaults to the
+    /// task's own pidni; setns into a pid ns moves this, never
+    /// pidni — the caller's own pid visibility is unchanged.
+    pidcni: u8,
     /// ns-local pid in the task's own pid namespace (== pid in
     /// the root namespace); vppid is the parent's ns-local pid or
     /// 0 for the namespace init.
@@ -4612,6 +4623,123 @@ fn pidtab_release(i: u8) {
     tb.users -= 1;
     if tb.users == 0 {
         *tb = PIDT_EMPTY;
+    }
+}
+
+/// Namespace kinds for nsfs/setns — indexes into the per-type
+/// tables above, in /proc/<pid>/ns/ listing order is irrelevant;
+/// these are just our internal tags.
+const NSK_UTS: u8 = 0;
+const NSK_IPC: u8 = 1;
+const NSK_NET: u8 = 2;
+const NSK_MNT: u8 = 3;
+const NSK_PID: u8 = 4;
+const NSK_COUNT: usize = 5;
+
+/// The CLONE_NEW* flag each kind answers to — setns's nstype arg,
+/// the Landlock NAMESPACE_USE bitmask, and unshare's checks all
+/// speak these values.
+const NS_FLAG: [u64; NSK_COUNT] = [
+    0x0400_0000, // UTS
+    0x0800_0000, // IPC
+    0x4000_0000, // NET
+    0x0002_0000, // MNT
+    0x2000_0000, // PID
+];
+
+/// /proc/<pid>/ns/ leaf names, indexed by NSK_*.
+const NS_NAMES: [&[u8]; NSK_COUNT] = [
+    b"uts", b"ipc", b"net", b"mnt", b"pid",
+];
+
+/// Pin a namespace-table slot for an nsfd — the fd's own ref.
+/// u8::MAX is every table's released-slot sentinel (a zombie
+/// task's uts/ipc/net/mnt slots read NONE after exit_bookkeeping)
+/// — indexing [MAX_TASKS] with it would be an OOB write, so the
+/// helpers no-op like the *_release sides already do.
+fn nsfd_share(k: u8, i: u8) {
+    if i == u8::MAX {
+        return;
+    }
+    match k {
+        NSK_UTS => utstab_share(i),
+        NSK_IPC => ipctab_share(i),
+        NSK_NET => nettab_share(i),
+        NSK_MNT => mnttab_share(i),
+        _ => pidtab_share(i),
+    }
+}
+
+/// Release an nsfd's pin at OFD teardown.
+fn nsfd_release(k: u8, i: u8) {
+    if i == u8::MAX {
+        return;
+    }
+    match k {
+        NSK_UTS => utstab_release(i),
+        NSK_IPC => ipctab_release(i),
+        NSK_NET => nettab_release(i),
+        NSK_MNT => mnttab_release(i),
+        _ => pidtab_release(i),
+    }
+}
+
+/// The task's live slot in namespace table `k`. For PID this is the
+/// children-target (pidcni) — upstream's pid_ns_for_children is what
+/// /proc/<pid>/ns/pid displays, what a pidfd setns installs, and
+/// what pidns_install's ancestry rule constrains; pidni (membership)
+/// never moves post-birth.
+fn task_ns_slot(t: &Task, k: u8) -> u8 {
+    match k {
+        NSK_UTS => t.utsi,
+        NSK_IPC => t.ipci,
+        NSK_NET => t.netni,
+        NSK_MNT => t.mnti,
+        _ => t.pidcni,
+    }
+}
+
+/// setns install for one namespace kind: the task drops its ref on
+/// the old slot and TAKES OVER the caller-pinned ref on `i` —
+/// sys_setns shares the target slot before validation so a racing
+/// close/setns can't free it mid-install; the pin becomes the
+/// task's own ref here (no extra share). PID is special — upstream's
+/// pid_ns_for_children means the CALLER never migrates; only
+/// subsequently created children join. Our `pidni` is "the ns this
+/// task belongs to", so the children-target lives in `pidcni`.
+fn ns_install(t: &mut Task, k: u8, i: u8) {
+    match k {
+        NSK_UTS => {
+            let old = core::mem::replace(&mut t.utsi, i);
+            utstab_release(old);
+        }
+        NSK_IPC => {
+            let old = core::mem::replace(&mut t.ipci, i);
+            ipctab_release(old);
+        }
+        NSK_NET => {
+            let old = core::mem::replace(&mut t.netni, i);
+            nettab_release(old);
+        }
+        NSK_MNT => {
+            let old = core::mem::replace(&mut t.mnti, i);
+            mnttab_release(old);
+            // mntns_install resets fs->pwd/root to the namespace
+            // root — callers validated fs->users == 1, so the table
+            // is private and the reset can't leak to a sharer. Our
+            // canonical "" root re-resolves under the new mnti.
+            if t.fsi != FSI_NONE {
+                let fs = unsafe {
+                    &mut (*core::ptr::addr_of_mut!(FSTABS))[t.fsi as usize]
+                };
+                fs.cwdlen = 0;
+                fs.rootlen = 0;
+            }
+        }
+        _ => {
+            let old = core::mem::replace(&mut t.pidcni, i);
+            pidtab_release(old);
+        }
     }
 }
 
@@ -6073,6 +6201,9 @@ impl Task {
         let i = self.pidni;
         self.pidni = PIDNI_NONE;
         pidtab_release(i);
+        let c = self.pidcni;
+        self.pidcni = PIDNI_NONE;
+        pidtab_release(c);
     }
 
     fn release_secfilt(&mut self) {
@@ -11183,6 +11314,8 @@ fn load(img: &[u8]) -> Option<Task> {
     mnttab_share(mnti);
     let pidni = pidns_root();
     pidtab_share(pidni);
+    let pidcni = pidni;
+    pidtab_share(pidcni);
     let mut t = Task {
         pml4,
         fdi,
@@ -11193,6 +11326,7 @@ fn load(img: &[u8]) -> Option<Task> {
         netni,
         mnti,
         pidni,
+        pidcni,
         vpid: 0, // spawn() backfills pid/vpid/vppid once the pid exists
         vppid: 0,
         pidns_pending: false,
@@ -14694,8 +14828,10 @@ pub fn sys_unshare(flags: u64) -> u64 {
     let Some(t) = cur_mut() else { return EINVAL };
     // Linux semantics: the caller never migrates pidns — the NEXT
     // child enters the fresh namespace as its init. Flat-only:
-    // refused inside a non-root namespace BEFORE mutating any table.
-    if flags & CLONE_NEWPID != 0 && t.pidni != 0 {
+    // refused when the children-target ns is non-root — pidcni,
+    // not pidni: a root member whose children were setns'd into a
+    // pid ns can't nest a fresh one underneath either.
+    if flags & CLONE_NEWPID != 0 && t.pidcni != 0 {
         return EINVAL;
     }
     // Non-user namespaces require CAP_SYS_ADMIN (uid 0).
@@ -14840,6 +14976,152 @@ pub fn sys_unshare(flags: u64) -> u64 {
         t.pidns_pending = true;
     }
     0
+}
+
+/// setns(fd, nstype) — join the namespace an nsfs fd
+/// (proc/<pid>/ns/<type>) or a pidfd names. Upstream's order:
+/// EBADF → flag/type EINVAL → prepare → per-kind ptrace +
+/// Landlock namespace_install + CAP_SYS_ADMIN validation →
+/// commit. All-or-nothing: every requested kind validates before
+/// any slot moves. Flat-model divergences: no userns/cgroup/time
+/// kinds (their flag bits EINVAL), and the mount-ns join keeps our
+/// per-task mnti rather than upstream's shared nsproxy switch.
+pub fn sys_setns(fd: u64, flags: u64) -> u64 {
+    const EBADF: u64 = (-9i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const EINVAL: u64 = (-22i64) as u64;
+    const ESRCH: u64 = (-3i64) as u64;
+    const KNOWN: u64 = NS_FLAG[0]
+        | NS_FLAG[1]
+        | NS_FLAG[2]
+        | NS_FLAG[3]
+        | NS_FLAG[4];
+    let Some(t) = cur_mut() else { return EINVAL };
+    // Resolve the descriptor's payload — EBADF for a dead fd,
+    // EINVAL for a live fd that isn't an ns handle (upstream's
+    // "neither proc_ns_file nor pidfd" answer is EINVAL, not EBADF).
+    // (kind, slot) pairs to install; slots are pinned BEFORE any
+    // validation so a racing close/setns can't free them mid-call.
+    let mut plan = [(0u8, 0u8); NSK_COUNT];
+    let mut np = 0usize;
+    {
+        let Some(o) = ofd(t, fd) else { return EBADF };
+        match &o.kind {
+            FdKind::NsFd { k, i } => {
+                // Single-kind join: nstype must be 0 or exactly the
+                // fd's namespace type (upstream ns->ns_type check).
+                if flags != 0 && flags != NS_FLAG[*k as usize] {
+                    return EINVAL;
+                }
+                plan[0] = (*k, *i);
+                np = 1;
+            }
+            FdKind::Pidfd(p) => {
+                // check_setns_flags: a nonzero subset of the kinds
+                // we implement — userns/cgroup/time bits EINVAL.
+                if flags == 0 || flags & !KNOWN != 0 {
+                    return EINVAL;
+                }
+                // The target must be a live, ptrace-visible task —
+                // upstream's validate_nsset does both before any
+                // per-kind install.
+                let Some(slot) = task_slot_by_pid(*p) else {
+                    return ESRCH;
+                };
+                if !proc_task_access(slot) {
+                    return EPERM_;
+                }
+                let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                let Some(tt) = tasks.get(slot).and_then(|s| s.as_ref())
+                else {
+                    return ESRCH;
+                };
+                // Snapshot the target's CURRENT slots in upstream's
+                // validate order: mnt, uts, ipc, pid, net.
+                for &k in &[NSK_MNT, NSK_UTS, NSK_IPC, NSK_PID, NSK_NET] {
+                    if flags & NS_FLAG[k as usize] == 0 {
+                        continue;
+                    }
+                    let i = task_ns_slot(tt, k);
+                    // A zombie target's released slots read NONE —
+                    // upstream validate_nsset gets nsp==NULL and
+                    // answers ESRCH before any install.
+                    if i == u8::MAX {
+                        return ESRCH;
+                    }
+                    plan[np] = (k, i);
+                    np += 1;
+                }
+            }
+            _ => return EINVAL,
+        }
+    }
+    // Pin every target slot — the fd's own pin doesn't cover a
+    // racing close, and a pidfd target's setns could move its slot.
+    for &(k, i) in &plan[..np] {
+        nsfd_share(k, i);
+    }
+    // validate_nsset: per kind in order — Landlock
+    // namespace_install (EPERM upstream), then the CAP_SYS_ADMIN
+    // install check (uid 0 here), then mntns_install's
+    // single-threaded rule.
+    for &(k, i) in &plan[..np] {
+        if !ll_ns_allow(t, NS_FLAG[k as usize]) {
+            for &(k2, i2) in &plan[..np] {
+                nsfd_release(k2, i2);
+            }
+            return EPERM_;
+        }
+        if t.uid != 0 {
+            for &(k2, i2) in &plan[..np] {
+                nsfd_release(k2, i2);
+            }
+            return EPERM_;
+        }
+        if k == NSK_MNT && (task_group_busy(t) || fs_users(t) != 1) {
+            for &(k2, i2) in &plan[..np] {
+                nsfd_release(k2, i2);
+            }
+            return EINVAL;
+        }
+        // pidns_install's pidns_is_ancestor rule against the
+        // children-target (pidcni — the field the install moves):
+        // the join target must be it or a descendant. The flat
+        // model has root(0) above every table and no nesting below
+        // it — so a non-root for-children may only re-join its own.
+        if k == NSK_PID && t.pidcni != 0 && i != t.pidcni {
+            for &(k2, i2) in &plan[..np] {
+                nsfd_release(k2, i2);
+            }
+            return EINVAL;
+        }
+    }
+    // commit_nsset — every kind validated, so install unconditionally.
+    for &(k, i) in &plan[..np] {
+        ns_install(t, k, i);
+    }
+    0
+}
+
+/// thread_group_empty() for the mntns_install rule: any OTHER live
+/// task sharing this task's tgid makes a mount-ns join EINVAL —
+/// upstream refuses because fs_struct is shared across the group.
+fn task_group_busy(t: &Task) -> bool {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks.iter().flatten().any(|x| {
+        x.tgid == t.tgid && x.pid != t.pid && x.state != TaskState::Exited
+    })
+}
+
+/// mntns_install's other half: upstream requires
+/// current->fs->users == 1 — no CLONE_FS sharer in ANY thread group
+/// (and an Exited-but-unreaped sharer still holds its ref). 0 for a
+/// released sentinel, so the != 1 check fails closed.
+fn fs_users(t: &Task) -> u8 {
+    if t.fsi == FSI_NONE {
+        return 0;
+    }
+    unsafe { (*core::ptr::addr_of_mut!(FSTABS))[t.fsi as usize].users }
 }
 
 /// modify_ldt(func, ptr, bytecount): real per-task LDT — delegates
@@ -18889,7 +19171,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 // A path fd answers every ioctl with EBADF — there
                 // is no stream state to query. Same for a landlock
                 // ruleset fd (anon-inode, no ioctl surface).
-                FdKind::Path { .. } | FdKind::Landlock(_) => return EBADF,
+                FdKind::Path { .. }
+                | FdKind::Landlock(_)
+                | FdKind::NsFd { .. } => return EBADF,
                 // TTY input queue depth — Linux counts the whole
                 // queue here (canonical or not). The write half has
                 // no input side: honest 0 like a tty asked that way.
@@ -19153,6 +19437,23 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             };
             perf_ioctl(pidx, req, arg)
         }
+        // nsfs ioctls — NS_GET_NSTYPE (_IO(NSIO,1)) reports the
+        // namespace's CLONE_NEW* type; gated on NsFd like Linux's
+        // file-ops check (ENOTTY on every other kind).
+        0xb701 => {
+            let FdKind::NsFd { k, .. } = &o.kind else {
+                return ENOTTY_;
+            };
+            if !range_ok_w(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut u32)
+                    .write_unaligned(NS_FLAG[*k as usize] as u32)
+            };
+            0
+        }
         _ => ENOTTY_,
     }
 }
@@ -19261,7 +19562,9 @@ fn sys_clone_g(
         if flags & (CLONE_THREAD | CLONE_SIGHAND) != 0 {
             return EINVAL;
         }
-        let nonroot = cur_mut().is_some_and(|t| t.pidni != 0);
+        // pidcni, not pidni — the ns the child would nest under is
+        // the children-target, which setns can move independently.
+        let nonroot = cur_mut().is_some_and(|t| t.pidcni != 0);
         if nonroot {
             return EINVAL;
         }
@@ -20055,6 +20358,9 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         | FdKind::Perf(_)
         | FdKind::Pidfd(_)
         | FdKind::Landlock(_) => (0o20600, 0, 0),
+        // nsfs inodes are S_IFREG|0444; the ino packs kind+slot so
+        // two namespaces never collide in stat output.
+        FdKind::NsFd { k, i } => (0o100444, 0, (*k as u64) << 32 | *i as u64),
         // mqds stat as fifos — the mqueue fs mints S_IFIFO inodes.
         FdKind::MQueue(_) => (0o10600, 0, 0),
         // Path fds route through fill_stat's fresh lookup — a dead
@@ -26582,6 +26888,10 @@ pub fn nt_thread_create(
             pidtab_share(p.pidni);
             p.pidni
         },
+        pidcni: {
+            pidtab_share(p.pidcni);
+            p.pidcni
+        },
         vpid: if p.pidni == 0 { 0 } else { pidtab_next_vpid(p.pidni) }, // root backfilled below
         vppid: p.vppid,
         pidns_pending: false,
@@ -26733,6 +27043,7 @@ pub fn nt_thread_create(
     if !okw {
         nt_free_pages(win, total);
         pidtab_release(c.pidni);
+        pidtab_release(c.pidcni);
         mnttab_release(c.mnti);
         nettab_release(c.netni);
         ipctab_release(c.ipci);
@@ -26761,6 +27072,7 @@ pub fn nt_thread_create(
         if !cp_ok || !write_task_bytes(pml4, teb + 0x200, &tls_pg.to_le_bytes()) {
             nt_free_pages(win, total);
             pidtab_release(c.pidni);
+            pidtab_release(c.pidcni);
             mnttab_release(c.mnti);
             nettab_release(c.netni);
             ipctab_release(c.ipci);
@@ -26777,6 +27089,7 @@ pub fn nt_thread_create(
     let Some(idx) = nt_thr_alloc(p.tgid, tid, teb, win, total, p.pid) else {
         nt_free_pages(win, total);
         pidtab_release(c.pidni);
+        pidtab_release(c.pidcni);
         mnttab_release(c.mnti);
         nettab_release(c.netni);
         ipctab_release(c.ipci);
@@ -28362,8 +28675,9 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         FdKind::Perf(i) => perf_read(ctx, *i, buf, len),
         // mqds move messages through the mq_* calls — no read.
         FdKind::MQueue(_) => EINVAL,
-        // A landlock ruleset fd has no byte stream either.
-        FdKind::Landlock(_) => EINVAL,
+        // A landlock ruleset fd has no byte stream either — an
+        // nsfs fd's only verbs are setns and the NS_GET_* ioctls.
+        FdKind::Landlock(_) | FdKind::NsFd { .. } => EINVAL,
         FdKind::Mount(_) | FdKind::FsCtx(_) => EBADF, // no data side
         FdKind::Eventfd(i) => eventfd_read(ctx, *i, buf, len),
         FdKind::Timerfd(i) => timerfd_read(ctx, *i, buf, len),
@@ -28649,6 +28963,9 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     }
     if let FdKind::Pidfd(_) = &o.kind {
         return EINVAL; // pidfds aren't writable either
+    }
+    if let FdKind::NsFd { .. } = &o.kind {
+        return EINVAL; // nsfs files carry no byte stream
     }
     if let FdKind::Inotify(_) = &o.kind {
         return EINVAL;
@@ -29180,7 +29497,7 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
                 Some(ProcEnt::Task(_, l)) => {
                     l == b"exe" || l == b"cwd" || l == b"root"
                 }
-                Some(ProcEnt::TaskFd(..)) => true,
+                Some(ProcEnt::TaskFd(..)) | Some(ProcEnt::Ns(..)) => true,
                 _ => false,
             };
         if is_link {
@@ -29299,6 +29616,16 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
         } else if let ProcEnt::TaskFdi(..) = pe {
             st[2] = 1;
             st[3] = 0o100400; // S_IFREG | 0400 like Linux fdinfo
+        } else if let ProcEnt::Ns(slot, k) = pe {
+            // stat follows the ns link to the nsfs inode: regular
+            // 0444, ino packed kind+slot like the link text.
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) {
+                let i = task_ns_slot(t, k);
+                st[1] = ((k as u64) << 32) | i as u64;
+            }
+            st[2] = 1;
+            st[3] = 0o100444;
         }
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
@@ -30628,10 +30955,10 @@ fn dir_exists(p: &[u8]) -> bool {
 /// Leaf entries a per-task dir exports. "exe"/"cwd"/"root" aren't
 /// rendered text — they resolve like symlinks; "fd"/"fdinfo" are
 /// directories of the task's live fd table.
-const PROC_TFILES: [&[u8]; 15] = [
+const PROC_TFILES: [&[u8]; 16] = [
     b"stat", b"status", b"comm", b"cmdline", b"statm", b"environ",
     b"wchan", b"io", b"exe", b"cwd", b"root", b"fd", b"fdinfo",
-    b"task", b"mem",
+    b"task", b"mem", b"ns",
 ];
 /// Synthetic system files under /proc itself.
 const PROC_GFILES: [&[u8]; 8] = [
@@ -30653,6 +30980,9 @@ enum ProcEnt {
     TaskFd(usize, usize),
     /// proc/<pid>/fdinfo/<n> — a generated file.
     TaskFdi(usize, usize),
+    /// proc/<pid>/ns/<type> — an nsfs magic link; open() pins the
+    /// target task's CURRENT slot for that namespace kind (NSK_*).
+    Ns(usize, u8),
 }
 
 /// A zombie nobody can still wait4 — collected via a wait4 wake
@@ -30746,7 +31076,7 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
     let slot = proc_pid_slot(&rest[..i])?;
     let Some(j) = leaf.iter().position(|&c| c == b'/') else {
         return PROC_TFILES.iter().find(|f| **f == leaf).map(|f| {
-            if *f == b"fd" || *f == b"fdinfo" || *f == b"task" {
+            if *f == b"fd" || *f == b"fdinfo" || *f == b"task" || *f == b"ns" {
                 ProcEnt::TaskDir
             } else {
                 ProcEnt::Task(slot, *f)
@@ -30795,8 +31125,24 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
         }
         return PROC_TFILES
             .iter()
-            .find(|f| **f == leaf2 && **f != b"fd" && **f != b"fdinfo" && **f != b"task")
+            .find(|f| {
+                **f == leaf2
+                    && **f != b"fd"
+                    && **f != b"fdinfo"
+                    && **f != b"task"
+                    && **f != b"ns"
+            })
             .map(|f| ProcEnt::Task(tslot, *f));
+    }
+    // /proc/<pid>/ns/<type> — named children, not numbered: the
+    // five namespace kinds we implement, nothing deeper.
+    if sub == b"ns" {
+        let name = &leaf[j + 1..];
+        if name.contains(&b'/') {
+            return None;
+        }
+        let k = NS_NAMES.iter().position(|n| *n == name)? as u8;
+        return Some(ProcEnt::Ns(slot, k));
     }
     // Third level — only fd/fdinfo hold numbered children, and only
     // for slots whose fd table still lives (a reaped one releases
@@ -31239,8 +31585,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 &[Arg::U(o.pos as u64), Arg::U(fl)],
             );
         }
-        // fd links and subdirs have no content of their own.
-        ProcEnt::TaskFd(..) | ProcEnt::TaskDir => {}
+        // fd links, subdirs, and ns links have no content of their
+        // own (proc_open intercepts Ns before fill anyway).
+        ProcEnt::TaskFd(..) | ProcEnt::TaskDir | ProcEnt::Ns(..) => {}
     }
 }
 
@@ -31291,6 +31638,23 @@ fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
 
 fn proc_open(path: &[u8]) -> Option<FdKind> {
     let ent = proc_parse(path)?;
+    if let ProcEnt::Ns(slot, k) = ent {
+        // nsfs: the open snapshots the target's CURRENT slot for
+        // this kind and pins it — later setns/unshare on the target
+        // can't move the namespace this fd names (upstream's
+        // nsproxy grab at ->open). The fd's own ref keeps it alive.
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let t = tasks.get(slot)?.as_ref()?;
+        let i = task_ns_slot(t, k);
+        // A zombie's uts/ipc/net/mnt slots are already released
+        // (NONE) — upstream's ns files are gone with the nsproxy,
+        // so the open is ENOENT, never an OOB pin.
+        if i == u8::MAX {
+            return None;
+        }
+        nsfd_share(k, i);
+        return Some(FdKind::NsFd { k, i });
+    }
     if let ProcEnt::Task(slot, b"mem") = ent {
         // /proc/<pid>/mem is a live window, not a snapshot — the OFD
         // names the target slot and every read/write translates
@@ -31365,6 +31729,25 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
             let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
             let o = ofds.get(oi)?.as_ref()?;
             Some(fd_link_name(&o.kind, out))
+        }
+        ProcEnt::Ns(slot, k) => {
+            // ns:<type>:[<ino>] — upstream's nsfs link text; the
+            // ino packs kind+slot like ofd_stat_shape's.
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let t = tasks.get(slot)?.as_ref()?;
+            let i = task_ns_slot(t, k);
+            if i == u8::MAX {
+                return None;
+            }
+            let mut s = klib::seqbuf::SeqBuf::new(out);
+            s.puts(b"ns:");
+            s.putmem(NS_NAMES[k as usize]);
+            s.puts(b":[");
+            s.printf(b"%d", &[klib::fmt::Arg::U(
+                ((k as u64) << 32) | i as u64,
+            )]);
+            s.putc(b']');
+            Some(s.used())
         }
         _ => None,
     }
@@ -31478,6 +31861,9 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         }
         FdKind::Landlock(_) => {
             s.puts(b"anon_inode:[landlock]");
+        }
+        FdKind::NsFd { .. } => {
+            s.puts(b"anon_inode:[nsfs]");
         }
         FdKind::Mount(_) => {
             s.puts(b"anon_inode:[mnt]");
@@ -33401,6 +33787,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if let FdKind::Dev(i) = kind {
             pty_abort_master(i);
         }
+        if let FdKind::NsFd { k, i } = kind {
+            nsfd_release(k, i);
+        }
         return ENOTDIR;
     }
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
@@ -33414,6 +33803,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if let FdKind::Dev(i) = kind {
             pty_abort_master(i);
         }
+        if let FdKind::NsFd { k, i } = kind {
+            nsfd_release(k, i);
+        }
         return EMFILE;
     };
     let Some(fi) = fdt(t).fds.iter().position(Option::is_none) else {
@@ -33425,6 +33817,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }
         if let FdKind::Dev(i) = kind {
             pty_abort_master(i);
+        }
+        if let FdKind::NsFd { k, i } = kind {
+            nsfd_release(k, i);
         }
         return EMFILE;
     };
@@ -36830,6 +37225,9 @@ fn ofd_release(oi: usize) {
     if let FdKind::Landlock(i) = kind {
         landlock_release(i);
     }
+    if let FdKind::NsFd { k, i } = kind {
+        nsfd_release(k, i);
+    }
     if let FdKind::Mount(i) = kind {
         // A detached mount has no other reachability — last close
         // is its destructor (fsmount'd mounts were never attached).
@@ -38287,7 +38685,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
         // O_PATH fds aren't pollable endpoints — Linux's poll
         // layer answers POLLNVAL on them. A landlock ruleset fd is
         // the same inert anon-inode.
-        FdKind::Path { .. } | FdKind::Landlock(_) => POLLNVAL,
+        FdKind::Path { .. }
+        | FdKind::Landlock(_)
+        | FdKind::NsFd { .. } => POLLNVAL,
         // pidfd: POLLIN once the named task is dead — a zombie or a
         // fully reaped slot both count, like Linux's exit notice.
         // A detached-mount fd carries no data but polls ready like
@@ -53654,6 +54054,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                             if f == b"fd".as_slice()
                                 || f == b"fdinfo".as_slice()
                                 || f == b"task".as_slice()
+                                || f == b"ns".as_slice()
                             {
                                 continue;
                             }
@@ -53662,6 +54063,14 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                                 n += 1;
                             }
                         }
+                    }
+                }
+            } else if &rest[j + 1..] == b"ns" {
+                // /proc/<pid>/ns — the five namespace kind names.
+                for nm in NS_NAMES {
+                    if n < names.len() {
+                        names[n] = Some(nm);
+                        n += 1;
                     }
                 }
             } else if &rest[j + 1..] == b"fd" || &rest[j + 1..] == b"fdinfo" {
@@ -55776,6 +56185,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
 pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, newnet: bool, newns: bool, newpid: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
+    const EINVAL: u64 = (-22i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -55894,7 +56304,12 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     // a fresh namespace. Refused flat-nesting inside a non-root ns
     // surfaces as ENOMEM here — sys_clone pre-validates EINVAL.
     let newpid_eff = newpid || p.pidns_pending;
-    let Some(cpidni) = pidns_slot_for(p.pidni, newpid_eff) else {
+    // Children join the pid-ns-for-children (pidcni) — setns into
+    // a pid ns moves that, never the caller's own pidni.
+    let Some(cpidni) = pidns_slot_for(p.pidcni, newpid_eff) else {
+        // The armed pending is consumed either way — leaving it set
+        // would make EVERY later fork hit this same refusal.
+        p.pidns_pending = false;
         mnttab_release(cmnti);
         nettab_release(cnetni);
         ipctab_release(cipci);
@@ -55902,7 +56317,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         fstab_release(cfsi);
         fdtab_release(cfdi);
         sigtab_release(csigh);
-        return ENOMEM;
+        return EINVAL;
     };
     if newpid_eff {
         p.pidns_pending = false;
@@ -55914,12 +56329,16 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     } else if newpid_eff {
         0
     } else {
-        p.vpid
+        // The forker is only visible in the child's ns when it
+        // shares it — a setns'd pidcni can hide the parent.
+        pid_in_ns(p, cpidni)
     };
     let mut c = Task {
         pml4: match kalloc::alloc_frame() {
             Some(f) => f,
             None => {
+                // Only the pidns_slot_for ref exists here — the
+                // pidcni field's second share never evaluated.
                 pidtab_release(cpidni);
                 mnttab_release(cmnti);
                 nettab_release(cnetni);
@@ -55963,6 +56382,10 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         netni: cnetni,
         mnti: cmnti,
         pidni: cpidni,
+        pidcni: {
+            pidtab_share(cpidni);
+            cpidni
+        },
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,
@@ -56087,6 +56510,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
         pidtab_release(cpidni);
+        pidtab_release(cpidni); // pidni + pidcni both pin the slot
         mnttab_release(cmnti);
         nettab_release(cnetni);
         ipctab_release(cipci);
@@ -56102,6 +56526,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
         pidtab_release(cpidni);
+        pidtab_release(cpidni); // pidni + pidcni both pin the slot
         mnttab_release(cmnti);
         nettab_release(cnetni);
         ipctab_release(cipci);
@@ -56127,6 +56552,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         c.free_user_mappings();
         kalloc::free_frame(c.pml4);
         pidtab_release(cpidni);
+        pidtab_release(cpidni); // pidni + pidcni both pin the slot
         mnttab_release(cmnti);
         nettab_release(cnetni);
         ipctab_release(cipci);
@@ -56152,6 +56578,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
 fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sighand: bool, thread: bool, fs: bool, newuts: bool, newipc: bool, newnet: bool, newns: bool, newpid: bool) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
+    const EINVAL: u64 = (-22i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
     let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -56298,17 +56725,31 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         return ENOMEM;
     }
     let newpid_eff = (newpid || p.pidns_pending) && !thread;
-    let Some(cpidni) = pidns_slot_for(p.pidni, newpid_eff) else {
-        mnttab_release(cmnti);
-        nettab_release(cnetni);
-        ipctab_release(cipci);
-        utstab_release(cutsi);
-        fstab_release(cfsi);
-        fdtab_release(cfdi);
-        sigtab_release(csigh);
-        mm_release(p.pml4);
-        unsafe { kalloc::kfree(ks as *mut u8) };
-        return ENOMEM;
+    // Children join the pid-ns-for-children (pidcni), never the
+    // caller's own pidni — setns(pid) moves only pidcni. A
+    // CLONE_THREAD member shares the nsproxy upstream, so it keeps
+    // BOTH the parent's membership ns and its for-children ns.
+    let (cpidni, cpidcni) = if thread {
+        pidtab_share(p.pidni);
+        pidtab_share(p.pidcni);
+        (p.pidni, p.pidcni)
+    } else {
+        let Some(c) = pidns_slot_for(p.pidcni, newpid_eff) else {
+            // Consume the armed pending — same DoS guard as fork().
+            p.pidns_pending = false;
+            mnttab_release(cmnti);
+            nettab_release(cnetni);
+            ipctab_release(cipci);
+            utstab_release(cutsi);
+            fstab_release(cfsi);
+            fdtab_release(cfdi);
+            sigtab_release(csigh);
+            mm_release(p.pml4);
+            unsafe { kalloc::kfree(ks as *mut u8) };
+            return EINVAL;
+        };
+        pidtab_share(c); // pidni + pidcni each hold a ref
+        (c, c)
     };
     if newpid_eff {
         p.pidns_pending = false;
@@ -56322,7 +56763,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
     } else if thread {
         p.vppid
     } else {
-        p.vpid
+        pid_in_ns(p, cpidni)
     };
     let mut c = Task {
         pml4: p.pml4, // SHARED — freed by the last mm user at reap
@@ -56361,6 +56802,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         netni: cnetni,
         mnti: cmnti,
         pidni: cpidni,
+        pidcni: cpidcni,
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,

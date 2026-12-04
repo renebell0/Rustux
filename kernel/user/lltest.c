@@ -1926,6 +1926,13 @@ int main(void) {
     pid = fork();
     if (pid == 0) {
         int cf = 0;
+        // nsfds opened BEFORE the unshares pin the root slots —
+        // setns probes below join them back (or get denied).
+        int nsfd_uts = open("/proc/self/ns/uts", O_RDONLY);
+        int nsfd_ipc = open("/proc/self/ns/ipc", O_RDONLY);
+        int nsfd_net = open("/proc/self/ns/net", O_RDONLY);
+        int nsfd_mnt = open("/proc/self/ns/mnt", O_RDONLY);
+        int nsfd_pid = open("/proc/self/ns/pid", O_RDONLY);
         cchk(ll_restrict(rs_ns, 0) == 0, "rs_ns restrict self");
         cchk(unshare(CLONE_NEWUTS) == 0, "ns child unshare UTS ok");
         cchk(unshare(CLONE_NEWIPC) == 0, "ns child unshare IPC ok");
@@ -1983,6 +1990,26 @@ int main(void) {
                 close(ff);
             }
         }
+        // setns is Landlock's namespace_install hook — the same
+        // NAMESPACE_USE aggregate gates creation. Allowed kinds
+        // (UTS/IPC) join their pinned root slots; every other type
+        // answers EPERM before any slot moves.
+        cchk(nsfd_uts >= 0 && syscall(308, nsfd_uts, 0) == 0,
+              "ns child setns UTS ok");
+        cchk(nsfd_ipc >= 0 && syscall(308, nsfd_ipc, 0) == 0,
+              "ns child setns IPC ok");
+        errno = 0;
+        cchk(nsfd_net >= 0 && syscall(308, nsfd_net, 0) == -1
+              && errno == EPERM,
+              "ns child setns NET EPERM");
+        errno = 0;
+        cchk(nsfd_mnt >= 0 && syscall(308, nsfd_mnt, 0) == -1
+              && errno == EPERM,
+              "ns child setns MNT EPERM");
+        errno = 0;
+        cchk(nsfd_pid >= 0 && syscall(308, nsfd_pid, 0) == -1
+              && errno == EPERM,
+              "ns child setns PID EPERM");
         _exit(209 + cf);
     }
     waitpid(pid, &st, 0);
