@@ -2642,6 +2642,96 @@ void main32(void) {
         sc2(10, (long)xp, 0);
     }
 
+    // run-515: uid16/gid16 legacy family — u16 wire values with
+    // low2high (0xffff -> -1 sentinel) / high2low (>16 bits ->
+    // overflow 65534) conversions. Cred mutations run in a forked
+    // child: once uid drops it can't be regained.
+    {
+        // Non-mutating getters first (main stays uid 0).
+        checkl(sc0(24) == 0, __LINE__);  // getuid16
+        checkl(sc0(49) == 0, __LINE__);  // geteuid16
+        checkl(sc0(47) == 0, __LINE__);  // getgid16
+        checkl(sc0(50) == 0, __LINE__);  // getegid16
+        long cp = sc0(2);
+        if (cp == 0) {
+            int cf = 0;
+            // setgroups16 as root: two u16 elements round-trip;
+            // 0xffff element -> EINVAL upstream (gid_valid fails).
+            unsigned short gs[2] = {5, 6};
+            cf += sc2(81, 2, (long)gs) != 0;
+            unsigned short gsbad[1] = {0xffff};
+            cf += sc2(81, 1, (long)gsbad) != -22;
+            unsigned short og[4] = {0};
+            long gn = sc2(80, 0, 0);
+            cf += gn != 2;
+            gn = sc2(80, 4, (long)og);
+            cf += gn != 2 || og[0] != 5 || og[1] != 6;
+            cf += sc2(81, 0, 0) != 0; // clear
+            // gid mutations while still uid 0 — once uid drops the
+            // process loses CAP_SETGID and these would EPERM.
+            cf += sc1(46, 0x4321) != 0;
+            cf += sc0(47) != 0x4321;   // getgid16
+            cf += sc0(50) != 0x4321;   // getegid16
+            cf += sc2(71, 0x4321, 0xffff) != 0;   // setregid16 keep e
+            cf += sc3(170, 0x4321, 0x4321, 0xffff) != 0;
+            unsigned short rg[3] = {0};
+            cf += sc3(171, (long)rg, (long)rg + 2, (long)rg + 4) != 0;
+            cf += rg[0] != 0x4321 || rg[1] != 0x4321 || rg[2] != 0x4321;
+            // setuid16/setgid16 store through the 32-bit impls.
+            cf += sc1(23, 0x1234) != 0;
+            cf += sc0(24) != 0x1234;   // getuid16
+            cf += sc0(199) != 0x1234;  // getuid32 agrees
+            cf += sc1(23, 0xffff) != -22; // -1 sentinel -> EINVAL
+            // setreuid16/setresuid16 keep/set within the held triple.
+            cf += sc2(70, 0xffff, 0xffff) != 0; // keep/keep -> 0
+            cf += sc3(164, 0x1234, 0x1234, 0xffff) != 0; // suid keep
+            unsigned short ru[3] = {0};
+            cf += sc3(165, (long)ru, (long)ru + 2, (long)ru + 4) != 0;
+            cf += ru[0] != 0x1234 || ru[1] != 0x1234 || ru[2] != 0x1234;
+            cf += sc3(164, 1, 0x1234, 0xffff) != -1; // EPERM unpriv
+            // setfsuid16/setfsgid16: fs creds stay 0 -> return 0.
+            cf += sc1(138, 7) != 0;
+            cf += sc1(139, 8) != 0;
+            sc1(1, cf);
+            for (;;) {}
+        }
+        int cst = -1;
+        sc3(7, cp, (long)&cst, 0);
+        checkl(cst == 0, __LINE__);
+        // Misc legacy reuses (main, still uid 0). The scratch link
+        // name carries the pid — concurrent ia32test instances share
+        // the rootfs and a fixed name races (observed gate flake).
+        char lp[24];
+        int li = 0;
+        lp[li++] = '/'; lp[li++] = 'l'; lp[li++] = 'k';
+        long lpv = sc0(20);
+        char ldig[12]; int ld = 0;
+        do { ldig[ld++] = '0' + (lpv % 10); lpv /= 10; } while (lpv);
+        while (ld) lp[li++] = ldig[--ld];
+        lp[li] = 0;
+        sc2(10, (long)lp, 0); // unlink pre (unchecked: may not exist)
+        checkl(sc2(83, (long)"/motd.txt", (long)lp) == 0, __LINE__);
+        long lfd = sc6(295, -100, (long)lp, 0, 0, 0, 0);
+        checkl(lfd >= 0, __LINE__);
+        if (lfd >= 0) sc1(6, lfd);
+        sc2(10, (long)lp, 0);
+        sc2(10, (long)lp, 0);
+        // Scratch file for fchmod/ftruncate — never /motd.txt.
+        long mfd = sc6(295, -100, (long)"/ft32", 0101, 0600, 0, 0);
+        checkl(mfd >= 0, __LINE__);
+        if (mfd >= 0) {
+            checkl(sc2(94, mfd, 0600) == 0, __LINE__);   // fchmod
+            checkl(sc3(97, 0, 0, 5) == 0, __LINE__);     // setpriority
+            checkl(sc2(96, 0, 0) == 20, __LINE__);      // getpriority
+            // ftruncate64: offset split a2(lo):a3(hi).
+            checkl(sc3(194, mfd, 0x1000, 0) == 0, __LINE__);
+            checkl(sc3(194, mfd, 0xfffff000, 0xffffffff) == -22, __LINE__);
+            sc1(6, mfd);
+        }
+        sc2(10, (long)"/ft32", 0);
+        checkl(sc1(27, 0) == 0, __LINE__); // alarm(0) disarms -> 0
+    }
+
     // Unknown ia32 number -> -ENOSYS (38), not a crash.
 
     // exit — ia32 nr 1.

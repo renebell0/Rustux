@@ -1075,7 +1075,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // lseek's off is i32 — sign-extend like the wait4 pid fix.
         19 => user::fd_lseek(a1, a2 as u32 as i32 as i64, a3),
         20 => user::getpid(),
-        24 | 47 | 49 | 50 => 0, // {g,u,eu,eg}id16 legacy — 199..=202 are the real 32-bit getters wired below
+        // {g,u,eu,eg}id16 (24/47/49/50) wired with the uid16 family below.
         33 => sys_access(u64::MAX, a1, a2),
         37 => user::kill(a1 as u32 as i32 as i64, a2),
         39 => sys_mkdirat(u64::MAX, a1, a2),
@@ -1486,6 +1486,42 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         214 => user::sys_setgid(a1),
         215 => 0, // setfsuid32: fs creds stay 0
         216 => 0, // setfsgid32
+        // uid16/gid16 legacy family (upstream kernel/uid16.c):
+        // wire values are u16 — 0xffff maps to the -1 sentinel via
+        // uid16_in/gid16_in, outputs via uid16_out/gid16_out
+        // (bits above 16 -> overflowuid/gid 65534). getres*/
+        // getgroups16 write u16 elements; setgroups16 reads them.
+        // 24/47/49/50 upgrade from the literal-0 stub to the real
+        // 16-bit getters (199..=202 remain the 32-bit forms).
+        23 => user::sys_setuid16(a1),
+        24 => user::sys_getuid16(),
+        46 => user::sys_setgid16(a1),
+        47 => user::sys_getgid16(),
+        49 => user::sys_geteuid16(),
+        50 => user::sys_getegid16(),
+        70 => user::sys_setreuid16(a1, a2),
+        71 => user::sys_setregid16(a1, a2),
+        80 => user::sys_getgroups16(a1, a2),
+        81 => user::sys_setgroups16(a1, a2),
+        138 => 0, // setfsuid16: fs creds stay 0 (like 215)
+        139 => 0, // setfsgid16
+        164 => user::sys_setresuid16(a1, a2, a3),
+        165 => user::sys_getresuid16(a1, a2, a3),
+        170 => user::sys_setresgid16(a1, a2, a3),
+        171 => user::sys_getresgid16(a1, a2, a3),
+        // Misc legacy nrs sharing audited impls: symlink(83) is
+        // the two-path form of symlinkat; fchmod(94) fd_chmod;
+        // get/setpriority(96/97) identical arg shapes (prio's
+        // i32 truncation survives the zero-extended u32);
+        // alarm(27)/pause(29) scalar+ctx; ftruncate64(194) takes
+        // a split loff_t in a2:a3 like pread64's pos64 pair.
+        83 => sys_symlink(a1, a2),
+        94 => user::fd_chmod(a1, a2),
+        96 => user::sys_getpriority(a1, a2),
+        97 => user::sys_setpriority(a1, a2, a3 as i32 as i64),
+        27 => user::sys_alarm(a1),
+        29 => user::sys_pause(ctx),
+        194 => user::fd_ftruncate(a1, pos64(a2, a3) as u64),
         // SysV IPC direct nrs: scalar-arg calls share the impls
         // exactly; msgsnd/msgrcv derive the 4B-mtype msgbuf layout
         // from t.is_compat inside (wake re-delivers too); msgrcv's

@@ -24990,16 +24990,149 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
     if size > 32 {
         return EINVAL_; // the bounded NGROUPS_MAX
     }
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    if t.uid != 0 {
+        return EPERM_; // CAP_SETGID — even the empty list
+    }
+    // upstream groups_from_user: the whole-list copy precedes the
+    // per-element gid_valid check, so a bad pointer EFAULTs first.
     if size > 0 && !range_ok(list, size.saturating_mul(4)) {
         return EFAULT_;
+    }
+    let mut gs = [0u32; 32];
+    for (i, g) in gs.iter_mut().enumerate().take(size as usize) {
+        let v = read_task_u(t.pml4, list + i as u64 * 4, 4).unwrap_or(0) as u32;
+        if v == u32::MAX {
+            return EINVAL_; // (gid_t)-1 fails gid_valid upstream
+        }
+        *g = v;
+    }
+    t.groups = gs;
+    t.ngroups = size as u16;
+    0
+}
+
+// ---- ia32 uid16/gid16 compat family (upstream kernel/uid16.c) ----
+// old_uid_t/old_gid_t are u16 on the wire. low2high*: 0xffff maps
+// to the -1 sentinel (keep-slot for the *id16 setters, INVALID for
+// setuid16/setgid16 -> the impls' own EINVAL); high2low*: values
+// with bits above 16 report overflowuid/overflowgid = 65534.
+fn uid16_in(v: u64) -> u64 {
+    if v as u16 == 0xffff { u32::MAX as u64 } else { (v as u16) as u64 }
+}
+fn gid16_in(v: u64) -> u64 {
+    uid16_in(v)
+}
+fn uid16_out(v: u32) -> u64 {
+    if v & !0xffff != 0 { 65534 } else { (v as u16) as u64 }
+}
+fn gid16_out(v: u32) -> u64 {
+    uid16_out(v)
+}
+
+pub fn sys_getuid16() -> u64 {
+    cur_mut().map(|t| uid16_out(t.uid)).unwrap_or(0)
+}
+pub fn sys_geteuid16() -> u64 {
+    sys_getuid16()
+}
+pub fn sys_getgid16() -> u64 {
+    cur_mut().map(|t| gid16_out(t.rgid)).unwrap_or(0)
+}
+pub fn sys_getegid16() -> u64 {
+    cur_mut().map(|t| gid16_out(t.egid)).unwrap_or(0)
+}
+pub fn sys_setuid16(uid: u64) -> u64 {
+    sys_setuid(uid16_in(uid))
+}
+pub fn sys_setgid16(gid: u64) -> u64 {
+    sys_setgid(gid16_in(gid))
+}
+pub fn sys_setreuid16(ruid: u64, euid: u64) -> u64 {
+    sys_setreuid(uid16_in(ruid), uid16_in(euid))
+}
+pub fn sys_setregid16(rgid: u64, egid: u64) -> u64 {
+    sys_setregid(gid16_in(rgid), gid16_in(egid))
+}
+pub fn sys_setresuid16(ruid: u64, euid: u64, suid: u64) -> u64 {
+    sys_setresuid(uid16_in(ruid), uid16_in(euid), uid16_in(suid))
+}
+pub fn sys_setresgid16(rgid: u64, egid: u64, sgid: u64) -> u64 {
+    sys_setresgid(gid16_in(rgid), gid16_in(egid), gid16_in(sgid))
+}
+/// getresuid16/getresgid16: the r/e/s triple as u16s — EFAULT if
+/// ANY pointer is bad (all three validated before any store).
+pub fn sys_getresuid16(ruid: u64, euid: u64, suid: u64) -> u64 {
+    const EFAULT_: u64 = (-14i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    if !range_ok_w(ruid, 2) || !range_ok_w(euid, 2) || !range_ok_w(suid, 2) {
+        return EFAULT_;
+    }
+    let Some(t) = cur_mut() else { return ESRCH_ };
+    write_task_u16(t.pml4, ruid, uid16_out(t.ruid) as u16);
+    write_task_u16(t.pml4, euid, uid16_out(t.uid) as u16);
+    write_task_u16(t.pml4, suid, uid16_out(t.suid) as u16);
+    0
+}
+pub fn sys_getresgid16(rgid: u64, egid: u64, sgid: u64) -> u64 {
+    const EFAULT_: u64 = (-14i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    if !range_ok_w(rgid, 2) || !range_ok_w(egid, 2) || !range_ok_w(sgid, 2) {
+        return EFAULT_;
+    }
+    let Some(t) = cur_mut() else { return ESRCH_ };
+    write_task_u16(t.pml4, rgid, gid16_out(t.rgid) as u16);
+    write_task_u16(t.pml4, egid, gid16_out(t.egid) as u16);
+    write_task_u16(t.pml4, sgid, gid16_out(t.sgid) as u16);
+    0
+}
+/// getgroups16/setgroups16: same count/permission rules as the
+/// 32-bit forms, but the wire elements are u16 (gid16_in/out).
+pub fn sys_getgroups16(n: u64, list: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    let Some(t) = cur_mut() else { return EINVAL_ };
+    let cnt = t.ngroups as u64;
+    if n == 0 {
+        return cnt;
+    }
+    if n < cnt {
+        return EINVAL_;
+    }
+    if cnt > 0 {
+        if !range_ok_w(list, cnt * 2) {
+            return EFAULT_;
+        }
+        for i in 0..cnt {
+            let g = t.groups[i as usize];
+            write_task_u16(t.pml4, list + i * 2, gid16_out(g) as u16);
+        }
+    }
+    cnt
+}
+pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    if size > 32 {
+        return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid != 0 {
         return EPERM_; // CAP_SETGID — even the empty list
     }
+    // upstream ordering: size -> capable -> copy -> per-element
+    // low2highgid + make_kgid (0xffff -> (gid_t)-1 -> EINVAL).
+    if size > 0 && !range_ok(list, size.saturating_mul(2)) {
+        return EFAULT_;
+    }
     let mut gs = [0u32; 32];
-    for i in 0..size as usize {
-        gs[i] = read_task_u(t.pml4, list + i as u64 * 4, 4).unwrap_or(0) as u32;
+    for (i, g) in gs.iter_mut().enumerate().take(size as usize) {
+        let raw = read_task_u(t.pml4, list + i as u64 * 2, 2).unwrap_or(0) as u16;
+        if raw == 0xffff {
+            return EINVAL_;
+        }
+        *g = raw as u32;
     }
     t.groups = gs;
     t.ngroups = size as u16;
@@ -35758,6 +35891,11 @@ pub fn fs_truncate(path: &[u8], len: u64) -> u64 {
 pub fn fd_ftruncate(fd: u64, len: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
+    // loff_t is signed — a negative length is EINVAL upstream, not
+    // the huge-u64 EFBIG the raw compare below would produce.
+    if (len as i64) < 0 {
+        return EINVAL;
+    }
     if o.accmode == 0 {
         return EINVAL;
     }
