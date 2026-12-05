@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "/home/zorin/.wt-nvmsix/ports/lib-buddy",
+  "root": "/home/zorin/.wt-slabx/ports/lib-buddy",
   "unit": "wrappers.c",
   "language": "c",
   "kind": "c-abi",

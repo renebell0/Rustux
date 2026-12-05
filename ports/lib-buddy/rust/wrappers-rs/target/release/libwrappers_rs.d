@@ -1,1 +1,1 @@
-/home/zorin/.wt-nvmsix/ports/lib-buddy/rust/wrappers-rs/target/release/libwrappers_rs.so: /home/zorin/.wt-nvmsix/ports/lib-buddy/rust/wrappers-rs/src/lib.rs /home/zorin/.wt-nvmsix/ports/lib-buddy/rust/wrappers-rs/src/port.rs
+/home/zorin/.wt-slabx/ports/lib-buddy/rust/wrappers-rs/target/release/libwrappers_rs.so: /home/zorin/.wt-slabx/ports/lib-buddy/rust/wrappers-rs/src/lib.rs /home/zorin/.wt-slabx/ports/lib-buddy/rust/wrappers-rs/src/port.rs
