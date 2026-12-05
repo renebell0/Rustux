@@ -13640,3 +13640,18 @@ fb_size - 1 MiB, bit3-set uses (vga_workspace & 0xffffff00) << 8 if >= fb_size -
 below FB end. Audit run-518-fblayout scoped quick: no confirmed finding; cve-now sweep empty
 (framebuffer layout integer-overflow class — vendor arithmetic already checked_sub throughout, this
 rung pins the invariants so hardware-session misuse fails the boot assertion rather than corrupting FB).
+
+## nvdriver-m3-radix3 — radix3 GSP page-table builder validation
+
+Pure-logic integration proof of the vendor `Radix3` 3-level system-memory page
+table the GSP falcon walks for the firmware image. Validated with a realistic
+33 MiB ELF in order-5 buddy frames (never a stack array — caught pre-commit):
+exact table sizing (2+l2_pages pages), L0->L1->L2 sequential entry decode,
+l2_entry geometry (page 0 at 2*GSP_PAGE, 8-byte stride), full-fill of 8448
+entries with first/middle/last spot-decode, undersized-buffer write rejection,
+zero-length rejection, and the exact 1 GiB image cap (l2_pages <= 512 entries-
+per-page budget — boundary accepted, +1 byte rejected). table_dma uses the real
+backing physical address, proving entries decode to genuine DMA-consumable
+addresses. Audit run-519-radix3 scoped quick: no confirmed finding; two pre-commit
+defects caught by the hunter pass itself (stack-array overflow risk, wrong
+negative-control arithmetic). cve-now sweep empty.

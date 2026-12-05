@@ -220,6 +220,8 @@ should consume it in this order, plugging the M2 adapters as noted:
    semantics documented in HANDOVER. Still hardware-side: host physical
    must be invisible to the CPU after boot — security boundary).
 5. **GSP-RM RPC transport** — libos/circular buffer over the WPR2 shared
+   memory. Radix3 image-table builder validated in qemu (nvdriver-m3-radix3):
+   sizing/geometry/1 GiB-cap boundary all pinned; remaining is hardware-side
    memory, then `initialize_engines` (bringup.rs state machine).
 6. **Interrupts** — MSI-X validation layer done; vector registration +
    handler plumbing is kernel-side work, qemu-developable against the
