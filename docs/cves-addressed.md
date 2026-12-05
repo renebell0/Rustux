@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**724 unique CVEs recorded.**
+**727 unique CVEs recorded.**
 
 ## klib ports
 
@@ -491,6 +491,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2023-53055 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
+| CVE-2023-53082 | run-549 | fixed in-tree — WORK_Q[9][32] per-cpu rings under one WORK_LOCK, queue_work_to pinned + queue_work round-robin over all online cpus, work_drain picks ring by current_cpu(), AP_API… |
 | CVE-2023-53088 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-53133 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2023-53344 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
@@ -562,6 +563,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-35849 | real-busybox verification: sysinfo struct fill (totalram/freeram/procs/mem_unit) + lstat/… |  |
 | CVE-2024-35875 | csprng (rand.rs) | RDRAND-seeded ChaCha20 (256b key, per-block counter, key block burned after isn_key draw); weak-seed fallback reported honestly not hidden; per-boot ISN key closes NV-44-1; random… |
 | CVE-2024-35875 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
+| CVE-2024-35909 | run-549 | fixed in-tree — WORK_Q[9][32] per-cpu rings under one WORK_LOCK, queue_work_to pinned + queue_work round-robin over all online cpus, work_drain picks ring by current_cpu(), AP_API… |
 | CVE-2024-35970 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-35970 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-35970 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
@@ -616,6 +618,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-50182 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
+| CVE-2024-50227 | run-549 | fixed in-tree — WORK_Q[9][32] per-cpu rings under one WORK_LOCK, queue_work_to pinned + queue_work round-robin over all online cpus, work_drain picks ring by current_cpu(), AP_API… |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2024-53105 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
