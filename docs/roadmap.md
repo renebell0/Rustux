@@ -234,6 +234,34 @@ fair scheduling decisions) — not yet started, same playbook applies. Each
 needs a hand-written userspace shim exposing the unit's contract;
 record/diff still applies to the algorithmic core. ~2k files (`kernel/`+`mm/`).
 
+### Next unit turnkey briefing: lib-sched-eevdf (fair.c math core)
+
+Survey done (master 28a23309c, fair.c = 15996 lines). Extractable core:
+
+- `calc_delta_fair`/`__calc_delta` (line 295-310): vruntime weight scaling —
+  delta * NICE_0_LOAD / se->h_load.weight, exact integer division semantics
+- `update_curr` (~line 690+): vruntime += calc_delta_fair(delta_exec);
+  then update_deadline — EEVDF, not the old rb-vruntime ordering
+- `entity_key` (585): vruntime_op(se->vruntime, "-", cfs_rq->zero_vruntime) —
+  SIGNED wraparound-aware subtraction; the zero_vruntime compression epoch
+- `avg_vruntime` machinery: sum_w_vruntime weighted sums with sum_shift
+  rescaling (check_mul_overflow-driven, lines 590-660) — the subtlest part:
+  shift-rescale must reproduce bit-exactly including the paranoid path
+- place_entity: initial lag/placement on first enqueue and after fork
+- rbtree keyed by deadline (EEVDF: earliest eligible deadline first) —
+  verify the exact key before extracting (entity_eligible / vslice)
+
+Hazards specific to this unit: (1) signed s64 arithmetic is ORDER-sensitive
+in ways the unsigned ports weren't — harness digest must fold bit-exact
+s64 values; (2) the sum_shift rescale path triggers rarely — corpus needs
+huge weights/counts to hit it, size the harness grid accordingly;
+(3) proxy-exec/fair_server/NUMA/group-sched are environmental, strip;
+(4) jiffies/timing: model monotonic nanosecond clock as harness input.
+
+Everything else about the port is the proven playbook (lib-workqueue is
+the cleanest template). DO NOT attempt in a thread past half context —
+this one WILL need digest forensics.
+
 ### Wave 3 — kernel core & ABI (verification shifts to differential testing)
 
 Entry/exit, interrupts, context switch, page tables, syscall dispatch, VFS,
