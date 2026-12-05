@@ -14596,3 +14596,30 @@ in the ported core.
 
 Roadmap consequence: slab no longer deferred — DONE. Wave-2 remaining:
 workqueues only (the big inherently-concurrent one).
+## ports-workqueue — wave-2 COMPLETE: work-item lifecycle core (this thread)
+
+The final wave-2 unit — the one repeatedly flagged "needs a dedicated
+session." It didn't. The same distillation argument applied: the
+concurrency (locking, cmpxchg, worker wakeups, pool management) is
+environmental; the work-item state machine and queue-ordering are
+algorithmic. Extracted: PENDING test-and-set non-reentrancy, the
+active-vs-inactive insertion decision with max_active throttling AND
+the inactive-backlog ordering rule (new work queues behind backlog
+even when slots free — the wq_adjust_max_active ordering guarantee),
+insert tail ordering, process_one_work pop-and-clear, dec-and-promote
+completion. Single pool/pwq distillation — concurrency management
+reduces to the nr_active throttle, which IS the algorithmic content.
+
+Verification: selftest PASS first-try (8 groups: double-queue rejection,
+requeue-after-pop, FIFO, throttle capping, exactly-one promotion,
+strict serial FIFO at max_active=1, backlog ordering rule, counter
+balancing), 446/446 corpus, gate passed, verify-all green. 12/12
+digest match on FIRST build — FOURTH consecutive port with immediate
+parity. The playbook is not just mechanical, it is predictive.
+
+cve-now: CVE-2024-46704/CVE-2023-53329 (flush/stats data races in the
+stripped concurrency layer, low severity), consumers otherwise. Zero
+findings.
+
+WAVE 2 COMPLETE: timer-wheel, waitqueue, buddy, futex, slub, workqueue
+— all six planned units green. The roadmap's wave-2 section is done.
