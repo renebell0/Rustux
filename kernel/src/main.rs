@@ -1403,6 +1403,9 @@ pub(crate) fn rustux_main(
     let nv_uc = nvdriver::uc_mmio_selftest();
     kprintln!(con, "rustux: nvdriver: UC-MMIO memory-type selftest {nv_uc}");
     assert!(nv_uc);
+    let acpi_tables = acpi::validate_tables();
+    kprintln!(con, "rustux: acpi: table-inventory validation {acpi_tables:?}");
+    assert!(acpi_tables.unwrap_or(0) >= 3);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);
