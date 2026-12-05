@@ -44,6 +44,31 @@ const P_DEBUG: usize = 0x90a0;
 static N_CPUS: AtomicU32 = AtomicU32::new(1);
 static AP_ONLINE: [AtomicU64; MAX_APS] = [const { AtomicU64::new(0) }; MAX_APS];
 static AP_APICID: [AtomicU32; MAX_APS] = [const { AtomicU32::new(0) }; MAX_APS];
+/// Per-cpu-id IPI receive counters (index = cpu_id; 0 = BSP) — the
+/// echo proof and later the shootdown/resched accounting surface.
+static IPI_ECHO: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+
+/// IA32_TSC_AUX MSR — per-CPU, written once at ap_entry (BSP stays 0).
+const MSR_TSC_AUX: u32 = 0xc000_0103;
+
+/// Which cpu is executing this code: 0 = BSP, 1.. = AP slots. Read
+/// from TSC_AUX — the same value rdtscp leaves in ecx, so the vdso
+/// getcpu path can reuse it without a syscall.
+pub fn current_cpu() -> u32 {
+    // SAFETY: TSC_AUX is architectural on every x86-64 part QEMU
+    // exposes; ring-0 read always legal.
+    (unsafe { cpu::rdmsr(MSR_TSC_AUX) } & 0xffff_ffff) as u32
+}
+
+/// IRQ_IPI gate handler — runs on whichever cpu took the IPI, on that
+/// cpu's own kernel stack through the shared IDT. Keep it tiny: later
+/// rungs hang shootdown/resched work here.
+pub fn ipi_isr() {
+    let c = current_cpu() as usize;
+    if c <= MAX_APS {
+        IPI_ECHO[c].fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 pub fn cpu_count() -> u32 {
     N_CPUS.load(Ordering::Acquire)
@@ -244,6 +269,13 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
         (mm::pmap((P_DEBUG + 8) as u64) as *mut u64)
             .write_volatile((cpu_id << 32) | apic_id);
     }
+    // The trampoline's mini-GDT has no valid kernel-code slot at 0x08 —
+    // swap in the real GDT/IDT BEFORE any interrupt can be taken, or an
+    // IRQ would vector into compat mode and die.
+    cpu::load_ap_tables();
+    // Per-CPU identity for current_cpu()/ipi_isr (BSP reads 0).
+    // SAFETY: TSC_AUX is per-CPU and always writable in ring 0.
+    unsafe { cpu::wrmsr(MSR_TSC_AUX, cpu_id) };
     // Per-CPU MSRs the BSP set once but every core owns privately:
     // syscall STAR/LSTAR/SFMASK + zeroed FS/GS bases.
     cpu::init_syscall(crate::syscall::entry_addr());
@@ -297,6 +329,10 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
 /// Bring up every enabled non-BSP processor in the MADT. Called once
 /// after the interrupt layer is live; no-op on single-CPU firmware.
 pub fn start(con: &mut Console) {
+    // Pin the BSP's identity too — firmware may leave TSC_AUX
+    // nonzero, and current_cpu() must read 0 here regardless.
+    // SAFETY: TSC_AUX is per-CPU and always writable in ring 0.
+    unsafe { cpu::wrmsr(MSR_TSC_AUX, 0) };
     let Some(m) = acpi::madt() else {
         return;
     };
@@ -337,6 +373,10 @@ pub fn start(con: &mut Console) {
     let apic_base = unsafe { cpu::rdmsr(0x1b) };
 
     let mut online = 0usize;
+    // (cpu_id, apic_id) pairs of APs that acked — the echo test below
+    // IPIs exactly these.
+    let mut live = [(0u32, 0u32); MAX_APS];
+    let mut n_live = 0usize;
     for (i, &apic_id) in aps[..nap].iter().enumerate() {
         // Per-AP resources: a private 16 KiB stack (order-2 block).
         let Some(stack) = kalloc::alloc_frames(2) else {
@@ -382,6 +422,10 @@ pub fn start(con: &mut Console) {
         }
         if ack == (0xffff_0000_0000_0000 | (i + 1) as u64) {
             online += 1;
+            if n_live < MAX_APS {
+                live[n_live] = ((i + 1) as u32, apic_id);
+                n_live += 1;
+            }
             crate::kprintln!(
                 *con,
                 "rustux: smp: cpu{} online (apic {}, slot {})",
@@ -411,5 +455,51 @@ pub fn start(con: &mut Console) {
         "rustux: smp: {}/{} application processors online",
         online,
         nap
+    );
+
+    // Fixed-vector IPI echo: send IRQ_IPI to every online cpu (BSP
+    // included) and wait for that cpu's IPI_ECHO counter to move. This
+    // is the primitive the scheduler/shootdown rungs hang work on, and
+    // it proves each AP runs with the real kernel IDT/GDT — a bad
+    // table would #GP on entry and hang the cpu silently.
+    let hz = crate::rtc::tsc_hz();
+    let budget = if hz != 0 { hz / 20 } else { 400_000_000 };
+    let mut ok = 0usize;
+    let mut sent = 0usize;
+    // BSP self-IPI first — the receive path is identical on every cpu.
+    {
+        let c = current_cpu() as usize;
+        let base = IPI_ECHO[c].load(Ordering::Relaxed);
+        apic::ipi_vec(bsp, apic::IRQ_IPI as u8);
+        sent += 1;
+        let w0 = unsafe { core::arch::x86_64::_rdtsc() };
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(w0) < budget {
+            if IPI_ECHO[c].load(Ordering::Relaxed) != base {
+                ok += 1;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    for &(cpu_id, apic_id) in &live[..n_live] {
+        let c = cpu_id as usize;
+        let base = IPI_ECHO[c].load(Ordering::Relaxed);
+        apic::ipi_vec(apic_id, apic::IRQ_IPI as u8);
+        sent += 1;
+        let w0 = unsafe { core::arch::x86_64::_rdtsc() };
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(w0) < budget {
+            if IPI_ECHO[c].load(Ordering::Relaxed) != base {
+                ok += 1;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: fixed-vector IPI echo {}/{} (BSP + {} APs)",
+        ok,
+        sent,
+        n_live
     );
 }

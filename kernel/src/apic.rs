@@ -27,6 +27,8 @@ pub const IRQ_NET: u64 = 0xf3;
 pub const IRQ_VNET: u64 = 0xf4;
 /// MSI-X delivery for the NVMe I/O completion queue.
 pub const IRQ_NVME: u64 = 0xf5;
+/// Fixed-vector inter-processor interrupt (SMP TLB shootdown / resched).
+pub const IRQ_IPI: u64 = 0xf6;
 /// Spurious interrupt vector — hardware requires the low nibble be 0xf.
 pub const IRQ_SPURIOUS: u64 = 0xff;
 
@@ -159,6 +161,10 @@ fn irq_dispatch_inner(vec: u64) {
         }
         IRQ_NVME => {
             crate::nvme::on_irq();
+            eoi();
+        }
+        IRQ_IPI => {
+            crate::smp::ipi_isr();
             eoi();
         }
         IRQ_SPURIOUS => {} // per spec: no EOI on a spurious interrupt
@@ -400,6 +406,13 @@ pub fn init_ipi(dest: u32) {
 /// page must absorb every 256-byte slot, see smp.rs).
 pub fn sipi(dest: u32, page: u32) {
     ipi(dest, IPI_SIPI | IPI_LEVEL | (page & 0xff));
+}
+
+/// Fixed-vector IPI to one cpu — the workhorse for TLB shootdown and
+/// reschedule kicks once APs run kernel code. `vec` must be a gate the
+/// shared IDT actually serves (IRQ_IPI today).
+pub fn ipi_vec(dest: u32, vec: u8) {
+    ipi(dest, vec as u32 | IPI_LEVEL);
 }
 
 /// NMI to one cpu — panic stop path later; unused in rung-1 bring-up.

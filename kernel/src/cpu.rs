@@ -904,6 +904,7 @@ stub!(stub_irq_kbd, "0xf2");
 stub!(stub_irq_net, "0xf3");
 stub!(stub_irq_vnet, "0xf4");
 stub!(stub_irq_nvme, "0xf5");
+stub!(stub_irq_ipi, "0xf6");
 stub!(stub_irq_spurious, "0xff");
 
 /// Install our GDT (reload CS via far return, data segments via ax), TSS
@@ -1013,7 +1014,7 @@ pub fn init() {
         core::arch::asm!("mov cr4, {}", in(reg) cr4);
     }
 
-    let gates: [(usize, u64, u8); 28] = [
+    let gates: [(usize, u64, u8); 29] = [
         (0, stub_de as *const () as u64, 0),
         (1, stub_db as *const () as u64, 0),
         (2, stub_nmi as *const () as u64, 0),
@@ -1041,6 +1042,7 @@ pub fn init() {
         (0xf3, stub_irq_net as *const () as u64, 0),
         (0xf4, stub_irq_vnet as *const () as u64, 0),
         (0xf5, stub_irq_nvme as *const () as u64, 0),
+        (0xf6, stub_irq_ipi as *const () as u64, 0),
         (0xff, stub_irq_spurious as *const () as u64, 0),
     ];
     for v in 0..256 {
@@ -1060,6 +1062,55 @@ pub fn init() {
     // SAFETY: idtr points at the fully populated 256-entry static IDT.
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack));
+        core::arch::asm!("lidt [{}]", in(reg) &idtr, options(readonly, nostack));
+    }
+}
+
+/// Install the kernel GDT/IDT on an AP that arrived through the SMP
+/// trampoline. The trampoline's mini-GDT only has null/code32/data/
+/// code64 — interrupt gates hardcode KCODE=0x08, which in THAT table
+/// is a compat (L=0) code segment, so any IRQ would vector into
+/// 32-bit mode and die. This mirrors the BSP sequence: lgdt, data
+/// segments, far-return CS reload, lidt. Called with interrupts off
+/// from smp::ap_entry before the AP is parked. No ltr: the TSS is
+/// still the BSP's (rsp0/IST are BSP stacks) — per-CPU TSS arrives
+/// with the scheduler rung.
+pub fn load_ap_tables() {
+    let gdtr = TablePtr {
+        limit: (core::mem::size_of::<[u64; 14]>() - 1) as u16,
+        base: core::ptr::addr_of!(GDT) as u64,
+    };
+    // SAFETY: gdtr points at the populated kernel GDT; the far return
+    // reloads CS onto KCODE exactly like cpu::init's BSP path. The AP's
+    // cached CS descriptor survives lgdt until the reload, same as BSP.
+    unsafe {
+        core::arch::asm!("lgdt [{}]", in(reg) &gdtr, options(readonly, nostack));
+        core::arch::asm!(
+            "mov rax, {sel}",
+            "mov ds, ax",
+            "mov es, ax",
+            "mov ss, ax",
+            sel = in(reg) KDATA as u64,
+            out("rax") _,
+            options(nostack, preserves_flags),
+        );
+        core::arch::asm!(
+            "push {sel}",
+            "lea rax, [rip + 2f]",
+            "push rax",
+            ".byte 0x48, 0xcb", // lretq
+            "2:",
+            sel = in(reg) KCODE as u64,
+            out("rax") _,
+            options(nostack),
+        );
+    }
+    let idtr = TablePtr {
+        limit: (256 * 16 - 1) as u16,
+        base: core::ptr::addr_of!(IDT) as u64,
+    };
+    // SAFETY: idtr points at the fully populated 256-entry static IDT.
+    unsafe {
         core::arch::asm!("lidt [{}]", in(reg) &idtr, options(readonly, nostack));
     }
 }
