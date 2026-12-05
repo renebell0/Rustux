@@ -1090,6 +1090,17 @@ int main(void) {
               strstr(gbuf, "vda") != NULL), "partitions disks");
         if (fd >= 0) close(fd);
 
+        /* run-535: every blk_window transport plus scanned
+         * partitions — sda is the IDE ESP, vda1 the virtio-blk
+         * MBR partition, nvme0n3p* the GPT test image's entries. */
+        fd = open("/proc/partitions", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "sda") != NULL &&
+              strstr(gbuf, "vda1") != NULL &&
+              strstr(gbuf, "nvme0n3p") != NULL), "partitions full");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/diskstats", O_RDONLY);
         n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,

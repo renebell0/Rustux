@@ -32238,6 +32238,64 @@ fn proc_state_char(st: TaskState) -> u8 {
 }
 
 /// Render one proc file's text into `s`.
+/// One /proc/partitions disk row plus its scanned DEV_PARTS
+/// children in part-index order — #blocks in 1KiB units, the child
+/// name takes the disk's name plus an optional 'p' separator
+/// (nvme0n3 -> nvme0n3p1) like the /dev mint, and the child minor
+/// is drv*16+part under the same major.
+fn proc_part_row(
+    s: &mut klib::seqbuf::SeqBuf,
+    major: u32,
+    minor: u32,
+    drv: u8,
+    pfx: u8,
+    nm: &[u8],
+    cap: u64,
+) {
+    s.printf(
+        b"%4u %4u %9u ",
+        &[
+            klib::fmt::Arg::U(major as u64),
+            klib::fmt::Arg::U(minor as u64),
+            klib::fmt::Arg::U(cap / 1024),
+        ],
+    );
+    s.putmem(nm);
+    s.putc(b'\n');
+    let parts = unsafe { &*core::ptr::addr_of!(DEV_PARTS) };
+    for want in 1..=15u8 {
+        let Some(p) = parts.iter().flatten().find(|p| {
+            p.major == major && p.drv == drv && p.part == want
+        }) else {
+            continue;
+        };
+        let mut cnm = [0u8; 12];
+        cnm[..nm.len()].copy_from_slice(nm);
+        let mut n = nm.len();
+        if pfx != 0 {
+            cnm[n] = pfx;
+            n += 1;
+        }
+        if p.part >= 10 {
+            cnm[n] = b'0' + p.part / 10;
+            n += 1;
+        }
+        cnm[n] = b'0' + p.part % 10;
+        n += 1;
+        s.printf(
+            b"%4u %4u %9u ",
+            &[
+                klib::fmt::Arg::U(major as u64),
+                klib::fmt::Arg::U(((drv as u32) * 16 + p.part as u32) as u64),
+                // 512B sectors -> 1KiB blocks.
+                klib::fmt::Arg::U((p.sectors / 2) as u64),
+            ],
+        );
+        s.putmem(&cnm[..n]);
+        s.putc(b'\n');
+    }
+}
+
 fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
     use klib::fmt::Arg;
     match *ent {
@@ -32433,37 +32491,122 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             b"partitions" => {
                 // major minor #blocks name — #blocks is 1KiB units.
-                // Only transports with real capacity+io accounting
-                // are listed (virtio-blk 254, nvme 259); ata/ahci,
-                // virtio-scsi and loop have no per-disk io counters.
+                // Every transport blk_window resolves is listed, each
+                // disk's scanned DEV_PARTS entries interleaved after it
+                // like upstream's gendisk walk. /dev/sr0 stays out: the
+                // CDROM node is ioctl-only with no capacity model.
+                // Emission order is transport-grouped, not upstream's
+                // probe order.
                 s.puts(b"major minor  #blocks  name\n\n");
+                // sd family — major 8: PIIX ATA channels when present
+                // (drv = channel 0/1), else AHCI ports — the same
+                // gating the /dev mint uses.
+                if crate::ata::sectors() > 0 {
+                    for drv in 0..2usize {
+                        let cap = crate::ata::capacity_d(drv);
+                        if cap == 0 {
+                            continue;
+                        }
+                        let nm: &[u8] = if drv == 0 { b"sda" } else { b"sdb" };
+                        proc_part_row(s, 8, drv as u32 * 16, drv as u8, 0, nm, cap);
+                    }
+                } else {
+                    for i in 0..(crate::ahci::disks() as usize).min(4) {
+                        if crate::ahci::disk_sectors(i) == 0 {
+                            continue;
+                        }
+                        let mut nm = [0u8; 3];
+                        nm[0] = b's';
+                        nm[1] = b'd';
+                        nm[2] = b'a' + i as u8;
+                        proc_part_row(
+                            s,
+                            8,
+                            i as u32 * 16,
+                            i as u8,
+                            0,
+                            &nm,
+                            crate::ahci::disk_capacity(i),
+                        );
+                    }
+                }
+                // virtio-scsi — major 65, the sd letter continues
+                // past the major-8 nodes exactly like the /dev mint.
+                {
+                    let sdbase = if crate::ata::sectors() > 0 {
+                        2usize
+                    } else {
+                        crate::ahci::disks() as usize
+                    };
+                    for i in 0..(crate::virtio::scsi_disks() as usize).min(4) {
+                        let mut nm = [0u8; 4];
+                        nm[0] = b's';
+                        nm[1] = b'd';
+                        nm[2] = b'a' + (sdbase + i) as u8;
+                        proc_part_row(
+                            s,
+                            65,
+                            i as u32 * 16,
+                            i as u8,
+                            0,
+                            &nm[..3],
+                            crate::virtio::scsi_capacity(i),
+                        );
+                    }
+                }
+                // virtio-blk — major 254 vd family.
                 for i in 0..crate::virtio::disks() as usize {
                     let mut nm = [0u8; 4];
                     nm[0] = b'v';
                     nm[1] = b'd';
                     nm[2] = b'a' + i as u8;
-                    s.printf(
-                        b"%4u %4u %9u %s\n",
-                        &[
-                            Arg::U(254),
-                            Arg::U(i as u64),
-                            Arg::U(crate::virtio::disk_capacity(i) / 1024),
-                            Arg::S(&nm),
-                        ],
+                    proc_part_row(
+                        s,
+                        254,
+                        i as u32 * 16,
+                        i as u8,
+                        0,
+                        &nm[..3],
+                        crate::virtio::disk_capacity(i),
                     );
                 }
+                // NVMe namespaces — major 259, 'p'-separated part
+                // names like the /dev mint (nvme0n3p1).
                 for i in 0..crate::nvme::disks() as usize {
-                    let mut nm = [0u8; 8];
+                    let mut nm = [0u8; 7];
                     nm[..6].copy_from_slice(b"nvme0n");
                     nm[6] = b'1' + i as u8;
-                    s.printf(
-                        b"%4u %4u %9u %s\n",
-                        &[
-                            Arg::U(259),
-                            Arg::U(i as u64),
-                            Arg::U(crate::nvme::disk_capacity(i) / 1024),
-                            Arg::S(&nm),
-                        ],
+                    proc_part_row(
+                        s,
+                        259,
+                        i as u32 * 16,
+                        i as u8,
+                        b'p',
+                        &nm[..7],
+                        crate::nvme::disk_capacity(i),
+                    );
+                }
+                // Loop devices — major 7 lists only bound devices
+                // (upstream registers the gendisk at first SET_FD);
+                // blk_window gives loop minors no partition nibble.
+                for i in 0..8usize {
+                    let bound = unsafe {
+                        (*core::ptr::addr_of!(LOOPS))[i].is_some()
+                    };
+                    if !bound {
+                        continue;
+                    }
+                    let mut nm = [0u8; 7];
+                    nm[..5].copy_from_slice(b"loop");
+                    nm[5] = b'0' + i as u8;
+                    proc_part_row(
+                        s,
+                        7,
+                        i as u32,
+                        i as u8,
+                        0,
+                        &nm[..6],
+                        loop_capacity(i),
                     );
                 }
             }
