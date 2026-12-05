@@ -1399,3 +1399,86 @@ pub fn fb_layout_selftest() -> bool {
     ok = ok && big.place_wpr2(boot_size, fb_mb as u64 * 2 * 1024 * 1024).is_err();
     ok
 }
+
+/// Radix3 GSP-RM image page-table builder validation (M3 prep, pure logic).
+/// The radix3 is the 3-level page table the GSP falcon walks to fetch the
+/// firmware image from system memory: [L0 page][L1 page][L2 pages], one
+/// 8-byte entry per 4 KiB image page. Misbuilt entries = the falcon reads
+/// the wrong memory and the signature check (or worse, execution) goes to
+/// garbage. Validated here with a realistic 33 MiB image: table sizing
+/// exactness, upper-level entries pointing at the right sub-pages, L2
+/// entry geometry, write bounds enforcement, fail-closed sizing.
+pub fn radix3_selftest() -> bool {
+    use nv_rs_core::gpu::ga10x_gsp::{Radix3, wr64, GSP_PAGE};
+    let elf_len = 33u64 << 20; // realistic GSP-RM ELF size
+    let Ok(r) = Radix3::new(elf_len) else {
+        return false;
+    };
+    let mut ok = r.image_pages == elf_len / GSP_PAGE;
+    // 8448 image pages * 8 bytes / 4096 = 17 L2 pages (16.5 rounds up).
+    ok = ok && r.l2_pages == (r.image_pages * 8).div_ceil(GSP_PAGE);
+    ok = ok && r.table_bytes() == (2 + r.l2_pages) * GSP_PAGE;
+    // Build in order-5 buddy frames (128 KiB >= the 19-page table) — never
+    // a large stack array, kernel stacks are small.
+    const ORDER: usize = 5;
+    let Some(phys) = kalloc::alloc_frames(ORDER) else {
+        return false;
+    };
+    let region = (PAGE << ORDER) as usize;
+    let tb = r.table_bytes() as usize;
+    if tb > region {
+        kalloc::free_frames_order(phys, ORDER);
+        return false;
+    }
+    // SAFETY: phys..phys+region is owned by this selftest for the duration,
+    // mapped in the kernel physmap.
+    let buf = unsafe { core::slice::from_raw_parts_mut(mm::pmap(phys) as *mut u8, region) };
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    let table_dma = phys; // real DMA base of the backing frames
+    if r.write_upper(&mut buf[..tb], table_dma).is_err() {
+        kalloc::free_frames_order(phys, ORDER);
+        return false;
+    }
+    // L0 entry 0 points at the L1 page.
+    ok = ok && u64::from_le_bytes(buf[0..8].try_into().unwrap()) == table_dma + GSP_PAGE;
+    // Each L1 entry points at its L2 page, sequential layout.
+    let mut all = true;
+    for i in 0..r.l2_pages {
+        let off = (GSP_PAGE + i * 8) as usize;
+        let v = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
+        if v != table_dma + (2 + i) * GSP_PAGE {
+            all = false;
+        }
+    }
+    ok = ok && all;
+    // Fill L2 entries for every image page the way the loader will, then
+    // spot-decode first/middle/last.
+    let image_dma = 0x2_0000_0000u64;
+    for p in 0..r.image_pages {
+        let off = r.l2_entry(p) as usize;
+        if off + 8 > tb || wr64(&mut buf[..tb], off, image_dma + p * GSP_PAGE).is_err() {
+            return false;
+        }
+    }
+    for p in [0u64, r.image_pages / 2, r.image_pages - 1] {
+        let off = r.l2_entry(p) as usize;
+        let v = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
+        ok = ok && v == image_dma + p * GSP_PAGE;
+    }
+    // L2 entry geometry: page 0 lands exactly at the L2 region start.
+    ok = ok && r.l2_entry(0) == 2 * GSP_PAGE;
+    // Bounds enforcement: an undersized table buffer must fail writes.
+    let mut small = [0u8; 8];
+    ok = ok && r.write_upper(&mut small, table_dma).is_err();
+    // Negative controls: zero-length and oversized images fail closed.
+    // The cap is l2_pages > GSP_PAGE/8 (512): max image is 512 L2 pages
+    // * 512 entries/page * 4 KiB = exactly 1 GiB.
+    ok = ok && Radix3::new(0).is_err();
+    ok = ok && Radix3::new((1u64 << 30) + 1).is_err();
+    // Boundary-exact: exactly 1 GiB is the largest legal image.
+    ok = ok && Radix3::new(1u64 << 30).is_ok();
+    kalloc::free_frames_order(phys, ORDER);
+    ok
+}

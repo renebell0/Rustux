@@ -2096,6 +2096,9 @@ pub(crate) fn rustux_main(
     let nv_fb = nvdriver::fb_layout_selftest();
     kprintln!(con, "rustux: nvdriver: FB-layout/WPR2 arithmetic selftest {nv_fb}");
     assert!(nv_fb);
+    let nv_r3 = nvdriver::radix3_selftest();
+    kprintln!(con, "rustux: nvdriver: radix3 page-table builder selftest {nv_r3}");
+    assert!(nv_r3);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
