@@ -300,14 +300,18 @@ found on the hardware host. `GspAbiVersion::R620` path is not second-class.
 
 1. ROM extraction (run-517 service) → find_fwsec on the real GA102 ROM →
    parse/patch chain with production bytes (validated semantics, real input).
-2. Obtain gsp_ga10x.bin via tools/fetch-gsp-fw.py (run-539n — sha256-pinned,
-   structurally pre-validated, version exact) into the initrd at the CANONICAL
-   path nvidia/580.178.04/gsp_ga10x.bin (Linux request_firmware layout per
-   firmware_filename_for_abi). Transport proven (run-538n). The blob is
-   75,028,464 bytes; fwimage 71.5 MiB; radix3 total 75,141,120 bytes —
-   stage at order-9 (2 MiB chunks, 36 run descriptors): firmware loads once
-   at boot when contiguous memory is plentiful, so the running-system
-   fragmentation guidance (order-5) does not apply here.
+2. Obtain the blob via tools/fetch-gsp-fw.py --version (run-539n/540n —
+   sha256-pinned, structurally pre-validated, version-exact) into
+   kernel/user/gspfw/ at the canonical path (run-541n mirrors it into the
+   initrd automatically). TARGET RECOMMENDATION: prefer R620/620.73.04 —
+   fwimage is only 18.2 MB vs 580's 71.5 MB, radix3 total 18.3 MB, 9 order-9
+   run descriptors, both blobs equally production-validated; use 580.178.04
+   only if R580-specific behavior is wanted. Canonical paths: R580 ->
+   nvidia/580.178.04/gsp_ga10x.bin, R620 -> nvidia/620.70.06/gsp_ga10x.bin
+   (yes, 620.70.06 even for the 620.73.04 blob — firmware_filename_for_abi
+   keys on the preferred release). Firmware loads once at boot when
+   contiguous memory is plentiful — order-9 chunks are the right geometry;
+   the order-5 guidance applies to running-system allocation, not boot.
 3. stage_blob_scattered the fwimage; write_boot_payloads into radix3 runs.
 4. execute_sec2_booter_load with real register behavior — watch the exact
    write sequence against the validated choreography.
