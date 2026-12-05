@@ -208,23 +208,30 @@ buffers; composites folded into `klib::string`
 (existing bodies were already source-identical — exported `HEX_ASC`,
 added `hex_to_bin`/`hex2bin`/`bin2hex`). 327 tests; audit run-20 clean.
 
-### Wave 2 — core services (custom shims needed)
+### Wave 2 — core services — COMPLETE (all six units green)
 
-**Started**: `lib-timer-wheel` (kernel/time/timer.c wheel core) — distilled
-extraction model: verbatim function bodies minus environmental machinery,
-sentinel drift detection, 664/664 corpus green. Extraction lesson: digest
-sentinel drift detection, 664/664 corpus green. `lib-waitqueue`, `lib-buddy` (446/446)
-sentinel drift detection, 664/664 corpus green. `lib-waitqueue`
-(kernel/sched/wait.c) followed: 447/447 green. Workqueues deferred — 8891
-lines of inherently-concurrent machinery, needs a dedicated session. Extraction lesson: digest
-parity cannot catch shared-extraction bugs (the MOD_TIMER_NOTPENDING=0x04
-constant was wrong in BOTH sides) — behavior-verifying selftests are
-mandatory for every wave-2 unit.
+All six planned units ported with the distilled-extraction model (verbatim
+function bodies minus environmental machinery, sentinel drift detection,
+behavior-verifying selftests, record/diff/gate corpus verification):
 
+- `lib-timer-wheel` (kernel/time/timer.c wheel core) — 664/664
+- `lib-waitqueue` (kernel/sched/wait.c) — 447/447
+- `lib-buddy` (mm/page_alloc.c freelist core) — 446/446
+- `lib-futex` (kernel/futex hash+queue+wake core) — 444/444
+- `lib-slub` (mm/slub.c classic slab-page machinery) — 442/442
+- `lib-workqueue` (kernel/workqueue.c work-item lifecycle core) — 446/446
 
-Timer wheels, workqueues, sched policy math (deadline calc, fair scheduling
-decisions), slab allocator internals, buddy allocator, waitqueues, futex hash
-logic. Each needs a hand-written userspace shim exposing the unit's contract;
+Extraction lessons encoded: digest parity cannot catch shared-extraction
+bugs (MOD_TIMER_NOTPENDING was wrong in BOTH sides) — behavior-verifying
+selftests are mandatory; out-params written before validation are part of
+the semantic surface (buddy's buddy_pfn); mt-agnostic pointer-list deletes
+must scan all type lists in index models; the cmpxchg/locking layer is
+environmental — the state machines underneath are the algorithmic content
+(workqueues was not "inherently concurrent" after all).
+
+Deferred subsystems noted during survey: sched policy math (deadline calc,
+fair scheduling decisions) — not yet started, same playbook applies. Each
+needs a hand-written userspace shim exposing the unit's contract;
 record/diff still applies to the algorithmic core. ~2k files (`kernel/`+`mm/`).
 
 ### Wave 3 — kernel core & ABI (verification shifts to differential testing)
