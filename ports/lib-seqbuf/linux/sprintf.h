@@ -285,6 +285,16 @@ static inline int kshim_snprintf(char *buf, size_t size, const char *fmt, ...)
 	return ret;
 }
 
+/* glibc's own <stdio.h> must be fully processed BEFORE the routing
+ * macros below exist: they rewrite the very names snprintf/vsnprintf,
+ * and any later include of stdio.h (printk.h/seq_file.h pull it on some
+ * glibc include orders — modern Ubuntu fortify-era chains differ from
+ * the machine this shim was authored on) would vandalize glibc's extern
+ * declarations into colliding kshim_* redefinitions. stdio.h is
+ * include-guarded, so pre-including it here makes every later inclusion
+ * a no-op. */
+#include <stdio.h>
+
 /* seq_buf.c calls the libc names; route them to the deterministic
  * mini-printer.  Defined AFTER the implementations so the names inside
  * this header are literal. */
