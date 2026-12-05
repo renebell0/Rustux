@@ -2138,6 +2138,9 @@ pub(crate) fn rustux_main(
     let nv_frts = nvdriver::frts_verify_selftest();
     kprintln!(con, "rustux: nvdriver: FRTS/WPR2 readback verification selftest {nv_frts}");
     assert!(nv_frts);
+    let nv_sec2 = nvdriver::sec2_exec_selftest();
+    kprintln!(con, "rustux: nvdriver: SEC2 booter-load execution selftest {nv_sec2}");
+    assert!(nv_sec2);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

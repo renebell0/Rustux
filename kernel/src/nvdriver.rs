@@ -2545,3 +2545,140 @@ fn copy_frts(r: &FrtsRegs) -> FrtsRegs {
         vbios_status: r.vbios_status,
     }
 }
+
+/// SEC2 booter-load execution validation: execute_sec2_booter_load is the
+/// final genuinely-mockable piece — the DMA chunk-loop, secure-page boundary,
+/// shifted-base register split, busy-bit handshake and HALTED/MAILBOX0 success
+/// decode are all exact driver-side behavior; only the device timing is
+/// scripted. A write-recording mock pins the exact sequence and values;
+/// never-completing and never-halting scripts pin the bounded-timeout error
+/// paths (an unbounded poll on hardware day is a hung boot).
+struct Sec2Mock {
+    log: [(u32, u32); 64],
+    log_len: usize,
+    dmatrf_done_after: u32,
+    dmatrf_reads: u32,
+    never_done: bool,
+    halted: bool,
+    mbox0: u32,
+}
+
+impl Sec2Mock {
+    fn new() -> Self {
+        Sec2Mock {
+            log: [(0, 0); 64],
+            log_len: 0,
+            dmatrf_done_after: 1,
+            dmatrf_reads: 0,
+            never_done: false,
+            halted: true,
+            mbox0: 0,
+        }
+    }
+}
+
+impl nv_rs_core::gpu::registers::RegisterIo for Sec2Mock {
+    fn read32(&mut self, offset: u32) -> Result<u32, nv_rs_abi::NvStatus> {
+        use nv_rs_core::gpu::gsp_boot::{
+            NV_PSEC_FALCON_CPUCTL, NV_PSEC_FALCON_DMATRFCMD, NV_PSEC_FALCON_MAILBOX0,
+        };
+        match offset {
+            NV_PSEC_FALCON_DMATRFCMD => {
+                self.dmatrf_reads += 1;
+                if self.never_done || self.dmatrf_reads <= self.dmatrf_done_after {
+                    Ok(0) // busy: bit1 clear
+                } else {
+                    Ok(2) // done: bit1 set
+                }
+            }
+            NV_PSEC_FALCON_CPUCTL => Ok(if self.halted { 0x10 } else { 0 }),
+            NV_PSEC_FALCON_MAILBOX0 => Ok(self.mbox0),
+            _ => Err(nv_rs_abi::NvStatus(1)),
+        }
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        if self.log_len < self.log.len() {
+            self.log[self.log_len] = (offset, value);
+            self.log_len += 1;
+        }
+        Ok(())
+    }
+}
+
+pub fn sec2_exec_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_boot::{
+        execute_sec2_booter_load, Sec2BooterLoadDesc, NV_PSEC_FBIF_CTL,
+        NV_PSEC_FBIF_TRANSCFG0, NV_PSEC_FALCON_BOOTVEC, NV_PSEC_FALCON_CPUCTL,
+        NV_PSEC_FALCON_DMACTL, NV_PSEC_FALCON_DMATRFBASE, NV_PSEC_FALCON_DMATRFBASE1,
+        NV_PSEC_FALCON_DMATRFCMD, NV_PSEC_FALCON_DMATRFFBOFFS, NV_PSEC_FALCON_DMATRFMOFFS,
+        NV_PSEC_FALCON_MAILBOX0, NV_PSEC_FALCON_MAILBOX1,
+    };
+    let desc = Sec2BooterLoadDesc {
+        image_dma: 0x1_0000_0000, // 256-aligned, exercises the hi/lo split
+        imem_size: 512,
+        imem_offset: 0x1000,
+        sec_imem_offset: 256,
+        dmem_size: 256,
+        dmem_offset: 0x8000,
+        wpr_meta_dma: 0x2_0000_4000,
+        max_poll_iters: 16,
+    };
+    let mut ok = true;
+    // 1. Happy path: exact write sequence.
+    let mut m = Sec2Mock::new();
+    ok = ok && execute_sec2_booter_load(&mut m, &desc).is_ok();
+    let base_shifted: u64 = desc.image_dma >> 8;
+    let expect: [(u32, u32); 18] = [
+        (NV_PSEC_FBIF_CTL, 0x80),
+        (NV_PSEC_FBIF_TRANSCFG0, 0x6),
+        (NV_PSEC_FALCON_DMACTL, 0),
+        (NV_PSEC_FALCON_DMATRFBASE, base_shifted as u32),
+        (NV_PSEC_FALCON_DMATRFBASE1, (base_shifted >> 32) as u32),
+        // IMEM chunk 0: not secure (off 0 < sec_imem_offset 256)
+        (NV_PSEC_FALCON_DMATRFMOFFS, 0),
+        (NV_PSEC_FALCON_DMATRFFBOFFS, 0x1000),
+        (NV_PSEC_FALCON_DMATRFCMD, 0x610),
+        // IMEM chunk 1: secure (off 256 >= sec_imem_offset)
+        (NV_PSEC_FALCON_DMATRFMOFFS, 256),
+        (NV_PSEC_FALCON_DMATRFFBOFFS, 0x1100),
+        (NV_PSEC_FALCON_DMATRFCMD, 0x614),
+        // DMEM chunk: no IMEM bit, no secure bit
+        (NV_PSEC_FALCON_DMATRFMOFFS, 0),
+        (NV_PSEC_FALCON_DMATRFFBOFFS, 0x8000),
+        (NV_PSEC_FALCON_DMATRFCMD, 0x600),
+        (NV_PSEC_FALCON_MAILBOX0, desc.wpr_meta_dma as u32),
+        (NV_PSEC_FALCON_MAILBOX1, (desc.wpr_meta_dma >> 32) as u32),
+        (NV_PSEC_FALCON_BOOTVEC, 0),
+        (NV_PSEC_FALCON_CPUCTL, 0x2),
+    ];
+    ok = ok && m.log_len == 18;
+    for (i, e) in expect.iter().enumerate() {
+        ok = ok && i < m.log_len && m.log[i] == *e;
+    }
+    // 2. INVALID_ARGUMENT: unaligned dma / zero sizes — before ANY write.
+    let mut bad = Sec2BooterLoadDesc {
+        image_dma: 0x1234,
+        ..desc
+    };
+    let mut m2 = Sec2Mock::new();
+    ok = ok && execute_sec2_booter_load(&mut m2, &bad).is_err() && m2.log_len == 0;
+    bad = Sec2BooterLoadDesc {
+        imem_size: 0,
+        ..desc
+    };
+    ok = ok && execute_sec2_booter_load(&mut m2, &bad).is_err() && m2.log_len == 0;
+    // 3. Busy bit never sets -> ERR_TIMEOUT (0x65), bounded.
+    let mut m3 = Sec2Mock::new();
+    m3.never_done = true;
+    ok = ok && matches!(execute_sec2_booter_load(&mut m3, &desc), Err(nv_rs_abi::NvStatus(0x65)));
+    // 4. CPUCTL never halts -> ERR_TIMEOUT.
+    let mut m4 = Sec2Mock::new();
+    m4.halted = false;
+    ok = ok && matches!(execute_sec2_booter_load(&mut m4, &desc), Err(nv_rs_abi::NvStatus(0x65)));
+    // 5. Halted but MAILBOX0 nonzero (device-reported failure) -> ERR_GENERIC,
+    // distinct from timeout.
+    let mut m5 = Sec2Mock::new();
+    m5.mbox0 = 0xdead;
+    ok = ok && matches!(execute_sec2_booter_load(&mut m5, &desc), Err(nv_rs_abi::NvStatus(0xffff)));
+    ok
+}
