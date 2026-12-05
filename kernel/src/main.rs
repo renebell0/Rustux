@@ -2147,6 +2147,9 @@ pub(crate) fn rustux_main(
     let nv_frag = nvdriver::frag_transport_selftest();
     kprintln!(con, "rustux: nvdriver: fragmented transport production-path selftest {nv_frag}");
     assert!(nv_frag);
+    let nv_scat = nvdriver::scattered_stage_selftest();
+    kprintln!(con, "rustux: nvdriver: scattered staging selftest {nv_scat}");
+    assert!(nv_scat);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

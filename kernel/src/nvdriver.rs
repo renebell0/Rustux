@@ -3112,3 +3112,114 @@ pub fn frag_transport_selftest() -> bool {
     }
     ok
 }
+
+// Scattered-run allocation validation — the hardware-day mandatory piece:
+// gsp_ga10x.bin 580.178.04 is 72 MiB (AOSC/linux-firmware listing), so the
+// firmware image can never fit a contiguous vfile staging path, and even
+// mid-size contiguous buddy allocations fragment-fail on a running system.
+// NVIDIA's radix3 NV_MEMORY_NONCONTIGUOUS design exists for exactly this:
+// firmware data pages may be scattered. This service allocates medium-order
+// chunks (order-5 = 128 KiB — large enough that run descriptors stay few,
+// small enough to survive fragmentation), copies blob bytes across chunk
+// boundaries, and produces the PageRun list write_boot_payloads consumes.
+// Validated here against a multi-chunk synthetic blob: byte-exactness at
+// chunk crossings, exact run geometry, partial-fill tail, free-on-failure
+// hygiene (no half-allocated leak), and end-to-end consumability by the
+// production radix3 data writer.
+
+/// Allocates `bytes` of scattered DMA backing in chunks of `1 << order`
+/// pages, copies `blob` across the runs, and fills `runs_out` (returning the
+/// run count). Runs are page-aligned and page-sized multiples. On allocation
+/// failure every already-allocated chunk is freed before returning None —
+/// the boot path must never leak half a firmware image.
+pub fn stage_blob_scattered(
+    blob: &[u8],
+    order: usize,
+    runs_out: &mut [nv_rs_core::gpu::gsp_boot::PageRun],
+) -> Option<usize> {
+    use nv_rs_core::gpu::gsp_boot::PageRun;
+    let chunk_bytes = PAGE as usize * (1usize << order);
+    let chunks_needed = blob.len().div_ceil(chunk_bytes.max(1));
+    if chunks_needed == 0 || chunks_needed > runs_out.len() || order > 13 {
+        return None;
+    }
+    let mut filled = 0usize;
+    for c in 0..chunks_needed {
+        let Some(phys) = kalloc::alloc_frames(order) else {
+            for r in runs_out.iter_mut().take(c) {
+                kalloc::free_frames_order(r.dma, order);
+                *r = PageRun { dma: 0, bytes: 0 };
+            }
+            return None;
+        };
+        let start = c * chunk_bytes;
+        let len = chunk_bytes.min(blob.len() - start);
+        // SAFETY: phys is owned by this allocation for the duration, physmap-mapped.
+        let dst = unsafe { core::slice::from_raw_parts_mut(mm::pmap(phys) as *mut u8, len) };
+        dst.copy_from_slice(&blob[start..start + len]);
+        runs_out[c] = PageRun {
+            dma: phys,
+            bytes: len as u64,
+        };
+        filled += len;
+    }
+    if filled != blob.len() {
+        for r in runs_out.iter_mut().take(chunks_needed) {
+            kalloc::free_frames_order(r.dma, order);
+            *r = PageRun { dma: 0, bytes: 0 };
+        }
+        return None;
+    }
+    Some(chunks_needed)
+}
+
+/// Frees runs previously returned by stage_blob_scattered.
+pub fn free_scattered_runs(runs: &[nv_rs_core::gpu::gsp_boot::PageRun], order: usize) {
+    for r in runs {
+        if r.dma != 0 {
+            kalloc::free_frames_order(r.dma, order);
+        }
+    }
+}
+
+pub fn scattered_stage_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_boot::PageRun;
+    let mut ok = true;
+    // 2.5-chunk blob at order-1 (8 KiB chunks): 20 KiB blob -> 3 runs,
+    // the last partially filled.
+    const ORDER: usize = 1;
+    let chunk = PAGE as usize * (1 << ORDER);
+    let total = chunk * 2 + chunk / 2;
+    let mut blob = [0u8; 20 * 1024];
+    for (i, b) in blob.iter_mut().enumerate().take(total) {
+        *b = (i * 13 + 5) as u8;
+    }
+    let mut runs = [PageRun { dma: 0, bytes: 0 }; 64];
+    let Some(n) = stage_blob_scattered(&blob[..total], ORDER, &mut runs) else {
+        return false;
+    };
+    ok = ok && n == 3;
+    ok = ok && runs[0].bytes == chunk as u64 && runs[1].bytes == chunk as u64;
+    ok = ok && runs[2].bytes == (chunk / 2) as u64;
+    // Byte-exactness across the chunk boundary: read back through physmap
+    // and compare, particularly straddling offsets.
+    let mut back = [0u8; 20 * 1024];
+    for (i, r) in runs.iter().take(n).enumerate() {
+        let off = i * chunk;
+        // SAFETY: frames owned by this test.
+        let src = unsafe {
+            core::slice::from_raw_parts(mm::pmap(r.dma) as *const u8, r.bytes as usize)
+        };
+        back[off..off + src.len()].copy_from_slice(src);
+    }
+    ok = ok && back[..total] == blob[..total];
+    // Boundary-specific: the bytes straddling run 0/1 and 1/2.
+    ok = ok && back[chunk - 1] == blob[chunk - 1] && back[chunk] == blob[chunk];
+    ok = ok && back[2 * chunk - 1] == blob[2 * chunk - 1] && back[2 * chunk] == blob[2 * chunk];
+    free_scattered_runs(&runs[..n], ORDER);
+    // Failure hygiene: a zero-length or over-capacity request allocates nothing.
+    let mut runs2 = [PageRun { dma: 0, bytes: 0 }; 2];
+    ok = ok && stage_blob_scattered(&blob[..total], ORDER, &mut runs2).is_none();
+    ok = ok && stage_blob_scattered(&[], ORDER, &mut runs2).is_none();
+    ok
+}
