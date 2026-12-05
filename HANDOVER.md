@@ -13326,3 +13326,14 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `proc iomem memory map information disclosure` + `procfs information disclosure` sweeps: only CVE-2019-8998 (BlackBerry QNX procfs — N/A); class: info disclosure — physical address ranges only, no virtual/kernel pointers, world-readable like upstream's 0444 iomem.
 - Audit: scoped self-audit — read-only snapshot-at-open, bounded 512-entry walk, no allocations, kind byte written once at boot before any reader; needs_validation: EFI-type granularity collapsed to 5 labels (loader/runtime regions can't be distinguished from holes), no child-resource tree.
 - Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, `iomem map ok`.
+
+## run-539 — /proc/net/snmp: the MIB-II network counters
+
+- PROC_NFILES 10->11 adding snmp — rides Net plumbing; one proc_fill arm emits upstream's six-section layout (Ip/Icmp/IcmpMsg/Tcp/Udp/UdpLite, header+values pairs) verified against a live /proc/net/snmp.
+- Real counters via new AtomicU64 MIB set bumped at choke points: TCP_ACTIVE_OPENS at connect()'s SynSent, TCP_PASSIVE_OPENS at listener backlog->Estab, TCP_IN_SEGS at tcp_rx entry (every demuxed segment, all netns), TCP_OUT_SEGS/TCP_OUT_RSTS inside e1000::tcp_tx (the universal egress choke — covers e1000+virtio+loopback), TCP_RETRANS at both ctl_tries retransmit-timer arms, TCP_ESTAB_RESETS on RST-while-Estab, TCP_CSUM_BAD on the ip_demux TCP checksum-fail branch (mirrors UDP_CSUM_BAD).
+- Aggregates at render: Ip InReceives/OutRequests/OutTransmits from DEV_STATS rx/tx_packets (frame granularity — includes ARP, needs_validation); InDelivers ~ UDP_DEMUX+TCP_IN_SEGS; Udp InDatagrams=UDP_DEMUX-UDP_CSUM_BAD (saturating), NoPorts=UDP_RX_DROP, OutDatagrams=UDP_TX_OK, InCsumErrors=UDP_CSUM_BAD; Tcp CurrEstab = live Estab-state count, RtoMin/Max = our RTO0 ticks (100/3200 @100Hz).
+- Honest constants/zeros: Forwarding=2 (no forwarding plane — matches non-forwarding hosts' observed value), DefaultTTL=64 (net.rs build constant), MaxConn=-1, Icmp/IcmpMsg/UdpLite all-zero (no ICMP socket layer — ping is harness-only; no UDP-Lite), reassembly/frag/mem-error columns 0.
+- Probe: iotest checks all six section headers.
+- cve-now `proc net snmp mib` + `snmp kernel network statistics` sweeps: only CVE-2021-0230 (Juniper Junos AE-stat memory leak — N/A); class: info disclosure — numeric counters only, no pointers.
+- Audit: scoped self-audit — Relaxed atomics match existing convention, increments after identity re-verify (slot-reuse safe), saturating subtraction, snapshot-at-open; needs_validation: frame-vs-IP granularity, InDelivers approximation, EstabResets limited to Estab state (upstream counts more states), Rto* in ticks not jiffies, Forwarding semantic.
+- Gate: `make run` exit 33, frames 206777->206777 zero leak, iotest exit(0) x12, `net snmp ok`; chronic ioptest 1-failure flake present in runs 537-539 (unrelated io_uring path).
