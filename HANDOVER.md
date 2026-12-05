@@ -13392,3 +13392,46 @@ Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
 149 tasks, frames 206777->206777 zero leak, lltest/iotest/ioptest clean,
 host-clock/GSP-sequencer selftest true, exit(1) profile identical to the
 pre-change baseline.
+
+## nvdriver M2 — firmware blob loading + DMA staging (Dec 5)
+
+The firmware service now exists as native Rust rather than the C shim's
+rom_fw_adapter: firmware_load is the request_firmware equivalent —
+canonical-path policy (nvidia/ namespace prefix, no dot/dotdot/empty
+components, no leading slash, printable-ASCII only, <=127 bytes) followed
+by exact lookup through fs_lookup, vfiles first so an installed rootfs can
+override the initrd underlay the way /lib/firmware shadows anything else.
+CVE-2024-47742's traversal class is closed by construction, strictly
+stronger than upstream's dotdot-only fix; the lookup itself exact-matches
+archive member names with no normalization, so no traversal resolution
+even exists. stage_firmware copies a blob into coherent DMA memory through
+the proven lifecycle Manager (allocate/copy/sync-for-device, backing
+released on every failure path) — the shape GSP boot needs, since the
+firmware image must be GPU-visible, not just kernel-readable.
+
+Fixture chain: tools/mknvfwfixture.py generates a minimal valid
+booter-format image (nvfw_bin_hdr magic 0x10de + hs_header_v2 indirection
+table + hs_load_header_v2, every indirect offset landing on a real u32,
+imem/dmem nonzero 256-aligned, sig extents inside image_len, count 1) and
+the Makefile wires it into the initrd as nvidia/ga102/gsp-test.bin. The
+boot proof resolves it through the REAL firmware path and runs nv_rs_core's
+actual parse_booter: every parsed field checked against the fixture layout
+(data_off/sigs_off, imem/dmem sizes, dmem_sign, sig count/size/base,
+engine_id GSP bit, ucode_id, fuse_ver), corruption and truncation both
+rejected, then a full DMA staging round-trip (byte-identical readback, pin
+blocks free, unpin, clean release, empty-blob refusal). The selftest hook
+moved after set_initrd — firmware resolution needs the archive, unlike the
+register/timer proofs.
+
+Security posture: scoped quick audit run-508-nvfw, no confirmed finding
+(independence degraded — parent-performed passes, subagent infra down).
+needs_validation: real GA102 gsp.bin size vs the 32MiB initrd cap (delivery
+through the vfile/rootfs override or a raised cap), firmware authenticity
+chain (hardware fwsec/HS validation is hardware-gated; no load-time
+signature check, same posture as Linux /lib/firmware). cve-now sweep hit
+CVE-2024-47742 — on-point, mitigated by construction.
+
+Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
+149 tasks, frames 206776->206776 zero leak, firmware-load/DMA-staging
+selftest true first try, lltest/ioptest clean, exit(1) profile identical
+to baseline.

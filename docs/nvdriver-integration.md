@@ -135,7 +135,12 @@ Consequences vs the original ladder:
   calibrated-TSC HostClock (monotonic_ns + round-up delay_us) and a
   GspSequencerIo SequencerHost running nv_rs_core's real RPC sequencer
   decoder/executor in qemu against backing memory — host-side delays only,
-  GPU-time (PTIMER) paths stay hardware-gated.
+  GPU-time (PTIMER) paths stay hardware-gated. Firmware blob loading is
+  implemented: canonical-path resolution through the payload store
+  (vfiles override initrd, /lib/firmware semantics) plus coherent-DMA
+  staging, qemu-proven end-to-end with a generated booter fixture accepted
+  by nv_rs_core's real parse_booter. MSI/MSI-X registration, host-bridge
+  aperture validation, and explicit UC/WC MMIO mappings remain.
 - **M3 — GSP-RM bring-up on the 3090 Ti** (needs hardware): load the GA102
   GSP firmware blob, boot the GSP, establish the RM-API RPC transport, first
   control call round-trip, clock/telemetry query. Proof: hardware telemetry
