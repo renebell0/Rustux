@@ -13669,3 +13669,20 @@ rejection. Key semantic pinned by reading vendor source: write_ring_pages return
 the NEXT FREE PAGE (start+pages)%ring_pages, not pages consumed; the vendor
 zero-pads the last page tail so readback byte-exactness covers payload length only.
 Audit run-520-ring scoped quick: no confirmed findings; cve-now sweep empty.
+
+## nvdriver-m3-fwsec — VBIOS/fwsec chain validation (final M3 prep piece)
+
+The first hardware bring-up step proven end-to-end in qemu: a synthetic VBIOS
+fixture (PCI image walk -> BIT table -> falcon-ucode table -> FWSEC v3 descriptor)
+validated offline against a read-by-read Python replica of the vendor parser before
+any Rust existed, then run through the REAL find_fwsec/parse_fwsec in-kernel.
+Positive decode exact: every HsUcode field (imem/dmem bases+sizes, sig geometry
+sig_base_img=imem_load+pkc, fuse_ver/engine_id/ucode_id), fuse_register derivation
+(SEC2 0x824140+(id-1)*4), interface < dmem_load invariant, rom_image/rom_sigs spans.
+Seven negative controls, one per rejection point: bad ROM sig, missing BIT, wrong
+'p' version, missing FWSEC app 0x85, descriptor valid-bit clear, interface >=
+dmem_load, truncated span. FWSEC_SIG_BYTES=384 and HsUcode::check() alignment
+invariants verified against vendor source. With this rung every hardware-independent
+M3 prep item is done: ROM extraction, booter parse/stage, FB layout/WPR2, radix3,
+ring transport/framing, fwsec chain. Remaining is all hardware-side on the RTX 3090 Ti.
+Audit run-521-fwsec scoped quick: no confirmed findings; cve-now sweep empty.
