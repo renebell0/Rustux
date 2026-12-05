@@ -45,7 +45,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y e2fsprogs
     - name: Generate include_bytes! inputs
-      run: make kernel/src/ext2_test.img kernel/src/ext3_test.img kernel/src/ext4_test.img kernel/user/hello.elf
+      run: make kernel/src/ext2_test.img kernel/src/ext3_test.img kernel/src/ext4_test.img kernel/user/hello.elf kernel/user/vdso.so
     - name: Clippy
       run: cargo clippy --release --target x86_64-unknown-uefi
 
