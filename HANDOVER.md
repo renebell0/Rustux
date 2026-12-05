@@ -14283,3 +14283,55 @@ Definitive sweep had flagged exactly 2 drifted ports. Resolution:
   mm/migrate CVE-2025-22015), none in lib/xarray.c or lib/maple_tree.c
   proper; the ported fixes are faithful mirrors of upstream master and
   the digest corpus proves behavioral equivalence. Zero findings.
+
+## run-547 — resched kick primitive + per-cpu IRQ_DEPTH fix (SMP rung 6)
+
+Two commits: b14e72e fixes a run-546 regression the gate caught, and
+4e5071b lands the resched primitive itself.
+
+The regression: IRQ_DEPTH (surgeon.rs) was a single global atomic —
+correct while only the BSP took IRQs. Once APs armed their LAPIC
+timers, every remote irq_enter window made a LOCAL fault misclassify
+as in-IRQ: surgeontest's injected #GP hit UNSURVIVABLE (Irq) and
+halted the kernel on TWO consecutive gates (QEMU TCG stretches each
+irq window to ~tens of us, so 300 AP-irq windows/sec hit the fuzz
+injection window often). Fix: IRQ_DEPTH[16] slotted by
+smp::current_cpu() (TSC_AUX, clamped) — enter/exit/in_irq derive the
+same slot per cpu so pairing is preserved; a pre-pin firmware TSC_AUX
+residue maps consistently for all three. Gate re-verified: exit 33,
+zero leak, 256/256 fuzz sites clean.
+
+The primitive: smp::resched_kick(cpu) sets NEED_RESCHED[cpu]
+(AcqRel) and sends IRQ_IPI only on a false->true transition —
+edge-triggered, so an already-pending request doesn't re-interrupt
+the target. ipi_isr consumes the flag after any pending smp::call;
+ap_timer_tick re-checks every period as the backstop for IPIs that
+landed while the target had IF=0 (the flag->IPI->consume edge now
+has two independent consumers racing on swap(false), exactly one
+wins). RESCHED_HITS counts consumptions; boot proof polls it like
+the echo test -> "resched kicks 3/3 APs consumed". cpu 0 sets the
+flag only — nothing polls it until the UP scheduler goes per-cpu;
+a stale set costs one spurious check later. This is the preemption
+wake every later scheduling decision (pick_next on APs, stolen
+work, per-cpu idle accounting) hangs on.
+
+Also killed ~15 stale QEMU processes mid-session — every halted
+gate leaves its qemu spinning at 100% CPU forever (isa-debug-exit
+never fires), and 15 of them starved the live gate badly enough to
+look like a second wedge. Lesson: after any non-PASS gate, kill
+the leftover qemu before re-running.
+
+Gate: `make run` exit 33, frames 174504->174504 zero leak, 3/3 APs,
+echo 4/4, remote call 4/4, shootdown 3/3, ticks 3/3, resched kicks
+3/3, smptest ok, 256/256 fuzz sites clean, clippy clean.
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. needs_validation/hardening: IRQ_DEPTH array is 16 slots —
+MAX_APS=8 today; bumping past 15 cpus must grow it or the clamp
+re-shares slot 0 (noted in code); NEED_RESCHED guards the data the
+scheduler will hang on it via AcqRel swap — correct for flag
+semantics, real payload ordering lands with the first consumer;
+resched_kick on a never-online cpu leaves a stale flag (one
+spurious consume if it ever comes up — harmless). cve-now `IPI kick
+per-cpu race interrupt depth` sweep: empty; class covered by prior
+SMP sweeps (Linux-driver races only).
