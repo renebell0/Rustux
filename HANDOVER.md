@@ -13655,3 +13655,17 @@ backing physical address, proving entries decode to genuine DMA-consumable
 addresses. Audit run-519-radix3 scoped quick: no confirmed finding; two pre-commit
 defects caught by the hunter pass itself (stack-array overflow risk, wrong
 negative-control arithmetic). cve-now sweep empty.
+
+## nvdriver-m3-ring — GSP page-ring transport + message framing validation
+
+Pure-logic integration proof of the CPU<->GSP RPC channel: RingIndices modular
+arithmetic (tx_free_pages/rx_pending_pages at wrap, degenerate 0/1-page rings fail
+safe), write_ring_pages/read_ring_pages round-trip byte-exact across the wrap
+boundary (2.5-page payload starting at the last ring page), queue-full rejection
+(messages needing >= ring_pages), undersized-ring rejection, pack_message/
+unpack_message byte-exact round-trip with XOR checksum detecting single-bit
+corruption in both payload and the sequence field, rpc.length/payload mismatch
+rejection. Key semantic pinned by reading vendor source: write_ring_pages returns
+the NEXT FREE PAGE (start+pages)%ring_pages, not pages consumed; the vendor
+zero-pads the last page tail so readback byte-exactness covers payload length only.
+Audit run-520-ring scoped quick: no confirmed findings; cve-now sweep empty.
