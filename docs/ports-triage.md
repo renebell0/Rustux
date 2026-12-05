@@ -81,3 +81,23 @@ The port already contains both CVE-2026-99567 and CVE-2026-99566 fixes.
 Re-verified green: 1383/1383 corpus cases. The real debt is the linux-ref
 pin (rc3 transient) — see docs/assoc-array-report-briefing.md. All 20 ports
 behaviorally green; verification infrastructure fully repaired.
+
+## linux-ref REPINNED 2026-12-05: rc3 -> master 28a23309c8e40d651faf4cc3cc9b71458a11b987
+
+The reference tree at ~/linux-ref is now master at pin
+28a23309c8e40d651faf4cc3cc9b71458a11b987 (post-7.4-rc5 merge), recorded in
+~/linux-ref/PINNED.txt; the rc3 tree survives at ~/linux-ref-rc3-old.
+Full check-sources sweep against the new pin: 17/20 ports byte-identical,
+lib-assoc-array false positive CURED (identical to master as predicted).
+
+Real drift, exactly two ports, no CVE content in either (cve-now swept):
+1. lib-xarray + lib-idr-radix (share lib/xarray.c): 11-line upstream delta —
+   parent-NULL-ing now conditional on xa_is_node in the erase path, and
+   xas offset computation refined for shifted nodes (get_offset). Small
+   re-extraction rung.
+2. lib-maple-tree: 120-line delta in maple_tree.c + maple_tree.h —
+   upstream refinement work, moderate re-extraction rung.
+
+Each is the sweep working as designed. Triage rule from the assoc-array
+inversion applies: verify security content first (done: none), then
+re-extract as separate rungs.
