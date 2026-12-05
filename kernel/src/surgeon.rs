@@ -14,12 +14,28 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// IRQ nesting depth: nonzero means the faulting context is an interrupt
+/// Per-cpu IRQ nesting depth (index = smp::current_cpu(), clamped):
+/// nonzero means the faulting context ON THIS CPU is an interrupt
 /// handler, where killing "the current task" would shoot a bystander —
-/// the interrupted task did nothing wrong. Incremented on every IRQ
-/// handler entry, decremented on exit (both the LAPIC-timer scheduler
-/// path and the apic device-IRQ path).
-static IRQ_DEPTH: AtomicUsize = AtomicUsize::new(0);
+/// the interrupted task did nothing wrong. Was a single global counter,
+/// correct while only the BSP took IRQs; with APs live, a remote cpu's
+/// irq window made a LOCAL fault misclassify as in-IRQ and halt an
+/// innocent task (gate-caught: UNSURVIVABLE (Irq) during surgeontest).
+/// Incremented on every IRQ handler entry, decremented on exit (both
+/// the LAPIC-timer scheduler path and the apic device-IRQ path).
+static IRQ_DEPTH: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+
+/// Slot for the running cpu's depth counter. current_cpu() reads
+/// TSC_AUX — constant per cpu from ap_entry onward, and any pre-pin
+/// firmware residue maps consistently for enter/exit/in_irq alike.
+fn depth_slot() -> usize {
+    let c = crate::smp::current_cpu() as usize;
+    if c < IRQ_DEPTH.len() {
+        c
+    } else {
+        0
+    }
+}
 
 /// Surgeon recursion guard: nonzero while the surgeon itself is decoding,
 /// classifying or logging. A fault inside that window means the crash
@@ -32,15 +48,15 @@ pub fn in_surgeon() -> bool {
 }
 
 pub fn irq_enter() {
-    IRQ_DEPTH.fetch_add(1, Ordering::Relaxed);
+    IRQ_DEPTH[depth_slot()].fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn irq_exit() {
-    IRQ_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    IRQ_DEPTH[depth_slot()].fetch_sub(1, Ordering::Relaxed);
 }
 
 pub fn in_irq() -> bool {
-    IRQ_DEPTH.load(Ordering::Relaxed) != 0
+    IRQ_DEPTH[depth_slot()].load(Ordering::Relaxed) != 0
 }
 
 /// Recovery action chosen for a survivable CPL0 fault.
