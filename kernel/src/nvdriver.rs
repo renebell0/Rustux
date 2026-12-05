@@ -1734,3 +1734,103 @@ pub fn fwsec_selftest() -> bool {
     kalloc::free_frames_order(phys, ORDER);
     ok
 }
+
+/// FWSEC DMEM-patch + signature-selection validation (M3 prep tail, pure
+/// logic). Before the heavy-secure ucode boots, the loader patches a command
+/// descriptor into its DMEM image at a location the image itself declares
+/// (application interface table -> DMEMMAPPER entry -> DMAP struct), and
+/// picks which of the image's signatures to patch in from fuse bits. Both
+/// are pure byte/bit logic over attacker-influenced structures.
+pub fn fwsec_patch_selftest() -> bool {
+    use nv_rs_core::gpu::ga10x_gsp::{
+        patch_fwsec_dmem, HsUcode, FWSEC_CMD_FRTS, FWSEC_CMD_SB,
+    };
+    fn w32(b: &mut [u8], o: usize, v: u32) {
+        b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn r32(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    }
+    fn r64(b: &[u8], o: usize) -> u64 {
+        u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+    }
+    // Synthetic DMEM image: interface table at 0x100, one DMEMMAPPER entry,
+    // DMAP struct at 0x200, command region at 0x300.
+    let mut dmem = [0u8; 0x600];
+    dmem[0x100] = 1; // interface valid
+    dmem[0x101] = 4; // hdr bytes
+    dmem[0x102] = 8; // entry len
+    dmem[0x103] = 1; // count
+    w32(&mut dmem, 0x104, 4); // entry id DMEMMAPPER
+    w32(&mut dmem, 0x108, 0x200); // -> DMAP struct
+    w32(&mut dmem, 0x200, 0x5041_4d44); // "DMAP"
+    w32(&mut dmem, 0x208, 0x300); // cmd_off
+
+    // FRTS command: full 44-byte descriptor patched.
+    let mut ok = match patch_fwsec_dmem(&mut dmem, 0x100, FWSEC_CMD_FRTS, 0x5_ffe0_0000, 0x10_0000) {
+        Ok(off) => off == 0x300,
+        Err(_) => false,
+    };
+    ok = ok && r32(&dmem, 0x200 + 44) == FWSEC_CMD_FRTS; // init_cmd
+    ok = ok && r32(&dmem, 0x300) == 1 && r32(&dmem, 0x304) == 24; // READ_VBIOS desc
+    ok = ok && r64(&dmem, 0x308) == 0 && r32(&dmem, 0x310) == 0 && r32(&dmem, 0x314) == 2;
+    // FRTS region desc: version 1, size 20, addr>>12, size>>12, media FB.
+    ok = ok && r32(&dmem, 0x318) == 1 && r32(&dmem, 0x31c) == 20;
+    ok = ok && r32(&dmem, 0x320) == (0x5_ffe0_0000u64 >> 12) as u32;
+    ok = ok && r32(&dmem, 0x324) == (0x10_0000u64 >> 12) as u32;
+    ok = ok && r32(&dmem, 0x328) == 2;
+
+    // SB command: only the 24-byte READ_VBIOS part, no FRTS tail.
+    let mut dmem2 = dmem;
+    for b in &mut dmem2[0x200..0x350] {
+        *b = 0;
+    }
+    w32(&mut dmem2, 0x200, 0x5041_4d44);
+    w32(&mut dmem2, 0x208, 0x300);
+    ok = ok && patch_fwsec_dmem(&mut dmem2, 0x100, FWSEC_CMD_SB, 0, 0) == Ok(0x300);
+    ok = ok && r32(&dmem2, 0x300) == 1 && r32(&dmem2, 0x318) == 0; // no frts desc written
+
+    // Negative controls.
+    let mut bad = dmem;
+    bad[0x200] = 0; // DMAP magic corrupt
+    ok = ok && patch_fwsec_dmem(&mut bad, 0x100, FWSEC_CMD_FRTS, 0, 0).is_err();
+    let mut bad2 = dmem;
+    bad2[0x104] = 9; // entry id not DMEMMAPPER -> NotFound
+    ok = ok && patch_fwsec_dmem(&mut bad2, 0x100, FWSEC_CMD_FRTS, 0, 0).is_err();
+    let mut bad3 = dmem;
+    bad3[0x100] = 0; // interface invalid
+    ok = ok && patch_fwsec_dmem(&mut bad3, 0x100, FWSEC_CMD_FRTS, 0, 0).is_err();
+    // interface offset beyond the image -> span failure, not a panic.
+    ok = ok && patch_fwsec_dmem(&mut dmem, 0x5f0, FWSEC_CMD_FRTS, 0, 0).is_err();
+
+    // Signature selection (SEC2 path, engine bit0): idx = fuse_ver - fls(fuse).
+    let u = HsUcode {
+        fuse_ver: 5,
+        sig_count: 5,
+        engine_id: 1,
+        ucode_id: 2,
+        ..HsUcode::default()
+    };
+    // fuse=0 -> last signature; fuse bit k -> fuse_ver - (k+1).
+    ok = ok && u.signature_index(0) == Ok(4);
+    ok = ok && u.signature_index(1) == Ok(4); // fls(1)=1 -> 5-1=4
+    ok = ok && u.signature_index(2) == Ok(3); // fls(2)=2 -> 5-2=3
+    ok = ok && u.signature_index(0x10) == Ok(0); // fls=5 -> 0
+    ok = ok && u.signature_index(0x20).is_err(); // fls=6 -> underflow
+    // GSP path (engine 0x400): bit-set walk over fuse_ver.
+    let g = HsUcode {
+        fuse_ver: 0b101,
+        sig_count: 2,
+        engine_id: 0x400,
+        ucode_id: 1,
+        ..HsUcode::default()
+    };
+    // fuse=1 -> regv = 1<<fls(1) = 2; bit1 is NOT in the 0b101 bit set -> NotFound.
+    ok = ok && g.signature_index(1).is_err();
+    // fuse=2 -> fls=2 -> regv=1<<2=4; 4&0b101 nonzero; walk: bit0 of regv
+    // clear idx+=sigv&1 (1), bit1 clear idx+=0, bit2 set stop -> idx=1 < 2.
+    ok = ok && g.signature_index(2) == Ok(1);
+    // fuse=4 -> fls=3 regv=1<<3=8; 8&0b101=0 -> NotFound
+    ok = ok && g.signature_index(4).is_err();
+    ok
+}
