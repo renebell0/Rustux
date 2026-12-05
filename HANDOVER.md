@@ -14568,3 +14568,31 @@ Note on scope decision: slab was surveyed and deferred — upstream slub.c
 is now dominated by the percpu-sheaves layer (10k lines, heavy
 machinery), needs a dedicated session like workqueues. Recorded in
 roadmap.
+## ports-slub — wave-2 port: slub classic slab-page machinery (this thread)
+
+Fifth wave-2 unit — the one initially deferred. Survey revealed the
+deferral was partly wrong: the sheaves layer is ADDITIVE, and the
+classic slab-page machinery underneath (freepointer chaining, partial
+list, __slab_free state machine) remains verbatim-extractable. Only
+the c->freelist fastpath shape is distilled-classic rather than
+verbatim, documented as such.
+
+Extracted: build_slab_freelist ordering, __slab_free's
+full/partial/empty state machine with the min_partial retention rule
+(full->partial joins tail; partial->empty over retention releases to
+the page allocator; under retention stays), activate-drain-freeze
+semantics. Harness: single cache/node/cpu, objects 64-128B, 16-slab
+monotone arena.
+
+Verification: selftest PASS first-try (8 groups incl. exact-capacity
+spill, full->partial transition, retention behavior, LIFO ordering,
+exhaustion accounting), 442/442 corpus, gate passed, verify-all green.
+12/12 digest match on FIRST build again.
+
+cve-now: CVE-2022-49700 (inuse corruption via missing TID — the
+stripped concurrency layer, but the exact invariant the port preserves)
+and CVE-2025-71110 (KASAN/MTE SLUB_TINY — out of scope). Zero findings
+in the ported core.
+
+Roadmap consequence: slab no longer deferred — DONE. Wave-2 remaining:
+workqueues only (the big inherently-concurrent one).
