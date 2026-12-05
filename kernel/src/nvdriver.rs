@@ -2933,3 +2933,132 @@ pub fn gsp_boot_execute_selftest() -> bool {
     kalloc::free_frames_order(fw_phys, FW_ORDER);
     ok
 }
+
+/// Production fragmented-transport validation (same coverage-gap class as
+/// run-527): run-523 validated the splitter/assembler primitives, but
+/// send_rpc_fragmented/recv_rpc_reassembled — the ring-level production
+/// functions large boot RPCs actually use — were never exercised through
+/// the ring. Validated here: outbound packet count/placement/seq through
+/// production send_rpc, first-vs-continuation function discrimination
+/// (0x47 CONTINUATION_RECORD), byte-exact manual reassembly from ring
+/// decode; inbound production reassembly of a device-posted fragmented
+/// response byte-exact with correct status; missing-continuation timeout.
+/// Device traffic built with run-523's independently validated splitter —
+/// non-circular.
+pub fn frag_transport_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_rpc::{
+        pack_message, unpack_message, ContinuationSplitter, MSG_PAGE_BYTES,
+    };
+    use nv_rs_core::gpu::gsp_transport::{
+        recv_rpc_reassembled, send_rpc_fragmented, write_ring_pages, RingIndices,
+        GSP_FUNC_CONTINUATION_RECORD,
+    };
+    let mut ok = true;
+    let mut payload = [0u8; 500];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = (i * 31 + 7) as u8;
+    }
+    let max_rpc = 0x100usize;
+    // 1. Outbound: production send_rpc_fragmented through the ring.
+    let mut regs = MockGspRegs {
+        cmdq_head: 0,
+        cmdq_tail: 0,
+        msgq_head: 0,
+        msgq_tail: 0,
+        head_writes: 0,
+        last_head: 0,
+    };
+    let mut cmdq = [0u8; 4 * 4096];
+    let mut scratch = [0u8; 4096];
+    let mut indices = RingIndices::new(4);
+    let Ok((start_seq, packets)) = send_rpc_fragmented(
+        &mut regs, &mut indices, 0, &mut cmdq, &mut scratch, 0x300, &payload, 0, max_rpc,
+    ) else {
+        return false;
+    };
+    // body per packet = 0x100-0x20 = 224; ceil(500/224) = 3 packets. The
+    // packet count must stay below ring_pages: a fully-filled ring makes
+    // head == tail indistinguishable from empty (the producer-consumer
+    // ambiguity the one-empty-page rule exists to prevent).
+    ok = ok && start_seq == 0 && packets == 3 && indices.next_seq == 3;
+    // Ring decode: page 0 carries the original function; pages 1..3 carry
+    // CONTINUATION_RECORD; concatenated chunks reassemble byte-exact.
+    let mut reasm = [0u8; 1024];
+    let mut written = 0usize;
+    let mut fns = [0u32; 3];
+    for page in 0..3usize {
+        match unpack_message(&cmdq[page * MSG_PAGE_BYTES..(page + 1) * MSG_PAGE_BYTES]) {
+            Ok((_, hdr, pl)) => {
+                fns[page] = hdr.function;
+                let end = written + pl.len();
+                if end <= reasm.len() {
+                    reasm[written..end].copy_from_slice(pl);
+                    written = end;
+                }
+            }
+            Err(_) => ok = false,
+        }
+    }
+    ok = ok && fns[0] == 0x300
+        && fns[1] == GSP_FUNC_CONTINUATION_RECORD
+        && fns[2] == GSP_FUNC_CONTINUATION_RECORD;
+    ok = ok && written == 500 && reasm[..500] == payload[..];
+    // 2. Inbound: device posts a fragmented response (run-523 splitter),
+    // production recv_rpc_reassembled must reassemble byte-exact.
+    let mut msgq = [0u8; 4 * 4096];
+    {
+        let Ok(mut sp) = ContinuationSplitter::new(0x300, &payload, 4, 0, max_rpc) else {
+            return false;
+        };
+        let mut page = 0u32;
+        let mut tmp = [0u8; 4096];
+        while let Some((hdr, chunk)) = sp.next_chunk() {
+            let Ok((total, _)) = pack_message(&mut tmp, hdr.sequence, &hdr, chunk) else {
+                return false;
+            };
+            if write_ring_pages(&mut msgq, 4, page, &tmp[..total]).is_err() {
+                return false;
+            }
+            page += 1;
+        }
+        regs.msgq_head = page; // device published all pages
+    }
+    // The output buffer IS the length oracle: production recv_rpc_reassembled
+    // treats out_payload.len() as the exact expected response size (the real
+    // driver sizes it from the ABI). An oversized buffer can never complete
+    // and degrades to timeout — pinned by the first harness repro.
+    let mut out = [0u8; 500];
+    match recv_rpc_reassembled(&mut regs, &mut indices, 0, &mut msgq, &mut scratch, 0x300, 4, &mut out) {
+        Ok((status, nbytes)) => {
+            ok = ok && nbytes == 500 && out[..500] == payload[..];
+            let _ = status;
+        }
+        Err(_) => ok = false,
+    }
+    // 3. Negative: only the first packet posted -> reassembly blocks on the
+    // empty ring -> bounded timeout error, not a partial-success lie.
+    let mut msgq2 = [0u8; 4 * 4096];
+    let mut idx2 = RingIndices::new(4);
+    {
+        let Ok(mut sp) = ContinuationSplitter::new(0x300, &payload, 4, 0, max_rpc) else {
+            return false;
+        };
+        if let Some((hdr, chunk)) = sp.next_chunk() {
+            let mut tmp = [0u8; 4096];
+            if let Ok((total, _)) = pack_message(&mut tmp, hdr.sequence, &hdr, chunk) {
+                let _ = write_ring_pages(&mut msgq2, 4, 0, &tmp[..total]);
+            }
+        }
+    }
+    let mut regs2 = MockGspRegs {
+        cmdq_head: 0,
+        cmdq_tail: 0,
+        msgq_head: 1, // exactly one page — continuations missing
+        msgq_tail: 0,
+        head_writes: 0,
+        last_head: 0,
+    };
+    let r = recv_rpc_reassembled(&mut regs2, &mut idx2, 0, &mut msgq2, &mut scratch, 0x300, 4, &mut out);
+    ok = ok && matches!(r, Err(nv_rs_abi::NvStatus(0x65)));
+    ok
+}

@@ -2144,6 +2144,9 @@ pub(crate) fn rustux_main(
     let nv_exec = nvdriver::gsp_boot_execute_selftest();
     kprintln!(con, "rustux: nvdriver: full-boot orchestration execute selftest {nv_exec}");
     assert!(nv_exec);
+    let nv_frag = nvdriver::frag_transport_selftest();
+    kprintln!(con, "rustux: nvdriver: fragmented transport production-path selftest {nv_frag}");
+    assert!(nv_frag);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
