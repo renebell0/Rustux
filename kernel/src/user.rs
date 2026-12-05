@@ -31929,9 +31929,9 @@ enum ProcEnt {
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 10] = [
+const PROC_NFILES: [&[u8]; 11] = [
     b"arp", b"dev", b"netlink", b"packet", b"protocols", b"route",
-    b"sockstat", b"tcp", b"udp", b"unix",
+    b"snmp", b"sockstat", b"tcp", b"udp", b"unix",
 ];
 
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
@@ -33077,6 +33077,105 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 s.puts(
                     b"IP address       HW type     Flags       HW address            Mask     Device\n",
                 );
+            }
+            b"snmp" => {
+                // /proc/net/snmp — upstream net/ipv4/proc.c +
+                // net/ipv4/udp.c seq layout: six sections, each a
+                // header line then one values line. Real columns
+                // aggregate the MIB counters bumped at the socket
+                // choke points; unmodelled MIBs stay honest 0.
+                use core::sync::atomic::Ordering::Relaxed;
+                let g = |a: &core::sync::atomic::AtomicU64| {
+                    a.load(Relaxed)
+                };
+                let (mut rxp, mut txp) = (0u64, 0u64);
+                for d in crate::e1000::DEV_STATS.iter() {
+                    rxp += g(&d[0]);
+                    txp += g(&d[2]);
+                }
+                let udp_in = g(&crate::e1000::UDP_DEMUX)
+                    .saturating_sub(g(&crate::e1000::UDP_CSUM_BAD));
+                let tcp_in_errs = g(&TCP_CSUM_BAD);
+                let estab = unsafe {
+                    (*core::ptr::addr_of!(TCPSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.state == TcpState::Estab)
+                        .count() as u64
+                };
+                s.puts(
+                    b"Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards InDelivers OutRequests OutDiscards OutNoRoutes ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits\n",
+                );
+                s.printf(
+                    b"Ip: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
+                    &[
+                        Arg::U(2),      // no forwarding plane
+                        Arg::U(64),     // net.rs build TTL
+                        Arg::U(rxp),    // InReceives ~ frames
+                        Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                        Arg::U(0),
+                        // InDelivers ~ transport deliveries
+                        Arg::U(
+                            g(&crate::e1000::UDP_DEMUX)
+                                + g(&TCP_IN_SEGS),
+                        ),
+                        Arg::U(txp), Arg::U(0), Arg::U(0), Arg::U(0),
+                        Arg::U(0), Arg::U(0), Arg::U(0), Arg::U(0),
+                        Arg::U(0), Arg::U(0), Arg::U(txp),
+                    ],
+                );
+                s.puts(
+                    b"Icmp: InMsgs InErrors InCsumErrors InDestUnreachs InTimeExcds InParmProbs InSrcQuenchs InRedirects InEchos InEchoReps InTimestamps InTimestampReps InAddrMasks InAddrMaskReps OutMsgs OutErrors OutRateLimitGlobal OutRateLimitHost OutDestUnreachs OutTimeExcds OutParmProbs OutSrcQuenchs OutRedirects OutEchos OutEchoReps OutTimestamps OutTimestampReps OutAddrMasks OutAddrMaskReps\n",
+                );
+                s.puts(
+                    b"Icmp: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                );
+                s.puts(
+                    b"IcmpMsg: InType3 InType8 InType9 OutType0 OutType3\n",
+                );
+                s.puts(b"IcmpMsg: 0 0 0 0 0\n");
+                s.puts(
+                    b"Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts InCsumErrors\n",
+                );
+                s.printf(
+                    b"Tcp: %u %u %u %d %u %u %u %u %u %u %u %u %u %u %u\n",
+                    &[
+                        Arg::U(1),       // RTO algorithm (Jacobson)
+                        Arg::U(100),     // RTO0 ticks @100Hz = 1s
+                        Arg::U(3200),    // RTO0<<MAX_TRIES
+                        Arg::I(-1),      // MaxConn unlimited
+                        Arg::U(g(&TCP_ACTIVE_OPENS)),
+                        Arg::U(g(&TCP_PASSIVE_OPENS)),
+                        Arg::U(0),       // AttemptFails
+                        Arg::U(g(&TCP_ESTAB_RESETS)),
+                        Arg::U(estab),
+                        Arg::U(g(&TCP_IN_SEGS)),
+                        Arg::U(g(&TCP_OUT_SEGS)),
+                        Arg::U(g(&TCP_RETRANS)),
+                        Arg::U(tcp_in_errs),
+                        Arg::U(g(&TCP_OUT_RSTS)),
+                        Arg::U(tcp_in_errs),
+                    ],
+                );
+                s.puts(
+                    b"Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors\n",
+                );
+                s.printf(
+                    b"Udp: %u %u %u %u %u %u %u %u %u\n",
+                    &[
+                        Arg::U(udp_in),
+                        Arg::U(g(&UDP_RX_DROP)),
+                        Arg::U(0),
+                        Arg::U(g(&crate::e1000::UDP_TX_OK)),
+                        Arg::U(0), Arg::U(0),
+                        Arg::U(g(&crate::e1000::UDP_CSUM_BAD)),
+                        Arg::U(0), Arg::U(0),
+                    ],
+                );
+                s.puts(
+                    b"UdpLite: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors\n",
+                );
+                s.puts(b"UdpLite: 0 0 0 0 0 0 0 0 0\n");
             }
             b"sockstat" => {
                 // Live socket-table occupancy — "used" sums every
@@ -46738,6 +46837,27 @@ pub static UDP_RX_HIT: core::sync::atomic::AtomicU64 =
 pub static UDP_RX_DROP: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// /proc/net/snmp MIB counters — the Tcp section's real traffic
+/// (opens, segments, retransmits, resets) plus TCP checksum drops.
+/// UDP/IP columns aggregate the driver counters (UDP_DEMUX,
+/// UDP_CSUM_BAD, UDP_TX_OK, UDP_RX_DROP, DEV_STATS) at render.
+pub static TCP_ACTIVE_OPENS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_PASSIVE_OPENS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_IN_SEGS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_OUT_SEGS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_OUT_RSTS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_RETRANS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_ESTAB_RESETS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+pub static TCP_CSUM_BAD: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
 /// `ins` is the netns the frame arrived in — 0 for wire ingress,
 /// the sender's tag for loopback. Only sockets in it can match.
 pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8], ins: u8) {
@@ -54391,6 +54511,9 @@ fn tcp_rx_conn(
     k.peer_mac = src_mac;
     if flags & crate::net::TCP_RST != 0 {
         let was = k.state;
+        if was == TcpState::Estab {
+            TCP_ESTAB_RESETS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         // tcp_reset(): SYN_SENT->ECONNREFUSED, CLOSE_WAIT->EPIPE,
         // CLOSE->ignore entirely, else ECONNRESET — latched for
         // SO_ERROR and the first data-path consumer.
@@ -54450,6 +54573,8 @@ fn tcp_rx_conn(
                 };
                 if ok {
                     socks[ci].as_mut().unwrap().state = TcpState::Estab;
+                    TCP_PASSIVE_OPENS
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     wake_accept(li);
                     epoll_edge(&FdKind::Tcp(li));
                     wake_pollers();
@@ -54568,6 +54693,7 @@ pub fn tcp_rx(
     payload: &[u8],
     ins: u8,
 ) {
+    TCP_IN_SEGS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let socks = tcp_socks();
     if let Some(ci) = socks.iter().position(|s| {
         s.as_ref().is_some_and(|k| {
@@ -54779,6 +54905,7 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         k.peer_mac = mac;
         k.snd_nxt = tcp_isn(peer, k.port, dport).wrapping_add(1);
         k.state = TcpState::SynSent;
+        TCP_ACTIVE_OPENS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         k.ctl_at = crate::apic::TICKS
             .load(core::sync::atomic::Ordering::Relaxed);
         k.ctl_tries = 0;
@@ -54888,6 +55015,10 @@ fn tcp_retx() {
                     {
                         k.ctl_at = now;
                         k.ctl_tries += 1;
+                        TCP_RETRANS.fetch_add(
+                            1,
+                            core::sync::atomic::Ordering::Relaxed,
+                        );
                     }
                 }
             }
@@ -54931,6 +55062,10 @@ fn tcp_retx() {
                         // Same slot-identity check as the SYN arm.
                         if k.port == sp && k.peer_port == dp {
                             k.ctl_tries += 1;
+                            TCP_RETRANS.fetch_add(
+                                1,
+                                core::sync::atomic::Ordering::Relaxed,
+                            );
                         }
                     }
                 }

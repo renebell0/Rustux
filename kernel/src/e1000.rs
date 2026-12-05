@@ -2235,6 +2235,8 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
                     t.flags, t.payload, lons,
                 );
             }
+        } else {
+            crate::user::TCP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -2344,6 +2346,10 @@ pub fn tcp_tx(
             our_ip(), dst_ip, crate::net::NH_TCP, &f[t..n],
         );
         f[t + 16..t + 18].copy_from_slice(&ck.to_be_bytes());
+    }
+    crate::user::TCP_OUT_SEGS.fetch_add(1, Ordering::Relaxed);
+    if flags & crate::net::TCP_RST != 0 {
+        crate::user::TCP_OUT_RSTS.fetch_add(1, Ordering::Relaxed);
     }
     let our = our_ip();
     if dst_ip == our || dst_ip[0] == 127 {
