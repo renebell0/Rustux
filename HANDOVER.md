@@ -14623,3 +14623,81 @@ findings.
 
 WAVE 2 COMPLETE: timer-wheel, waitqueue, buddy, futex, slub, workqueue
 — all six planned units green. The roadmap's wave-2 section is done.
+
+## run-550 — AP kernel threads: first real context switch (SMP rung 9)
+
+The scheduler program's first execution-context rung. User tasks on
+APs are many rungs out (Task is deeply user-coupled: pml4, UCtx, fd
+ tables), so this slice gives each AP a resident KERNEL thread —
+one kthread context plus the existing park/idle context, switched by
+a hand-rolled coroutine primitive. This is the substrate per-cpu run
+queues grow from.
+
+kctx_switch(out, inp) is #[naked]: pushfq + push all EIGHT Win64
+callee-saved regs (rbx rbp rsi rdi r12-r15 — the uefi-msvc "C" ABI,
+same trap as the trampoline args), store outgoing rsp through `out`,
+load `inp` as rsp, pop everything, ret. Coroutine semantics: each
+context's ret lands at its own post-call site, so kthread_block()
+literally RETURNS on wake. IRQ safety is structural — saved qwords
+live at-or-above rsp while irq frames always land below it, so
+timer/IPI/NMI mid-switch can't touch saved state; each context
+carries its own rflags (kthread image 0x202 = IF).
+
+GATE-CATCHED ABI BUG (the rung's real find): the first switch saved
+only the SysV six (no rsi/rdi) — Win64 callee-saved is eight.
+Leaked rsi/rdi between park and kthread contexts produced
+impossible probe counts (hits=21 with blocks=3) and flaky wedges;
+fixed to 9 pushes (80-byte saved block, retaddr at +72,
+post-ret rsp == 8 mod 16). Lesson recorded next to the cpu.rs ABI
+note: EVERY naked/asm boundary on this target must assume Win64.
+
+Per-cpu KSlot {sp, sbase, state, f, arg}: EMPTY -> spawn RUNNABLE
+-> block BLOCKED -> wake RUNNABLE (CAS, edge-deduped, double-wakes
+collapse, wake-racing-block absorbed as immediate resume) -> fn
+return DEAD -> respawn. cpu itself owns RUNNABLE->BLOCKED/DEAD;
+only remote cpus write BLOCKED->RUNNABLE. kthread_spawn bounds +
+online-checks, kallocs a 16 KiB kernel-lifetime stack (never freed,
+same accounting class as AP park stacks — boot spawns land before
+the frame baseline), fabricates the initial frame, kicks the cpu.
+APs only in v1; cpu 0's slot exists unpolled.
+
+AUDIT-CATCHED RESPAWN RACE: kthr_main's final switch originally
+wrote the dying rsp into KTHR.sp — a respawn landing between the
+DEAD store and the switch completing would get its fresh sp
+clobbered and poll would resume the DEAD context (unreachable!
+wedge). Fixed with a dedicated EXIT_SP discard slot. Also added a
+stack-range guard to kthread_block (rsp must be inside the slot's
+16 KiB stack) so a stray call from the park loop no-ops instead of
+corrupting sp/IDLE_SP — kernel-only API, cheap invariant.
+
+Park loop upgraded: sti once, then loop { work_drain();
+kthr_poll(); hlt; } — drain-then-poll-then-sleep ordering means a
+wake landing between poll and hlt can't strand a runnable kthread
+past one tick. kthr_poll switches in on RUNNABLE, returns when the
+kthread blocks or exits.
+
+Boot proof: spawn kthr_probe on cpu1+cpu2; probe hits once then
+blocks — after 50 ms hits must be exactly 1 with state BLOCKED
+(proves SUSPENSION, a no-op block would spin to 4 and die);
+3 wakes then drive hits==4 state DEAD. Result:
+`kthreads 2/2 spawned, 2/2 parked, 6/6 woke, 2/2 exited`.
+
+Gate: `make run` exit 33, frames 174494->174494 zero leak,
+3/3 APs, echo 4/4, remote call 4/4, shootdown 3/3, ticks 3/3,
+resched kicks 3/3, workqueue 12/12 routed, kthreads 2/2 all
+phases, smptest ok, 256/256 fuzz sites clean, clippy clean
+(only pre-existing .intel_syntax).
+
+Security posture: scoped self-audit (quick profile). Confirmed
+bug fixed pre-commit (EXIT_SP respawn clobber). needs_validation/
+notes: kthread stacks leak frames on post-boot respawn cycles
+(kernel-lifetime by design v1; a slab cache is a later rung);
+kthread_block's range guard proves stack membership, not call
+intent — a kthread calling it recursively would still corrupt
+(v1: single activation per slot, documented); fn transmute keeps
+the kernel-only provenance contract from smp::call. cve-now
+`context switch kernel thread race` sweep: Linux driver/state-
+machine races only; closest lesson CVE-2024-38613 (m68k kthread
+creation enabling IRQs prematurely / lock ownership across switch)
+— our kthreads hold NO locks across kctx_switch and per-context
+rflags are deliberate, N/A.

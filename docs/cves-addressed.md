@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**734 unique CVEs recorded.**
+**735 unique CVEs recorded.**
 
 ## klib ports
 
@@ -575,6 +575,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-36881 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-36972 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-38596 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
+| CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
+| CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
 | CVE-2024-38636 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2024-39500 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-39510 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
