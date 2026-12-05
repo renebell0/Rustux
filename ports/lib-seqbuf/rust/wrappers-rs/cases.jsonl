@@ -1,599 +1,599 @@
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 0, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, -2147483648, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 2147483647, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -100, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 9223372036854775807, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 42, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 0, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 2147483647, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 7, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 2147483647, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 2, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 2, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 100, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -1, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 255, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 2, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 42, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -1, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -100, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 1, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -100, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 42, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -1, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 7, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 9223372036854775807, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -100, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 42, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 7, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 7, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 100, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 0, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 255, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -1, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 255, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -2147483648, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 42, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 42, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, -100, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, -100, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 42, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 0, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, -2147483648, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 1, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 255, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 1, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 1, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 100, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 2, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 9223372036854775807, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 7, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 42, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 0, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -1, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -2147483648, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2147483647, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 9223372036854775807, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 100, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -1, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 7, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, -2147483648, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 255, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 0, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, -100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 2147483647, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 1, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -1, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 0, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, -1, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 2147483647, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 2147483647, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 1, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 0, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, -100, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 1, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 42, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, -1, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 100, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, -100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 0, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 100, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, -2147483648, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 2147483647, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 42, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2147483647, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 1, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 42, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 9223372036854775807, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 42, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 9223372036854775807, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 255, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 2, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 42, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, -100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 9223372036854775807, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, -2147483648, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 2, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, -1, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 42, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -1, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 2, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 9223372036854775807, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 2147483647, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 7, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 9223372036854775807, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 2147483647, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 7, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 7, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 9223372036854775807, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -2147483648, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 1, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -100, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, -100, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 1, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, -100, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 255, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -1, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 42, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 42, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 42, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 0, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, -100, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, -2147483648, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 9223372036854775807, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 2147483647, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 42, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 7, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [42, 2, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, -1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 255, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, 42, 2], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, -100, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 2, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 42, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -1, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 100, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 42, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 255, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 255, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 9223372036854775807, 1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 7, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483647, 42, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 42, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 7, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [100, 1, -2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 42, 42], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 1, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 2, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -2147483648, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, -100, 255], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 1, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [7, -1, 100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [255, 2, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 1, 2147483647], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-100, 2, -100], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-7, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-1, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [0, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2147483648, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-2147483649, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9007199254740993, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [-9223372036854775808, 100, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -7, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -1, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 0, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 2147483648, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -2147483649, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 9007199254740993, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 9223372036854775807, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, -9223372036854775808, 7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, -7], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, -1], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 0], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 2147483648], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, -2147483649], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, 9007199254740993], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_seq", "args": [2, 100, -9223372036854775808], "error": "KeyError: 'wrap_seqbuf_seq'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 0], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 2147483647], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483647, 7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [1, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [7, 1], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [255, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-1, 255], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, -100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-100, 42], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [0, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2, 100], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-7, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [2147483648, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-2147483649, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [9007199254740993, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [-9223372036854775808, 2], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -7], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 2147483648], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -2147483649], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, 9007199254740993], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_printf", "args": [42, -9223372036854775808], "error": "KeyError: 'wrap_seqbuf_printf'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 7, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 7, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 100, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 255, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, -1, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, -100, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -100, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 255, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 2147483647, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 9223372036854775807, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 9223372036854775807, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 100, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 9223372036854775807, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, -2147483648, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 42, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 100, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 2147483647, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 0, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, -2147483648, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 255, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 0, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 1, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -1, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 0, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 255, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, -1, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 255, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 1, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 2147483647, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 255, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 7, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 1, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2147483647, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, -100, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 9223372036854775807, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 7, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 42, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, -100, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 7, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 2147483647, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 1, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 1, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 0, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 9223372036854775807, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 100, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, -1, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 255, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, -2147483648, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 0, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -100, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, -100, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 2, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, -1, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -100, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 1, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 255, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, -2147483648, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 9223372036854775807, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 2, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 2, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, -2147483648, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, -1, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 42, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -100, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 7, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -2147483648, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 1, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 100, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 255, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, -100, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 42, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 7, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 42, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 7, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -1, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 100, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 7, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 7, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2147483647, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 1, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 0, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 0, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, -1, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 7, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, -1, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 100, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 9223372036854775807, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 2147483647, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, 100, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 2147483647, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, -1, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 2147483647, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 1, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, -100, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 255, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 2, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 42, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, -2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [42, -2147483648, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 255, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 9223372036854775807, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 42, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 42, 42], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, -1, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -100, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [1, 1, -100], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-100, 255, 7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [100, 7, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 42, 1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 2147483647], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 2, 2], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [255, 2147483647, 255], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-7, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-1, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [0, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [2147483648, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-2147483649, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9007199254740993, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [-9223372036854775808, 0, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, -7, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, -1, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 2147483648, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, -2147483649, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9007199254740993, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, -9223372036854775808, 9223372036854775807], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -7], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -1], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 0], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 2147483648], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -2147483649], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 9007199254740993], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
-{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -9223372036854775808], "error": "KeyError: 'wrap_seqbuf_hexdump'"}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 7], "ok": 332369428707184310}
+{"fn": "wrap_seqbuf_seq", "args": [0, 0, -2147483648], "ok": 268752264485970245}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 100], "ok": 14602420220071161819}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, -2147483648, 1], "ok": 16271301377550441130}
+{"fn": "wrap_seqbuf_seq", "args": [255, 2147483647, 2], "ok": 16078329903998787918}
+{"fn": "wrap_seqbuf_seq", "args": [1, -100, 100], "ok": 7499050939169914322}
+{"fn": "wrap_seqbuf_seq", "args": [2, 9223372036854775807, 2147483647], "ok": 16663148524891655606}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, 2], "ok": 11178923521252169980}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 42, -2147483648], "ok": 16171319007656632474}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 0, 1], "ok": 3732850886960575055}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 2147483647, 9223372036854775807], "ok": 1478892765819622567}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 7, -2147483648], "ok": 1392169145122131831}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 2147483647, 100], "ok": 3788847183075074667}
+{"fn": "wrap_seqbuf_seq", "args": [0, -100, 9223372036854775807], "ok": 1248037146702970324}
+{"fn": "wrap_seqbuf_seq", "args": [7, 2, 9223372036854775807], "ok": 13710991526495516997}
+{"fn": "wrap_seqbuf_seq", "args": [1, -100, 7], "ok": 1248037146702970324}
+{"fn": "wrap_seqbuf_seq", "args": [100, 100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 2, -100], "ok": 619273110055478976}
+{"fn": "wrap_seqbuf_seq", "args": [2, 2, 2147483647], "ok": 10634718524182908220}
+{"fn": "wrap_seqbuf_seq", "args": [7, 100, -1], "ok": 10070712061856000889}
+{"fn": "wrap_seqbuf_seq", "args": [1, -1, -100], "ok": 8309110999832900203}
+{"fn": "wrap_seqbuf_seq", "args": [0, 255, 2147483647], "ok": 12054563895069537534}
+{"fn": "wrap_seqbuf_seq", "args": [42, 2, -2147483648], "ok": 2543510016990193822}
+{"fn": "wrap_seqbuf_seq", "args": [42, 42, 42], "ok": 3570515982063889164}
+{"fn": "wrap_seqbuf_seq", "args": [1, -1, 2147483647], "ok": 5265940760149418880}
+{"fn": "wrap_seqbuf_seq", "args": [100, -100, 100], "ok": 1100656796011504075}
+{"fn": "wrap_seqbuf_seq", "args": [100, 1, -100], "ok": 2770729902463165235}
+{"fn": "wrap_seqbuf_seq", "args": [1, 1, 9223372036854775807], "ok": 7531072318859983852}
+{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, 2], "ok": 5057310535439045664}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 9223372036854775807], "ok": 332369428707184310}
+{"fn": "wrap_seqbuf_seq", "args": [1, -100, -100], "ok": 7499050939169914322}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 42, 1], "ok": 3692717949327818589}
+{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, -100], "ok": 6383931981343008043}
+{"fn": "wrap_seqbuf_seq", "args": [1, -1, 255], "ok": 5242376653880802600}
+{"fn": "wrap_seqbuf_seq", "args": [100, 7, 100], "ok": 10591267345059020809}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 9223372036854775807, 1], "ok": 13556334001666308551}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 2147483647], "ok": 9491589092726933289}
+{"fn": "wrap_seqbuf_seq", "args": [2, -100, -2147483648], "ok": 10631058460942468504}
+{"fn": "wrap_seqbuf_seq", "args": [2, 42, 1], "ok": 4742415271288935129}
+{"fn": "wrap_seqbuf_seq", "args": [42, 2, 9223372036854775807], "ok": 4160979754978073422}
+{"fn": "wrap_seqbuf_seq", "args": [255, 7, 9223372036854775807], "ok": 5044057822010291326}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 7, -100], "ok": 9995110465811171573}
+{"fn": "wrap_seqbuf_seq", "args": [0, 100, 2], "ok": 3291619994973605529}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 0, 7], "ok": 6605241266629600151}
+{"fn": "wrap_seqbuf_seq", "args": [7, 255, 42], "ok": 11327669232313070409}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -1, 0], "ok": 15742005030568904824}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, -100], "ok": 14602420220071161819}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 255, 9223372036854775807], "ok": 17373485673742610682}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -2147483648, 1], "ok": 1911001084860986182}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 42, 2147483647], "ok": 5852887470542260615}
+{"fn": "wrap_seqbuf_seq", "args": [0, 42, -100], "ok": 17052186897384696939}
+{"fn": "wrap_seqbuf_seq", "args": [42, -100, 255], "ok": 715799937856006148}
+{"fn": "wrap_seqbuf_seq", "args": [0, -100, -100], "ok": 7499050939169914322}
+{"fn": "wrap_seqbuf_seq", "args": [2, 42, -100], "ok": 836226448255817440}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 0, -1], "ok": 630606233806666119}
+{"fn": "wrap_seqbuf_seq", "args": [-100, -2147483648, 0], "ok": 13860887106790773880}
+{"fn": "wrap_seqbuf_seq", "args": [1, 1, -100], "ok": 8309110999832900203}
+{"fn": "wrap_seqbuf_seq", "args": [42, 255, -100], "ok": 18014675072093632327}
+{"fn": "wrap_seqbuf_seq", "args": [42, 1, 2], "ok": 2661222121623489874}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 1, -1], "ok": 5118231180209610919}
+{"fn": "wrap_seqbuf_seq", "args": [7, 100, 100], "ok": 7232621299344271438}
+{"fn": "wrap_seqbuf_seq", "args": [0, 2, 7], "ok": 15815668534790562966}
+{"fn": "wrap_seqbuf_seq", "args": [42, 9223372036854775807, -1], "ok": 13659278861428674121}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 7, 0], "ok": 8539885881829557608}
+{"fn": "wrap_seqbuf_seq", "args": [100, 42, 0], "ok": 17174418655971281648}
+{"fn": "wrap_seqbuf_seq", "args": [255, 0, 2147483647], "ok": 9891008154959392120}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -2147483648, 9223372036854775807], "ok": 642889972394574919}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2147483647, 0], "ok": 7524482265741283408}
+{"fn": "wrap_seqbuf_seq", "args": [1, 9223372036854775807, 2], "ok": 16434689011080245017}
+{"fn": "wrap_seqbuf_seq", "args": [7, 100, 1], "ok": 10070712061856000889}
+{"fn": "wrap_seqbuf_seq", "args": [2, -1, -2147483648], "ok": 845263282007895988}
+{"fn": "wrap_seqbuf_seq", "args": [42, 7, 1], "ok": 11769750533438631593}
+{"fn": "wrap_seqbuf_seq", "args": [255, -2147483648, 42], "ok": 12874845402506216086}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 255, -1], "ok": 10482611342191231150}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 0, 255], "ok": 10516238950372414165}
+{"fn": "wrap_seqbuf_seq", "args": [255, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [7, 2147483647, 7], "ok": 11864635407538330642}
+{"fn": "wrap_seqbuf_seq", "args": [255, 1, 2], "ok": 7886680402019204647}
+{"fn": "wrap_seqbuf_seq", "args": [2, -1, 0], "ok": 15742005030568904824}
+{"fn": "wrap_seqbuf_seq", "args": [1, 0, 255], "ok": 3719873114371624954}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 1], "ok": 15573689410272497991}
+{"fn": "wrap_seqbuf_seq", "args": [255, -1, 100], "ok": 4994730902325530294}
+{"fn": "wrap_seqbuf_seq", "args": [0, 2147483647, 2], "ok": 16434689011080245017}
+{"fn": "wrap_seqbuf_seq", "args": [100, -2147483648, 255], "ok": 15024448371575562396}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 2147483647, 2147483647], "ok": 10498111373901626713}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 1, 2], "ok": 7897314531915999815}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 0, -2147483648], "ok": 11046623818131712410}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -100], "ok": 8388251405327508602}
+{"fn": "wrap_seqbuf_seq", "args": [42, -100, -1], "ok": 4537052239851955312}
+{"fn": "wrap_seqbuf_seq", "args": [42, 1, 2147483647], "ok": 5422218882870116574}
+{"fn": "wrap_seqbuf_seq", "args": [42, 42, -1], "ok": 15627974067154643418}
+{"fn": "wrap_seqbuf_seq", "args": [0, -1, 42], "ok": 5677747501551587090}
+{"fn": "wrap_seqbuf_seq", "args": [0, 100, 42], "ok": 11423124725230342599}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 100, 2147483647], "ok": 2979175806746415994}
+{"fn": "wrap_seqbuf_seq", "args": [7, -100, 7], "ok": 2788438235639234256}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_seq", "args": [255, 0, 42], "ok": 2480737905448472050}
+{"fn": "wrap_seqbuf_seq", "args": [1, 100, -100], "ok": 7499050939169914322}
+{"fn": "wrap_seqbuf_seq", "args": [-100, -2147483648, 42], "ok": 7428331878413285633}
+{"fn": "wrap_seqbuf_seq", "args": [7, 2147483647, 1], "ok": 8340345674620102169}
+{"fn": "wrap_seqbuf_seq", "args": [2, 42, 255], "ok": 11266783849435852463}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2147483647, 2], "ok": 5184310802618457215}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 1, -2147483648], "ok": 432419384657973324}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 42, 9223372036854775807], "ok": 9532175111951121231}
+{"fn": "wrap_seqbuf_seq", "args": [100, 9223372036854775807, 255], "ok": 17888532057660027885}
+{"fn": "wrap_seqbuf_seq", "args": [7, 42, 100], "ok": 12510268915422795868}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 9223372036854775807, 7], "ok": 10855140235663132277}
+{"fn": "wrap_seqbuf_seq", "args": [255, 255, -100], "ok": 11459072056215085793}
+{"fn": "wrap_seqbuf_seq", "args": [7, 2, 2], "ok": 5459231675325797243}
+{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, -1], "ok": 1243914017148214409}
+{"fn": "wrap_seqbuf_seq", "args": [255, 42, 100], "ok": 16637622114568784154}
+{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, 2], "ok": 16434689011080245017}
+{"fn": "wrap_seqbuf_seq", "args": [-100, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -100, 9223372036854775807], "ok": 10570366614428181339}
+{"fn": "wrap_seqbuf_seq", "args": [100, 9223372036854775807, -1], "ok": 17887044514963528382}
+{"fn": "wrap_seqbuf_seq", "args": [1, -2147483648, 42], "ok": 10180435765755094350}
+{"fn": "wrap_seqbuf_seq", "args": [255, 2, 2], "ok": 1648992970603636085}
+{"fn": "wrap_seqbuf_seq", "args": [42, -1, -2147483648], "ok": 378351164278122730}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 42, 42], "ok": 15495132878560845720}
+{"fn": "wrap_seqbuf_seq", "args": [255, 100, 7], "ok": 16678973170534941536}
+{"fn": "wrap_seqbuf_seq", "args": [100, -1, 255], "ok": 2664869364380555100}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, 9223372036854775807], "ok": 12118464998111854388}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 9223372036854775807], "ok": 13665958115452267632}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, -1], "ok": 3259944999546251946}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 2, 2], "ok": 5067979616045171702}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 9223372036854775807, 7], "ok": 1478892765819622567}
+{"fn": "wrap_seqbuf_seq", "args": [255, 2147483647, 9223372036854775807], "ok": 6633968789911491911}
+{"fn": "wrap_seqbuf_seq", "args": [255, 7, 0], "ok": 8539885881829557608}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, 2147483647], "ok": 4880490741651608821}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 9223372036854775807, 2], "ok": 7670880783269632198}
+{"fn": "wrap_seqbuf_seq", "args": [42, 2147483647, 1], "ok": 13659278861428674121}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, -100, 255], "ok": 12054803880602900116}
+{"fn": "wrap_seqbuf_seq", "args": [7, 7, 255], "ok": 7221645558987284369}
+{"fn": "wrap_seqbuf_seq", "args": [42, 7, -100], "ok": 5066351893126670663}
+{"fn": "wrap_seqbuf_seq", "args": [1, 9223372036854775807, -100], "ok": 2840486705966546715}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -2147483648, -2147483648], "ok": 7522514950589632698}
+{"fn": "wrap_seqbuf_seq", "args": [42, 9223372036854775807, 42], "ok": 1061024246550860562}
+{"fn": "wrap_seqbuf_seq", "args": [0, 1, -1], "ok": 16201357864074204833}
+{"fn": "wrap_seqbuf_seq", "args": [100, -100, 42], "ok": 17959819192695489643}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, -100], "ok": 2979534143693177109}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -1, -2147483648], "ok": 1854541534413218878}
+{"fn": "wrap_seqbuf_seq", "args": [255, -100, -2147483648], "ok": 17446612160682975275}
+{"fn": "wrap_seqbuf_seq", "args": [0, 1, 100], "ok": 8309110999832900203}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 2], "ok": 13959665050874961100}
+{"fn": "wrap_seqbuf_seq", "args": [0, -100, 255], "ok": 14738859578941626887}
+{"fn": "wrap_seqbuf_seq", "args": [1, 255, 7], "ok": 17288513935132656042}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -1, 2], "ok": 8512012846311679927}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 1], "ok": 633746760815866129}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 42, -2147483648], "ok": 17745057697751480961}
+{"fn": "wrap_seqbuf_seq", "args": [100, 42, 2147483647], "ok": 3821721088262686317}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 42, 100], "ok": 9733544020811924422}
+{"fn": "wrap_seqbuf_seq", "args": [1, 0, 0], "ok": 14958771825044530448}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, -2147483648], "ok": 1583994082927267199}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 42], "ok": 11500823604879505326}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 2, 9223372036854775807], "ok": 13603190557742611082}
+{"fn": "wrap_seqbuf_seq", "args": [100, -100, 2], "ok": 8821740198201565176}
+{"fn": "wrap_seqbuf_seq", "args": [0, -2147483648, -2147483648], "ok": 12575289911415597337}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 7, 100], "ok": 2979534143693177109}
+{"fn": "wrap_seqbuf_seq", "args": [0, 9223372036854775807, 9223372036854775807], "ok": 12811143047141625839}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 2147483647, 7], "ok": 1622002058835131450}
+{"fn": "wrap_seqbuf_seq", "args": [255, 42, 9223372036854775807], "ok": 10101197890995779014}
+{"fn": "wrap_seqbuf_seq", "args": [2, 7, 7], "ok": 14455830341089297868}
+{"fn": "wrap_seqbuf_seq", "args": [100, 2, 9223372036854775807], "ok": 5051143793245408619}
+{"fn": "wrap_seqbuf_seq", "args": [42, 2, 0], "ok": 1838105271531625440}
+{"fn": "wrap_seqbuf_seq", "args": [0, 0, 9223372036854775807], "ok": 8826235141710021597}
+{"fn": "wrap_seqbuf_seq", "args": [7, -1, 9223372036854775807], "ok": 15510541209546033364}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 255, 1], "ok": 14578625824256685938}
+{"fn": "wrap_seqbuf_seq", "args": [7, 42, 2], "ok": 8741584884505918682}
+{"fn": "wrap_seqbuf_seq", "args": [-1, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [255, -100, 2147483647], "ok": 2571733878376220135}
+{"fn": "wrap_seqbuf_seq", "args": [0, 2, 0], "ok": 1838105271531625440}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 42, 9223372036854775807], "ok": 7657479346140475796}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -1, 7], "ok": 587709702927134672}
+{"fn": "wrap_seqbuf_seq", "args": [100, 100, 1], "ok": 11766793522547509502}
+{"fn": "wrap_seqbuf_seq", "args": [0, 42, 2147483647], "ok": 17508628431865491630}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 255, 7], "ok": 17373485673742610682}
+{"fn": "wrap_seqbuf_seq", "args": [100, 255, 7], "ok": 17311549759847325024}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, 1], "ok": 12996314807713730727}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 9223372036854775807, 1], "ok": 10208305780485018967}
+{"fn": "wrap_seqbuf_seq", "args": [255, 7, 255], "ok": 1876960992121707875}
+{"fn": "wrap_seqbuf_seq", "args": [2147483647, 42, 255], "ok": 13195367583709432633}
+{"fn": "wrap_seqbuf_seq", "args": [255, 42, 42], "ok": 5033908552163735004}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, 255, 9223372036854775807], "ok": 1359244189401873445}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 7, 2147483647], "ok": 15520960079413978492}
+{"fn": "wrap_seqbuf_seq", "args": [100, 1, -2147483648], "ok": 9704268122395179350}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483648, -100, 255], "ok": 17332128797396458080}
+{"fn": "wrap_seqbuf_seq", "args": [2, 42, 42], "ok": 7076547583737201087}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 1, 100], "ok": 17221605685386309906}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 2, 2147483647], "ok": 4538030674977443808}
+{"fn": "wrap_seqbuf_seq", "args": [2, -2147483648, -1], "ok": 10218698190288718497}
+{"fn": "wrap_seqbuf_seq", "args": [1, 2147483647, 0], "ok": 7524482265741283408}
+{"fn": "wrap_seqbuf_seq", "args": [-100, -100, 255], "ok": 10101850041683022537}
+{"fn": "wrap_seqbuf_seq", "args": [0, 1, 7], "ok": 7531072318859983852}
+{"fn": "wrap_seqbuf_seq", "args": [7, -1, 100], "ok": 9431657041014001660}
+{"fn": "wrap_seqbuf_seq", "args": [255, 2, 7], "ok": 7319463161298603440}
+{"fn": "wrap_seqbuf_seq", "args": [2, 1, 2147483647], "ok": 9714029349544778207}
+{"fn": "wrap_seqbuf_seq", "args": [-100, 2, -100], "ok": 750590689094085906}
+{"fn": "wrap_seqbuf_seq", "args": [-7, 100, 7], "ok": 16530082101106193101}
+{"fn": "wrap_seqbuf_seq", "args": [-1, 100, 7], "ok": 7067721488524441670}
+{"fn": "wrap_seqbuf_seq", "args": [0, 100, 7], "ok": 1248037146702970324}
+{"fn": "wrap_seqbuf_seq", "args": [2147483648, 100, 7], "ok": 10486818272193179856}
+{"fn": "wrap_seqbuf_seq", "args": [-2147483649, 100, 7], "ok": 11404604236812087715}
+{"fn": "wrap_seqbuf_seq", "args": [9007199254740993, 100, 7], "ok": 16554969966553197149}
+{"fn": "wrap_seqbuf_seq", "args": [9223372036854775807, 100, 7], "ok": 10570366614428181339}
+{"fn": "wrap_seqbuf_seq", "args": [-9223372036854775808, 100, 7], "ok": 14340126969346844582}
+{"fn": "wrap_seqbuf_seq", "args": [2, -7, 7], "ok": 14455830341089297868}
+{"fn": "wrap_seqbuf_seq", "args": [2, -1, 7], "ok": 9602176318406455443}
+{"fn": "wrap_seqbuf_seq", "args": [2, 0, 7], "ok": 9416559957089723092}
+{"fn": "wrap_seqbuf_seq", "args": [2, 2147483648, 7], "ok": 2777593144209907145}
+{"fn": "wrap_seqbuf_seq", "args": [2, -2147483649, 7], "ok": 5981021967733223895}
+{"fn": "wrap_seqbuf_seq", "args": [2, 9007199254740993, 7], "ok": 13463311824609910463}
+{"fn": "wrap_seqbuf_seq", "args": [2, 9223372036854775807, 7], "ok": 12457692550374014875}
+{"fn": "wrap_seqbuf_seq", "args": [2, -9223372036854775808, 7], "ok": 2777593144209907145}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, -7], "ok": 332369428707184310}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, -1], "ok": 16466859920182121769}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 2147483648], "ok": 10631058460942468504}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, -2147483649], "ok": 9357986577690725170}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, 9007199254740993], "ok": 11036162551625418058}
+{"fn": "wrap_seqbuf_seq", "args": [2, 100, -9223372036854775808], "ok": 5876428527083848255}
+{"fn": "wrap_seqbuf_printf", "args": [42, 2], "ok": 5462140194861080008}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 9223372036854775807], "ok": 14573018723362506326}
+{"fn": "wrap_seqbuf_printf", "args": [255, 9223372036854775807], "ok": 8663527974016369016}
+{"fn": "wrap_seqbuf_printf", "args": [-100, -2147483648], "ok": 1840234035844322154}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -100], "ok": 16318315370602045222}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 42], "ok": 6989339170780849652}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [42, 100], "ok": 8178078657334351750}
+{"fn": "wrap_seqbuf_printf", "args": [1, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [7, 2147483647], "ok": 11001707169901654487}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 100], "ok": 16318315370602045222}
+{"fn": "wrap_seqbuf_printf", "args": [255, -100], "ok": 738605298030492784}
+{"fn": "wrap_seqbuf_printf", "args": [2, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [0, 100], "ok": 16997021626060519168}
+{"fn": "wrap_seqbuf_printf", "args": [255, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [1, 9223372036854775807], "ok": 17289462115913700145}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 255], "ok": 15215946542828079499}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 42], "ok": 1015145944198212829}
+{"fn": "wrap_seqbuf_printf", "args": [255, 100], "ok": 738605298030492784}
+{"fn": "wrap_seqbuf_printf", "args": [100, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 9223372036854775807], "ok": 315747538120116467}
+{"fn": "wrap_seqbuf_printf", "args": [100, -100], "ok": 8108454547509580364}
+{"fn": "wrap_seqbuf_printf", "args": [1, 2], "ok": 17261768014574354705}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 2147483647], "ok": 14573018723362506326}
+{"fn": "wrap_seqbuf_printf", "args": [255, -2147483648], "ok": 3220489291166311820}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 42], "ok": 5186424757884996296}
+{"fn": "wrap_seqbuf_printf", "args": [100, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [-100, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [0, 7], "ok": 7449001923840120148}
+{"fn": "wrap_seqbuf_printf", "args": [0, 9223372036854775807], "ok": 17289462115913700145}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 2], "ok": 5737319210579667668}
+{"fn": "wrap_seqbuf_printf", "args": [1, -2147483648], "ok": 14061530348118550526}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 9223372036854775807], "ok": 4619681518571026863}
+{"fn": "wrap_seqbuf_printf", "args": [100, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [7, -2147483648], "ok": 9933221183925887881}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 2], "ok": 13709292523553605039}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [2, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [0, -2147483648], "ok": 14061530348118550526}
+{"fn": "wrap_seqbuf_printf", "args": [100, 255], "ok": 17584713069086506362}
+{"fn": "wrap_seqbuf_printf", "args": [255, 255], "ok": 2026007967284837805}
+{"fn": "wrap_seqbuf_printf", "args": [7, 100], "ok": 128595972532297481}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 255], "ok": 399712974559975658}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [255, 2], "ok": 2017879321805564753}
+{"fn": "wrap_seqbuf_printf", "args": [7, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 100], "ok": 10375756581866287614}
+{"fn": "wrap_seqbuf_printf", "args": [1, 2147483647], "ok": 17289462115913700145}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 2147483647], "ok": 4619681518571026863}
+{"fn": "wrap_seqbuf_printf", "args": [42, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, -2147483648], "ok": 11684096478361177851}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 2147483647], "ok": 315747538120116467}
+{"fn": "wrap_seqbuf_printf", "args": [255, 2147483647], "ok": 8663527974016369016}
+{"fn": "wrap_seqbuf_printf", "args": [100, 100], "ok": 8108454547509580364}
+{"fn": "wrap_seqbuf_printf", "args": [100, 2147483647], "ok": 10175818968051916589}
+{"fn": "wrap_seqbuf_printf", "args": [255, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [100, 2], "ok": 4622463947174283007}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, -100], "ok": 8976201383043296748}
+{"fn": "wrap_seqbuf_printf", "args": [1, 100], "ok": 16997021626060519168}
+{"fn": "wrap_seqbuf_printf", "args": [0, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [7, 7], "ok": 11955410710536652460}
+{"fn": "wrap_seqbuf_printf", "args": [42, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [2, 2], "ok": 17261768014574354705}
+{"fn": "wrap_seqbuf_printf", "args": [7, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [7, 255], "ok": 521395584737156932}
+{"fn": "wrap_seqbuf_printf", "args": [2, 2147483647], "ok": 18169861357698635537}
+{"fn": "wrap_seqbuf_printf", "args": [0, 255], "ok": 15655166853246201929}
+{"fn": "wrap_seqbuf_printf", "args": [100, 7], "ok": 8222812779647269737}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 9223372036854775807], "ok": 10036126741363726664}
+{"fn": "wrap_seqbuf_printf", "args": [42, -100], "ok": 8178078657334351750}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 100], "ok": 8976201383043296748}
+{"fn": "wrap_seqbuf_printf", "args": [42, 42], "ok": 2204904522488318683}
+{"fn": "wrap_seqbuf_printf", "args": [0, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [1, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [42, 255], "ok": 5080320254497133556}
+{"fn": "wrap_seqbuf_printf", "args": [7, -100], "ok": 128595972532297481}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 255], "ok": 5701830665347298945}
+{"fn": "wrap_seqbuf_printf", "args": [2, 7], "ok": 17978849742469549966}
+{"fn": "wrap_seqbuf_printf", "args": [255, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 7], "ok": 2986542372076464996}
+{"fn": "wrap_seqbuf_printf", "args": [2, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [100, -2147483648], "ok": 11228263609768115898}
+{"fn": "wrap_seqbuf_printf", "args": [1, 255], "ok": 15655166853246201929}
+{"fn": "wrap_seqbuf_printf", "args": [2, -2147483648], "ok": 17408981092103749265}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [1, -100], "ok": 16997021626060519168}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [255, 7], "ok": 15329209808279414313}
+{"fn": "wrap_seqbuf_printf", "args": [0, 42], "ok": 5067344439812559586}
+{"fn": "wrap_seqbuf_printf", "args": [100, 42], "ok": 2107578649424794738}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 9223372036854775807], "ok": 10833101291354699277}
+{"fn": "wrap_seqbuf_printf", "args": [2, 255], "ok": 18183478191672214459}
+{"fn": "wrap_seqbuf_printf", "args": [1, 7], "ok": 7449001923840120148}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 7], "ok": 9901473491200942501}
+{"fn": "wrap_seqbuf_printf", "args": [100, 9223372036854775807], "ok": 10175818968051916589}
+{"fn": "wrap_seqbuf_printf", "args": [7, 9223372036854775807], "ok": 11001707169901654487}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 2], "ok": 2017879321805564753}
+{"fn": "wrap_seqbuf_printf", "args": [7, 2], "ok": 13615662958310755897}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 100], "ok": 16778691510249193139}
+{"fn": "wrap_seqbuf_printf", "args": [0, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [42, 7], "ok": 8962554418583645339}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 2147483647], "ok": 10833101291354699277}
+{"fn": "wrap_seqbuf_printf", "args": [42, -2147483648], "ok": 577330082732545214}
+{"fn": "wrap_seqbuf_printf", "args": [2, -100], "ok": 11877541733771153175}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 2], "ok": 5737319210579667668}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 0], "ok": 11589771125685688280}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 2], "ok": 10188255786241648121}
+{"fn": "wrap_seqbuf_printf", "args": [42, 9223372036854775807], "ok": 16352153880075269714}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, -2147483648], "ok": 17852253134590878176}
+{"fn": "wrap_seqbuf_printf", "args": [42, 2147483647], "ok": 16352153880075269714}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 7], "ok": 9875144359733421172}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 42], "ok": 9377685351316510346}
+{"fn": "wrap_seqbuf_printf", "args": [2, 9223372036854775807], "ok": 18169861357698635537}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483648, 255], "ok": 8737674198578707367}
+{"fn": "wrap_seqbuf_printf", "args": [-1, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [0, 2147483647], "ok": 17289462115913700145}
+{"fn": "wrap_seqbuf_printf", "args": [-1, -2147483648], "ok": 17375522121112511433}
+{"fn": "wrap_seqbuf_printf", "args": [1, 42], "ok": 5067344439812559586}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -100], "ok": 16778691510249193139}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 2147483647], "ok": 10036126741363726664}
+{"fn": "wrap_seqbuf_printf", "args": [7, 42], "ok": 14999122564638976713}
+{"fn": "wrap_seqbuf_printf", "args": [42, -1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [2, 42], "ok": 14699742801056441034}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 100], "ok": 2066483738452662084}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 7], "ok": 4388761866105302354}
+{"fn": "wrap_seqbuf_printf", "args": [-1, -100], "ok": 2066483738452662084}
+{"fn": "wrap_seqbuf_printf", "args": [9223372036854775807, -2147483648], "ok": 1548954327708485702}
+{"fn": "wrap_seqbuf_printf", "args": [2147483647, 7], "ok": 11020626266829237189}
+{"fn": "wrap_seqbuf_printf", "args": [1, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [7, 1], "ok": 11052039817375713091}
+{"fn": "wrap_seqbuf_printf", "args": [-100, -100], "ok": 10375756581866287614}
+{"fn": "wrap_seqbuf_printf", "args": [255, 42], "ok": 10717960512798809161}
+{"fn": "wrap_seqbuf_printf", "args": [-1, 255], "ok": 1720082943174527087}
+{"fn": "wrap_seqbuf_printf", "args": [0, -100], "ok": 16997021626060519168}
+{"fn": "wrap_seqbuf_printf", "args": [-100, 42], "ok": 7691111984988177134}
+{"fn": "wrap_seqbuf_printf", "args": [0, 2], "ok": 17261768014574354705}
+{"fn": "wrap_seqbuf_printf", "args": [2, 100], "ok": 11877541733771153175}
+{"fn": "wrap_seqbuf_printf", "args": [-7, 2], "ok": 13800993475107201253}
+{"fn": "wrap_seqbuf_printf", "args": [2147483648, 2], "ok": 4622463947174283007}
+{"fn": "wrap_seqbuf_printf", "args": [-2147483649, 2], "ok": 13800993475107201253}
+{"fn": "wrap_seqbuf_printf", "args": [9007199254740993, 2], "ok": 14531199392168523580}
+{"fn": "wrap_seqbuf_printf", "args": [-9223372036854775808, 2], "ok": 2017879321805564753}
+{"fn": "wrap_seqbuf_printf", "args": [42, -7], "ok": 8962554418583645339}
+{"fn": "wrap_seqbuf_printf", "args": [42, 2147483648], "ok": 577330082732545214}
+{"fn": "wrap_seqbuf_printf", "args": [42, -2147483649], "ok": 8662050027731090086}
+{"fn": "wrap_seqbuf_printf", "args": [42, 9007199254740993], "ok": 11400131399113942312}
+{"fn": "wrap_seqbuf_printf", "args": [42, -9223372036854775808], "ok": 577330082732545214}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 9223372036854775807], "ok": 9314576095894122637}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 7, 7], "ok": 9962215568698568483}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 7, 42], "ok": 18221077320757583242}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 100, -1], "ok": 18230951242260020071}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 255, -100], "ok": 7565023935055134654}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, -1, 2147483647], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 1, 9223372036854775807], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, 2], "ok": 10656169296462311350}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, -100], "ok": 1437420306080593356}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, -100, 42], "ok": 13970383991177815333}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 42], "ok": 2962626249885384343}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -100, 7], "ok": 5260799173985068836}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 255], "ok": 18218363490146373606}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 255, -100], "ok": 8078793720945045317}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 2147483647, 100], "ok": 11926022827994383760}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 9223372036854775807, 255], "ok": 1125142688642932912}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 1, 9223372036854775807], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 9223372036854775807, 100], "ok": 10300683330934350443}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 100, -2147483648], "ok": 7363055791135562417}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 9223372036854775807, 2147483647], "ok": 15041442290206479977}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, 9223372036854775807], "ok": 1821789377033784798}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, -2147483648, -2147483648], "ok": 12298361588791154606}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 255], "ok": 13919157067025934251}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 42, -100], "ok": 1002639298868998402}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 100], "ok": 8943065669934115865}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 100, 255], "ok": 6736514392667555084}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 2147483647, 2147483647], "ok": 14135954064268147971}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 0, 1], "ok": 17469476610813665377}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2, 2], "ok": 6528559658062731488}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, -2147483648, 255], "ok": 3463677164475633893}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 255, -100], "ok": 13994261858507482960}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, 9223372036854775807], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 0, 2], "ok": 7439757498112425058}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -1, 7], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 0, 42], "ok": 2498444706264855890}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 255, 0], "ok": 8343855724247011496}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, -1], "ok": 3237242086159521565}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, -1, 2147483647], "ok": 16234255114555899943}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 255, 100], "ok": 293761589057554825}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 2147483647, 100], "ok": 10988175465329643424}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, -1], "ok": 14013734731306821608}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 255, -2147483648], "ok": 4169989880456983183}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 255], "ok": 3929809790911476770}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 42], "ok": 11225673771691250582}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 7, 255], "ok": 3167037508391608118}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, -100], "ok": 15383653451507441693}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 1, 255], "ok": 15923541539105119688}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2147483647, 42], "ok": 11225673771691250582}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, -100, 255], "ok": 6736514392667555084}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 9223372036854775807, -2147483648], "ok": 11061590755588868999}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 7, -1], "ok": 2795827138446111}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 42, 100], "ok": 2576664174960605525}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, -100, 100], "ok": 17598156520200168684}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 9223372036854775807, 0], "ok": 7524482265741283408}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 7, 2], "ok": 15902049134412871745}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 2147483647, -100], "ok": 11926022827994383760}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 1, 7], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 1, 7], "ok": 16234255114555899943}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 0, -100], "ok": 8698228164882345324}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 42], "ok": 2498444706264855890}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 255], "ok": 1125142688642932912}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, -100], "ok": 7502201673614482325}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 9223372036854775807, -100], "ok": 10314683819523361114}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, 255], "ok": 15984779421571340591}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 100, 42], "ok": 122894970432720737}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, -1, 2147483647], "ok": 14019474055162443530}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, -1], "ok": 15005522862783762692}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, 2147483647], "ok": 1268893915204215063}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 0], "ok": 8343855724247011496}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 42], "ok": 17559841299229244317}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 42, 0], "ok": 17174418655971281648}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 0], "ok": 7524482265741283408}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 255, -2147483648], "ok": 2645975214951616783}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, -2147483648, -100], "ok": 17379416052995471034}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 0, 0], "ok": 14958771825044530448}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 100, -1], "ok": 2966068365368833893}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2, 100], "ok": 15383653451507441693}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -100, 9223372036854775807], "ok": 2168299496236015851}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, -2147483648], "ok": 807096584100385792}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, -100, -1], "ok": 396305317896163602}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 0], "ok": 14958771825044530448}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 2, 100], "ok": 14496548437856067847}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, -1, 2], "ok": 4677567005008739961}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -100, 100], "ok": 12063982979328825463}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, 42], "ok": 10157596594120256284}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, 100], "ok": 8698228164882345324}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2, 7], "ok": 10195941428129285549}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, -1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 1, -2147483648], "ok": 9119187180516885483}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 255, 2], "ok": 17460873664364338733}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, -2147483648, 255], "ok": 7982929821775271725}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 100], "ok": 637763453184647731}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, 0], "ok": 15742005030568904824}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 2], "ok": 4677567005008739961}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 100], "ok": 8698228164882345324}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, 7], "ok": 16067553821113951125}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 9223372036854775807, 255], "ok": 8168109174342771820}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, 100], "ok": 8263660250065108432}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 42], "ok": 7202265562967421630}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 1], "ok": 11785050699616390539}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 2, -2147483648], "ok": 15600247883482428338}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 2, -100], "ok": 15381364954249064707}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, 1], "ok": 1236083296370120849}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, -2147483648], "ok": 11078206258076998860}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, 42], "ok": 2436902486134920746}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, -2147483648, -2147483648], "ok": 12298361588791154606}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, 100], "ok": 17598156520200168684}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, -1, 42], "ok": 16161314475640231572}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 9223372036854775807, 42], "ok": 12291784052637887761}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, 2147483647], "ok": 16067553821113951125}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 42, 42], "ok": 11951855584578294659}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -100, 9223372036854775807], "ok": 9480124563782028933}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 255], "ok": 502427378779305378}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 7, 7], "ok": 1537809241369297448}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -2147483648, 100], "ok": 13410164564509893865}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 255], "ok": 2834877668084094885}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, -1, 2], "ok": 4677567005008739961}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 100, -2147483648], "ok": 12335691976559410990}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 42, -100], "ok": 8263660250065108432}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, -1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 0], "ok": 13860887106790773880}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, -100], "ok": 8698228164882345324}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 255, 7], "ok": 14064040571445789802}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, -100, 1], "ok": 11403959608707164578}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 42, -100], "ok": 2576664174960605525}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 7, 1], "ok": 16131728231670862794}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 42, 2], "ok": 6700723151678815940}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 2147483647, -100], "ok": 8655202806664656534}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 7, 7], "ok": 6530090438071893278}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -1, -2147483648], "ok": 9119187180516885483}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 1], "ok": 15005522862783762692}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, -2147483648], "ok": 11708100754280333920}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 100, -100], "ok": 3572892757575991578}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 7, 2147483647], "ok": 13103677432448436234}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 7, 9223372036854775807], "ok": 17437696513609611662}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 2147483647, 9223372036854775807], "ok": 13628830719971863667}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 1, -1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 0, -100], "ok": 8698228164882345324}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -2147483648, 2], "ok": 6990748428707939175}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 0, 7], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, -1, 100], "ok": 13209589249357640711}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 7, 100], "ok": 15921640542550850500}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 2], "ok": 6247299148877653605}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 255, 9223372036854775807], "ok": 5722375257397470509}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, -1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 42], "ok": 16741616120409515093}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 100, 1], "ok": 4443364723879483879}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 9223372036854775807, -2147483648], "ok": 1971336717362507704}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 2147483647, 9223372036854775807], "ok": 6576709646918606000}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 255, 0], "ok": 8343855724247011496}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, -2147483648, 2147483647], "ok": 4612276938398154381}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 2], "ok": 4677567005008739961}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, 100, 2], "ok": 15929247976411498404}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 2147483647, 100], "ok": 7538285219777690475}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 255], "ok": 15923541539105119688}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 2147483647, 2147483647], "ok": 6576709646918606000}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 2, -2147483648], "ok": 10597924705319098960}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 9223372036854775807, 7], "ok": 6576709646918606000}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, 9223372036854775807], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, -1, 0], "ok": 15742005030568904824}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 2147483647, 255], "ok": 1125142688642932912}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 255, 2147483647], "ok": 15564945444859758126}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 100, -100], "ok": 2514548269790496743}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 1, 2147483647], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, -100, 0], "ok": 5843172948935807088}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 255, 255], "ok": 11156651005196616601}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 2], "ok": 1684256697280090980}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, 2, -1], "ok": 8097504523837586969}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 42, 100], "ok": 5399930327990718688}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 100], "ok": 13209589249357640711}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 0, -2147483648], "ok": 6501079079456970053}
+{"fn": "wrap_seqbuf_hexdump", "args": [42, -2147483648, -1], "ok": 14809568645010996944}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 255, 42], "ok": 17404058848218861886}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, 255], "ok": 5323471139827462595}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 9223372036854775807, 42], "ok": 17559841299229244317}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483647, -1, -1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 42], "ok": 8120157275771431721}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 2, 42], "ok": 10247480774906479590}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 42, 0], "ok": 17174418655971281648}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 42, 42], "ok": 15773507201192469496}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, -1, 7], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 1, 100], "ok": 13209589249357640711}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 100, 2147483647], "ok": 11643352950113083305}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, -100, 1], "ok": 2966068365368833893}
+{"fn": "wrap_seqbuf_hexdump", "args": [1, 1, -100], "ok": 13209589249357640711}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 0], "ok": 7524482265741283408}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 1, 1], "ok": 12261877766290118670}
+{"fn": "wrap_seqbuf_hexdump", "args": [-100, 255, 7], "ok": 3393682369116261007}
+{"fn": "wrap_seqbuf_hexdump", "args": [100, 7, 9223372036854775807], "ok": 9161338298213697190}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483648, 42, 1], "ok": 8954786072610009532}
+{"fn": "wrap_seqbuf_hexdump", "args": [2, -1, 2147483647], "ok": 1582530531323314160}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 2, 2], "ok": 10092890899569062537}
+{"fn": "wrap_seqbuf_hexdump", "args": [255, 2147483647, 255], "ok": 1680164481205122546}
+{"fn": "wrap_seqbuf_hexdump", "args": [-7, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [-1, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [0, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [2147483648, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [-2147483649, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [9007199254740993, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [9223372036854775807, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [-9223372036854775808, 0, 9223372036854775807], "ok": 494427671709798399}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, -7, 9223372036854775807], "ok": 4594391286505796315}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, -1, 9223372036854775807], "ok": 14019474055162443530}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 2147483648, 9223372036854775807], "ok": 11771370162843136882}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, -2147483649, 9223372036854775807], "ok": 15443353243986010176}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9007199254740993, 9223372036854775807], "ok": 9574368266372443426}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 9223372036854775807, 9223372036854775807], "ok": 855789227622070451}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, -9223372036854775808, 9223372036854775807], "ok": 11771370162843136882}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -7], "ok": 9314576095894122637}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -1], "ok": 17469476610813665377}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 0], "ok": 14958771825044530448}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 2147483648], "ok": 16631022743383053118}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -2147483649], "ok": 695544087978115175}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, 9007199254740993], "ok": 695544087978115175}
+{"fn": "wrap_seqbuf_hexdump", "args": [7, 0, -9223372036854775808], "ok": 16631022743383053118}
