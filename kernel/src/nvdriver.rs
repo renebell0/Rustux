@@ -1834,3 +1834,87 @@ pub fn fwsec_patch_selftest() -> bool {
     ok = ok && g.signature_index(4).is_err();
     ok
 }
+
+/// Continuation-record fragmentation/reassembly validation (M3 prep tail,
+/// pure logic). RPC messages larger than one packet are split into a primary
+/// plus CONTINUATION_RECORD packets on the command ring, and reassembled on
+/// receive with strict function/sequence progression. A split/reassembly bug
+/// corrupts every large firmware RPC. Validated: packet-count math, chunk
+/// sizing against max_rpc_bytes, sequence progression, round-trip byte-exact
+/// reassembly through the real pack/unpack framing, and rejection of
+/// out-of-sequence/wrong-function/truncated streams.
+pub fn continuation_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_rpc::{
+        pack_message, unpack_message, ContinuationAssembler, ContinuationSplitter, func,
+        RPC_HEADER_BYTES,
+    };
+    // 1000-byte payload, max_rpc 0x100 (256): body per packet 256-0x20=224.
+    let max_rpc = 0x100usize;
+    let body_per = max_rpc - RPC_HEADER_BYTES;
+    let mut payload = [0u8; 1000];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = (i * 31 + 7) as u8;
+    }
+    let Ok(mut sp) = ContinuationSplitter::new(0xcc, &payload, 10, 0, max_rpc) else {
+        return false;
+    };
+    let mut ok = sp.packet_count() == 1000usize.div_ceil(body_per); // ceil(1000/224)=5
+    // Split all chunks, pack each through the real framing, unpack, feed
+    // the assembler. Round-trip must reconstruct byte-exact.
+    let mut asm = ContinuationAssembler::new(0xcc, 10, payload.len());
+    let mut out = [0u8; 1000];
+    let mut frame = [0u8; 512];
+    let mut chunks = 0usize;
+    let mut complete = false;
+    while let Some((hdr, slice)) = sp.next_chunk() {
+        chunks += 1;
+        let Ok((total, _elems)) = pack_message(&mut frame, hdr.sequence, &hdr, slice) else {
+            return false;
+        };
+        let Ok((_seq, hdr2, pl)) = unpack_message(&frame[..total]) else {
+            return false;
+        };
+        // First chunk carries the original function; the rest continuations.
+        if chunks == 1 {
+            ok = ok && hdr2.function == 0xcc;
+        } else {
+            ok = ok && hdr2.function == func::CONTINUATION_RECORD;
+        }
+        match asm.push(&hdr2, pl, &mut out) {
+            Ok(c) => complete = c,
+            Err(_) => return false,
+        }
+    }
+    ok = ok && chunks == 5 && complete && asm.is_complete();
+    ok = ok && out[..] == payload[..];
+    // No chunk body exceeded the per-packet budget.
+    let mut sp2 = ContinuationSplitter::new(0xcc, &payload, 0, 0, max_rpc).unwrap();
+    while let Some((_h, slice)) = sp2.next_chunk() {
+        ok = ok && slice.len() <= body_per;
+    }
+    // Empty payload: exactly one packet.
+    let empty: [u8; 0] = [];
+    let sp3 = ContinuationSplitter::new(0xcc, &empty, 0, 0, max_rpc).unwrap();
+    ok = ok && sp3.packet_count() == 1;
+    // Rejection: bad max_rpc_bytes.
+    ok = ok && ContinuationSplitter::new(0xcc, &payload, 0, 0, RPC_HEADER_BYTES).is_err();
+    // Rejection: out-of-sequence packet.
+    let mut asm2 = ContinuationAssembler::new(0xcc, 10, payload.len());
+    let hdr_bad = nv_rs_core::gpu::gsp_rpc::RpcHeader::request(0xcc, 4, 11, 0);
+    ok = ok && asm2.push(&hdr_bad, &[1, 2, 3, 4], &mut out).is_err();
+    // Rejection: primary with wrong function.
+    let hdr_badf = nv_rs_core::gpu::gsp_rpc::RpcHeader::request(0x99, 4, 10, 0);
+    ok = ok && asm2.push(&hdr_badf, &[1, 2, 3, 4], &mut out).is_err();
+    // Rejection: continuation slot carrying a non-continuation function.
+    let hdr_p = nv_rs_core::gpu::gsp_rpc::RpcHeader::request(0xcc, 4, 10, 0);
+    if asm2.push(&hdr_p, &[1, 2, 3, 4], &mut out).is_err() {
+        return false;
+    }
+    let hdr_notcont = nv_rs_core::gpu::gsp_rpc::RpcHeader::request(0xcc, 4, 11, 0);
+    ok = ok && asm2.push(&hdr_notcont, &[1, 2, 3, 4], &mut out).is_err();
+    // Overflow protection: tiny out buffer must fail, not corrupt.
+    let mut tiny = [0u8; 2];
+    let mut asm3 = ContinuationAssembler::new(0xcc, 10, payload.len());
+    ok = ok && asm3.push(&hdr_p, &[1, 2, 3, 4], &mut tiny).is_err();
+    ok
+}
