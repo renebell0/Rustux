@@ -1136,6 +1136,19 @@ int main(void) {
               strstr(gbuf, "kernel") != NULL), "net protocols");
         if (fd >= 0) close(fd);
 
+        /* run-539: /proc/net/snmp — all six upstream sections;
+         * Tcp/Udp carry live MIB counters. */
+        fd = open("/proc/net/snmp", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Ip: Forwarding DefaultTTL") != NULL &&
+              strstr(gbuf, "IcmpMsg: InType3") != NULL &&
+              strstr(gbuf, "Tcp: RtoAlgorithm") != NULL &&
+              strstr(gbuf, "Udp: InDatagrams") != NULL &&
+              strstr(gbuf, "UdpLite: InDatagrams") != NULL),
+              "net snmp");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/diskstats", O_RDONLY);
         n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
