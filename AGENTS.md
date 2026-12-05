@@ -40,6 +40,9 @@ before.
 11. When confirmed working and bug free, commit and push.
 12. Update the README with the new feature/fix and update the milestone chart.
 13. Continue to the next rung (rule 2) unless the user says stop.
+14. After each rung, update the CVE matrix and CVE ledger.
+15. After each rung, update the README with the new feature/fix and update the milestone chart.
+16. After each rung, check the status of the Github actions and make sure they are passing.
 
 ## Environment facts (relearned the hard way — check these first)
 

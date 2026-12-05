@@ -13710,3 +13710,45 @@ in both primary and continuation slots, tiny-output-buffer overflow protection.
 This closes the transport layer: ring mechanics (run-520), framing/checksum
 (run-520), fragmentation (this rung) all pinned. Audit run-523-continuation
 scoped quick: no confirmed findings; cve-now sweep empty.
+
+## run-542 — SMP application-processor bring-up (INIT-SIPI-SIPI)
+
+First rung of the multicore program (ferrite survey): MADT processor
+records were parsed only as a lapics count — the APIC ids are now kept
+(acpi::madt().procs, bounded 8) and apic.rs grew xAPIC/x2APIC ICR
+senders (INIT assert/deassert, SIPI, NMI stub). smp.rs copies a
+position-independent 16->32->64-bit trampoline blob to the reserved
+0x8000 page (NOP sled absorbs the SIPI slot nibble) with GDT + mailbox
+at 0x9000 — the whole 0x8000..0xa000 span is buddy-reserved at kalloc
+init so no allocation can ever land under an AP. Each AP gets a
+private 16 KiB stack (64 B slack for the uefi-msvc 32-byte shadow
+space), runs ap_entry on the BSP's kernel_pml4 (identity map reaches
+text/stack/mailbox), restores APIC_BASE + per-CPU MSRs, masks every
+LVT, and parks in sti+hlt. cpuinfo now prints one block per
+smp::cpu_count(); -smp 4 on every QEMU target; smptest proves >=2
+processors with per-block vendor_id.
+
+Gate-caught bugs, all instructive: (1) uefi-msvc ABI passes integer
+args in rcx/rdx — the first draft loaded SysV rdi/rsi so ap_entry
+decoded pm32's leftover EFER-MSR constant 0xc0000080 as cpu_id (the
+ack value 0xffff0000c0000080 was the fingerprint); (2) the blob's
+.text.sm section was executable, so enforce_wx's last-exec-section
+rule shrank surgeon TEXT_LO/HI to 153 bytes and the cross-site fuzz
+found 0 sites — the blob is now .smptram pure data (it executes from
+the low copy, never the image); (3) AP stacks allocated inside the
+task-leak window read as a 12-frame leak — smp::start moved before
+the baseline like dev_init since the stacks are kernel-lifetime.
+
+Security posture: scoped self-audit (no API providers), no confirmed
+findings. needs_validation: single shared mailbox — an AP slower
+than the 50 ms ack ceiling could read a repatched slot and share
+another AP's stack (masked-LVT parked APs make it near-unreachable;
+per-CPU state is the scheduler rung's job). cve-now `SIPI APIC IPI
+multiprocessor`/`MADT ACPI processor local APIC table`/`SMP race
+condition kernel` sweeps: only generic Linux SMP task/FS races — N/A
+to parked-AP bring-up; MADT bounds already carry the CVE-2026-92522
+guard. APs run no scheduler code, own no task state, and take no
+IRQs (LVTs masked, IOAPIC routes to BSP) — the UP assumptions hold.
+
+Gate: `make run` exit 33, frames 206642->206642 zero leak, 3/3 APs
+online, smptest all checks passed, 256/256 fuzz sites clean.
