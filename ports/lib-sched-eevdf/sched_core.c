@@ -3,7 +3,9 @@
  * accounting core (master 28a23309c). Single flat cfs_rq, no group
  * scheduling (h_load.weight == weight), no PELT, no migration, no
  * bandwidth control, no delayed dequeue, no buddies, no protect-slice.
- * Entities stay in the timeline while running (EEVDF invariant).
+ * Curr is NOT in the timeline tree while running — set_next dequeues it,
+ * put_prev re-enqueues without re-placement (upstream lines 15551/10362);
+ * sum_w_vruntime membership follows tree membership exactly.
  * Timeline is a sequence ordered by (deadline, insertion seq) — the
  * rbtree in-order ordering exactly (rotations preserve in-order).
  * TICK_NSEC assumes HZ=1000. All sched_feat() defaults as upstream.
@@ -337,15 +339,6 @@ static void tree_remove(struct sched_entity *se)
 	se->in_tree = 0;
 }
 
-/* entity move within tree after deadline/vruntime change: reinsert */
-static void tree_reinsert(struct sched_entity *se)
-{
-	if (!se->in_tree)
-		return;
-	tree_remove(se);
-	tree_insert(se);
-}
-
 static void enqueue_entity_core(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
 	place_entity(cfs_rq, se, flags);
@@ -358,10 +351,45 @@ static void enqueue_entity_core(struct cfs_rq *cfs_rq, struct sched_entity *se, 
 static void dequeue_entity_core(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	update_entity_lag(cfs_rq, se);
-	tree_remove(se);
-	sum_w_vruntime_sub(cfs_rq, se);
+	if (se->in_tree) {
+		tree_remove(se);
+		sum_w_vruntime_sub(cfs_rq, se);
+	}
 	se->on_rq = 0;
 	cfs_rq->nr_queued--;
+}
+
+/*
+ * Upstream invariant: the running entity is NOT in the timeline tree.
+ * set_next_task_fair __dequeue_entity's the picked entity; put_prev_task_fair
+ * re-enqueues the outgoing curr WITHOUT re-placement (vruntime/deadline
+ * frozen as-is). sum_w_vruntime membership follows tree membership exactly,
+ * so curr is never double-counted in avg_vruntime.
+ * Re-enqueue helper: insert + sum-add at current key, no placement.
+ */
+static void reenqueue_no_place(struct cfs_rq *cfs_rq, struct sched_entity *se)
+{
+	sum_w_vruntime_add(cfs_rq, se);
+	tree_insert(se);
+}
+
+static struct sched_entity *pick_eevdf_core(struct cfs_rq *cfs_rq);
+/* switch curr to the pick winner, maintaining the invariant */
+static struct sched_entity *pick_and_switch(struct cfs_rq *cfs_rq)
+{
+	struct sched_entity *next = pick_eevdf_core(cfs_rq);
+	struct sched_entity *curr = cfs_rq->curr;
+	if (!next)
+		return NULL;
+	if (next == curr)
+		return curr;
+	if (curr && curr->on_rq && !curr->in_tree)
+		reenqueue_no_place(cfs_rq, curr);
+	if (next->in_tree) {
+		tree_remove(next);
+		sum_w_vruntime_sub(cfs_rq, next);
+	}
+	return next;
 }
 
 /* pick: earliest-deadline eligible entity; curr tiebreak via entity_before */

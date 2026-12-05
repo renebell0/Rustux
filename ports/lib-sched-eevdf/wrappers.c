@@ -85,10 +85,10 @@ static int op_tick(uint64_t delta)
 	struct sched_entity *next;
 	if (curr && curr->on_rq && delta) {
 		curr->vruntime += calc_delta_fair(delta, curr);
-		if (update_deadline(&rq, curr))
-			tree_reinsert(curr);
+		update_deadline(&rq, curr);
+		/* curr is not in the tree while running: no repositioning */
 	}
-	next = pick_eevdf_core(&rq);
+	next = pick_and_switch(&rq);
 	rq.curr = next;
 	return next ? (int)(next - entities) : -1;
 }
@@ -105,7 +105,7 @@ static int op_spawn(int id, ulong weight)
 	se->vlag = 0;
 	enqueue_entity_core(&rq, se, ENQUEUE_INITIAL);
 	if (!rq.curr)
-		rq.curr = se;
+		rq.curr = pick_and_switch(&rq);
 	return id;
 }
 
@@ -116,7 +116,7 @@ static int op_wake(int id)
 		return -1;
 	enqueue_entity_core(&rq, se, ENQUEUE_WAKEUP);
 	if (!rq.curr)
-		rq.curr = se;
+		rq.curr = pick_and_switch(&rq);
 	return id;
 }
 
@@ -126,9 +126,8 @@ static int op_block(int id)
 	if (!se->present || !se->on_rq)
 		return -1;
 	dequeue_entity_core(&rq, se);
-	if (rq.curr == se) {
-		rq.curr = pick_eevdf_core(&rq);
-	}
+	if (rq.curr == se)
+		rq.curr = pick_and_switch(&rq);
 	return id;
 }
 
@@ -140,7 +139,7 @@ static int op_exit(int id)
 	if (se->on_rq)
 		dequeue_entity_core(&rq, se);
 	if (rq.curr == se)
-		rq.curr = pick_eevdf_core(&rq);
+		rq.curr = pick_and_switch(&rq);
 	se->present = 0;
 	return id;
 }

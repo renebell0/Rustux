@@ -349,14 +349,6 @@ impl World {
         self.entities[idx].in_tree = false;
     }
 
-    fn tree_reinsert(&mut self, idx: usize) {
-        if !self.entities[idx].in_tree {
-            return;
-        }
-        self.tree_remove(idx);
-        self.tree_insert(idx);
-    }
-
     pub fn enqueue_entity_core(&mut self, idx: usize, flags: i32) {
         self.place_entity(idx, flags);
         self.sum_w_vruntime_add(idx);
@@ -367,10 +359,43 @@ impl World {
 
     pub fn dequeue_entity_core(&mut self, idx: usize) {
         self.update_entity_lag(idx);
-        self.tree_remove(idx);
-        self.sum_w_vruntime_sub(idx);
+        if self.entities[idx].in_tree {
+            self.tree_remove(idx);
+            self.sum_w_vruntime_sub(idx);
+        }
         self.entities[idx].on_rq = false;
         self.nr_queued -= 1;
+    }
+
+    /// Upstream invariant: curr is NOT in the timeline tree while running.
+    /// Re-enqueue the outgoing curr without re-placement.
+    fn reenqueue_no_place(&mut self, idx: usize) {
+        self.sum_w_vruntime_add(idx);
+        self.tree_insert(idx);
+    }
+
+    /// Switch curr to the pick winner, maintaining the invariant.
+    pub fn pick_and_switch(&mut self) -> i32 {
+        let next = self.pick_eevdf_core();
+        let curr = self.curr;
+        if next < 0 {
+            return -1;
+        }
+        if next == curr {
+            return curr;
+        }
+        if curr >= 0 {
+            let c = curr as usize;
+            if self.entities[c].on_rq && !self.entities[c].in_tree {
+                self.reenqueue_no_place(c);
+            }
+        }
+        let n = next as usize;
+        if self.entities[n].in_tree {
+            self.tree_remove(n);
+            self.sum_w_vruntime_sub(n);
+        }
+        next
     }
 
     pub fn pick_eevdf_core(&self) -> i32 {
@@ -417,12 +442,10 @@ pub fn op_tick(w: &mut World, delta: u64) -> i32 {
         if w.entities[ci].on_rq && delta != 0 {
             let d = w.calc_delta_fair_entity(ci, delta);
             w.entities[ci].vruntime = w.entities[ci].vruntime.wrapping_add(d);
-            if w.update_deadline(ci) {
-                w.tree_reinsert(ci);
-            }
+            w.update_deadline(ci);
         }
     }
-    let next = w.pick_eevdf_core();
+    let next = w.pick_and_switch();
     w.curr = next;
     next
 }
@@ -449,7 +472,7 @@ pub fn op_spawn(w: &mut World, id: usize, weight: u64) -> i32 {
     w.entities[id].vlag = 0;
     w.enqueue_entity_core(id, ENQUEUE_INITIAL);
     if w.curr < 0 {
-        w.curr = id as i32;
+        w.curr = w.pick_and_switch();
     }
     id as i32
 }
@@ -460,7 +483,7 @@ pub fn op_wake(w: &mut World, id: usize) -> i32 {
     }
     w.enqueue_entity_core(id, ENQUEUE_WAKEUP);
     if w.curr < 0 {
-        w.curr = id as i32;
+        w.curr = w.pick_and_switch();
     }
     id as i32
 }
@@ -471,7 +494,7 @@ pub fn op_block(w: &mut World, id: usize) -> i32 {
     }
     w.dequeue_entity_core(id);
     if w.curr == id as i32 {
-        w.curr = w.pick_eevdf_core();
+        w.curr = w.pick_and_switch();
     }
     id as i32
 }
@@ -484,7 +507,7 @@ pub fn op_exit(w: &mut World, id: usize) -> i32 {
         w.dequeue_entity_core(id);
     }
     if w.curr == id as i32 {
-        w.curr = w.pick_eevdf_core();
+        w.curr = w.pick_and_switch();
     }
     w.entities[id].present = false;
     id as i32

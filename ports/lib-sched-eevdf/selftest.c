@@ -5,6 +5,7 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include "sched_core.c"
 
 static int fails;
@@ -82,12 +83,9 @@ int main(void)
 			struct sched_entity *c = rq.curr;
 			if (c && c->on_rq) {
 				c->vruntime += calc_delta_fair(100000, c);
-				if (update_deadline(&rq, c)) {
-					tree_remove(c);
-					tree_insert(c);
-				}
+				update_deadline(&rq, c);
 			}
-			rq.curr = pick_eevdf_core(&rq);
+			rq.curr = pick_and_switch(&rq);
 		}
 		s64 diff = (s64)(entities[0].vruntime - entities[1].vruntime);
 		if (diff < 0) diff = -diff;
@@ -106,12 +104,9 @@ int main(void)
 			struct sched_entity *c = rq.curr;
 			if (c && c->on_rq) {
 				c->vruntime += calc_delta_fair(50000, c);
-				if (update_deadline(&rq, c)) {
-					tree_remove(c);
-					tree_insert(c);
-				}
+				update_deadline(&rq, c);
 			}
-			rq.curr = pick_eevdf_core(&rq);
+			rq.curr = pick_and_switch(&rq);
 			if (rq.curr == &entities[0]) picks0++;
 			else if (rq.curr == &entities[1]) picks1++;
 		}
@@ -147,8 +142,8 @@ int main(void)
 		for (i = 0; i < 20; i++) {
 			struct sched_entity *c = rq.curr;
 			c->vruntime += calc_delta_fair(100000, c);
-			if (update_deadline(&rq, c)) { tree_remove(c); tree_insert(c); }
-			rq.curr = pick_eevdf_core(&rq);
+			update_deadline(&rq, c);
+			rq.curr = pick_and_switch(&rq);
 		}
 		/* entity 1 wakes: must be placed with vruntime BEHIND entity 0
 		   (negative lag credit => gets CPU promptly) */

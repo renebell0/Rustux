@@ -14736,9 +14736,14 @@ math core, not in it; zero findings in the ported functions. The port
 preserves wraparound-exact arithmetic throughout (wrapping_add/sub/mul),
 so upstream's overflow behavior — including the overflow-guard semantics
 — is reproduced bit-exactly.
-Caveat recorded honestly: upstream curr-in-tree bookkeeping (set_curr
-removes/keeps entity in rbtree across pick/put_prev transitions) is
-simplified in the flat harness — curr stays in the timeline while
-running per the EEVDF invariant comment, and sum membership follows
-tree membership. The invariant the math depends on (sum reflects exactly
-the in-tree set) is preserved by construction in both harness and port.
+Caveat RESOLVED in follow-up same day: upstream curr-in-tree bookkeeping
+verified — set_next_task_fair dequeues the winner from the tree
+(fair.c:15551), put_prev re-enqueues without re-placement (10362).
+Initial harness had curr STAYING in tree — double-counted in
+sum_w_vruntime (once stale at insertion key, once live in avg_vruntime).
+Fixed in both sides: pick_and_switch maintains the invariant, dequeue
+guards tree/sum removal by in_tree. Digests changed (semantics corrected),
+re-recorded 446/446, gate passed, selftest PASS. Lesson: "the entity
+stays in the tree" was an assumption written into the extraction header
+without checking — the pick/put_prev lifecycle is part of the semantic
+surface for ANY scheduler extraction.
