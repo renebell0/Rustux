@@ -733,32 +733,9 @@ pub fn validate_msix_layout(
     pba_off: u64,
     bar_size: u64,
 ) -> bool {
-    if nvec == 0 || bar_size == 0 {
-        return false;
-    }
-    let table_bytes = u64::from(nvec) * 16;
-    // PBA holds one bit per vector, 8-byte aligned natural stride.
-    let pba_bytes = u64::from(nvec).div_ceil(64) * 8;
-    let Some(table_end) = table_off.checked_add(table_bytes) else {
-        return false;
-    };
-    let Some(pba_end) = pba_off.checked_add(pba_bytes) else {
-        return false;
-    };
-    if table_end > bar_size || pba_end > bar_size {
-        return false;
-    }
-    // Both extents inside the BAR is not enough — overlapping table/PBA
-    // regions would let pending-bit reads alias vector writes.
-    if table_off < pba_end && pba_off < table_end {
-        return false;
-    }
-    // The table must be 8-byte aligned within the BAR (PCI spec: both
-    // offsets are qword-aligned, encoded with the low 3 bits as BIR).
-    if table_off & 7 != 0 || pba_off & 7 != 0 {
-        return false;
-    }
-    true
+    // Single source of truth lives in pci.rs alongside the capability
+    // decoder it now gates; re-exported here for the selftest matrix.
+    crate::pci::validate_msix_layout(table_off, nvec, pba_off, bar_size)
 }
 
 /// Decoded and validated MSI-X geometry for one PCI function.

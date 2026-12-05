@@ -121,14 +121,61 @@ pub struct MsixCap {
     pub nvec: u32,
 }
 
+/// MSI-X table/PBA geometry validator — pure arithmetic, shared by the
+/// capability decoder and the nvdriver selftest matrix. The extents the
+/// device advertises must fit inside the authoritatively sized BAR and
+/// must not overlap each other; anything else fails closed BEFORE any
+/// table write, because an out-of-BAR table would put vector writes
+/// into unrelated physical memory.
+pub fn validate_msix_layout(
+    table_off: u64,
+    nvec: u32,
+    pba_off: u64,
+    bar_size: u64,
+) -> bool {
+    if nvec == 0 || bar_size == 0 {
+        return false;
+    }
+    let table_bytes = u64::from(nvec) * 16;
+    let pba_bytes = u64::from(nvec).div_ceil(64) * 8;
+    let Some(table_end) = table_off.checked_add(table_bytes) else {
+        return false;
+    };
+    let Some(pba_end) = pba_off.checked_add(pba_bytes) else {
+        return false;
+    };
+    if table_end > bar_size || pba_end > bar_size {
+        return false;
+    }
+    if table_off < pba_end && pba_off < table_end {
+        return false;
+    }
+    if table_off & 7 != 0 || pba_off & 7 != 0 {
+        return false;
+    }
+    true
+}
 /// Locate and decode the MSI-X capability (id 0x11).
 pub fn msix_cap(bus: u8, dev: u8, f: u8) -> Option<MsixCap> {
     let off = find_cap(bus, dev, f, 0x11)?;
     let ctrl = read16(bus, dev, f, off + 2);
     let nvec = (ctrl & 0x7ff) as u32 + 1;
     let tbl = read32(bus, dev, f, off + 4);
+    let pba = read32(bus, dev, f, off + 8);
     let bir = (tbl & 7) as u8;
     if bir > 5 {
+        return None;
+    }
+    // Geometry validation is not optional: without it a malformed device
+    // can point the table outside its BAR and msix_set would write vector
+    // dwords into unrelated physical memory. Split-BIR (PBA in a different
+    // BAR than the table) is rejected rather than half-validated, and the
+    // BAR is sized authoritatively — init-time transient probe, restored.
+    if (pba & 7) as u8 != bir {
+        return None;
+    }
+    let size = size_bar(bus, dev, f, bir)?;
+    if !validate_msix_layout((tbl & !7) as u64, nvec, (pba & !7) as u64, size) {
         return None;
     }
     let bar = bar_raw(bus, dev, f, bir);
@@ -393,6 +440,66 @@ fn size_bar32(bus: u8, dev: u8, f: u8, off: u8) -> Option<u64> {
     Some(size)
 }
 
+/// Size one memory BAR (32- or 64-bit) with the standard all-ones mask
+/// probe, same preservation discipline as size_bar32: memory decode and
+/// bus mastering disabled around the transient mutation, original BAR
+/// dword(s) and command register restored and verified before returning.
+/// Init-time use only — never probe a BAR of a device in service.
+fn size_bar(bus: u8, dev: u8, f: u8, bir: u8) -> Option<u64> {
+    if bir > 5 {
+        return None;
+    }
+    let off = 0x10 + 4 * bir;
+    let orig = read32(bus, dev, f, off);
+    if orig == 0 || orig == u32::MAX || orig & 1 != 0 {
+        return None;
+    }
+    let is64 = (orig >> 1) & 3 == 2;
+    if (orig >> 1) & 3 == 1 {
+        return None; // reserved BAR type
+    }
+    if is64 && bir > 4 {
+        return None; // a 64-bit BAR in slot 5 has no high dword
+    }
+    if !is64 {
+        return size_bar32(bus, dev, f, off);
+    }
+    let off_hi = 0x10 + 4 * (bir + 1);
+    let orig_hi = read32(bus, dev, f, off_hi);
+    let cmd = read16(bus, dev, f, 0x04);
+    let quiet = cmd & !(CMD_IO_SPACE | CMD_MEM_SPACE | CMD_BUS_MASTER);
+    write_command(bus, dev, f, quiet);
+    if read16(bus, dev, f, 0x04) != quiet {
+        write_command(bus, dev, f, quiet);
+        return None;
+    }
+    write32(bus, dev, f, off, u32::MAX);
+    write32(bus, dev, f, off_hi, u32::MAX);
+    let mask_lo = read32(bus, dev, f, off);
+    let mask_hi = read32(bus, dev, f, off_hi);
+    write32(bus, dev, f, off, orig);
+    write32(bus, dev, f, off_hi, orig_hi);
+    let restored = read32(bus, dev, f, off) == orig
+        && read32(bus, dev, f, off_hi) == orig_hi;
+    write_command(bus, dev, f, cmd);
+    if !restored || read16(bus, dev, f, 0x04) != cmd {
+        write_command(bus, dev, f, quiet);
+        return None;
+    }
+    let bits = ((mask_hi as u64) << 32) | ((mask_lo & !0xf) as u64);
+    if bits == 0 {
+        return None;
+    }
+    let size = (!bits).wrapping_add(1);
+    if size == 0 || !size.is_power_of_two() {
+        return None;
+    }
+    let base = ((orig_hi as u64) << 32) | ((orig & !0xf) as u64);
+    if base & (size - 1) != 0 {
+        return None;
+    }
+    Some(size)
+}
 /// Resolve and validate the selected NVIDIA display function's BAR0.
 /// `is_mmio` must certify that the full BAR overlaps no RAM-backed range;
 /// unlike M1's fixed two-register probe, this validates the authoritative
