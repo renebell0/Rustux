@@ -170,36 +170,49 @@ pub fn ap_timer_tick() {
 }
 
 // ---------------------------------------------------------------------------
-// Kernel workqueue — the first real cross-cpu work distribution.
+// Kernel workqueue — per-cpu rings, the first real cross-cpu work
+// distribution.
 //
-// queue_work() posts (fn, arg) into a locked ring and kicks an AP with
-// IRQ_IPI; the AP's idle loop drains the ring after every hlt wake (the
-// 100 Hz IRQ_APTIMER tick is the latency backstop). Work runs on the
-// AP's own park stack in thread-ish context — NOT irq context — with
-// the same leaf-ish contract as smp::call callees: no sleeping, no
-// locks the target might already hold. This is the degenerate
-// scheduler the real run queues will replace.
+// queue_work() picks a target cpu round-robin; queue_work_to(cpu)
+// pins one. Items land in that cpu's own WORK_Q ring under WORK_LOCK;
+// a wake IPI (IRQ_IPI — it does no work itself, just interrupts the
+// target's hlt) makes the drain run now, with the target's periodic
+// tick as the latency backstop. Every cpu drains ONLY its own ring:
+// APs in the park loop, the BSP at both idle-hlt sites in user.rs —
+// cpu 0 participates like any other. Work runs on the draining cpu's
+// own kernel stack in thread-ish context — NOT irq context — with
+// the same leaf-ish contract as smp::call callees: IRQ-safe (an
+// IRQ_APTIMER/IPI can preempt it), no sleeping, no locks the target
+// might already hold. This is the degenerate scheduler the real run
+// queues will replace.
 // ---------------------------------------------------------------------------
 
 const WORK_CAP: usize = 32;
+/// One ring per cpu slot (cpu_id space 0..=MAX_APS; ids are dense —
+/// BSP is 0, APs are 1..=nap — so cpu < N_CPUS is the online check).
+const WORK_SLOTS: usize = MAX_APS + 1;
 
+#[derive(Clone, Copy)]
 struct WorkSlot {
     f: u64,
     arg: u64,
 }
 
 static WORK_LOCK: AtomicBool = AtomicBool::new(false);
-static mut WORK_Q: [WorkSlot; WORK_CAP] = [const { WorkSlot { f: 0, arg: 0 } }; WORK_CAP];
-static WORK_HEAD: AtomicUsize = AtomicUsize::new(0);
-static WORK_TAIL: AtomicUsize = AtomicUsize::new(0);
-/// Items dropped because the ring was full or the lock would not
-/// come free within the spin budget — proof surface, not silent loss.
+static mut WORK_Q: [[WorkSlot; WORK_CAP]; WORK_SLOTS] =
+    [[const { WorkSlot { f: 0, arg: 0 } }; WORK_CAP]; WORK_SLOTS];
+static WORK_HEAD: [AtomicUsize; WORK_SLOTS] = [const { AtomicUsize::new(0) }; WORK_SLOTS];
+static WORK_TAIL: [AtomicUsize; WORK_SLOTS] = [const { AtomicUsize::new(0) }; WORK_SLOTS];
+/// Items dropped because the ring was full, the cpu is offline, or
+/// the lock would not come free within the spin budget — proof
+/// surface, not silent loss.
 static WORK_DROPPED: AtomicU64 = AtomicU64::new(0);
-/// Round-robin target for queue_work kicks — spreads wake IPIs.
-static WORK_NEXT: AtomicUsize = AtomicUsize::new(1);
+/// Round-robin target for unbound queue_work — spreads posts and
+/// wake IPIs across every online cpu, BSP included.
+static WORK_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Spin-lock acquire with a bounded budget: a wedged holder must not
-/// hang the boot path or an AP's idle loop forever. Returns false on
+/// hang the boot path or an idle loop forever. Returns false on
 /// timeout — callers degrade to drop/skip, never block.
 fn work_lock() -> bool {
     let mut spins = 0u32;
@@ -220,68 +233,99 @@ fn work_unlock() {
     WORK_LOCK.store(false, Ordering::Release);
 }
 
-/// Post `f(arg)` to the shared work ring and kick a round-robin AP.
-/// Returns false when the ring is full or the lock timed out — the
+/// Wake `cpu`'s idle loop with IRQ_IPI. The IPI does no work — it
+/// just interrupts the target's hlt so its next drain runs now.
+/// cpu 0 kicks through the BSP apic id recorded at start(); a cpu
+/// whose id was never recorded (cpu_id >= MAX_APS edge, or offline)
+/// gets no kick and relies on its own tick.
+fn work_kick(cpu: usize) {
+    let id = ap_apic_id(cpu);
+    if id != 0 {
+        apic::ipi_vec(id, apic::IRQ_IPI as u8);
+    }
+}
+
+/// Post `f(arg)` to cpu `cpu`'s ring and kick it. Returns false when
+/// the cpu is offline, the ring is full, or the lock timed out — the
 /// item is dropped (counted), never queued halfway.
-pub fn queue_work(f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
+pub fn queue_work_to(cpu: u32, f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
+    let c = cpu as usize;
+    if c >= WORK_SLOTS || (c != 0 && c >= N_CPUS.load(Ordering::Acquire) as usize) {
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     if !work_lock() {
         WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    // SAFETY: WORK_Q/WORK_HEAD/WORK_TAIL are only touched under
-    // WORK_LOCK; indices are masked to the ring.
-    let q = unsafe { &mut *core::ptr::addr_of_mut!(WORK_Q) };
-    let head = WORK_HEAD.load(Ordering::Relaxed);
-    let tail = WORK_TAIL.load(Ordering::Relaxed);
+    // SAFETY: WORK_Q[c]/WORK_HEAD[c]/WORK_TAIL[c] are only touched
+    // under WORK_LOCK; c < WORK_SLOTS is checked above; indices are
+    // masked to the ring.
+    let (ring, head, tail) = unsafe {
+        (
+            &mut (*core::ptr::addr_of_mut!(WORK_Q))[c],
+            WORK_HEAD[c].load(Ordering::Relaxed),
+            WORK_TAIL[c].load(Ordering::Relaxed),
+        )
+    };
     if (tail + 1) % WORK_CAP == head {
         work_unlock();
         WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    q[tail].f = f as usize as u64;
-    q[tail].arg = arg;
-    WORK_TAIL.store((tail + 1) % WORK_CAP, Ordering::Relaxed);
+    ring[tail].f = f as usize as u64;
+    ring[tail].arg = arg;
+    WORK_TAIL[c].store((tail + 1) % WORK_CAP, Ordering::Relaxed);
     work_unlock();
-    // Wake one AP so the item doesn't wait a full tick period. The
-    // IPI does no work itself — it just interrupts the target's hlt.
-    let n = N_CPUS.load(Ordering::Acquire) as usize;
-    if n > 1 {
-        let c = WORK_NEXT.fetch_add(1, Ordering::Relaxed) % (n - 1) + 1;
-        let id = ap_apic_id(c);
-        if id != 0 {
-            apic::ipi_vec(id, apic::IRQ_IPI as u8);
-        }
-    }
+    work_kick(c);
     true
 }
 
-/// Drain every queued work item and run it — called from the AP idle
-/// loop after each hlt wake. Items are popped under the lock into a
-/// local batch, then run unlocked so a slow fn can't stall pushers.
-/// Safe on any cpu; only APs call it today (the BSP's idle path is
-/// the UP scheduler's, unchanged).
+/// Post `f(arg)` to a round-robin online cpu's ring — the unbound
+/// form for work any cpu may run.
+pub fn queue_work(f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
+    let n = N_CPUS.load(Ordering::Acquire) as usize;
+    if n == 0 {
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    let c = WORK_NEXT.fetch_add(1, Ordering::Relaxed) % n;
+    queue_work_to(c as u32, f, arg)
+}
+
+/// Drain up to 8 items from the CALLING cpu's ring and run them —
+/// called from the AP park loop and both BSP idle-hlt sites after
+/// every wake. Items are popped under the lock into a local batch,
+/// then run unlocked so a slow fn can't stall pushers, and the fn
+/// may itself queue_work (the lock is free by then). current_cpu()
+/// picks the ring: APs drain their own, the BSP drains ring 0.
 pub fn work_drain() {
+    let c = current_cpu() as usize;
+    if c >= WORK_SLOTS {
+        return;
+    }
     if !work_lock() {
         return;
     }
     let mut batch = [(0u64, 0u64); 8];
     let mut n = 0usize;
-    // SAFETY: same WORK_LOCK discipline as queue_work.
-    let q = unsafe { &*core::ptr::addr_of!(WORK_Q) };
-    let mut h = WORK_HEAD.load(Ordering::Relaxed);
-    let tail = WORK_TAIL.load(Ordering::Relaxed);
+    // SAFETY: same WORK_LOCK discipline as queue_work_to; c bounds
+    // checked above.
+    let q = unsafe { &(*core::ptr::addr_of!(WORK_Q))[c] };
+    let mut h = WORK_HEAD[c].load(Ordering::Relaxed);
+    let tail = WORK_TAIL[c].load(Ordering::Relaxed);
     while h != tail && n < batch.len() {
         batch[n] = (q[h].f, q[h].arg);
         n += 1;
         h = (h + 1) % WORK_CAP;
     }
-    WORK_HEAD.store(h, Ordering::Relaxed);
+    WORK_HEAD[c].store(h, Ordering::Relaxed);
     work_unlock();
     for &(f, arg) in &batch[..n] {
         if f == 0 {
             continue;
         }
-        // SAFETY: f was posted by queue_work from a kernel fn
+        // SAFETY: f was posted by queue_work* from a kernel fn
         // pointer; u64<->fn-ptr transmute is size-preserving.
         let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
         fun(arg);
@@ -705,6 +749,11 @@ pub fn start(con: &mut Console) {
         return;
     };
     let bsp = apic::lapic_id();
+    // Slot 0 is the BSP's cpu_id — APs never write it (their ids
+    // start at 1), so it is free to hold the BSP's apic id. This is
+    // what lets work_kick(0)/call(0)-style IPIs find the BSP from
+    // any cpu without a lapic_id() self-read.
+    AP_APICID[0].store(bsp, Ordering::Release);
     let mut aps = [0u32; MAX_APS];
     let mut nap = 0usize;
     for &id in &m.procs[..m.n_procs] {
@@ -964,31 +1013,56 @@ pub fn start(con: &mut Console) {
         n_live
     );
 
-    // Workqueue proof: post WORK_PROBES items across the ring; each
-    // AP's idle loop drains them after its next hlt wake (IPI kick
-    // or 100 Hz tick backstop). work_probe records which cpu ran it
-    // — the first real cross-cpu work distribution.
+    // Workqueue proof: per-cpu rings + pinned posts. 4 items pinned
+    // to cpu 0 (the BSP — its ring only drains when the BSP itself
+    // pumps work_drain(), which the proof does in the wait loop below
+    // standing in for the idle-hlt sites), 4 pinned to cpu 1, 4
+    // unbound round-robin. work_probe records the running cpu, so a
+    // pinned item that ran elsewhere — or not at all — reads as a
+    // clean failure.
     const WORK_PROBES: usize = 12;
-    for i in 0..WORK_PROBES {
-        queue_work(work_probe, i as u64);
+    let want = [0u64, 0, 0, 0, 1, 1, 1, 1, u64::MAX, u64::MAX, u64::MAX, u64::MAX];
+    for (i, &w) in want.iter().enumerate() {
+        if w == u64::MAX {
+            queue_work(work_probe, i as u64);
+        } else {
+            queue_work_to(w as u32, work_probe, i as u64);
+        }
     }
-    delay_us(300_000);
+    // Pump cpu 0's ring while the APs drain theirs — the BSP is busy
+    // in start() and never reaches an idle-hlt site during this
+    // window, so without the pump ring-0 items would wait for the
+    // first post-boot idle. Bounded wait: all-done early-out or the
+    // 300 ms ceiling.
+    let mut waited = 0u64;
+    while waited < 300_000 {
+        work_drain();
+        let pending = WORK_DONE[..WORK_PROBES]
+            .iter()
+            .any(|d| d.load(Ordering::Relaxed) == 0);
+        if !pending {
+            break;
+        }
+        delay_us(1_000);
+        waited += 1_000;
+    }
     let mut wok = 0usize;
-    let mut on_aps = 0usize;
+    let mut routed = 0usize;
     for i in 0..WORK_PROBES {
         if WORK_DONE[i].load(Ordering::Relaxed) != 0 {
             wok += 1;
-            if WORK_CPU[i].load(Ordering::Relaxed) != 0 {
-                on_aps += 1;
+            let ran = WORK_CPU[i].load(Ordering::Relaxed);
+            if want[i] == u64::MAX || ran == want[i] {
+                routed += 1;
             }
         }
     }
     crate::kprintln!(
         *con,
-        "rustux: smp: kernel workqueue {}/{} ran, {}/{} on APs (dropped {})",
+        "rustux: smp: kernel workqueue {}/{} ran, {}/{} routed (dropped {})",
         wok,
         WORK_PROBES,
-        on_aps,
+        routed,
         WORK_PROBES,
         WORK_DROPPED.load(Ordering::Relaxed)
     );

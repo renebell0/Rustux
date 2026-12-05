@@ -59281,6 +59281,11 @@ fn block_switch() -> ! {
         // wake makes the next pick find a Runnable task.
         // SAFETY: halts with interrupts enabled, masks again after.
         unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+        // Idle wake: drain this cpu's (ring 0) workqueue before
+        // re-parking — same contract as the AP park loop. Work fns
+        // are IRQ-safe leaf fns; IF is clear here so they run to
+        // completion without a tick preempting mid-item.
+        crate::smp::work_drain();
     }
 }
 
@@ -59599,6 +59604,10 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     // SAFETY: halts with interrupts enabled, masks
                     // again after — same idiom as block_switch.
                     unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+                    // Same idle-wake drain as block_switch: this
+                    // loop IS the dominant idle state, so ring-0
+                    // work must be picked up here too.
+                    crate::smp::work_drain();
                     if let Some(n) = pick_ready() {
                         if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
                             .as_ref().is_some_and(|t| t.kf_sp != 0)

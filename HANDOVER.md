@@ -14451,3 +14451,67 @@ wait machinery.
 - 447/447 recorded cases, gate passed, selftest PASS first-try.
 - audit: CVE-2022-48721 is the only waitqueue-class hit — consumer bug,
   none in kernel/sched/wait.c proper. Zero findings.
+## run-549 — per-cpu work rings + the BSP joins the drain
+
+run-548's workqueue was asymmetric: one global ring, only APs
+drained, and cpu 0 could never run work. This rung makes the rings
+per-cpu and lets every cpu — BSP included — pull from its own.
+
+WORK_Q[WORK_SLOTS=MAX_APS+1][WORK_CAP=32] — one ring per cpu_id
+slot, still under the single WORK_LOCK (hold times are nanoseconds;
+a second lock buys nothing). cpu_ids are dense by construction
+(BSP=0, AP i+1) so `cpu < N_CPUS` is the online check — no
+AP_ONLINE indexing edge, works even for the cpu_id==MAX_APS corner
+whose AP_ONLINE/AP_APICID slots don't exist (pre-existing array
+size quirk, unchanged).
+
+queue_work_to(cpu, f, arg) is the pinned form: bounds + online
+check, push under lock, work_kick(cpu) sends IRQ_IPI. queue_work()
+keeps the unbound signature and now round-robins across ALL online
+cpus including 0 (was APs-only). work_kick resolves the target's
+apic id via ap_apic_id() uniformly — which required storing the
+BSP's id in AP_APICID[0] at start() (slot 0 is unreachable by APs,
+cpu_id starts at 1, so the slot was free; ap_apic_id(0) previously
+returned 0 and no caller noticed). A cpu with no recorded id —
+the cpu_id==8 edge, or MADT-less firmware — simply gets no kick
+and relies on its own tick; documented, not silent.
+
+work_drain() now picks its ring from current_cpu() — APs drain
+their own unchanged, the BSP drains ring 0. The BSP joins at BOTH
+idle-hlt sites in user.rs: block_switch (wait4-blocked idle) and
+the sched_dispatch tick-idle loop — the dominant idle state, so
+ring-0 work cannot stall there. Both call it after the
+sti;hlt;cli wake with IF clear, so items run to completion
+unpreempted; the leaf-ish IRQ-safe contract already covers the
+tick-idle site running inside the timer's IRQ frame (APs can be
+IRQ-preempted mid-work anyway, so IRQ-safety was never optional).
+
+Boot proof upgraded for routing, not just execution: 4 items
+pinned to cpu 0, 4 to cpu 1, 4 unbound. The BSP is busy inside
+smp::start during the wait — it never reaches an idle site — so
+the proof pumps work_drain() itself in a bounded 300 ms loop
+(early-out when all 12 are done); that is the same function the
+idle sites call, so the mechanism is proven and the two-line
+idle wiring is review-verifiable. work_probe records the running
+cpu; "routed" counts pinned items that ran on their target.
+Result: `kernel workqueue 12/12 ran, 12/12 routed (dropped 0)` —
+cpu-0 items provably executed on the BSP.
+
+Gate: `make run` exit 33 (twice — once pre-clippy-fix, once
+final), frames 174502->174502 zero leak, 3/3 APs, echo 4/4,
+remote call 4/4, shootdown 3/3, ticks 3/3, resched kicks 3/3,
+workqueue 12/12 routed, smptest ok, 256/256 fuzz sites clean,
+clippy clean (fixed: unnecessary u32 cast, two needless_range_loop
+in the proof; only pre-existing .intel_syntax remains).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. needs_validation/notes: cpu_id==MAX_APS(8) APs run and
+drain their ring but can't be recorded in AP_ONLINE/AP_APICID
+(pre-existing MAX_APS array bound, not this rung) and get no IPI
+kick — tick backstop only; ring-0 items posted while the BSP is
+in non-idle kernel code wait for the next idle site or tick —
+expected, same as any cpu's ring; WORK_LOCK remains single-global
+— per-cpu locks are a scaling rung if contention ever shows.
+cve-now `CPU hotplug workqueue` sweep: device-hotplug/driver races
+only (thunderbolt stack OOB, vp_vdpa remove UAF, t7xx alignment) —
+N/A, no hotplug, no device teardown, static rings.
