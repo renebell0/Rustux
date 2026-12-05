@@ -1,0 +1,4 @@
+# GSP firmware blobs are proprietary-redistributable and huge — never committed.
+# Fetch with tools/fetch-gsp-fw.py; see docs/nvdriver-integration.md.
+*
+!.gitignore

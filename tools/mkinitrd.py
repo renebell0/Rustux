@@ -53,6 +53,23 @@ for path, arc in zip(sys.argv[1::2], sys.argv[2::2]):
     out += entry(arc, data, ino, 0o100000 | mode)
     ino += 1
     manifest.append("%s %08x\n" % (arc, zlib.crc32(data)))
+# GSP firmware drop-in mirror: anything under kernel/user/gspfw/ is
+# included at its path relative to that root — hardware-day firmware
+# integration is "fetch-gsp-fw.py --out kernel/user/gspfw/nvidia/<ver>,
+# rename to the canonical blob name, make". Absent directory = zero cost,
+# zero behavior change; blobs are gitignored, never committed.
+GSPFW_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "kernel", "user", "gspfw")
+if os.path.isdir(GSPFW_ROOT):
+    for root, _dirs, files in os.walk(GSPFW_ROOT):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, GSPFW_ROOT)
+            data = load(full)
+            out += entry(rel, data, ino)
+            ino += 1
+            manifest.append("%s %08x\n" % (rel, zlib.crc32(data)))
+
 # rustux.manifest: "name crc32" per regular member — the installer
 # re-reads every member and refuses to write a disk built from a
 # corrupted initrd (a dropped firmware read once left a 70KiB zero

@@ -3292,6 +3292,19 @@ pub fn bigfw_transport_selftest() -> bool {
             break;
         }
     }
+    // Drop-in firmware mirror probe: if a real GSP blob was dropped into
+    // kernel/user/gspfw at the canonical R620 path, the initrd mirror must
+    // surface it through production firmware_load. Informational — the blob
+    // is gitignored and absent on most machines, so presence is verified
+    // when available but never required.
+    if let Some(real) = firmware_load(b"nvidia/620.70.06/gsp_ga10x.bin") {
+        let present = real.len() > 1 << 20 && real[..4] == [0x7f, b'E', b'L', b'F'];
+        crate::log::printk(format_args!(
+            "rustux: nvdriver: gspfw mirror live — R620 blob {} bytes, elf {present}",
+            real.len()
+        ));
+        ok = ok && present;
+    }
     free_scattered_runs(&runs[..n], ORDER);
     // Zero-leak discipline is the gate-level frames invariant; here just
     // confirm the failure paths allocate nothing on garbage input.
