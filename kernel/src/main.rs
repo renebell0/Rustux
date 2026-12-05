@@ -45,6 +45,7 @@ mod pci;
 mod pio;
 mod rand;
 mod rtc;
+mod sound;
 mod surgeon;
 mod syscall;
 mod uart;
@@ -1767,6 +1768,9 @@ pub(crate) fn rustux_main(
     // tracks num_pages, deflate returns frames to the allocator.
     virtio::balloon_init();
     virtio::scsi_init();
+    // virtio-snd: ALSA card + PCM device registration — the
+    // control queue answers PCM_INFO at probe; streaming is later.
+    virtio::snd_probe();
     // virtio-net: second NIC next to the e1000e — its own RX/TX
     // virtqueues, ARP round-trip proves the datapath (socket-layer
     // NIC dispatch is a later rung).
