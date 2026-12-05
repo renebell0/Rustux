@@ -151,6 +151,70 @@ pub fn call(cpu: u32, f: extern "C" fn(u64) -> u64, arg: u64) -> Option<u64> {
     None
 }
 
+/// TLB-shootdown callees — posted through call() like any remote work.
+/// Each runs on the TARGET cpu, so the invalidation hits that cpu's
+/// own TLB (the whole point: the sender cannot flush a remote TLB).
+extern "C" fn shoot_invlpg(arg: u64) -> u64 {
+    // arg = linear address; invalidates whatever TLB entry covers it —
+    // including a stale 2 MiB large-page entry after a PDE split.
+    // SAFETY: invlpg on any canonical VA is architecturally legal,
+    // present or not; ring-0 IPI context.
+    unsafe {
+        core::arch::asm!(
+            "invlpg [{}]",
+            in(reg) arg,
+            options(nostack, preserves_flags),
+        );
+    }
+    1
+}
+
+extern "C" fn shoot_flush_tlb(_arg: u64) -> u64 {
+    // Full non-global TLB flush on THIS cpu: read CR3 and write the
+    // same value back — flushes whatever mm is CURRENTLY loaded
+    // without assuming kernel_pml4. Today APs only ever run
+    // kernel_pml4, but hardcoding it would force the wrong mm onto an
+    // AP once the scheduler lets APs run user tasks (the Alpha
+    // shootdown CVEs are exactly this class: flush the loaded
+    // context, never an assumed one). Kernel mappings aren't global,
+    // so nothing survives the reload.
+    let cr3: u64;
+    // SAFETY: ring-0 CR3 read/write on the AP's own cpu; the write
+    // value is the just-read root, architecturally a no-op switch
+    // that still flushes the TLB.
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nostack, preserves_flags));
+        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+    }
+    1
+}
+
+/// Run `f(arg)` on every online AP (cpu 0 excluded — the caller
+/// invalidates its own TLB at the mutation site) and count acks.
+/// No-op before APs exist; a timed-out cpu just isn't counted, so
+/// callers should treat acked < online as "a cpu may be stale".
+fn shootdown_with(f: extern "C" fn(u64) -> u64, arg: u64) -> usize {
+    let mut acked = 0usize;
+    for c in 1..cpu_count() {
+        if ap_online(c as usize) && call(c, f, arg).is_some() {
+            acked += 1;
+        }
+    }
+    acked
+}
+
+/// Single-page shootdown: every online AP invlpg's `va`. Use after
+/// mutating a shared (kernel-half) translation covering `va`.
+pub fn shootdown_invlpg(va: u64) -> usize {
+    shootdown_with(shoot_invlpg, va)
+}
+
+/// Full-flush shootdown: every online AP reloads CR3. Use after
+/// range-sized shared-table mutations (e.g. mark_physmap_uc splits).
+pub fn shootdown_all() -> usize {
+    shootdown_with(shoot_flush_tlb, 0)
+}
+
 /// Remote-call proof target: arg is the expected cpu_id; returns
 /// magic | (actual_cpu << 32) on match, 0 on mismatch — a wrong-CPU
 /// delivery or stale TSC_AUX reads as a clean failure, not a crash.
@@ -629,6 +693,20 @@ pub fn start(con: &mut Console) {
         "rustux: smp: remote IPI call {}/{} ({} APs + BSP)",
         cok,
         n_live + 1,
+        n_live
+    );
+
+    // TLB-shootdown proof: the same call() machinery drives real
+    // invlpg/CR3-flush work on every AP — the mechanism mm.rs's
+    // shared-table mutations rely on once APs share the tables.
+    let sd_all = shootdown_all();
+    let sd_pg = shootdown_invlpg(mm::kernel_pml4());
+    crate::kprintln!(
+        *con,
+        "rustux: smp: tlb shootdown flush {}/{} invlpg {}/{}",
+        sd_all,
+        n_live,
+        sd_pg,
         n_live
     );
 }
