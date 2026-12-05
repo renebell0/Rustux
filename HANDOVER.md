@@ -14426,3 +14426,28 @@ refcount tracking, ucsi workqueue-teardown UAF, drm scheduler
 job-pointer race) — all need refcounting/teardown/dynamic-alloc
 machinery this queue deliberately lacks (kernel-lifetime static
 ring, no teardown path). N/A.
+
+## ports-waitqueue: second wave-2 port — kernel/sched/wait.c core
+
+Waitqueues chosen over workqueues (8891 lines of inherently-concurrent
+machinery — exceeds a single session's safe execution budget; remains
+the next big wave-2 target). Distilled extraction model again: verbatim
+bodies from wait.c + the include/linux/wait.h inline layer — priority
+front-block insertion scan, exclusive tail add, __wake_up_common scan
+incl. POLL_EXCLUSIVE single-wake semantics and the nr_exclusive
+termination countdown, autoremove/woken wake functions, prepare/finish
+wait machinery.
+
+- default_wake_function modeled faithfully: mode-intersection decides,
+  success moves task to TASK_RUNNING, already-running returns 0 and the
+  scan must skip — both cases exercised in the corpus.
+- HARNESS-SELF-BUG caught during bring-up: re-adding an already-linked
+  entry circular-list corruption hung BOTH sides identically — fixed in
+  the harness spec (adds on linked entries are no-ops), documented as
+  the exact misuse class behind CVE-2022-48721 (smc private entry
+  transfer). Non-static extraction symbols also broke record-time
+  linking (multiple definition vs the textual-inclusion model) —
+  static-ized; multi-line definitions need manual attention in the sed.
+- 447/447 recorded cases, gate passed, selftest PASS first-try.
+- audit: CVE-2022-48721 is the only waitqueue-class hit — consumer bug,
+  none in kernel/sched/wait.c proper. Zero findings.
