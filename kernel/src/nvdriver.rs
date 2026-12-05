@@ -2682,3 +2682,218 @@ pub fn sec2_exec_selftest() -> bool {
     ok = ok && matches!(execute_sec2_booter_load(&mut m5, &desc), Err(nv_rs_abi::NvStatus(0xffff)));
     ok
 }
+
+/// Full-boot orchestration capstone: execute_gsp_boot_with_abi driven end to
+/// end in qemu. The composition half (run-524) proved what is written; this
+/// proves the EXECUTION choreography against a scripted-device mock — queue
+/// pointer resets first, bootstrap register writes before any RPC publish,
+/// the exact outbound RPC sequence (SET_SYSTEM_INFO -> SET_REGISTRY ->
+/// GET_GSP_STATIC_INFO -> INIT_POST_OBJGPU) byte-decoded from the ring pages
+/// they land in, sysinfo payload layout exactness, the INIT_DONE handshake
+/// consumed through the production recv path, phase machine reaching Ready,
+/// and both failure semantics: never-arriving INIT_DONE -> bounded timeout,
+/// nonzero rpc_result -> exact status propagation. Device frames are built
+/// with run-520's independently validated primitives — non-circular.
+struct BootMock {
+    log: [(u32, u32); 128],
+    log_len: usize,
+    cmdq_head: u32,
+    msgq_head: u32,
+    msgq_tail: u32,
+    post_init_done: bool,
+}
+
+impl BootMock {
+    fn new(post: bool) -> Self {
+        BootMock {
+            log: [(0, 0); 128],
+            log_len: 0,
+            cmdq_head: 0,
+            msgq_head: 0,
+            msgq_tail: 0,
+            post_init_done: post,
+        }
+    }
+}
+
+impl nv_rs_core::gpu::registers::RegisterIo for BootMock {
+    fn read32(&mut self, offset: u32) -> Result<u32, nv_rs_abi::NvStatus> {
+        match offset {
+            0x11_0c00 => Ok(self.cmdq_head),
+            0x11_0c04 => Ok(self.cmdq_head), // device consumes instantly
+            0x11_0c80 => Ok(self.msgq_head),
+            0x11_0c84 => Ok(self.msgq_tail),
+            _ => Ok(0), // sequencer/reset reads: benign zero
+        }
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        if self.log_len < self.log.len() {
+            self.log[self.log_len] = (offset, value);
+            self.log_len += 1;
+        }
+        match offset {
+            0x11_0c00 => {
+                self.cmdq_head = value;
+                // Device posts INIT_DONE once both boot RPCs are published.
+                if self.post_init_done && value == 2 {
+                    self.msgq_head = 1;
+                }
+            }
+            0x11_0c84 => self.msgq_tail = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl nv_rs_core::gpu::gsp_sequencer::SequencerHost for BootMock {
+    fn delay_us(&mut self, _us: u32) {}
+    fn store_reg(&mut self, _index: u32, _value: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        Ok(())
+    }
+    fn core_op(&mut self, _op: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        Ok(())
+    }
+}
+
+pub fn gsp_boot_execute_selftest() -> bool {
+    use nv_rs_core::gpu::chip_arch::BootId;
+    use nv_rs_core::gpu::gsp_boot::GspFwWprMeta;
+    use nv_rs_core::gpu::gsp_rpc::{
+        event, func, pack_message, unpack_message, BootPhase, GspAbiVersion, RpcHeader,
+        MSG_PAGE_BYTES,
+    };
+    use nv_rs_core::gpu::gsp_transport::{
+        execute_gsp_boot_with_abi, prepare_gsp_boot, write_ring_pages, GspBootConfig,
+    };
+    // Firmware fixture identical to run-524's composition proof.
+    const FW_ORDER: usize = 3;
+    let Some(fw_phys) = kalloc::alloc_frames(FW_ORDER) else {
+        return false;
+    };
+    let fw_len = PAGE as usize * (1 << FW_ORDER);
+    // SAFETY: owned frames for the duration.
+    let fw = unsafe { core::slice::from_raw_parts_mut(mm::pmap(fw_phys) as *mut u8, fw_len) };
+    for b in fw.iter_mut() {
+        *b = 0;
+    }
+    build_gsp_elf(fw);
+    let fwref: &[u8] = fw;
+    let boot_id = BootId::decode(0, 0x172 << 20);
+    let cfg = GspBootConfig {
+        boot_id,
+        fb_size: 24u64 << 30,
+        wpr_meta_dma: 0x1000_0000,
+        radix3_elf_dma: 0x2000_0000,
+        bootloader_dma: 0x3000_0000,
+        bootloader_size: 24 << 10,
+        signature_dma: 0x4000_0000,
+        crash_report_dma: 0x5000_0000,
+        crash_report_size: 0x1000,
+        ring_pages: 4,
+        max_poll_iters: 64,
+        confidential_compute: false,
+    };
+    let mut meta = GspFwWprMeta::zeroed();
+    let plan = match prepare_gsp_boot(fwref, &cfg, &mut meta, GspAbiVersion::R580) {
+        Ok(p) => p,
+        Err(_) => {
+            kalloc::free_frames_order(fw_phys, FW_ORDER);
+            return false;
+        }
+    };
+    let mut ok = true;
+    // Device script: a valid INIT_DONE frame pre-loaded at msgq page 0.
+    let mut cmdq = [0u8; 4 * 4096];
+    let mut msgq = [0u8; 4 * 4096];
+    let mut scratch = [0u8; 4096];
+    {
+        let mut hdr = RpcHeader::request(event::GSP_INIT_DONE, 0, 0, 0);
+        hdr.rpc_result = 0;
+        hdr.rpc_result_private = 0;
+        let mut tmp = [0u8; 4096];
+        let Ok((total, _)) = pack_message(&mut tmp, 0, &hdr, &[]) else {
+            kalloc::free_frames_order(fw_phys, FW_ORDER);
+            return false;
+        };
+        if write_ring_pages(&mut msgq, 4, 0, &tmp[..total]).is_err() {
+            kalloc::free_frames_order(fw_phys, FW_ORDER);
+            return false;
+        }
+    }
+    // 1. Happy path.
+    let mut host = BootMock::new(true);
+    let outcome = execute_gsp_boot_with_abi(
+        &mut host, plan, &cfg, &mut cmdq, &mut msgq, &mut scratch, GspAbiVersion::R580,
+    );
+    let Ok(outcome) = outcome else {
+        kalloc::free_frames_order(fw_phys, FW_ORDER);
+        return false;
+    };
+    ok = ok && outcome.indices.phase == BootPhase::Ready;
+    ok = ok && outcome.init_done_received;
+    // Write-log ordering: first two writes are the queue-pointer resets.
+    // Exactly 10 writes in the happy path: 2 queue resets + 3 bootstrap
+    // (MAILBOX0/1 + FALCON_OS) + 4 cmdq head publishes + 1 msgq tail update.
+    ok = ok && host.log_len == 10;
+    ok = ok && host.log[0] == (0x11_0c00, 0) && host.log[1] == (0x11_0c84, 0);
+    // Bootstrap writes (nonzero MAILBOX/FALCON_OS) precede the first nonzero
+    // cmdq head publish.
+    let first_publish = host.log[..host.log_len]
+        .iter()
+        .position(|&(o, v)| o == 0x11_0c00 && v != 0);
+    let any_bootstrap = host.log[..host.log_len]
+        .iter()
+        .position(|&(o, _)| o != 0x11_0c00 && o != 0x11_0c84);
+    ok = ok && matches!((first_publish, any_bootstrap), (Some(p), Some(b)) if b < p);
+    // 2. Ring decode: four outbound RPCs in exact order at pages 0..3.
+    let decode_fn = |page: usize| -> Option<u32> {
+        match unpack_message(&cmdq[page * MSG_PAGE_BYTES..(page + 1) * MSG_PAGE_BYTES]) {
+            Ok((_, hdr, _)) => Some(hdr.function),
+            Err(_) => None,
+        }
+    };
+    ok = ok && decode_fn(0) == Some(func::GSP_SET_SYSTEM_INFO);
+    ok = ok && decode_fn(1) == Some(func::SET_REGISTRY);
+    ok = ok && decode_fn(2) == Some(func::GET_GSP_STATIC_INFO);
+    ok = ok && decode_fn(3) == Some(func::GSP_INIT_POST_OBJGPU);
+    // 3. sysinfo payload layout: fb_size@0, chip_id@8, wpr_meta@24, radix3@32.
+    if let Ok((_, hdr, pl)) = unpack_message(&cmdq[..MSG_PAGE_BYTES]) {
+        ok = ok && hdr.function == func::GSP_SET_SYSTEM_INFO && pl.len() == 64;
+        ok = ok && u64::from_le_bytes(pl[0..8].try_into().unwrap_or([0; 8])) == cfg.fb_size;
+        ok = ok && u32::from_le_bytes(pl[8..12].try_into().unwrap_or([0; 4])) == cfg.boot_id.chip_id;
+        ok = ok && u64::from_le_bytes(pl[24..32].try_into().unwrap_or([0; 8])) == cfg.wpr_meta_dma;
+        ok = ok && u64::from_le_bytes(pl[32..40].try_into().unwrap_or([0; 8])) == cfg.radix3_elf_dma;
+    } else {
+        ok = false;
+    }
+    // 4. Negative: INIT_DONE never posted -> bounded timeout. Buffers reused
+    // across iterations (execute resets its own indices each time) to keep
+    // the stack footprint at one ring pair.
+    for b in msgq.iter_mut() {
+        *b = 0;
+    }
+    let mut host2 = BootMock::new(false);
+    let r2 = execute_gsp_boot_with_abi(
+        &mut host2, plan, &cfg, &mut cmdq, &mut msgq, &mut scratch, GspAbiVersion::R580,
+    );
+    ok = ok && matches!(r2, Err(nv_rs_abi::NvStatus(0x65)));
+    // 5. Negative: INIT_DONE with rpc_result 0x1f -> exact status propagation.
+    {
+        let mut hdr = RpcHeader::request(event::GSP_INIT_DONE, 0, 0, 0);
+        hdr.rpc_result = 0x1f;
+        hdr.rpc_result_private = 0;
+        let mut tmp = [0u8; 4096];
+        if let Ok((total, _)) = pack_message(&mut tmp, 0, &hdr, &[]) {
+            let _ = write_ring_pages(&mut msgq, 4, 0, &tmp[..total]);
+        }
+    }
+    let mut host3 = BootMock::new(true);
+    let r3 = execute_gsp_boot_with_abi(
+        &mut host3, plan, &cfg, &mut cmdq, &mut msgq, &mut scratch, GspAbiVersion::R580,
+    );
+    ok = ok && matches!(r3, Err(nv_rs_abi::NvStatus(0x1f)));
+
+    kalloc::free_frames_order(fw_phys, FW_ORDER);
+    ok
+}

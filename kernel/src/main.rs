@@ -2141,6 +2141,9 @@ pub(crate) fn rustux_main(
     let nv_sec2 = nvdriver::sec2_exec_selftest();
     kprintln!(con, "rustux: nvdriver: SEC2 booter-load execution selftest {nv_sec2}");
     assert!(nv_sec2);
+    let nv_exec = nvdriver::gsp_boot_execute_selftest();
+    kprintln!(con, "rustux: nvdriver: full-boot orchestration execute selftest {nv_exec}");
+    assert!(nv_exec);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
