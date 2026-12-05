@@ -13326,3 +13326,59 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `proc iomem memory map information disclosure` + `procfs information disclosure` sweeps: only CVE-2019-8998 (BlackBerry QNX procfs — N/A); class: info disclosure — physical address ranges only, no virtual/kernel pointers, world-readable like upstream's 0444 iomem.
 - Audit: scoped self-audit — read-only snapshot-at-open, bounded 512-entry walk, no allocations, kind byte written once at boot before any reader; needs_validation: EFI-type granularity collapsed to 5 labels (loader/runtime regions can't be distinguished from holes), no child-resource tree.
 - Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, `iomem map ok`.
+
+## nvdriver M2 — host timer/delay + GSP-sequencer adapter (Dec 5)
+
+The timer/delay service now exists as native Rust rather than the C shim's
+nano_timer_adapter: HostClock is a calibrated TSC monotonic clock (frequency
+from rtc::tsc_hz's bounded PIT calibration, cached after first use) with
+monotonic_ns() and a round-up div_ceil busywait delay_us — rounding up so a
+requested delay never returns early, degenerate calibrations (<1 MHz) rejected
+rather than manufacturing a meaningless clock. GspSequencerIo implements
+nv_rs_core::gpu::gsp_sequencer::SequencerHost over the proven Bar0Io: delay_us
+backed by HostClock, store_reg into the sequencer's eight-slot save area with
+invalid-index INVALID_ARGUMENT, core_op fail-closed NOT_SUPPORTED until
+Falcon/RISC-V owner-specific reset/wait operations exist. Register-only
+sequencer streams (REG_WRITE/REG_MODIFY/REG_STORE/REG_POLL/DELAY_US) are fully
+usable. GPU-time delay paths (gpu/timer.rs PTIMER reads) deliberately stay
+hardware-gated — no host busywait may masquerade as GPU time per nv_rs_core's
+own contract; this rung is the host/OS side only.
+
+Boot proof (timer_selftest): calibrates, measures a 100us delay against the
+clock itself (50us floor), then hand-builds a real RPC sequencer payload —
+bufferSize/count header + 8 zeroed dwords + a six-command stream covering
+every implemented opcode class — and runs nv_rs_core's actual
+execute_rpc_sequencer decoder against a RAM-backed Bar0Io fixture: REG_WRITE +
+REG_MODIFY bit semantics verified against the vendor truth table
+((cur & !and) | or), REG_STORE slot capture, DELAY_US, REG_POLL immediate
+satisfaction, invalid store index rejection, fail-closed core_op. QEMU proves
+the decoder/executor/deliver path only; real MMIO remains hardware-gated.
+
+Drive-by regression fix (unrelated to nvdriver, gate-blocking): sys_ioperm
+lost upstream's num==0 EINVAL at run-517 — upstream ioport.c invalidates
+(from+num <= from) so a zero-length range is never a legal no-op; restored
+the end <= from half of the check with a corrected comment. ioptest's
+longstanding "num=0 EINVAL" probe went from FAIL (hidden exit(1), exactly the
+trap AGENTS.md warns about — every gate since run-517 carried it) back to
+0 failures.
+
+Security posture: scoped quick audit run-507-nvtimer, no confirmed finding.
+Independence degraded — subagent infra unavailable, parent-performed passes
+recorded in the run metadata. needs_validation: invariant-TSC fact on the
+target GA102 host, busywait provenance/time-budget once firmware loading can
+influence sequencer streams, carried MMIO memory-type/aperture gaps. cve-now
+sweeps (ioperm/io-bitmap, TSC timing side channel): no applicable hits;
+adjacent BAR/MMIO classes unchanged from run-504/506.
+
+Second drive-by (test-only, gate hygiene): lltest's ABI v6 signal child ran
+cchk(g > 0) in the grandchild too — g==0 there is the expected fork-child
+path, so the check was spuriously failing whenever the grandchild won the
+write race against its own SIGKILL, printing "lltest child FAIL fork domain
+child (errno=22)" with stale errno (observed once in this rung's first final
+gate; invisible in gates where the parent kills first). Reordered so the
+grandchild enters its pause loop before the parent-only check.
+
+Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
+149 tasks, frames 206777->206777 zero leak, lltest/iotest/ioptest clean,
+host-clock/GSP-sequencer selftest true, exit(1) profile identical to the
+pre-change baseline.

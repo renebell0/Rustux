@@ -131,7 +131,11 @@ Consequences vs the original ladder:
   dma::Manager lifecycle. MSI, timing, firmware loading, host-bridge aperture validation,
   and explicit UC/WC MMIO mappings remain. Bounded RegisterIo/config-window
   access is implemented and qemu-proven against backing memory; real MMIO use
-  remains hardware-gated.
+  remains hardware-gated. Host timer/delay services are implemented: a
+  calibrated-TSC HostClock (monotonic_ns + round-up delay_us) and a
+  GspSequencerIo SequencerHost running nv_rs_core's real RPC sequencer
+  decoder/executor in qemu against backing memory — host-side delays only,
+  GPU-time (PTIMER) paths stay hardware-gated.
 - **M3 — GSP-RM bring-up on the 3090 Ti** (needs hardware): load the GA102
   GSP firmware blob, boot the GSP, establish the RM-API RPC transport, first
   control call round-trip, clock/telemetry query. Proof: hardware telemetry
