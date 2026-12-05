@@ -1482,3 +1482,117 @@ pub fn radix3_selftest() -> bool {
     kalloc::free_frames_order(phys, ORDER);
     ok
 }
+
+/// GSP-RM page-ring transport + message framing validation (M3 prep, pure
+/// logic). The CPU<->GSP RPC channel is a ring of 4 KiB pages in shared
+/// memory with modular head/tail arithmetic and XOR-checksummed message
+/// frames. A wrap-arithmetic or framing bug corrupts firmware
+/// communication. Validated: ring-index modular arithmetic at wrap
+/// boundaries, write/read round-trip across the wrap point byte-exact,
+/// queue-full rejection, pack/unpack round-trip with checksum, corruption
+/// detection, length-validation failure modes.
+pub fn ring_transport_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_rpc::{pack_message, unpack_message, RpcHeader, MSG_PAGE_BYTES};
+    use nv_rs_core::gpu::gsp_transport::{write_ring_pages, read_ring_pages, RingIndices};
+    const RING_PAGES: u32 = 4;
+    // Ring-index modular arithmetic: empty ring has ring_pages-1 free.
+    let ri = RingIndices::new(RING_PAGES);
+    let mut ok = ri.tx_free_pages(0) == RING_PAGES - 1;
+    // One page written (tx_head=1, tail still 0): free drops by one.
+    let mut ri1 = ri;
+    ri1.tx_head = 1;
+    ok = ok && ri1.tx_free_pages(0) == RING_PAGES - 2;
+    // Wrap: tx_head wrapped past the end, tail chasing — modular correctness.
+    let mut ri2 = ri;
+    ri2.tx_head = 3;
+    ok = ok && ri2.tx_free_pages(3) == RING_PAGES - 1;
+    // Degenerate rings fail safe.
+    ok = ok && RingIndices::new(0).tx_free_pages(0) == 0;
+    ok = ok && RingIndices::new(1).tx_free_pages(0) == 0;
+    ok = ok && RingIndices::new(0).rx_pending_pages(0) == 0;
+
+    const ORDER: usize = 2; // 16 KiB >= 4 pages
+    let Some(phys) = kalloc::alloc_frames(ORDER) else {
+        return false;
+    };
+    let region = (PAGE << ORDER) as usize;
+    if (RING_PAGES as usize) * MSG_PAGE_BYTES > region {
+        kalloc::free_frames_order(phys, ORDER);
+        return false;
+    }
+    // SAFETY: owned frames for the duration, physmap-mapped.
+    let ring = unsafe { core::slice::from_raw_parts_mut(mm::pmap(phys) as *mut u8, region) };
+    for b in ring.iter_mut() {
+        *b = 0;
+    }
+    // Write a payload that straddles the wrap point: start at page 3 with a
+    // 2.5-page message, so it wraps into pages 0-1.
+    let plen = MSG_PAGE_BYTES * 2 + MSG_PAGE_BYTES / 2;
+    let mut payload = [0u8; MSG_PAGE_BYTES * 3];
+    for (i, b) in payload[..plen].iter_mut().enumerate() {
+        *b = (i * 37 + 11) as u8 ^ (i >> 8) as u8;
+    }
+    let mut okk = true;
+    let written = match write_ring_pages(ring, RING_PAGES, 3, &payload[..plen]) {
+        Ok(n) => n,
+        Err(_) => {
+            okk = false;
+            0
+        }
+    };
+    // Returns the next free page: (3 + 3) % 4 == 2.
+    okk = okk && written == 2;
+    // Read back across the same wrap; must be byte-exact.
+    let mut back = [0u8; MSG_PAGE_BYTES * 3];
+    match read_ring_pages(ring, RING_PAGES, 3, 3, &mut back) {
+        Ok(n) => {
+            okk = okk && n == 3 * MSG_PAGE_BYTES;
+            okk = okk && back[..plen] == payload[..plen];
+        }
+        Err(_) => okk = false,
+    }
+    // Queue-full: a message needing >= ring_pages pages is rejected.
+    let big = [0u8; MSG_PAGE_BYTES * 4];
+    okk = okk && write_ring_pages(ring, RING_PAGES, 0, &big).is_err();
+    // Undersized ring buffer is rejected.
+    okk = okk && write_ring_pages(&mut ring[..MSG_PAGE_BYTES], RING_PAGES, 0, &payload[..8]).is_err();
+    ok = ok && okk;
+
+    // Message framing: pack a realistic RPC, unpack, verify byte-exact
+    // round-trip and checksum validation.
+    let rpc = RpcHeader::request(0x100, 64, 7, 0);
+    let mut body = [0u8; 64];
+    for (i, b) in body.iter_mut().enumerate() {
+        *b = (i * 13 + 5) as u8;
+    }
+    let mut frame = [0u8; 1024];
+    let mut okf = true;
+    match pack_message(&mut frame, 7, &rpc, &body) {
+        Ok((total, elems)) => {
+            okf = okf && elems == 1 && total < 1024;
+            match unpack_message(&frame[..total]) {
+                Ok((seq, hdr, pl)) => {
+                    okf = okf && seq == 7 && hdr.function == 0x100 && pl == &body[..];
+                }
+                Err(_) => okf = false,
+            }
+            // Corruption: flipping any payload byte breaks the checksum.
+            let mut corrupt = frame;
+            corrupt[total - 1] ^= 0xff;
+            okf = okf && unpack_message(&corrupt[..total]).is_err();
+            // Corrupt the sequence field (covered by checksum): rejected.
+            let mut corrupt2 = frame;
+            corrupt2[0x24] ^= 0x01;
+            okf = okf && unpack_message(&corrupt2[..total]).is_err();
+        }
+        Err(_) => okf = false,
+    }
+    // Length validation: mismatched rpc.length vs payload is rejected.
+    let mut badrpc = rpc;
+    badrpc.length = badrpc.length.wrapping_add(8);
+    okf = okf && pack_message(&mut frame, 7, &badrpc, &body).is_err();
+    ok = ok && okf;
+
+    kalloc::free_frames_order(phys, ORDER);
+    ok
+}
