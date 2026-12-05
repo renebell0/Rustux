@@ -3060,5 +3060,55 @@ pub fn frag_transport_selftest() -> bool {
     };
     let r = recv_rpc_reassembled(&mut regs2, &mut idx2, 0, &mut msgq2, &mut scratch, 0x300, 4, &mut out);
     ok = ok && matches!(r, Err(nv_rs_abi::NvStatus(0x65)));
+
+    // 4. Outbound fragmentation under the R620 ABI — the last unexercised
+    // production transport function. Same payload/max_rpc math, but every
+    // packet must be a genuine plaintext MCTP+NVDM element on the wire.
+    {
+        use nv_rs_core::gpu::gsp_rpc::{unpack_message_620, NVDM_TYPE_RM_RPC};
+        use nv_rs_core::gpu::gsp_transport::send_rpc_fragmented_620;
+        for b in cmdq.iter_mut() {
+            *b = 0;
+        }
+        let mut regs4 = MockGspRegs {
+            cmdq_head: 0,
+            cmdq_tail: 0,
+            msgq_head: 0,
+            msgq_tail: 0,
+            head_writes: 0,
+            last_head: 0,
+        };
+        let mut idx4 = RingIndices::new(4);
+        let Ok((seq620, packets620)) = send_rpc_fragmented_620(
+            &mut regs4, &mut idx4, 0, &mut cmdq, &mut scratch, 0x300, &payload, 0, max_rpc,
+        ) else {
+            return false;
+        };
+        ok = ok && seq620 == 0 && packets620 == 3;
+        let mut reasm620 = [0u8; 1024];
+        let mut written620 = 0usize;
+        let mut fns620 = [0u32; 3];
+        let mut types_ok = true;
+        for page in 0..3usize {
+            match unpack_message_620(&cmdq[page * MSG_PAGE_BYTES..(page + 1) * MSG_PAGE_BYTES], false) {
+                Ok((nt, hdr, pl)) => {
+                    types_ok = types_ok && nt == NVDM_TYPE_RM_RPC;
+                    fns620[page] = hdr.function;
+                    let end = written620 + pl.len();
+                    if end <= reasm620.len() {
+                        reasm620[written620..end].copy_from_slice(pl);
+                        written620 = end;
+                    }
+                }
+                Err(_) => ok = false,
+            }
+        }
+        ok = ok && types_ok
+            && fns620[0] == 0x300
+            && fns620[1] == GSP_FUNC_CONTINUATION_RECORD
+            && fns620[2] == GSP_FUNC_CONTINUATION_RECORD
+            && written620 == 500
+            && reasm620[..500] == payload[..];
+    }
     ok
 }
