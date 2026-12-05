@@ -13500,3 +13500,34 @@ exists (pci::msix_set masked=true path already supports it). Independence
 degraded as in run-508.
 
 Gate: `make run` exit 33, frames zero-leak, MSI-X selftest true.
+
+## nvdriver M2 — UC-MMIO memory-type rung
+
+MMIO memory type was a firmware-MTRR accident: the physmap maps everything
+WB and nothing programmed the PAT. This rung makes it explicit. cpu::init
+programs MSR 0x277 with the Linux-compatible layout (WB/WC/UC-/UC/WB/WP/
+UC-/WT); entry 3 (PCD|PWT, PAT-bit clear) is UC in both the reset state and
+the programmed layout, so APs that never run the write stay consistent.
+mm::mark_physmap_uc retypes the physmap translation IN PLACE — split the
+covering 2 MiB leaf into 4 KiB PTEs on demand (fully populated before the
+atomic PDE redirect, no absent-translation window), set PCD|PWT on exactly
+the in-range pages, invlpg per page. No aliasing pair ever exists: the same
+pmap() translation every driver uses becomes UC, closing the WB/UC-alias
+hazard by construction. physmap_pte_flags adds a split-aware read-only
+walker for verification.
+
+QEMU proof: uc_mmio_selftest drives the machinery on an owned 2-frame RAM
+allocation — PAT readback verified, pre-state confirmed as a large leaf,
+one page marked, in-range PTE carries PCD|PWT with the PAT bit clear,
+sibling page untouched, data survives the split, write/readback through
+the same pmap() address. Production wiring is one line at probe time after
+authoritative sizing; qemu has no NVIDIA BAR so the machinery proof stands
+in until hardware.
+
+Security posture: scoped quick audit run-511-nvuc, no confirmed finding.
+needs_validation: cross-cpu shootdown if marking is ever reused after
+concurrent aperture access (valid at probe time by construction). cve-now
+sweep for the memory-type/aliasing class empty. Independence degraded as
+in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, UC-MMIO selftest true.

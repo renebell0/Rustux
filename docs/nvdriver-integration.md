@@ -139,8 +139,11 @@ Consequences vs the original ladder:
   implemented: canonical-path resolution through the payload store
   (vfiles override initrd, /lib/firmware semantics) plus coherent-DMA
   staging, qemu-proven end-to-end with a generated booter fixture accepted
-  by nv_rs_core's real parse_booter. Host-bridge aperture validation and
-  explicit UC/WC MMIO mappings remain.
+  by nv_rs_core's real parse_booter. Host-bridge aperture validation
+  remains. UC memory-type control is complete: PAT programmed with the
+  Linux layout, mm::mark_physmap_uc retypes physmap translations in place
+  (split-on-demand, no aliasing window), qemu-proven on owned frames;
+  probe-time wiring for the real BAR is one line on hardware.
   The timeout::Io service is complete: OS_TIMER/OS_DELAY expiry through the
   vendor Session state machine over the TSC clock, GPU-time services
   fail-closed until the GPU manager exists. The MSI-X decode/validation
