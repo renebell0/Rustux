@@ -204,7 +204,8 @@ should consume it in this order, plugging the M2 adapters as noted:
    — needs the PCI expansion ROM read path (BAR0 ROM shadow or config
    rom-enable); new host service: ROM extraction, qemu-untestable (no ROM).
 2. **Booter load** (`parse_booter` — already proven against the fixture
-   in the M2 firmware rung) — consumes the GSP firmware blob via
+   in the M2 firmware rung; run-516 adds the PRODUCTION embedded GA102
+   binaries end-to-end: parse + invariants + DMA staging, all green in qemu) — consumes the GSP firmware blob via
    `firmware_load` + `stage_firmware` DMA staging; signatures fuse-checked
    through SEC2 (acr_load::run_hs) — first real hardware interaction.
 3. **ACR/SEC2 heavy-load** (`acr_load::init_locked`/`write_region_image`/
