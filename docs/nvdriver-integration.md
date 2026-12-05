@@ -66,9 +66,12 @@ existing drivers:
 4. **GSP firmware blobs** (Turing+) — SIZE FACT established: gsp_ga10x.bin
    580.178.04 is **72 MiB** (gsp_tu10x 29 MiB; 570.x 61-64 MiB). Contiguous
    staging is impossible (VFILE_MAX 32 MiB); scattered staging is mandatory
-   and implemented (run-537n). Blob transport to the kernel (72 MiB initrd
-   vs split-part vfiles vs disk read) is a hardware-day decision — the
-   scattered staging service accepts any in-memory source slice.
+   and implemented (run-537n). TRANSPORT CLOSED (run-538n): cpio::find
+   slices the initrd archive directly — the vfile cap never applies to
+   archive reads, so a single 72 MiB blob in the initrd needs no new
+   machinery. MAX_INITRD raised to 256 MiB (test initrd alone is already
+   121 MiB — the blob would not have fit). Proven end-to-end at order-5
+   hardware-day geometry.
 5. **A test-hardware story** — see below. **This is the true gate.**
 
 ## The gating constraint: test hardware
@@ -297,8 +300,8 @@ found on the hardware host. `GspAbiVersion::R620` path is not second-class.
 
 1. ROM extraction (run-517 service) → find_fwsec on the real GA102 ROM →
    parse/patch chain with production bytes (validated semantics, real input).
-2. Obtain gsp_ga10x.bin (580.178.04 or 620.x) onto the boot medium —
-   decide transport (72 MiB initrd vs split parts vs disk).
+2. Obtain gsp_ga10x.bin (580.178.04 or 620.x) into the initrd as
+   nvidia/ga102/gsp.bin — transport proven (run-538n); no size work needed.
 3. stage_blob_scattered the fwimage; write_boot_payloads into radix3 runs.
 4. execute_sec2_booter_load with real register behavior — watch the exact
    write sequence against the validated choreography.
