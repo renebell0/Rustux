@@ -15,6 +15,7 @@ use nv_rs_core::dma::{
 use nv_rs_core::gpu::ga10x_gsp::parse_booter;
 use nv_rs_core::gpu::gsp_sequencer::{execute_rpc_sequencer, SequencerHost};
 use nv_rs_core::gpu::registers::{ConfigWindow, RegisterIo};
+use nv_rs_core::gpu::timeout::{self, GpuId, GpuState, TimerCandidates};
 
 const PAGE: u64 = 4096;
 const SLOTS: usize = 32;
@@ -711,6 +712,183 @@ pub fn firmware_selftest() -> bool {
     }
     // Empty blobs refuse staging without allocating.
     stage_firmware(&mut mgr, b"").is_err()
+}
+
+/// nv_rs_core timeout::Io host adapter: the OS clock/delay services ride
+/// HostClock; GPU-time services fail closed until the GPU manager exists.
+///
+/// Policy notes, honestly rather than invented:
+/// - tick_resolution is the kernel's APIC tick period (100 Hz -> 10 ms). The
+///   resolution is only ever ADDED to deadlines, so a coarse-but-honest value
+///   extends timeouts slightly and can never expire one early.
+/// - yield_cpu is a PAUSE: rustux is single-CPU and driver context owns the
+///   core, so there is nothing to yield to; the hint is exactly what
+///   cpu_relax degrades to. Revisit if nvdriver work ever moves into
+///   preemptible syscall-context threads.
+/// - thread_timeout answers Ok(NOT_SUPPORTED): inside check() that is the
+///   vendor-designed "thread-state cannot decide" signal and control falls
+///   back to the local clock. Returning Ok(OK) would be a lie (it would
+///   suppress the fallback), Err would make every default timeout unusable.
+/// - journal events are counted, not dropped silently: JOURNAL_EVENTS is
+///   the observable sink until a real journal owner exists.
+pub struct TimeoutIo {
+    clock: HostClock,
+    journal_events: u64,
+    deadline_events: u64,
+}
+
+impl TimeoutIo {
+    pub fn new(clock: HostClock) -> Self {
+        Self {
+            clock,
+            journal_events: 0,
+            deadline_events: 0,
+        }
+    }
+}
+
+impl timeout::Io for TimeoutIo {
+    fn monotonic_ns(&mut self) -> Result<u64, NvStatus> {
+        Ok(self.clock.monotonic_ns())
+    }
+
+    fn tick_resolution_ns(&mut self) -> Result<u64, NvStatus> {
+        // APIC tick period at 100 Hz — see the policy notes above.
+        Ok(10_000_000)
+    }
+
+    fn gpu_state(&mut self, _gpu: GpuId) -> Result<GpuState, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn timer_candidates(&mut self, _gpu: GpuId) -> Result<TimerCandidates, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn gpu_time_ns(&mut self, _gpu: GpuId) -> Result<u64, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn gpu_delay_ns(&mut self, _gpu: GpuId, _duration: u64) -> Result<(), NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn os_delay_us(&mut self, duration: u32) -> Result<(), NvStatus> {
+        self.clock.delay_us(duration);
+        Ok(())
+    }
+
+    fn yield_cpu(&mut self, _gpu: Option<GpuId>, _bypass_journal: bool) -> Result<(), NvStatus> {
+        core::hint::spin_loop();
+        Ok(())
+    }
+
+    fn thread_timeout(&mut self, _gpu: Option<GpuId>) -> Result<NvStatus, NvStatus> {
+        // NOT_SUPPORTED inside Ok: the designed cannot-decide signal that
+        // hands expiry back to the local clock — see the policy notes.
+        Ok(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn journal_timeout(&mut self, _gpu: Option<GpuId>, _source_line: u32) -> Result<(), NvStatus> {
+        self.journal_events = self.journal_events.saturating_add(1);
+        Ok(())
+    }
+
+    fn log_gpu_deadline(&mut self, _current: u64, _deadline: u64) -> Result<(), NvStatus> {
+        self.deadline_events = self.deadline_events.saturating_add(1);
+        Ok(())
+    }
+}
+
+/// QEMU-provable timeout-adapter proof through nv_rs_core's real Session/
+/// Token state machine: OS_TIMER deadlines start unexpired and expire only
+/// after the wall-clock duration plus tick resolution, OS_DELAY decrements
+/// per-check to zero, the thread-state fallback path is exercised by the
+/// default flag combination, GPU-time paths fail closed, and the journal
+/// sink counts expiry events.
+pub fn timeout_selftest() -> bool {
+    use core::num::NonZeroU32;
+    let Some(clock) = HostClock::new() else {
+        return false;
+    };
+    let mut io = TimeoutIo::new(clock);
+
+    // OS_TIMER: 2ms default, unexpired immediately, expired after the
+    // duration + tick resolution (12ms total) has genuinely passed.
+    let data = timeout::Data {
+        default_us: 2_000,
+        default_flags: timeout::OS_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    if session.check(&mut io, 1) != Ok(NvStatus::OK) {
+        return false;
+    }
+    io.clock.delay_us(13_000);
+    if session.check(&mut io, 2) != Ok(timeout::EXPIRED) || io.journal_events != 1 {
+        return false;
+    }
+
+    // OS_DELAY: 250us budget decrements 100us per check — the third check
+    // reports expiry deterministically, no wall-clock dependency.
+    let data = timeout::Data {
+        default_us: 250,
+        default_flags: timeout::OS_DELAY,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    if session.check(&mut io, 3) != Ok(NvStatus::OK)
+        || session.check(&mut io, 4) != Ok(NvStatus::OK)
+        || session.check(&mut io, 5) != Ok(timeout::EXPIRED)
+    {
+        return false;
+    }
+
+    // GPU-timer paths fail closed: no gpu id in Data is INVALID_STATE, and
+    // a present id reaches only the NOT_SUPPORTED gpu services.
+    let data = timeout::Data {
+        default_us: 1_000,
+        default_flags: timeout::GPU_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_ok() {
+        return false;
+    }
+    let data = timeout::Data {
+        default_us: 1_000,
+        default_flags: timeout::GPU_TIMER,
+        gpu: Some(GpuId(0)),
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_ok() {
+        return false;
+    }
+
+    // Premature-expiry guard: a fresh 50ms OS_TIMER session must survive
+    // several immediate checks (the tick-resolution padding is added, never
+    // subtracted).
+    let data = timeout::Data {
+        default_us: 50_000,
+        default_flags: timeout::OS_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    for line in 6..10 {
+        if session.check(&mut io, line) != Ok(NvStatus::OK) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Boot-time adapter proof through nv_rs_core's lifecycle Manager: allocation,
