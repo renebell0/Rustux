@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**709 unique CVEs recorded.**
+**713 unique CVEs recorded.**
 
 ## klib ports
 
@@ -181,6 +181,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | real dpkg -i end-to-end: fcntl/flock POSIX+OFD byte-range locks (FLockReq table MAX_FLOCK… |  |
+| CVE-2014-3631 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2014-4699 | run-390 | fixed in-tree — `cld` before Rust calls in `dispatch`, `sched_dispatch`, `syscall_entry`, and `int80_entry` (preserving user `DF` in `TrapFrame`/`UCtx`); `MSR_SFMASK` widened to `… |
 | CVE-2014-4699 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF \ |
 | CVE-2014-8989 | run-433 |  |
@@ -224,6 +225,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-6786 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
+| CVE-2016-7914 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | real Debian apt-get install end-to-end: aptprobe run() children now execve with PATH envp… |  |
@@ -244,6 +246,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-11176 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
 | CVE-2017-11176 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
 | CVE-2017-11176 | run-497 | fixed in-tree — mq_named uses slot-index form iter().position() over Option items (same pattern as documented VFILES/pty sites); only remaining flatten().position() slot-index ins… |
+| CVE-2017-12193 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2017-14489 | real CRT-linked MinGW .exe: STUB_DATA_VA writable thunk-state page (argv/envp/fake FILE[]… |  |
 | CVE-2017-14489 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… |  |
 | CVE-2017-14954 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
@@ -513,6 +516,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-54125 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-54157 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
 | CVE-2023-54166 | `e1000`/IRQ | **design note** — no TX timeout/reset path yet; ordering rules apply when added |
+| CVE-2023-54170 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2023-54226 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-54242 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2023-54242 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -1187,6 +1191,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99498 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
 | CVE-2026-99514 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
 | CVE-2026-99563 | run-372 | fixed in-tree — broadcast-while-possible in both wakers (dead/fin resolve ALL, rxl drains per-task disjoint ranges), `wait_deadline` clear parity with unix_wake_accept, `len==0→0`… |
+| CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |

@@ -14193,3 +14193,20 @@ end-to-end: 599/599 cases match, gate passed. docs/ports-triage.md updated
 to 20/20; only remaining known debt: lib-assoc-array re-extraction rung
 (genuine upstream refactor, sweep working as designed). Scoped audit:
 zero findings (host test-harness include reordering, no CVE class).
+
+## ports-assoc-array-final: re-port executed, then correctly reverted
+
+User approved full re-port to v7.4-rc3. Executed completely: ported the
+refactored insertion/gc internals, found+fixed the harness excised_meta
+out-of-bounds fold artifact, achieved 1284/1284 corpus green + gate pass.
+Then the decisive discovery: torvalds/master REVERTED the cosmetic
+refactor (library being deleted); master is byte-identical to the port's
+original extraction — no drift ever existed, the sweep flag was a false
+positive from the rc3-pinned reference tree. Worse, rc3's refactored gc
+reintroduces the CVE-2026-99566 alloc-order window, so tracking rc3 would
+have been a security regression. Reverted to the master-identical port;
+re-verified 1383/1383. Both CVE-2026-99567/99566 fixes confirmed present
+in the port. Open debt: linux-ref pin (rc3 transient) — repinning needs a
+dedicated sweep workstream, documented in the briefing doc. Net committed:
+harness hygiene (fallthrough shim, root paths, seqbuf verified corpus
+replacing committed all-throws garbage) + full documentation.
