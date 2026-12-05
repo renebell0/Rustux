@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**682 unique CVEs recorded.**
+**683 unique CVEs recorded.**
 
 ## klib ports
 
@@ -224,6 +224,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | real Debian apt-get install end-to-end: aptprobe run() children now execve with PATH envp… |  |
 | CVE-2016-8655 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
+| CVE-2016-8826 | nvdriver-m2-msix |  |
 | CVE-2017-1000111 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2017-1000255 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2017-1000255 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |

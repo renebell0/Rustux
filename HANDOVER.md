@@ -13470,3 +13470,33 @@ latency vs real GSP boot timeout budgets. cve-now sweep empty for the
 class. Independence degraded as in run-508.
 
 Gate: `make run` exit 33, frames zero-leak, timeout-io selftest true.
+
+## nvdriver M2 — MSI-X decode/validation rung
+
+nv_rs_core has no interrupt trait, so MSI/MSI-X is host-side design. This
+rung lands the decode + bounds-validation layer every future handler
+registration relies on: validate_msix_layout as a pure arithmetic validator
+(table/PBA extents inside the authoritatively sized BAR, no table/PBA
+overlap, qword alignment, checked arithmetic, zero-vector/zero-size
+rejection) and decode_nv_msix walking the real capability (BIR validity,
+split-BIR table/PBA rejected as spec-conservative, fail-closed on missing
+BAR sizing). The security-critical invariant comes from run-504: an
+out-of-BAR MSI-X table would put vector writes into unrelated physical
+memory, so geometry is validated before any table write can ever happen.
+
+QEMU proof without touching live BARs: the pure validator gets the
+synthetic edge matrix (escapes, overlaps, misalignment, overflow,
+exact-fit boundaries both directions); the real-device half decodes the
+qemu NVMe controller's genuine MSI-X capability by class-code scan and
+verifies the validator against its real layout numbers — exactly-fitting
+BAR size accepted, one byte short rejected.
+
+Security posture: scoped quick audit run-510-nvmsix, no confirmed finding,
+no unsafe added. needs_validation: cap-chain offsets never validated for
+minimum structure span (shared pre-existing pattern with pci.rs msix_cap).
+CVE class: CVE-2016-8826 GPU interrupt-storm DoS — forward requirement
+recorded: vector registration must keep vectors masked until a handler
+exists (pci::msix_set masked=true path already supports it). Independence
+degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, MSI-X selftest true.
