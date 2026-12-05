@@ -87,6 +87,18 @@ before.
   runtime must be baked in at build time (payload file present in the
   cpio/ext2, or a vdir/vfile the boot path mints).
 
+## Worktree/batching lesson (learned the expensive way)
+
+- When a batch command backgrounds a job with `&`, everything after the
+  `&` may run in the SESSION DEFAULT cwd, not the directory a leading
+  `cd` intended — `cd X && longjob & echo next` parses the whole
+  `cd X && longjob` as the backgrounded chain. Multi-line doc writes
+  then land in the WRONG repo checkout (this silently sent nvdriver
+  HANDOVER/cve-matrix sections into the main repo instead of the
+  worktree, and the "missing sections" were misattributed to merge
+  damage). RULE: use absolute paths for every file write in batch
+  commands, and verify doc writes with a grep in the same batch.
+
 ## Session-specific caveat
 
 The injected `global_rules` rule content in this session has shown a

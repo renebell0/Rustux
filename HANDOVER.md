@@ -13994,3 +13994,53 @@ shootdown granularity is per-call-site choice (invlpg vs full flush)
 is still future work. cve-now `TLB shootdown stale translation
 invlpg` sweep: 3 Alpha hits, lessons applied (flush loaded context,
 per-cpu targeting, bounded wait).
+
+## run-533n — nvdriver M3: full-boot orchestration under R620 ABI (nvdriver-m3-bootexec620)
+
+run-532n validated the boot choreography under R580 — but current
+linux-firmware ships 620.x GSP blobs, so hardware day most likely executes
+the R620 path. Same scripted-device harness now driven with
+GspAbiVersion::R620: INIT_DONE packed with the plaintext MCTP+NVDM framer
+consumed through production recv_rpc_620, phase machine reaches Ready,
+outbound cmdq pages decode as genuine 620 elements (nvdm_type 0x25,
+SET_SYSTEM_INFO, 64-byte sysinfo payload). Pre-verified in the host-side
+harness before the qemu gate — the harness caught zero defects this time,
+confirming the 620 framing semantics pinned in run-526 transfer cleanly to
+orchestration. Audit run-533n: no confirmed findings. BOTH transport ABIs
+are now validated end to end at the orchestration level; the hardware
+session can boot whichever firmware generation it finds.
+
+## run-534n — nvdriver M3: fragmented transport production-path validation (nvdriver-m3-fragtrans)
+
+Same coverage-gap class as run-527: the ring-level production functions
+send_rpc_fragmented/recv_rpc_reassembled never went through the ring, only
+their primitives did. Now pinned against the register-file mock: outbound
+packet count math (500 bytes at max_rpc 0x100 = 3 packets), exact placement
+and seq progression, first-packet original function vs continuation 0x47
+discrimination on the wire, byte-exact manual reassembly decoded from the
+ring itself; inbound production reassembly of a device-posted fragmented
+response byte-exact with correct status; missing-continuation produces
+bounded timeout (0x65), never a partial-success lie. Hunter pass caught a
+real test-design defect pre-gate: packet count must stay below ring_pages —
+a fully-filled ring makes head == tail indistinguishable from empty, the
+producer-consumer ambiguity the one-empty-page rule exists to prevent.
+Audit run-534n: no confirmed findings. Harness forensics: first harness repro
+was FALSE — the host-side loop isolated in minutes what a qemu cycle would
+have cost an hour on: recv_rpc_reassembled treats out_payload.len() as the
+EXACT expected response length (the production API contract — the real driver
+sizes the buffer from the ABI), so my oversized scratch buffer could never
+complete and degraded to timeout. Test invariant corrected with the contract
+now documented inline; device traffic byte-exact both directions.
+
+## run-535n — nvdriver M3: fragmented transport under R620 ABI (nvdriver-m3-frag620)
+
+Systematic final sweep of gsp_transport/gsp_boot/gsp_rpc publics confirmed
+send_rpc_fragmented_620 as the last unexercised production transport function.
+Now pinned: 500-byte payload at max_rpc 0x100 fragments into 3 packets through
+production send_rpc_620, every wire element decoding as genuine plaintext
+MCTP+NVDM (nvdm_type 0x25), first-vs-continuation discrimination, byte-exact
+manual reassembly. boot_gsp_rm noted as a trivial composition of the already
+validated prepare+execute — no independent surface. Sweep result: every
+production transport function in the pre-silicon boot path is now exercised
+under at least one ABI, and the orchestration under both. Audit run-535n:
+no confirmed findings. Harness pre-verified green before the qemu gate.
