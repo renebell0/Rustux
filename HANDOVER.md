@@ -14251,3 +14251,35 @@ in the port. Open debt: linux-ref pin (rc3 transient) — repinning needs a
 dedicated sweep workstream, documented in the briefing doc. Net committed:
 harness hygiene (fallthrough shim, root paths, seqbuf verified corpus
 replacing committed all-throws garbage) + full documentation.
+
+## ports-repin-drift: xarray fix ported, maple-tree proven semantics-preserving
+
+linux-ref repin follow-through (pin 28a23309c, torvalds/master post-rc5).
+Definitive sweep had flagged exactly 2 drifted ports. Resolution:
+
+- lib-xarray + lib-idr-radix (both track lib/xarray.c): the 11-line drift
+  was two genuine upstream correctness fixes. (1) xas_shrink parent-NULL
+  reorder — Rust port already nulls the surviving child's parent, no
+  change needed. (2) xas_find offset correction extended to shifted nodes
+  (get_offset instead of shift==0-only) — ported into BOTH ports'
+  xas_find. Validation done the correct way this time: corpus re-recorded
+  against master-built original (the diff-never-uses-original.so trap
+  documented in the assoc-array briefing applies here — verify-all in
+  these ports does NOT re-record, so the green gates before re-record
+  were stale-corpus artifacts). After master re-record: xarray 891/891,
+  idr-radix 819/819, gates pass.
+- lib-maple-tree: the 120-line walk-machinery delta (mas_rewalk_if_dead
+  restructure + new mas_next/prev_no_node root-edge helpers) re-recorded
+  against master and the UNCHANGED Rust port matches 666/666 — upstream
+  delta is semantics-preserving refactoring, zero porting needed. Same
+  outcome shape as assoc-array: compare against master before porting.
+- corpora re-pinned to master behavior; counts shift (983->891 xarray)
+  from generation density only, no lost hand-written cases.
+- hardening: the three verify-all.sh now self-heal rust-anything.json
+  root to the actual checkout (the Windows-path record-garbage trap can
+  no longer silently corrupt corpora on any machine/worktree).
+- audit: cve-now xarray/maple sweep — all CVEs found are in CONSUMERS
+  (ksmbd CVE-2026-23226, netfs CVE-2022-49810, mm/filemap CVE-2024-42243,
+  mm/migrate CVE-2025-22015), none in lib/xarray.c or lib/maple_tree.c
+  proper; the ported fixes are faithful mirrors of upstream master and
+  the digest corpus proves behavioral equivalence. Zero findings.
