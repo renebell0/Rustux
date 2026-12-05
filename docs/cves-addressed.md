@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**690 unique CVEs recorded.**
+**694 unique CVEs recorded.**
 
 ## klib ports
 
@@ -338,6 +338,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-4440 | task abstraction + frame reclaim | per-task page tables + kmalloc'd syscall stack, initrd iterates as process table; teardown freeing designed-in: reap walks user PML4 slots 128-255 only, PHYS_MASK strips NX/flags… |
 | CVE-2021-47040 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-47123 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
+| CVE-2021-47283 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2021-47292 | run-492 | fixed in-tree — 24 arms wired (fadvise64_64 272 already had a pre-existing arm, split from 250: fadvise64 keeps 32-bit off_t a1..a4, _64 variant pos64-packs loff_t offset ecx:edx… |
 | CVE-2021-47364 | ia32 compat foundation: ELFCLASS32/EM_386 static ELF32 loading + IA-32e compat-mode execu… |  |
 | CVE-2021-47364 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT\ |
@@ -777,6 +778,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23238 | loop-device rung: /dev/loop-control (misc 10:237, LOOP_CTL_GET_FREE 0x4C82 answers first… | window-bound class (off/lim saturating_sub+min — span<=backing); lifetime class (fixed in-run: OFD pin prevents VFile slot aliasing); recursion class (Dev backing EINVAL — no loop… |
 | CVE-2026-23253 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-23253 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
+| CVE-2026-23361 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2026-23374 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2026-23394 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -899,6 +901,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63981 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… |  |
 | CVE-2026-64052 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… |  |
+| CVE-2026-64103 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-64109 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
@@ -1067,6 +1070,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-93241 | signal-restart semantics CORRECTION — runs 350/351's remainder-resume premise was wrong:… |  |
 | CVE-2026-93243 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2026-93243 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
+| CVE-2026-93246 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2026-9494 | run-430 |  |
 | CVE-2026-9494 | run-430 |  |
 | CVE-2026-97594 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
