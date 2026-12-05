@@ -11,7 +11,8 @@ cd "$(dirname "$0")"
 ./check-sources.sh
 gcc -O2 -w -I. -o /tmp/selftest-siphash selftest.c siphash.c
 /tmp/selftest-siphash | tail -1
+mkdir -p rust/wrappers-rs/.rust-anything
 gcc -O2 -fPIC -shared -w -I. -o rust/wrappers-rs/.rust-anything/original.so \
     wrappers.c siphash.c
-(cd rust/wrappers-rs && rust-anything diff . 2>&1 | tail -2 \
+(cd rust/wrappers-rs && rust-anything build . 2>&1 | tail -1 && rust-anything diff . 2>&1 | tail -2 \
     && rust-anything gate . 2>&1 | tail -13)

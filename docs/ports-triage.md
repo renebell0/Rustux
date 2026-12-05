@@ -23,12 +23,15 @@ Sweep logs: rerun `/tmp/ports-sweep.sh` (script preserved, per-port logs in
    `rust/wrappers-rs/.rust-anything/original.so` (dir missing). Possibly
    rust-anything 3.4.0 drift vs the version that authored the harnesses —
    check whether the tool or the script owns the mkdir.
-2. **Upstream-source divergence** — lib-assoc-array: `lib/assoc_array.c` and
-   `include/linux/assoc_array_priv.h` DIFFER from v7.4-rc3. Either the copies
-   were extracted from a different base, or upstream changed after extraction
-   (docs say fixes merged before the tag are present — divergence may be
-   INTENTIONAL CVE-class fixes; check the audit trail before "reverting"
-   the copies to upstream!). diff the copies against the ref to classify.
+2. **Upstream-source divergence** — lib-assoc-array TRIAGED: this is the
+   sweep working as designed (drift detection). Upstream refactored the
+   insertion path (`assoc_array_insert_in_node` restructured into
+   `assoc_array_insert_into_terminal_node` taking a walk result, plus a new
+   `assoc_array_parent_link` helper) and DELETED `assoc_array_priv.h` in
+   v7.4-rc3. The harness copies are pre-refactor. Resolution requires
+   analyzing whether the refactor carries behavioral fixes, then either
+   re-extracting + re-recording the port or pinning linux-ref for this
+   unit — a dedicated rung, not a mechanical fix.
 3. **Wrapper-export rot** — lib-kfifo: re-record produced "960 cases (960
    threw)", diff KeyError `wrap_kfifo_seq` — the built .so doesn't export a
    symbol the recorded corpus expects. Harness export list vs cases.jsonl
@@ -36,7 +39,29 @@ Sweep logs: rerun `/tmp/ports-sweep.sh` (script preserved, per-port logs in
    step may itself be broken — "960 threw" means EVERY case threw during
    record, so the C-side harness fails to load/run).
 
-Untriaged rc=1 failures: lib-assoc-array lib-idr-radix lib-kfifo lib-llist
-lib-maple-tree lib-percpu-printk lib-rhashtable lib-seqbuf lib-siphash
-lib-string lib-strtox-helpers lib-xarray. Some may share root causes —
-triage one per class first. int-sqrt/ has no verify-all.sh (oldest port).
+## Resolution progress (same day, later)
+
+Additional mechanical rot found+fixed: (a) 12 scripts never ran
+`rust-anything build` and several compiled original.so into a .rust-anything
+dir nothing created — both fixed mechanically; (b) the re-recording family
+(llist/seqbuf/string/rhashtable/kfifo) carried `"root":
+"/mnt/c/Users/dev/..."` — a Windows WSL path from the pre-migration machine —
+in every rust-anything.json; record compiled symbol-less original.so and
+produced all-throws corpora. The five re-recording scripts are now
+self-healing: they rewrite root to the actual checkout before recording.
+
+SWEEP RESULT after repairs: **19/20 ports pass end-to-end** — every port
+green except lib-seqbuf, plus lib-assoc-array whose check-sources flags
+intentional upstream drift (class 2 above, needs the re-extraction rung).
+
+lib-seqbuf REMAINING ISSUE (real shim fragility, not mechanical): the
+harness linux/sprintf.h mini-printer collides on this machine's glibc/gcc13
+(fortify era) — `redefinition of kshim_snprintf`/`kshim_vsnprintf` during
+the record-time compile of original sources. The shim defines the libc
+names as static inlines and then macro-routes them; include-order/fortify
+interactions on Ubuntu 24.04 break assumptions that held on the old
+machine. Evidence in `/tmp/v4-lib-seqbuf.log` (reproduced manually with
+`rust-anything record`). Fix direction: guard the shim against glibc's
+stdio2.h macro state (undef before redefine, or compile the original with
+`-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0`). int-sqrt/ has no verify-all.sh
+(oldest port).

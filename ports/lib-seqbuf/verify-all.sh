@@ -12,6 +12,14 @@ cc -O1 -w -I. -Ilinux -o /tmp/lib-seqbuf-selftest selftest.c seq_buf.c
 /tmp/lib-seqbuf-selftest | tail -1
 
 cd rust/wrappers-rs
+python3 -c "
+import json
+p = 'rust-anything.json'
+cfg = json.load(open(p))
+import os
+cfg['root'] = os.path.realpath(os.path.join(os.getcwd(), '..', '..'))
+json.dump(cfg, open(p, 'w'), indent=2)
+"
 rust-anything record . 2>&1 | head -1
 rust-anything build . 2>&1 | tail -1
 rust-anything diff . 2>&1 | tail -2

@@ -13,7 +13,8 @@ gcc -O1 -w -I. -o /tmp/lib-strtox-helpers-selftest \
 /tmp/lib-strtox-helpers-selftest | tail -1
 
 # Rebuild the recorded original and replay.
+mkdir -p rust/wrappers-rs/.rust-anything
 gcc -O2 -fPIC -shared -w -I. -o rust/wrappers-rs/.rust-anything/original.so \
     wrappers.c kstrtox.c hexdump.c string_helpers.c ctype.c
-(cd rust/wrappers-rs && rust-anything diff . 2>&1 | tail -2 \
+(cd rust/wrappers-rs && rust-anything build . 2>&1 | tail -1 && rust-anything diff . 2>&1 | tail -2 \
     && rust-anything gate . 2>&1 | tail -13)
