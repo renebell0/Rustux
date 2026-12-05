@@ -15,7 +15,7 @@
 //! scheduler state, and TLB shootdown are later rungs.
 
 use crate::{acpi, apic, cpu, kalloc, mm, Console};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Trampoline code page — SIPI vector is the page frame number.
 const TRAMP_PHYS: u64 = 0x8000;
@@ -52,6 +52,16 @@ static IPI_ECHO: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_AP
 /// periodic wake; accounting only until the scheduler learns
 /// per-cpu state.
 static AP_TICKS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// Per-cpu reschedule-requested flags (index = cpu_id). Set by
+/// resched_kick, consumed by the target's ipi_isr or ap_timer_tick —
+/// the edge that tells an idle cpu "look for schedulable work".
+/// cpu 0's flag is set but unpolled until the UP scheduler learns
+/// per-cpu state; a stale set only costs one spurious check later.
+static NEED_RESCHED: [AtomicBool; MAX_APS + 1] =
+    [const { AtomicBool::new(false) }; MAX_APS + 1];
+/// Per-cpu count of consumed resched kicks — the boot proof that the
+/// flag->IPI->consume edge works end to end on every AP.
+static RESCHED_HITS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 
 /// IA32_TSC_AUX MSR — per-CPU, written once at ap_entry (BSP stays 0).
 const MSR_TSC_AUX: u32 = 0xc000_0103;
@@ -86,6 +96,41 @@ pub fn ipi_isr() {
             CALL_RET[c].store(ret, Ordering::Relaxed);
             CALL_DONE[c].fetch_add(1, Ordering::AcqRel);
         }
+        consume_resched(c);
+    }
+}
+
+/// Shared NEED_RESCHED consume path for ipi_isr and ap_timer_tick —
+/// swap(false) makes exactly one consumer see each kick; the hit
+/// counter is the proof and the future hook point for real
+/// scheduler work.
+fn consume_resched(c: usize) {
+    if NEED_RESCHED[c].swap(false, Ordering::AcqRel) {
+        RESCHED_HITS[c].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Ask cpu `cpu` (0 = BSP, 1..=MAX_APS = AP slots) to look for
+/// schedulable work — the resched_curr primitive. Edge-triggered:
+/// the IPI is sent only on a false->true flag transition, so a cpu
+/// already kicked isn't re-interrupted for the same pending request.
+/// Remote APs get IRQ_IPI so the flag is consumed immediately; the
+/// AP's own IRQ_APTIMER tick re-checks as a backstop for an IPI
+/// that landed while the target had IF=0. cpu 0 sets the flag only —
+/// nothing polls it until the UP scheduler goes per-cpu.
+pub fn resched_kick(cpu: u32) {
+    let c = cpu as usize;
+    if c > MAX_APS {
+        return;
+    }
+    if NEED_RESCHED[c].swap(true, Ordering::AcqRel) {
+        return; // a kick is already pending — don't re-interrupt
+    }
+    if cpu != 0 {
+        let id = ap_apic_id(c);
+        if id != 0 {
+            apic::ipi_vec(id, apic::IRQ_IPI as u8);
+        }
     }
 }
 
@@ -111,6 +156,11 @@ pub fn ap_timer_tick() {
     let c = current_cpu() as usize;
     if c <= MAX_APS {
         AP_TICKS[c].fetch_add(1, Ordering::Relaxed);
+        // Backstop consume: an IRQ_IPI kick that arrived while this
+        // cpu had IF=0 pends until some later interrupt gate — the
+        // tick guarantees the flag is seen within one period even if
+        // that IPI was the only one in flight.
+        consume_resched(c);
     }
 }
 
@@ -749,5 +799,30 @@ pub fn start(con: &mut Console) {
         tok,
         n_live,
         crate::apic::TICKS.load(Ordering::Relaxed)
+    );
+
+    // Resched-kick proof: resched_kick sets NEED_RESCHED and IPIs the
+    // target; its ipi_isr consumes the flag (ap_timer_tick is the
+    // backstop). One kick per live AP, polled like the echo test —
+    // proves the edge-triggered flag->IPI->consume path end to end.
+    let mut kok = 0usize;
+    for &(cpu_id, _) in &live[..n_live] {
+        let c = cpu_id as usize;
+        let base = RESCHED_HITS[c].load(Ordering::Relaxed);
+        resched_kick(cpu_id);
+        let w0 = unsafe { core::arch::x86_64::_rdtsc() };
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(w0) < budget {
+            if RESCHED_HITS[c].load(Ordering::Relaxed) != base {
+                kok += 1;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: resched kicks {}/{} APs consumed",
+        kok,
+        n_live
     );
 }
