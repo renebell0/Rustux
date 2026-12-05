@@ -460,6 +460,15 @@ impl Buddy {
         let mut cur = self.free_area[order];
         let mut guard = 0u64;
         while cur != 0 && guard < (1 << 20) {
+            // Corrupted-link guard: only aligned in-span addresses
+            // may be dereferenced — a stale/fuzzed link detaches
+            // the scan instead of chasing a wild pointer.
+            if cur < self.min_phys
+                || cur >= self.max_phys
+                || cur & (PAGE - 1) != 0
+            {
+                break;
+            }
             if cur == addr {
                 return true;
             }
@@ -478,6 +487,14 @@ impl Buddy {
         let mut guard = 0u64;
         while cur != 0 && guard < (1 << 20) {
             guard += 1;
+            // Same corrupted-link guard as contains(): a stale or
+            // fuzzed link must never reach read64/write64.
+            if cur < self.min_phys
+                || cur >= self.max_phys
+                || cur & (PAGE - 1) != 0
+            {
+                break;
+            }
             if cur == addr {
                 let nxt = unsafe { read64(cur) };
                 if prev == 0 {
@@ -580,8 +597,18 @@ impl Buddy {
         while o < MAX_ORDER {
             if self.free_area[o] != 0 {
                 let a = self.free_area[o];
-                let tag = unsafe { read64(a + 8) };
-                if tag != (BUDDY_FREE_MAGIC ^ (o as u64)) {
+                // A corrupted head (fuzz-patched store, bad_page
+                // class) must detach, never be dereferenced: only
+                // aligned in-span addresses may reach read64.
+                let sane = a >= self.min_phys
+                    && a < self.max_phys
+                    && a & (PAGE - 1) == 0;
+                let tag = if sane {
+                    unsafe { read64(a + 8) }
+                } else {
+                    0
+                };
+                if !sane || tag != (BUDDY_FREE_MAGIC ^ (o as u64)) {
                     // Corrupted freelist head/tail: detach rather than handing
                     // out an untagged or wrong-order physical address.
                     self.free_area[o] = 0;

@@ -2554,3 +2554,200 @@ pub fn scsi_passthrough(i: usize, cdb: &[u8], wr: bool, buf: &mut [u8], sense: &
     }
     (status, resp)
 }
+
+// -------------------------------------------------------------------
+// virtio-snd — ALSA sound device (modern transport only; no
+// transitional 1af4:1009-style function exists for sound).
+
+/// VIRTIO_ID_SOUND.
+const DEV_SND: u16 = 0x1059;
+/// VIRTIO_SND_R_PCM_INFO — query_info for PCM stream records.
+const SND_R_PCM_INFO: u32 = 0x0100;
+/// VIRTIO_SND_S_OK — control-response status.
+const SND_S_OK: u32 = 0x8000;
+
+/// The control virtqueue + its staging page, kept for the PCM
+/// command paths the streaming rung adds. Probe issues PCM_INFO
+/// synchronously and then the queue idles.
+static mut SND_CTRL: Option<Vq> = None;
+static mut SND_CTRL_PA: u64 = 0;
+
+/// virtio device ordinal in PCI scan order — upstream names them
+/// virtio0, virtio1, ... for the longname's /virtioN suffix.
+fn virtio_index(bus: u8, dev: u8, f: u8) -> usize {
+    let mut n = 0usize;
+    'outer: for b in 0..=255u8 {
+        for d in 0..32u8 {
+            let mut ff = 0u8;
+            loop {
+                let id = pci::read32(b, d, ff, 0);
+                let v = id as u16;
+                if v == 0xffff || v == 0 {
+                    break;
+                }
+                if id as u16 == VENDOR
+                    && (0x1000u16..=0x107f).contains(&((id >> 16) as u16))
+                {
+                    if b == bus && d == dev && ff == f {
+                        break 'outer;
+                    }
+                    n += 1;
+                }
+                let hdr = pci::read8(b, d, ff, 0x0e);
+                if (ff == 0 && hdr & 0x80 == 0) || ff == 7 {
+                    break;
+                }
+                ff += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Probe virtio-snd: modern cap-list transport, control queue,
+/// synchronous PCM_INFO, then hand the stream list to the ALSA
+/// core which owns cards, /dev/snd nodes, ioctls, and proc text.
+pub fn snd_probe() -> bool {
+    let Some((bus, dev, f)) = pci::find(VENDOR, DEV_SND) else {
+        return false;
+    };
+    pci::command_or(bus, dev, f, pci::CMD_MEM_SPACE | pci::CMD_BUS_MASTER);
+    let Some(vc) = virtio_caps(bus, dev, f) else {
+        crate::log::printk(format_args!(
+            "rustux: virtio: snd lacks a full cap set — skipped"
+        ));
+        return false;
+    };
+    if handshake_modern_feat(vc.common, 0).is_none() {
+        return false;
+    }
+    // virtio_snd_config: jacks @0, streams @4, chmaps @8.
+    let nstreams = cr32(vc.dev + 4) as usize;
+    let Some(ctrl) = Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 0)
+    else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    let Some(page) = kalloc::alloc_frames(0) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    cw8(vc.common + C_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
+    // SAFETY: init-time single-threaded; page is our DMA block.
+    unsafe {
+        *core::ptr::addr_of_mut!(SND_CTRL) = Some(ctrl);
+        *core::ptr::addr_of_mut!(SND_CTRL_PA) = page;
+    }
+    if nstreams == 0 {
+        crate::log::printk(format_args!("rustux: virtio: snd no streams"));
+        return false;
+    }
+    // R_PCM_INFO for all streams: query_info {code, start_id=0,
+    // count, size=32}; response = status u32 + count*32B records.
+    let n = nstreams.min(32);
+    let resp_len = 4 + 32 * n;
+    let va = mm::pmap(page);
+    // SAFETY: request at +0 (16B), response at +2048 — both inside
+    // the 4KiB staging page.
+    unsafe {
+        (va as *mut u32).write_volatile(SND_R_PCM_INFO);
+        ((va + 8) as *mut u32).write_volatile(n as u32);
+        ((va + 12) as *mut u32).write_volatile(32);
+    }
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_CTRL)).as_mut() }) else {
+        return false;
+    };
+    q.put_desc(0, page, 16, DESC_NEXT, 1);
+    q.put_desc(1, page + 2048, resp_len as u32, DESC_WRITE, 0);
+    if !q.poll_once(0) {
+        crate::log::printk(format_args!("rustux: virtio: snd PCM_INFO timeout"));
+        return false;
+    }
+    // SAFETY: response region the device just wrote.
+    let status = unsafe { ((va + 2048) as *const u32).read_volatile() };
+    if status != SND_S_OK {
+        crate::log::printk(format_args!(
+            "rustux: virtio: snd PCM_INFO status {status:#x}"
+        ));
+        return false;
+    }
+    // Fold streams into PCM devices keyed by HDA node id — one PCM
+    // per nid, one substream per direction (virtio-snd exposes at
+    // most one stream per direction per nid).
+    let mut card = crate::sound::SndCard::default();
+    crate::sound::cpy(&mut card.driver, b"virtio-snd");
+    crate::sound::cpy(&mut card.shortname, b"VirtIO SoundCard");
+    // longname: "VirtIO SoundCard at pci/0000:00:03.0/virtio0"
+    let mut lb = [0u8; 80];
+    klib::fmt::vsnprintf(
+        &mut lb,
+        b"VirtIO SoundCard at pci/%04x:%02x.%x/virtio%u",
+        &[
+            klib::fmt::Arg::U(bus as u64),
+            klib::fmt::Arg::U(dev as u64),
+            klib::fmt::Arg::U(f as u64),
+            klib::fmt::Arg::U(virtio_index(bus, dev, f) as u64),
+        ],
+    );
+    crate::sound::cpy(&mut card.longname, &lb);
+    crate::sound::cpy(&mut card.id, &crate::sound::card_id(&card.shortname));
+    let mut skipped = 0usize;
+    for i in 0..n {
+        // SAFETY: stream record inside the response page.
+        let inf = unsafe {
+            core::slice::from_raw_parts((va + 2048 + 4 + 32 * i as u64) as *const u8, 32)
+        };
+        let nid = u32::from_le_bytes(inf[0..4].try_into().unwrap());
+        let dir = inf[24];
+        if nid >= crate::sound::MAX_PCM_DEV as u32 || dir > 1 {
+            skipped += 1;
+            continue;
+        }
+        let pi = match card.pcms[..card.npcms as usize]
+            .iter()
+            .position(|p| p.device == nid as u8)
+        {
+            Some(x) => x,
+            None => {
+                if card.npcms as usize >= crate::sound::MAX_PCMS {
+                    skipped += 1;
+                    continue;
+                }
+                let idx = card.npcms as usize;
+                card.pcms[idx].device = nid as u8;
+                crate::sound::cpy(&mut card.pcms[idx].id, b"virtio-snd");
+                // "VirtIO PCM <nid>" — upstream's stream naming.
+                let mut nb = [0u8; 80];
+                klib::fmt::vsnprintf(
+                    &mut nb,
+                    b"VirtIO PCM %u",
+                    &[klib::fmt::Arg::U(nid as u64)],
+                );
+                crate::sound::cpy(&mut card.pcms[idx].name, &nb);
+                card.npcms += 1;
+                idx
+            }
+        };
+        if card.pcms[pi].streams[dir as usize] {
+            skipped += 1; // one substream per direction per nid
+            continue;
+        }
+        card.pcms[pi].streams[dir as usize] = true;
+        crate::log::printk(format_args!(
+            "rustux: virtio: snd sid {i} nid {nid} {}",
+            if dir == 0 { "playback" } else { "capture" }
+        ));
+    }
+    if card.npcms == 0 {
+        crate::log::printk(format_args!("rustux: virtio: snd no usable streams"));
+        return false;
+    }
+    match crate::sound::register_card(card) {
+        Some(n) => crate::log::printk(format_args!(
+            "rustux: virtio: snd card {n} ({} pcms, {skipped} skipped)",
+            card.npcms
+        )),
+        None => crate::log::printk(format_args!("rustux: virtio: snd card table full")),
+    }
+    true
+}

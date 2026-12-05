@@ -3819,6 +3819,11 @@ struct OpenFile {
     /// only while an owner is armed on a landlocked task. NULL =
     /// no snapshot — SIGIO delivery then can't be scope-denied.
     own_ll: Option<LlDom>,
+    /// ALSA control-device state (major 116, ctl minor): upstream's
+    /// snd_ctl_file->subscribed — read() answers EBADFD until
+    /// SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS arms it. Per-OFD like
+    /// Linux's file->private_data.
+    snd_sub: bool,
 }
 
 /// A resident task: every resource it owns, in one owned bundle.
@@ -11715,7 +11720,7 @@ fn load(img: &[u8]) -> Option<Task> {
                 nonblock: false,
                 accmode: if i == 0 { 0 } else { 1 },
                 ll_allowed: LL_MASK_ALL,
-                own_ll: None,
+                own_ll: None, snd_sub: false,
             });
             fdt(&t).fds[i] = Some(oi as u16);
         }
@@ -19585,7 +19590,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 nonblock: arg & 0o4000 != 0,
                 accmode: 2,
                 ll_allowed,
-                own_ll: None,
+                own_ll: None, snd_sub: false,
             });
             fdt(t).fds[fi] = Some(oi as u16);
             cloexec_set(t, fi, arg & 0x80000 != 0); // O_CLOEXEC bit
@@ -19883,7 +19888,314 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             };
             0
         }
+        // ALSA — 'U'(0x55) control requests and 'A'(0x41) PCM
+        // requests, gated on a live major-116 node inside like
+        // Linux's file-ops check (ENOTTY on foreign fds). The exact
+        // 'A'-type arms above (NVMe passthrough) match first.
+        r if r >> 8 & 0xff == 0x55 => snd_ctl_ioctl(o, req, arg),
+        r if r >> 8 & 0xff == 0x41 => snd_pcm_ioctl(o, req, arg),
         _ => ENOTTY_,
+    }
+}
+
+/// The major-116 decode shared by the snd ioctl/read paths:
+/// (card number, kind, device) or None when the node isn't a live
+/// ALSA minor. kind: 0 ctl, 1 pcm playback, 2 pcm capture.
+fn snd_decode(o: &OpenFile) -> Option<(usize, u8, u8)> {
+    let FdKind::Dev(i) = &o.kind else { return None };
+    let v = vfile(*i)?;
+    if v.rdev >> 8 != crate::sound::MAJOR {
+        return None;
+    }
+    crate::sound::minor_decode((v.rdev & 0xff) as u64)
+}
+
+/// read() on a major-116 node. Only the ctl minor carries a stream
+/// (the 72-byte snd_ctl_event ring upstream); pcm nodes have no
+/// read fop — EINVAL. With no mixer elements no event ever exists:
+/// unsubscribed → EBADFD, nonblocking → EAGAIN, blocking → sleep
+/// until a signal (SigWait supplies -EINTR like upstream's
+/// wait_event_interruptible on an idle mixer).
+fn snd_ctl_read(t: &mut Task, ctx: &mut UCtx, o: &mut OpenFile, _buf: u64, len: u64) -> u64 {
+    const EBADF_: u64 = (-9i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EAGAIN: u64 = (-11i64) as u64;
+    const EINTR: u64 = (-4i64) as u64;
+    let Some((_, kind, _)) = snd_decode(o) else { return EINVAL_ };
+    if kind != 0 {
+        return EINVAL_;
+    }
+    if !o.snd_sub {
+        return EBADF_;
+    }
+    if len < 72 {
+        return EINVAL_; // sizeof(struct snd_ctl_event)
+    }
+    if o.nonblock {
+        return EAGAIN;
+    }
+    if deliverable(t) {
+        return EINTR;
+    }
+    t.wait_on = WaitOn::SigWait;
+    t.wait_deadline = 0;
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    block_switch()
+}
+
+/// /dev/snd/controlC<N> ioctls — upstream sound/core/control.c's
+/// ctl_fops plus the PCM-info multiplexers pcm.c registers on it.
+/// The card carries no mixer elements: ELEM_LIST reports the empty
+/// table, element/TLV lookups answer ENOENT, and event subscription
+/// only arms the read() gate (no event source exists to fire).
+fn snd_ctl_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
+    const ENOTTY_: u64 = (-25i64) as u64;
+    const ENOENT_: u64 = (-2i64) as u64;
+    const ENOPROTOOPT_: u64 = (-92i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    let Some((cn, kind, _)) = snd_decode(o) else { return ENOTTY_ };
+    if kind != 0 {
+        return ENOTTY_; // 'U' requests belong to the ctl file ops
+    }
+    let Some(c) = crate::sound::card(cn) else { return ENOTTY_ };
+    match req {
+        // SNDRV_CTL_IOCTL_PVERSION — _IOR('U',0,int).
+        0x80045500 => {
+            if !range_ok_w(arg, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut u32)
+                    .write_unaligned(crate::sound::CTL_VERSION)
+            };
+            0
+        }
+        // SNDRV_CTL_IOCTL_CARD_INFO — _IOR('U',1,376B struct).
+        0x81785501 => {
+            if !range_ok_w(arg, 376) {
+                return EFAULT_;
+            }
+            let b = crate::sound::ctl_card_info(c);
+            // SAFETY: arg validated writable for 376 bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    b.as_ptr(),
+                    arg as *mut u8,
+                    376,
+                )
+            };
+            0
+        }
+        // SNDRV_CTL_IOCTL_ELEM_LIST — _IOWR('U',0x10,...). The card
+        // has no elements: used/count report 0, offset/space echo
+        // like upstream's no-change pass.
+        0xc0505510 => {
+            if !(range_ok(arg, 16) && range_ok_w(arg, 16)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 16 bytes.
+            unsafe {
+                core::ptr::write_bytes((arg + 8) as *mut u8, 0, 8)
+            };
+            0
+        }
+        // Element/TLV lookups on an empty mixer — upstream's
+        // snd_ctl_elem_* search misses with ENOENT.
+        0xc1105511 | 0xc4c85512 | 0xc4c85513 | 0xc008551a => ENOENT_,
+        // SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS — _IOWR('U',0x16,int).
+        // v>0 arms, 0 disarms, v<0 reads the current state back.
+        0xc0045516 => {
+            if !range_ok(arg, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated readable for 4 bytes.
+            let v = unsafe { (arg as *const i32).read_unaligned() };
+            match v {
+                0 => o.snd_sub = false,
+                v if v > 0 => o.snd_sub = true,
+                _ => {
+                    if !range_ok_w(arg, 4) {
+                        return EFAULT_;
+                    }
+                    // SAFETY: arg validated writable for 4 bytes.
+                    unsafe {
+                        (arg as *mut i32).write_unaligned(
+                            o.snd_sub as i32,
+                        )
+                    };
+                }
+            }
+            0
+        }
+        // SNDRV_CTL_IOCTL_POWER — no power-management model:
+        // upstream's non-vmaster ctl answers ENOPROTOOPT.
+        0xc00455d0 => ENOPROTOOPT_,
+        // SNDRV_CTL_IOCTL_POWER_STATE — always D0.
+        0x800455d1 => {
+            if !range_ok_w(arg, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut u32).write_unaligned(0)
+            };
+            0
+        }
+        // SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE — _IOR('U',0x30,int):
+        // snd_pcm_next — the lowest device number above the input.
+        0x80045530 => {
+            if !(range_ok(arg, 4) && range_ok_w(arg, 4)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 4 bytes.
+            let dev = unsafe { (arg as *const i32).read_unaligned() };
+            let next = crate::sound::pcm_next(cn, dev);
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut i32).write_unaligned(next)
+            };
+            0
+        }
+        // SNDRV_CTL_IOCTL_PCM_INFO — _IOWR('U',0x31,snd_pcm_info):
+        // {device, subdevice, stream} in, the 288-byte info out.
+        0xc1205531 => {
+            if !(range_ok(arg, 288) && range_ok_w(arg, 288)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 288 bytes; only the
+            // first 12 are read before the struct is overwritten.
+            let (dev, sub, stream) = unsafe {
+                let p = arg as *const u8;
+                (
+                    u32::from_le_bytes(
+                        core::ptr::read_unaligned(p as *const [u8; 4])
+                            .try_into()
+                            .unwrap(),
+                    ),
+                    u32::from_le_bytes(
+                        core::ptr::read_unaligned(p.add(4) as *const [u8; 4])
+                            .try_into()
+                            .unwrap(),
+                    ),
+                    i32::from_le_bytes(
+                        core::ptr::read_unaligned(p.add(8) as *const [u8; 4])
+                            .try_into()
+                            .unwrap(),
+                    ),
+                )
+            };
+            if !(0..=1).contains(&stream) {
+                return EINVAL_;
+            }
+            if dev > u8::MAX as u32 {
+                return (-6i64) as u64; // ENXIO — no such device
+            }
+            let Some(p) = crate::sound::pcm(cn, dev as u8) else {
+                return (-6i64) as u64; // ENXIO — no such PCM device
+            };
+            let si = stream as usize;
+            if !p.streams[si] {
+                return ENOENT_; // no substream in that direction
+            }
+            if sub != 0 {
+                return (-6i64) as u64; // ENXIO — one substream only
+            }
+            let b = crate::sound::pcm_info_bytes(c, p, si);
+            // SAFETY: arg validated writable for 288 bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    b.as_ptr(),
+                    arg as *mut u8,
+                    288,
+                )
+            };
+            0
+        }
+        // SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE — _IOW('U',0x32,int):
+        // upstream stores a subdevice-selection hint; with exactly
+        // one substream per direction the hint can't change any
+        // selection, so it's accepted and dropped.
+        0x40045532 => {
+            if !range_ok(arg, 4) {
+                return EFAULT_;
+            }
+            0
+        }
+        // SNDRV_CTL_IOCTL_HWDEP_NEXT_DEVICE — no hwdep devices.
+        0xc0045520 => {
+            if !range_ok_w(arg, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut i32).write_unaligned(-1)
+            };
+            0
+        }
+        // No rawmidi/UMP devices — Linux without those drivers
+        // answers ENOTTY on their ctl multiplexers.
+        0xc0045540 | 0xc0045543 => ENOTTY_,
+        _ => ENOTTY_,
+    }
+}
+
+/// /dev/snd/pcmC<N>D<d><p|c> ioctls — the 'A' request family. This
+/// rung answers the queries that need no stream state (PVERSION,
+/// INFO, TSTAMP) and returns EBADFD for everything else: upstream
+/// answers -EBADFD on every stream ioctl while no substream is
+/// open, and the PCM engine (hw_params rules, ring buffer,
+/// triggers) is the next rung — an unopened substream IS our
+/// permanent state until then.
+fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
+    const ENOTTY_: u64 = (-25i64) as u64;
+    const EFAULT_: u64 = (-14i64) as u64;
+    const EBADFD_: u64 = (-77i64) as u64;
+    let Some((cn, kind, dev)) = snd_decode(o) else { return ENOTTY_ };
+    if kind == 0 {
+        return ENOTTY_; // 'A' requests belong to the pcm file ops
+    }
+    let stream = (kind - 1) as usize; // 1->PLAYBACK, 2->CAPTURE
+    match req {
+        // SNDRV_PCM_IOCTL_PVERSION — _IOR('A',0,int).
+        0x80044100 => {
+            if !range_ok_w(arg, 4) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut u32)
+                    .write_unaligned(crate::sound::PCM_VERSION)
+            };
+            0
+        }
+        // SNDRV_PCM_IOCTL_INFO — _IOR('A',1,snd_pcm_info).
+        0x81204101 => {
+            let (Some(c), Some(p)) =
+                (crate::sound::card(cn), crate::sound::pcm(cn, dev))
+            else {
+                return ENOTTY_;
+            };
+            if !range_ok_w(arg, 288) {
+                return EFAULT_;
+            }
+            let b = crate::sound::pcm_info_bytes(c, p, stream);
+            // SAFETY: arg validated writable for 288 bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    b.as_ptr(),
+                    arg as *mut u8,
+                    288,
+                )
+            };
+            0
+        }
+        // SNDRV_PCM_IOCTL_TSTAMP — _IOW('A',2,int): timestamp-type
+        // selection needs the runtime; with no substream open the
+        // honest answer is the same EBADFD the rest get.
+        _ => EBADFD_,
     }
 }
 
@@ -21487,7 +21799,7 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
         ll_allowed,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & O_CLOEXEC != 0);
@@ -22002,7 +22314,7 @@ fn mount_fd(t: &mut Task, slot: usize, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -22945,7 +23257,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         nonblock: false,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, flags & 0x1 != 0);
@@ -29692,6 +30004,16 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                     t.state = TaskState::Blocked;
                     block_switch()
                 }
+                // /dev/snd/controlC<N> — the ALSA ctl event stream.
+                // No mixer elements means no events ever arrive:
+                // unsubscribed reads EBADFD, nonblocking subscribed
+                // reads EAGAIN, and a blocking read sleeps until a
+                // signal like an idle upstream mixer (SigWait's
+                // wake supplies -EINTR). Pcm minors have no read
+                // fop upstream — EINVAL inside snd_ctl_read.
+                r if r >> 8 == crate::sound::MAJOR => {
+                    snd_ctl_read(t, ctx, o, buf, len)
+                }
                 // Unreachable while open() whitelists rdevs — belt
                 // and braces against a future arm forgetting this.
                 _ => EINVAL,
@@ -30085,6 +30407,10 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 };
                 crate::virtio::console_write(src) as u64
             }
+            // /dev/snd/* — neither the ctl nor the pcm file ops has
+            // a write() upstream; the VFS answer is EINVAL, not a
+            // silent sink.
+            r if r >> 8 == crate::sound::MAJOR => (-22i64) as u64,
             // Everything else sinks the bytes: null/zero discard,
             // random/urandom fold them into the pool (Linux's
             // write-to-urandom is accepted and never fails),
@@ -30425,7 +30751,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         nonblock: nb,
         accmode: 0,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     ofds[wo] = Some(OpenFile {
                 own_pid: 0, own_pgid: 0, own_type: 0, own_uid: 0, own_tgid: 0, own_sid: 0, own_pidni: 0, own_sig: 0, async_: false,
@@ -30436,7 +30762,7 @@ pub fn fd_pipe(fdptr: u64, flags: u64) -> u64 {
         nonblock: nb,
         accmode: 1,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[rf] = Some(ro as u16);
     fdt(t).fds[wf] = Some(wo as u16);
@@ -30669,6 +30995,13 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             st[3] = 0o100444;
         } else if let ProcEnt::IpcFile(_) = pe {
             // Same for the sysvipc tables.
+            st[2] = 1;
+            st[3] = 0o100444;
+        } else if matches!(
+            pe,
+            ProcEnt::SndTop(_) | ProcEnt::SndCardFile(..) | ProcEnt::SndSubFile(..)
+        ) {
+            // /proc/asound leaf files share the proc 0444 shape.
             st[2] = 1;
             st[3] = 0o100444;
         } else if let ProcEnt::Kmsg = pe {
@@ -31580,6 +31913,28 @@ pub fn dev_init() {
         d.path[..9].copy_from_slice(b"dev/input");
         ds[i] = Some(d);
     }
+    // /dev/snd — the ALSA tree (major 116): controlC<N> plus one
+    // pcmC<N>D<d>p/c node per probed stream direction.
+    if crate::sound::card_count() > 0 {
+        if let Some(i) = ds.iter().position(Option::is_none) {
+            let (s, ns) = now();
+            let mut d = VDir {
+                path: [0; 128],
+                nlen: 7,
+                mode: 0o755,
+                uid: cur_mut().map_or(0, |t| t.uid),
+                gid: 0,
+                atime: s,
+                atime_ns: ns,
+                mtime: s,
+                mtime_ns: ns,
+                ctime: s,
+                ctime_ns: ns,
+            };
+            d.path[..7].copy_from_slice(b"dev/snd");
+            ds[i] = Some(d);
+        }
+    }
     // (path, rdev = major<<8|minor, perms) — the classic mem/tty set.
     for (name, rdev, mode) in [
         (b"dev/null" as &[u8], 0x103u32, 0o666u64),
@@ -31643,6 +31998,56 @@ pub fn dev_init() {
                 vfile_stamp(v, 0o660, 0);
                 v.fmt = 0o20000; // S_IFCHR
                 v.rdev = 243 << 8;
+            }
+        }
+    }
+    // /dev/snd/* — ALSA nodes, major 116 with Linux's static minor
+    // scheme: card*32 + 0 control, +16+device playback, +24+device
+    // capture. Minted only for streams the virtio-snd probe found.
+    for n in 0..crate::sound::card_count() {
+        let Some(c) = crate::sound::card(n) else { continue };
+        let cn = c.number;
+        let mut nm = [0u8; 24];
+        // controlC<N> — "dev/snd/controlC0" is 17 bytes.
+        nm[..15].copy_from_slice(b"dev/snd/control");
+        nm[15] = b'C';
+        nm[16] = b'0' + cn;
+        let r = vfile_create(&nm[..17]);
+        if (r as i64) >= 0 {
+            if let Some(v) = vfile(r as usize) {
+                vfile_stamp(v, 0o660, 0);
+                v.fmt = 0o20000; // S_IFCHR
+                v.rdev = (116 << 8) | ((cn as u32) << 5);
+            }
+        }
+        for p in &c.pcms[..c.npcms as usize] {
+            for (dir, base, tag) in [
+                (crate::sound::PLAYBACK, 16u32, b'p'),
+                (crate::sound::CAPTURE, 24u32, b'c'),
+            ] {
+                if !p.streams[dir] {
+                    continue;
+                }
+                // pcmC<N>D<d><p|c> — "dev/snd/pcmC0D0p" is 16
+                // bytes; device is a single digit (<8).
+                let mut nm = [0u8; 24];
+                nm[..12].copy_from_slice(b"dev/snd/pcmC");
+                nm[12] = b'0' + cn;
+                nm[13] = b'D';
+                nm[14] = b'0' + p.device;
+                nm[15] = tag;
+                let r = vfile_create(&nm[..16]);
+                if (r as i64) < 0 {
+                    continue;
+                }
+                if let Some(v) = vfile(r as usize) {
+                    vfile_stamp(v, 0o660, 0);
+                    v.fmt = 0o20000; // S_IFCHR
+                    v.rdev = (116 << 8)
+                        | ((cn as u32) << 5)
+                        | base
+                        | p.device as u32;
+                }
             }
         }
     }
@@ -31948,6 +32353,10 @@ fn is_file(p: &[u8]) -> bool {
         Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
             | Some(ProcEnt::IpcDir)
+            | Some(ProcEnt::SndDir)
+            | Some(ProcEnt::SndCardDir(_))
+            | Some(ProcEnt::SndPcmDir(..))
+            | Some(ProcEnt::SndSubDir(..))
             | Some(ProcEnt::ThreadSelf)
             | None
     )
@@ -31976,6 +32385,7 @@ fn dir_exists(p: &[u8]) -> bool {
         || p == b"proc/net"
         || p == b"proc/sysvipc"
         || p == b"proc/thread-self"
+        || p == b"proc/asound"
     {
         return true;
     }
@@ -31987,6 +32397,21 @@ fn dir_exists(p: &[u8]) -> bool {
         }
         if matches!(proc_parse(p), Some(ProcEnt::TaskDir)) {
             return true;
+        }
+        // /proc/asound subdirs exist only with real backing — a
+        // card dir needs its card, a pcm/sub dir its stream.
+        match proc_parse(p) {
+            Some(ProcEnt::SndDir) => return true,
+            Some(ProcEnt::SndCardDir(n)) => {
+                return crate::sound::card(n as usize).is_some();
+            }
+            Some(ProcEnt::SndPcmDir(n, d, dir))
+            | Some(ProcEnt::SndSubDir(n, d, dir)) => {
+                let ok = crate::sound::pcm(n as usize, d)
+                    .is_some_and(|p| p.streams[dir as usize]);
+                return ok;
+            }
+            _ => {}
         }
     }
     let mut pre = [0u8; 256];
@@ -32073,6 +32498,21 @@ enum ProcEnt {
     /// record-per-buffer-fill reads off the shared syslog_seq,
     /// CAP_SYSLOG-gated at open. Not a snapshot file.
     Kmsg,
+    /// proc/asound — the ALSA pseudo-dir tree: top files, per-card
+    /// dirs, pcm device dirs, and substream leaf files.
+    SndDir,
+    /// proc/asound/{cards,pcm,devices,version}.
+    SndTop(&'static [u8]),
+    /// proc/asound/card<N> — a directory.
+    SndCardDir(u8),
+    /// proc/asound/card<N>/<leaf> — currently only "id".
+    SndCardFile(u8),
+    /// proc/asound/card<N>/pcm<D><p|c> — a directory.
+    SndPcmDir(u8, u8, u8),
+    /// .../pcm<D><p|c>/sub0 — a directory.
+    SndSubDir(u8, u8, u8),
+    /// .../sub0/{info,hw_params,sw_params,status}.
+    SndSubFile(u8, u8, u8, &'static [u8]),
 }
 
 /// Synthetic files under /proc/net — the subset with real backing
@@ -32086,6 +32526,12 @@ const PROC_NFILES: [&[u8]; 11] = [
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
 /// object tables (msg queues, shm segments, sem sets), all real.
 const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
+
+/// Synthetic top-level files under /proc/asound.
+const PROC_AFILES: [&[u8]; 4] = [b"cards", b"pcm", b"devices", b"version"];
+/// Synthetic leaf files under .../pcm<D><p|c>/sub0.
+const PROC_SUBFILES: [&[u8]; 4] =
+    [b"info", b"hw_params", b"sw_params", b"status"];
 
 /// A zombie nobody can still wait4 — collected via a wait4 wake
 /// (ppid zeroed) or orphaned of a dead parent — is dead to /proc
@@ -32163,6 +32609,22 @@ fn proc_visible(t: &Task, viewer: u8) -> bool {
     viewer == 0 || t.pidni == viewer
 }
 
+/// Parse a "pcm<D><p|c>" path component → (device, PLAYBACK|CAPTURE).
+fn snd_pcm_comp(comp: &[u8]) -> Option<(u8, u8)> {
+    if comp.len() != 5 || !comp.starts_with(b"pcm") {
+        return None;
+    }
+    let dir = match comp[4] {
+        b'p' => crate::sound::PLAYBACK as u8,
+        b'c' => crate::sound::CAPTURE as u8,
+        _ => return None,
+    };
+    if !comp[3].is_ascii_digit() {
+        return None;
+    }
+    Some((comp[3] - b'0', dir))
+}
+
 /// Parse "proc/<file>", "proc/<pid-or-self>/<file>", and
 /// "proc/<pid>/{fd,fdinfo}/<n>" paths. The fd level resolves against
 /// the target's live fd table — a closed fd number is ENOENT.
@@ -32195,6 +32657,84 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .iter()
             .find(|f| **f == leaf)
             .map(|f| ProcEnt::IpcFile(*f));
+    }
+    // /proc/asound — the ALSA tree: flat top files, cardN dirs,
+    // pcm device dirs, sub0 dirs, and their leaf files. "asound"
+    // is not a pid so this precedes the pid-component split.
+    if let Some(rest) = rest.strip_prefix(b"asound") {
+        if rest.is_empty() {
+            return Some(ProcEnt::SndDir);
+        }
+        let r = rest.strip_prefix(b"/").unwrap_or(rest);
+        // Components after "asound/": [top] | [cardN] |
+        // [cardN, leaf] | [cardN, pcmX] | [cardN, pcmX, sub0] |
+        // [cardN, pcmX, sub0, leaf].
+        let mut depth = 0usize;
+        let mut comps: [&[u8]; 4] = [b""; 4];
+        for comp in r.split(|&c| c == b'/') {
+            if depth == 4 || comp.is_empty() {
+                return None;
+            }
+            comps[depth] = comp;
+            depth += 1;
+        }
+        // Top-level files (depth 1).
+        if depth == 1 {
+            return match comps[0] {
+                b"cards" => Some(ProcEnt::SndTop(b"cards")),
+                b"pcm" => Some(ProcEnt::SndTop(b"pcm")),
+                b"devices" => Some(ProcEnt::SndTop(b"devices")),
+                b"version" => Some(ProcEnt::SndTop(b"version")),
+                _ => {
+                    // card<N> dir — decimal single digit, < MAX_CARDS.
+                    let c0 = comps[0];
+                    if c0.len() == 5
+                        && c0.starts_with(b"card")
+                        && c0[4].is_ascii_digit()
+                        && (c0[4] - b'0') < crate::sound::MAX_CARDS as u8
+                    {
+                        Some(ProcEnt::SndCardDir(c0[4] - b'0'))
+                    } else {
+                        None
+                    }
+                }
+            };
+        }
+        // Depth >= 2: comps[0] must be card<N>.
+        let c0 = comps[0];
+        if c0.len() != 5
+            || !c0.starts_with(b"card")
+            || !c0[4].is_ascii_digit()
+            || (c0[4] - b'0') >= crate::sound::MAX_CARDS as u8
+        {
+            return None;
+        }
+        let cardn = c0[4] - b'0';
+        let l1 = comps[1];
+        return match depth {
+            // cardN/id — the card's id file (only leaf today).
+            2 if l1 == b"id" => Some(ProcEnt::SndCardFile(cardn)),
+            // cardN/pcm<D><p|c> — a pcm device dir.
+            2 => snd_pcm_comp(l1).map(|(d, dir)| ProcEnt::SndPcmDir(cardn, d, dir)),
+            // cardN/pcm<D><p|c>/sub0 — the substream dir.
+            3 if comps[2] == b"sub0" => {
+                snd_pcm_comp(l1).map(|(d, dir)| ProcEnt::SndSubDir(cardn, d, dir))
+            }
+            // cardN/pcm<D><p|c>/sub0/<leaf>.
+            4 if comps[2] == b"sub0" => {
+                let leaf: &'static [u8] = match comps[3] {
+                    b"info" => b"info",
+                    b"hw_params" => b"hw_params",
+                    b"sw_params" => b"sw_params",
+                    b"status" => b"status",
+                    _ => return None,
+                };
+                snd_pcm_comp(l1).map(|(d, dir)| {
+                    ProcEnt::SndSubFile(cardn, d, dir, leaf)
+                })
+            }
+            _ => None,
+        }
     }
     // /proc/thread-self — upstream's per-thread magic link. The
     // caller's slot IS its tid, so leaf access mirrors the
@@ -33835,6 +34375,151 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             _ => {}
         },
+        ProcEnt::SndTop(name) => {
+            // /proc/asound top files — upstream sound/core/init.c
+            // card_info_read, pcm.c snd_pcm_proc_read,
+            // sound.c snd_minor_info_read, and the version banner.
+            match name {
+                b"cards" => {
+                    if crate::sound::card_count() == 0 {
+                        s.puts(b"--- no soundcards ---\n");
+                    } else {
+                        for n in 0..crate::sound::card_count() {
+                            let Some(c) = crate::sound::card(n) else {
+                                continue;
+                            };
+                            // "%2d [%-15s]: %s - %s\n%23s%s\n"
+                            let num_end = c.number as usize;
+                            s.printf(
+                                b"%2u [%-15s]: %s - %s\n%22s%s\n",
+                                &[
+                                    Arg::U(num_end as u64),
+                                    Arg::S(c.id.split(|&b| b == 0).next().unwrap_or(&[])),
+                                    Arg::S(c.driver.split(|&b| b == 0).next().unwrap_or(&[])),
+                                    Arg::S(c.shortname.split(|&b| b == 0).next().unwrap_or(&[])),
+                                    Arg::S(&[]),
+                                    Arg::S(c.longname.split(|&b| b == 0).next().unwrap_or(&[])),
+                                ],
+                            );
+                        }
+                    }
+                }
+                b"pcm" => {
+                    // snd_pcm_proc_read: "NN-DD: id : name : playback
+                    // 1 : capture 1" per device+direction.
+                    for n in 0..crate::sound::card_count() {
+                        let Some(c) = crate::sound::card(n) else {
+                            continue;
+                        };
+                        for p in &c.pcms[..c.npcms as usize] {
+                            let mut hdr = [0u8; 64];
+                            let hl = klib::fmt::vsnprintf(
+                                &mut hdr,
+                                b"%02u-%02u: %s : %s",
+                                &[
+                                    Arg::U(n as u64),
+                                    Arg::U(p.device as u64),
+                                    Arg::S(p.id.split(|&b| b == 0).next().unwrap_or(&[])),
+                                    Arg::S(p.name.split(|&b| b == 0).next().unwrap_or(&[])),
+                                ],
+                            );
+                            s.putmem(&hdr[..hl.max(0) as usize]);
+                            if p.streams[crate::sound::PLAYBACK] {
+                                s.puts(b" : playback 1");
+                            }
+                            if p.streams[crate::sound::CAPTURE] {
+                                s.puts(b" : capture 1");
+                            }
+                            s.putc(b'\n');
+                        }
+                    }
+                }
+                b"devices" => {
+                    // snd_minor_info_read — sorted by minor: control
+                    // rows then pcm rows, upstream's exact labels.
+                    for n in 0..crate::sound::card_count() {
+                        let Some(c) = crate::sound::card(n) else {
+                            continue;
+                        };
+                        let minor = n as u64 * 32;
+                        s.printf(
+                            b"%3u: [%2u]   : control\n",
+                            &[Arg::U(minor), Arg::U(n as u64)],
+                        );
+                        for p in &c.pcms[..c.npcms as usize] {
+                            for (dir, base, what) in [
+                                (crate::sound::PLAYBACK, 16u64, "digital audio playback"),
+                                (crate::sound::CAPTURE, 24u64, "digital audio capture"),
+                            ] {
+                                if !p.streams[dir] {
+                                    continue;
+                                }
+                                let m = minor + base + p.device as u64;
+                                s.printf(
+                                    b"%3u: [%2u-%2u]: %s\n",
+                                    &[
+                                        Arg::U(m),
+                                        Arg::U(n as u64),
+                                        Arg::U(p.device as u64),
+                                        Arg::S(what.as_bytes()),
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+                b"version" => {
+                    s.puts(b"Advanced Linux Sound Architecture Driver Version k6.0.0-0.\n");
+                }
+                _ => {}
+            }
+        }
+        ProcEnt::SndCardFile(n) => {
+            // cardN/id — upstream prints the card id + newline.
+            if let Some(c) = crate::sound::card(n as usize) {
+                s.putmem(c.id.split(|&b| b == 0).next().unwrap_or(&[]));
+                s.putc(b'\n');
+            }
+        }
+        ProcEnt::SndSubFile(n, d, dir, leaf) => {
+            // sub0 leaf files — upstream's per-substream text.
+            let cn = n as usize;
+            let Some(p) = crate::sound::pcm(cn, d) else { return };
+            if !p.streams[dir as usize] {
+                return;
+            }
+            match leaf {
+                b"info" => {
+                    // sound/pcm.c snd_pcm_info_show — card/device/
+                    // subdevice/stream/id/name/subname/class/subclass/
+                    // subdevices_count/subdevices_avail.
+                    let dirn = if dir as usize == crate::sound::PLAYBACK {
+                        "PLAYBACK"
+                    } else {
+                        "CAPTURE"
+                    };
+                    let id = p.id.split(|&b| b == 0).next().unwrap_or(&[]);
+                    let nm = p.name.split(|&b| b == 0).next().unwrap_or(&[]);
+                    s.puts(b"card: ");
+                    s.printf(b"%u", &[Arg::U(cn as u64)]);
+                    s.puts(b"\ndevice: ");
+                    s.printf(b"%u", &[Arg::U(d as u64)]);
+                    s.puts(b"\nsubdevice: 0\nstream: ");
+                    s.puts(dirn.as_bytes());
+                    s.puts(b"\nid: ");
+                    s.putmem(id);
+                    s.puts(b"\nname: ");
+                    s.putmem(nm);
+                    s.puts(b"\nsubname: subdevice #0\nclass: 0\nsubclass: 0\nsubdevices_count: 1\nsubdevices_avail: 1\n");
+                }
+                b"hw_params" | b"sw_params" | b"status" => {
+                    // No PCM engine yet — upstream prints "closed\n"
+                    // for a never-opened substream.
+                    s.puts(b"closed\n");
+                }
+                _ => {}
+            }
+        }
         ProcEnt::Task(slot, leaf) => {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
             let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) else {
@@ -34087,6 +34772,10 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         | ProcEnt::Ns(..)
         | ProcEnt::NetDir
         | ProcEnt::IpcDir
+        | ProcEnt::SndDir
+        | ProcEnt::SndCardDir(_)
+        | ProcEnt::SndPcmDir(..)
+        | ProcEnt::SndSubDir(..)
         | ProcEnt::ThreadSelf
         | ProcEnt::Kmsg => {}
     }
@@ -36155,6 +36844,20 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                         // /dev/nvme0 — the controller char node.
                         243 if crate::nvme::disks() > 0 => i,
                         243 => return ENXIO,
+                        // /dev/snd/* — ALSA nodes; the minor must
+                        // decode to a live card/stream like Linux's
+                        // snd_minor lookup (ENXIO on a crafted node).
+                        116 => {
+                            if crate::sound::minor_decode(
+                                (v.rdev & 0xff) as u64,
+                            )
+                            .is_some()
+                            {
+                                i
+                            } else {
+                                return ENXIO;
+                            }
+                        }
                         // misc devices — /dev/loop-control always
                         // exists (the loop allocator front door).
                         10 => i,
@@ -36219,6 +36922,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             | Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
             | Some(ProcEnt::IpcDir)
+            | Some(ProcEnt::SndDir)
+            | Some(ProcEnt::SndCardDir(_))
+            | Some(ProcEnt::SndPcmDir(..))
+            | Some(ProcEnt::SndSubDir(..))
             | Some(ProcEnt::ThreadSelf)
     ) {
         // Generated /proc files are read-only like the archive —
@@ -36396,7 +37103,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         nonblock: flags & O_NONBLOCK != 0,
         accmode: acc as u8,
         ll_allowed,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     if let Some(n) = slave_minor {
         if let Some(p) = unsafe {
@@ -36457,7 +37164,7 @@ fn opath_mint(t: &mut Task, path: &[u8], link: bool, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 0, // Linux's path fds carry no access mode
         ll_allowed,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -36564,7 +37271,7 @@ fn memfd_mint_ofd(
         nonblock: false,
         accmode,
         ll_allowed,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -40889,6 +41596,11 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 } else {
                     POLLOUT
                 }
+            } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == crate::sound::MAJOR) {
+                // snd nodes: ioctls are always ready; neither the
+                // ctl event stream nor the (future) pcm ring
+                // reports read readiness here.
+                POLLOUT
             } else {
                 // null/zero/full/random never block either way.
                 POLLIN | POLLOUT
@@ -43385,7 +44097,7 @@ pub fn fd_epoll_create(flags: u64, legacy_size: bool) -> u64 {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     if !legacy_size {
@@ -43671,7 +44383,7 @@ fn anon_fd(kind: FdKind, cloexec: bool) -> u64 {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
@@ -47376,7 +48088,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         nonblock: ty & SOCK_NONBLOCK != 0,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ty & SOCK_CLOEXEC != 0);
@@ -51367,7 +52079,7 @@ fn unix_mint_fd(
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
@@ -54383,7 +55095,7 @@ fn tcp_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
         nonblock: false,
         accmode: 2,
         ll_allowed: LL_MASK_ALL,
-        own_ll: None,
+        own_ll: None, snd_sub: false,
     });
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, ce);
@@ -56716,6 +57428,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
+    dir_add(dpath, &mut names, &mut n, b"proc/asound");
     dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
@@ -56724,6 +57437,9 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     static mut PROC_PIDBUF: [[u8; 26]; MAX_TASKS] = [[0; 26]; MAX_TASKS];
     let pidbuf = unsafe { &mut *core::ptr::addr_of_mut!(PROC_PIDBUF) };
     let mut fdbuf = [[0u8; 3]; MAX_FDS];
+    // /proc/asound name staging — "cardN"/"pcm<D><p|c>" render here
+    // because names[] borrows must outlive the enumeration arm.
+    let mut sndbuf = [[0u8; 8]; 24];
     if dpath == b"proc" {
         for f in PROC_GFILES {
             if n < names.len() && !names[..n].iter().flatten().any(|e| *e == f) {
@@ -56790,6 +57506,132 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                 if n < names.len() {
                     names[n] = Some(f);
                     n += 1;
+                }
+            }
+        } else if rest == b"asound" {
+            // /proc/asound — top files then one "cardN" dir per live
+            // card. Dynamic names stage in abuf, published after the
+            // fill loop so the borrows stay disjoint.
+            for f in PROC_AFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+            let mut ai = 0usize;
+            for cn in 0..crate::sound::MAX_CARDS {
+                if crate::sound::card(cn).is_none() || ai >= sndbuf.len() {
+                    continue;
+                }
+                let b = &mut sndbuf[ai];
+                ai += 1;
+                b[..4].copy_from_slice(b"card");
+                b[4] = b'0' + cn as u8;
+            }
+            for b in sndbuf.iter().take(ai) {
+                if n < names.len() {
+                    names[n] = Some(&b[..5]);
+                    n += 1;
+                }
+            }
+        } else if let Some(x) = rest.strip_prefix(b"asound/") {
+            // /proc/asound/card<N>[/pcm<D><p|c>[/sub0]] — the ALSA
+            // pseudo-dir children; same abuf staging as above.
+            let mut it = x.split(|&c| c == b'/');
+            let head = it.next().unwrap_or(b"");
+            let cn = if head.len() == 5
+                && head.starts_with(b"card")
+                && head[4].is_ascii_digit()
+            {
+                head[4] - b'0'
+            } else {
+                u8::MAX
+            };
+            let c1 = it.next();
+            let c2 = it.next();
+            let c3 = it.next();
+            if cn != u8::MAX
+                && crate::sound::card(cn as usize).is_some()
+            {
+                let mut ai = 0usize;
+                match (c1, c2, c3) {
+                    // cardN dir — "id" plus one pcm<D><p|c> dir per
+                    // probed stream.
+                    (None, ..) => {
+                        if n < names.len() {
+                            names[n] = Some(b"id");
+                            n += 1;
+                        }
+                        if let Some(c) =
+                            crate::sound::card(cn as usize)
+                        {
+                            for p in
+                                &c.pcms[..c.npcms as usize]
+                            {
+                                for dir in 0..2usize {
+                                    if !p.streams[dir]
+                                        || ai >= sndbuf.len()
+                                    {
+                                        continue;
+                                    }
+                                    let b = &mut sndbuf[ai];
+                                    ai += 1;
+                                    b[..3].copy_from_slice(b"pcm");
+                                    b[3] = b'0' + p.device;
+                                    b[4] = if dir
+                                        == crate::sound::PLAYBACK
+                                    {
+                                        b'p'
+                                    } else {
+                                        b'c'
+                                    };
+                                }
+                            }
+                        }
+                        for b in sndbuf.iter().take(ai) {
+                            if n < names.len() {
+                                names[n] = Some(&b[..5]);
+                                n += 1;
+                            }
+                        }
+                    }
+                    // pcm<D><p|c> dir — the single sub0 substream.
+                    (Some(pc), None, _)
+                        if snd_pcm_comp(pc).is_some_and(|(d, dr)| {
+                            crate::sound::pcm(cn as usize, d)
+                                .is_some_and(|p| {
+                                    p.streams[dr as usize]
+                                })
+                        }) =>
+                    {
+                        if n < names.len() {
+                            names[n] = Some(b"sub0");
+                            n += 1;
+                        }
+                    }
+                    // sub0 dir — the four leaf files.
+                    (Some(pc), Some(s), None)
+                        if s == b"sub0"
+                            && snd_pcm_comp(pc).is_some_and(
+                                |(d, dr)| {
+                                    crate::sound::pcm(
+                                        cn as usize,
+                                        d,
+                                    )
+                                    .is_some_and(|p| {
+                                        p.streams[dr as usize]
+                                    })
+                                },
+                            ) =>
+                    {
+                        for f in PROC_SUBFILES {
+                            if n < names.len() {
+                                names[n] = Some(f);
+                                n += 1;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         } else if rest == b"thread-self" {
