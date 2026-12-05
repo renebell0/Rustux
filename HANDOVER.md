@@ -13836,3 +13836,21 @@ encrypted-mode mctp_payload_size is padded to WHOLE PAGES — unpack callers
 must pass the padded span (production passes full ring pages); unpadded
 handoff fails closed. The host cargo harness linking nv_rs_core directly is
 a reusable fast-debug method for future vendor-logic integration questions.
+
+## run-527 — nvdriver M3: production ring send/recv validation (nvdriver-m3-sendrecv)
+
+Closes the last M3 coverage gap: `send_rpc`/`recv_rpc` themselves — the
+functions the boot sequence actually calls — never went through validation,
+only their primitives did (run-520). Driven against a register-file mock
+(`MockGspRegs`, rejects unexpected BAR0 offsets so unexpected register access
+surfaces as error not silent success). Pinned: free-space accounting driven by
+the device tail register — tail==head means exactly RP-1 free and the next
+send must fail (a stuck device can never make the producer overwrite
+unconsumed commands); head-register publish once per send with the correct
+page-cycled value; sequence progression; consumer tail advanced only AFTER
+successful decode — a corrupt-checksum frame surfaces as error with rx_tail
+frozen (decode-before-advance ordering — a corrupt frame must not consume
+ring space); empty-queue returns None; device responses constructed with
+run-520's independently validated pack/framing primitives (non-circular);
+full cmdq->msgq loopback cross-validates both production paths. Audit
+run-527: no confirmed findings; cve-now ring-producer/consumer sweep empty.
