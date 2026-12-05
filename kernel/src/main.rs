@@ -28,6 +28,7 @@ mod cpio;
 mod e1000;
 mod ext2;
 mod nvme;
+mod amlparse;
 mod nvdriver;
 mod virtio;
 mod elf;
@@ -1406,6 +1407,34 @@ pub(crate) fn rustux_main(
     let acpi_tables = acpi::validate_tables();
     kprintln!(con, "rustux: acpi: table-inventory validation {acpi_tables:?}");
     assert!(acpi_tables.unwrap_or(0) >= 3);
+    // AML structural parse: byte-exact validation of the whole DSDT.
+    // Oracle for qemu (from the offline-validated prototype): 43 devices,
+    // 72 methods, 7 opregions, 8 fields, 121 names, 15 scopes, 21 calls —
+    // compared in the gate log, never hardcoded (real hardware differs).
+    let aml_ok = match acpi::dsdt() {
+        Some((phys, len)) => {
+            let bytes = unsafe {
+                core::slice::from_raw_parts(crate::mm::pmap(phys) as *const u8, len as usize)
+            };
+            match amlparse::parse_aml(&bytes[36..]) {
+                Ok(inv) => {
+                    kprintln!(
+                        con,
+                        "rustux: acpi: AML byte-exact dev={} meth={} opr={} fld={} nam={} scp={} cal={}",
+                        inv.devices, inv.methods, inv.opregions, inv.fields,
+                        inv.names, inv.scopes, inv.calls
+                    );
+                    inv.devices > 0 && inv.methods > 0
+                }
+                Err(()) => {
+                    kprintln!(con, "rustux: acpi: AML structural parse REJECTED");
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    assert!(aml_ok);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);
