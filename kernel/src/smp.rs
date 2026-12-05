@@ -15,7 +15,7 @@
 //! scheduler state, and TLB shootdown are later rungs.
 
 use crate::{acpi, apic, cpu, kalloc, mm, Console};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Trampoline code page — SIPI vector is the page frame number.
 const TRAMP_PHYS: u64 = 0x8000;
@@ -57,8 +57,7 @@ static AP_TICKS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_AP
 /// the edge that tells an idle cpu "look for schedulable work".
 /// cpu 0's flag is set but unpolled until the UP scheduler learns
 /// per-cpu state; a stale set only costs one spurious check later.
-static NEED_RESCHED: [AtomicBool; MAX_APS + 1] =
-    [const { AtomicBool::new(false) }; MAX_APS + 1];
+static NEED_RESCHED: [AtomicBool; MAX_APS + 1] = [const { AtomicBool::new(false) }; MAX_APS + 1];
 /// Per-cpu count of consumed resched kicks — the boot proof that the
 /// flag->IPI->consume edge works end to end on every AP.
 static RESCHED_HITS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
@@ -330,6 +329,272 @@ pub fn work_drain() {
         let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
         fun(arg);
     }
+}
+
+// ---------------------------------------------------------------------------
+// AP kernel threads — one resident context per cpu.
+//
+// Each AP has exactly two contexts: the park/idle loop and ONE kthread.
+// kctx_switch is a naked coroutine primitive — it saves rflags +
+// callee-saved regs, stores the outgoing rsp through `out`, loads
+// `inp` as the incoming sp, restores, and `ret`s. The `ret` lands
+// each context at its own post-call site, so kthread_block() on the
+// kthread literally RETURNS when the cpu next runs it — wake/block
+// is just a state flag plus this switch.
+//
+// IRQ safety is structural, not locked out: the asm keeps every
+// saved qword at-or-above rsp while irq frames always land below
+// rsp, so an IRQ_APTIMER/IRQ_IPI/NMI can fire mid-switch without
+// touching saved state (verified: frame occupies [rsp-40, rsp), the
+// live saved block occupies [rsp, rsp+64)).
+//
+// State per cpu: EMPTY -> (spawn) RUNNABLE -> (switch-in, runs)
+// -> kthread_block() BLOCKED -> (kthread_wake) RUNNABLE ... ->
+// fn return DEAD -> (spawn again) RUNNABLE. The cpu itself owns the
+// RUNNABLE->BLOCKED/RUNNABLE->DEAD exits; only other cpus write
+// BLOCKED->RUNNABLE via CAS, so a wake racing the block transition
+// is absorbed as an immediate resume — never lost, never doubled.
+//
+// v1 scope: APs only (cpu 0's slot exists but nothing polls it —
+// the BSP's idle sites drain work, they don't context-switch).
+// One kthread per cpu; stacks are kernel-lifetime (16 KiB, never
+// freed — same accounting class as the AP park stacks).
+// ---------------------------------------------------------------------------
+
+const KTHR_EMPTY: u8 = 0;
+const KTHR_RUNNABLE: u8 = 1;
+const KTHR_BLOCKED: u8 = 3;
+const KTHR_DEAD: u8 = 4;
+
+struct KSlot {
+    /// Saved rsp of the kthread context (points at its r15 slot).
+    /// Written by kctx_switch through a raw pointer — the store is a
+    /// plain aligned u64 store (atomic on x86); cross-cpu ordering
+    /// is carried by the state flag's AcqRel transitions, and the
+    /// only reader (kthr_poll) runs on the same cpu after the switch
+    /// completes, i.e. in program order after the store.
+    sp: AtomicU64,
+    /// Base of this slot's current kthread stack (16 KiB). Used by
+    /// kthread_block to prove it is running ON the kthread stack —
+    /// a stray call from the park loop fails the range check and
+    /// no-ops instead of corrupting sp/IDLE_SP.
+    sbase: AtomicU64,
+    state: AtomicU8,
+    f: AtomicU64,
+    arg: AtomicU64,
+}
+
+static KTHR: [KSlot; WORK_SLOTS] = [const {
+    KSlot {
+        sp: AtomicU64::new(0),
+        sbase: AtomicU64::new(0),
+        state: AtomicU8::new(KTHR_EMPTY),
+        f: AtomicU64::new(0),
+        arg: AtomicU64::new(0),
+    }
+}; WORK_SLOTS];
+/// Saved rsp of each cpu's park/idle context — the "other side" of
+/// every kctx_switch on that cpu. Only written/read by the cpu itself.
+static IDLE_SP: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+/// Discard slot for the dying kthread's final switch. The exit
+/// switch must NOT write KTHR.sp: a respawn can land between the
+/// DEAD store and the switch completing, and a clobbered sp would
+/// resume the dead context on the next poll.
+static EXIT_SP: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+
+/// Coroutine switch — naked so there is no prologue/epilogue between
+/// the `call` and the pushes: the trailing `ret` must find the
+/// caller's return address exactly where the `call` left it.
+/// `out` receives the outgoing rsp (r15 slot of the saved block);
+/// `inp` becomes the incoming rsp. Args arrive rcx/rdx — the UEFI
+/// target's "C" ABI is the Windows x64 one (see cpu.rs dispatch),
+/// whose callee-saved set is EIGHT registers: rbx rbp rsi rdi
+/// r12-r15. Saving only the SysV six would leak rsi/rdi between
+/// contexts — the first gate run showed exactly that corruption
+/// (impossible probe counts). rflags rides along so each context
+/// keeps its own IF.
+#[unsafe(naked)]
+extern "C" fn kctx_switch(out: *mut u64, inp: u64) {
+    core::arch::naked_asm!(
+        // Saved-block layout, low -> high: r15 r14 r13 r12 rdi rsi
+        // rbp rbx rflags retaddr (10 qwords, 80 bytes).
+        "pushfq",
+        "push rbx",
+        "push rbp",
+        "push rsi",
+        "push rdi",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov [rcx], rsp",
+        "mov rsp, rdx",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rdi",
+        "pop rsi",
+        "pop rbp",
+        "pop rbx",
+        "popfq",
+        "ret",
+    );
+}
+
+/// Initial kthread stack image: 8 callee-saved slots (zeroed — a
+/// fresh thread's callee-saved regs are don't-care), an rflags slot
+/// (0x202 = reserved bit | IF), and the entry address on top. sp must
+/// be ≡8 mod 16 so the post-`ret` rsp matches the fn-entry ABI.
+fn kthr_stack_init(stack: u64) -> u64 {
+    let top = stack + 16 * 1024;
+    // retaddr slot must be 16-aligned so post-ret rsp == 8 mod 16.
+    let ret_slot = (top - 8) & !0xf;
+    let sp = ret_slot - 72; // r15 slot; +64 rflags, +72 retaddr
+    // SAFETY: identity-mapped kernel memory, freshly allocated frames.
+    unsafe {
+        let p = sp as *mut u64;
+        for i in 0..8 {
+            p.add(i).write_volatile(0);
+        }
+        p.add(8).write_volatile(0x202);
+        p.add(9).write_volatile(kthr_main as *const () as u64);
+    }
+    sp
+}
+
+/// kthread entry — reached via the initial stack's retaddr. Runs the
+/// posted fn; on return marks the slot DEAD and switches back to the
+/// park loop for the last time (this activation never resumes).
+extern "C" fn kthr_main() -> ! {
+    let c = current_cpu() as usize;
+    let f = KTHR[c].f.load(Ordering::Acquire);
+    let arg = KTHR[c].arg.load(Ordering::Acquire);
+    // SAFETY: f was posted by kthread_spawn from a kernel fn ptr.
+    let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
+    fun(arg);
+    KTHR[c].state.store(KTHR_DEAD, Ordering::Release);
+    // Exit switch writes EXIT_SP, never KTHR.sp — see EXIT_SP's
+    // comment for the respawn-clobber race this avoids.
+    kctx_switch(EXIT_SP[c].as_ptr(), IDLE_SP[c].load(Ordering::Acquire));
+    unreachable!("dead kthread context resumed");
+}
+
+/// Called from the AP park loop after each wake: if this cpu's
+/// kthread is RUNNABLE, switch to it. Returns when the kthread blocks
+/// or exits — the park loop then re-checks work and re-parks.
+fn kthr_poll() {
+    let c = current_cpu() as usize;
+    if c == 0 || c >= WORK_SLOTS {
+        return;
+    }
+    if KTHR[c].state.load(Ordering::Acquire) != KTHR_RUNNABLE {
+        return;
+    }
+    let sp = KTHR[c].sp.load(Ordering::Acquire);
+    if sp == 0 {
+        return;
+    }
+    kctx_switch(IDLE_SP[c].as_ptr(), sp);
+}
+
+/// Spawn `f(arg)` as cpu `cpu`'s kthread. The slot must be EMPTY or
+/// DEAD; the stack is a fresh 16 KiB kernel-lifetime allocation.
+/// Kicks the cpu so the first switch happens now, not next tick.
+pub fn kthread_spawn(cpu: u32, f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
+    let c = cpu as usize;
+    if c == 0 || c >= WORK_SLOTS || c >= N_CPUS.load(Ordering::Acquire) as usize {
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    if !work_lock() {
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    let st = KTHR[c].state.load(Ordering::Relaxed);
+    if st != KTHR_EMPTY && st != KTHR_DEAD {
+        work_unlock();
+        return false;
+    }
+    let Some(stack) = kalloc::alloc_frames(2) else {
+        work_unlock();
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    };
+    KTHR[c].f.store(f as usize as u64, Ordering::Relaxed);
+    KTHR[c].arg.store(arg, Ordering::Relaxed);
+    KTHR[c].sbase.store(stack, Ordering::Relaxed);
+    KTHR[c].sp.store(kthr_stack_init(stack), Ordering::Relaxed);
+    KTHR[c].state.store(KTHR_RUNNABLE, Ordering::Release);
+    work_unlock();
+    work_kick(c);
+    true
+}
+
+/// Block the CALLING cpu's kthread until kthread_wake. Only callable
+/// from inside the kthread — on any other context it would corrupt
+/// the park loop, so non-AP callers get a no-op.
+pub fn kthread_block() {
+    let c = current_cpu() as usize;
+    if c == 0 || c >= WORK_SLOTS {
+        return;
+    }
+    // Only the kthread itself may block: its rsp sits inside the
+    // slot's stack range; the park loop's does not. Without this a
+    // stray call from idle context would overwrite KTHR.sp with the
+    // idle sp and load a stale IDLE_SP.
+    let base = KTHR[c].sbase.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let mut sp: u64;
+    // SAFETY: pure register read, no memory access.
+    unsafe { core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack)) };
+    if !(base..base + 16 * 1024).contains(&sp) {
+        return;
+    }
+    // State first: the resumed park loop must see BLOCKED before it
+    // can re-poll. The sp store happens inside kctx_switch below —
+    // same-cpu program order covers the reader (kthr_poll).
+    KTHR[c].state.store(KTHR_BLOCKED, Ordering::Release);
+    kctx_switch(KTHR[c].sp.as_ptr(), IDLE_SP[c].load(Ordering::Acquire));
+}
+
+/// Wake cpu `cpu`'s blocked kthread. CAS BLOCKED->RUNNABLE so a wake
+/// racing the block transition is absorbed (the kthread resumes
+/// immediately inside kthread_block) and double-wakes collapse.
+/// Returns false when no kthread is blocked there.
+pub fn kthread_wake(cpu: u32) -> bool {
+    let c = cpu as usize;
+    if c == 0 || c >= WORK_SLOTS || c >= N_CPUS.load(Ordering::Acquire) as usize {
+        return false;
+    }
+    if KTHR[c]
+        .state
+        .compare_exchange(KTHR_BLOCKED, KTHR_RUNNABLE, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    work_kick(c);
+    true
+}
+
+/// Proof surface for the boot log: per-cpu kthread hit counts.
+static KT_HITS: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+
+/// kthread proof target: arg is ignored; loops KT_KTHR_ROUNDS times
+/// recording a hit on THIS cpu's slot, then blocks. Each
+/// kthread_block suspends the context until the BSP wakes it — the
+/// hits only advance on wakes, so a broken switch reads as a stall.
+extern "C" fn kthr_probe(_arg: u64) -> u64 {
+    let c = current_cpu() as usize;
+    for _ in 0..3 {
+        KT_HITS[c].fetch_add(1, Ordering::AcqRel);
+        kthread_block();
+    }
+    KT_HITS[c].fetch_add(1, Ordering::AcqRel);
+    0
 }
 
 /// Run `f(arg)` on remote cpu `cpu` (1..=MAX_APS, or 0 for a
@@ -630,9 +895,7 @@ fn install_trampoline(con: &mut Console) -> bool {
     // SAFETY: TRAMP_PHYS..+0xf00 is the reserved trampoline page.
     unsafe { core::ptr::write_bytes(sled, 0x90, CODE_OFF) };
     // SAFETY: sled+CODE_OFF .. +len stays inside the same 4 KiB page.
-    unsafe {
-        core::ptr::copy_nonoverlapping(start as *const u8, sled.add(CODE_OFF), len)
-    };
+    unsafe { core::ptr::copy_nonoverlapping(start as *const u8, sled.add(CODE_OFF), len) };
 
     // GDT at DATA_PHYS+0: null, 32-bit code, flat data, 64-bit code.
     let gdt: [u64; 4] = [
@@ -667,10 +930,8 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     // Stage markers + the ids the AP actually decoded, for the BSP's
     // ack-timeout diagnostics.
     unsafe {
-        (mm::pmap(P_DEBUG as u64) as *mut u64)
-            .write_volatile(0xdead_0000_0000_0001);
-        (mm::pmap((P_DEBUG + 8) as u64) as *mut u64)
-            .write_volatile((cpu_id << 32) | apic_id);
+        (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0001);
+        (mm::pmap((P_DEBUG + 8) as u64) as *mut u64).write_volatile((cpu_id << 32) | apic_id);
     }
     // The trampoline's mini-GDT has no valid kernel-code slot at 0x08 —
     // swap in the real GDT/IDT BEFORE any interrupt can be taken, or an
@@ -691,13 +952,11 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
         unsafe { cpu::wrmsr(0x1b, ab) };
     }
     unsafe {
-        (mm::pmap(P_DEBUG as u64) as *mut u64)
-            .write_volatile(0xdead_0000_0000_0002);
+        (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0002);
     }
     apic::ap_init();
     unsafe {
-        (mm::pmap(P_DEBUG as u64) as *mut u64)
-            .write_volatile(0xdead_0000_0000_0003);
+        (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0003);
     }
     let slot = cpu_id as usize;
     if slot < MAX_APS {
@@ -706,19 +965,16 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     }
     N_CPUS.fetch_add(1, Ordering::AcqRel);
     unsafe {
-        (mm::pmap(P_DEBUG as u64) as *mut u64)
-            .write_volatile(0xdead_0000_0000_0004);
+        (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0004);
     }
     // The mailbox ack doubles as the online flag the BSP polls.
     // SAFETY: mailbox is a shared low page; the write is release-ordered
     // after the slot stores above.
     unsafe {
-        (mm::pmap(P_ACK as u64) as *mut u64)
-            .write_volatile(0xffff_0000_0000_0000 | cpu_id);
+        (mm::pmap(P_ACK as u64) as *mut u64).write_volatile(0xffff_0000_0000_0000 | cpu_id);
     }
     unsafe {
-        (mm::pmap(P_DEBUG as u64) as *mut u64)
-            .write_volatile(0xdead_0000_0000_0005);
+        (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0005);
     }
     // Arm this cpu's own LAPIC timer on IRQ_APTIMER — the per-cpu
     // periodic wake. Must happen AFTER load_ap_tables (a tick before
@@ -728,13 +984,16 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     apic::ap_timer_arm();
     // Park: LAPIC is up with all LVTs masked except the timer, so
     // `sti` delivers IRQ_APTIMER ticks plus NMI/spurious — all
-    // handled by the shared IDT. `hlt` sleeps until one arrives;
-    // each wake drains the workqueue before re-parking, so posted
-    // items run on THIS cpu's stack in thread-ish context.
+    // handled by the shared IDT. Drain work and poll the kthread
+    // BEFORE each hlt so a wake landing between them can't strand
+    // an item until the next tick; each hlt wake repeats both.
+    // kthr_poll context-switches into the kthread when one is
+    // RUNNABLE and returns when it blocks or exits.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
     loop {
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
         work_drain();
+        kthr_poll();
+        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
     }
 }
 
@@ -772,7 +1031,10 @@ pub fn start(con: &mut Console) {
         return;
     }
     if !install_trampoline(con) {
-        crate::kprintln!(*con, "rustux: smp: trampoline install failed -- APs stay off");
+        crate::kprintln!(
+            *con,
+            "rustux: smp: trampoline install failed -- APs stay off"
+        );
         return;
     }
 
@@ -927,9 +1189,7 @@ pub fn start(con: &mut Console) {
     // misdelivered or misidentified cpu fails cleanly.
     let mut cok = 0usize;
     for &(cpu_id, _) in &live[..n_live] {
-        if call(cpu_id, call_probe, cpu_id as u64)
-            == Some(0xC0FF_EE00_0000_0000 | cpu_id as u64)
-        {
+        if call(cpu_id, call_probe, cpu_id as u64) == Some(0xC0FF_EE00_0000_0000 | cpu_id as u64) {
             cok += 1;
         }
     }
@@ -1021,7 +1281,20 @@ pub fn start(con: &mut Console) {
     // pinned item that ran elsewhere — or not at all — reads as a
     // clean failure.
     const WORK_PROBES: usize = 12;
-    let want = [0u64, 0, 0, 0, 1, 1, 1, 1, u64::MAX, u64::MAX, u64::MAX, u64::MAX];
+    let want = [
+        0u64,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+    ];
     for (i, &w) in want.iter().enumerate() {
         if w == u64::MAX {
             queue_work(work_probe, i as u64);
@@ -1065,5 +1338,57 @@ pub fn start(con: &mut Console) {
         routed,
         WORK_PROBES,
         WORK_DROPPED.load(Ordering::Relaxed)
+    );
+
+    // Kthread proof: spawn on cpu 1 and 2 (guarded by N_CPUS). Each
+    // probe hits once then blocks — after the settle delay hits must
+    // be exactly 1, proving the context switch SUSPENDED it (a no-op
+    // block would spin to 4 and die inside the window). Three wakes
+    // then drive it to DEAD with hits == 4.
+    let ncpu = N_CPUS.load(Ordering::Acquire);
+    let mut spawned = 0usize;
+    for c in 1..ncpu.min(3) as usize {
+        if kthread_spawn(c as u32, kthr_probe, 0) {
+            spawned += 1;
+        }
+    }
+    delay_us(50_000);
+    let mut parked = 0usize;
+    for c in 1..ncpu.min(3) as usize {
+        if KT_HITS[c].load(Ordering::Acquire) == 1
+            && KTHR[c].state.load(Ordering::Acquire) == KTHR_BLOCKED
+        {
+            parked += 1;
+        }
+    }
+    let mut woke = 0usize;
+    for _ in 0..3 {
+        delay_us(30_000);
+        for c in 1..ncpu.min(3) as usize {
+            if kthread_wake(c as u32) {
+                woke += 1;
+            }
+        }
+    }
+    delay_us(30_000);
+    let mut done = 0usize;
+    for c in 1..ncpu.min(3) as usize {
+        if KT_HITS[c].load(Ordering::Acquire) == 4
+            && KTHR[c].state.load(Ordering::Acquire) == KTHR_DEAD
+        {
+            done += 1;
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: kthreads {}/{} spawned, {}/{} parked, {}/{} woke, {}/{} exited",
+        spawned,
+        ncpu.saturating_sub(1).min(2),
+        parked,
+        spawned,
+        woke,
+        spawned * 3,
+        done,
+        spawned
     );
 }
