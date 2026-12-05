@@ -14747,3 +14747,78 @@ re-recorded 446/446, gate passed, selftest PASS. Lesson: "the entity
 stays in the tree" was an assumption written into the extraction header
 without checking — the pick/put_prev lifecycle is part of the semantic
 surface for ANY scheduler extraction.
+
+## run-551 — N kthreads per cpu: the run set becomes a queue (SMP rung 10)
+
+run-550 gave each AP exactly one kthread slot; this rung turns the
+per-cpu slot into a small RUN SET — KTHR_MAX=4 KSlots per cpu —
+which is the shape a real per-cpu run queue grows from.
+
+The load-bearing idea: a kthread identifies its OWN slot by stack
+range. kthr_own_slot(c, rsp) scans the cpu's slots for the one
+whose sbase..+16KiB contains the caller's rsp — unique per slot
+(distinct kalloc blocks, no overlap with the park stack or IRQ
+frames, which only exist transiently below a running kthread's
+rsp). That single mechanism replaced what would otherwise need a
+per-cpu "current kthread" register: kthread_block finds its slot,
+stores BLOCKED, and switches to IDLE_SP; kthr_main resolves its
+slot at entry to read f/arg and again implicitly at exit. The
+range check doubles as the wrong-context guard from run-550 —
+now generalized from "is this a kthread stack" to "WHICH kthread".
+
+kthr_poll is the scheduler's whole v1: scan the cpu's slots in
+index order, enter the first RUNNABLE with a valid sp. Cooperative
+FCFS — a running kthread holds its cpu until it blocks or exits
+(no preemption; NEED_RESCHED consumption inside kthreads is a
+later rung). Because only the idle context calls kthr_poll, at
+most one kthread per cpu is ever live, so a RUNNABLE slot's saved
+sp is always the value the last switch stored — no cross-cpu
+reader can catch it mid-update. After each switch returns (the
+kthread blocked or died), the scan continues at the next index;
+a slot woken "behind" the cursor waits one poll cycle — bounded
+by the wake's own IPI kick or the 100 Hz tick.
+
+API change: kthread_spawn returns the slot index (i32, -1 on
+reject) instead of bool; kthread_wake takes (cpu, slot). Spawn
+picks the first EMPTY/DEAD slot under WORK_LOCK. State machine
+per slot is unchanged from run-550 — the CAS wake discipline
+(BLOCKED->RUNNABLE only, double-wakes collapse, wake-racing-block
+absorbed) carries over verbatim, now per-slot.
+
+Proof: 3 probes on cpu1 + 2 on cpu2. Each probe hits, blocks,
+repeats x3, final hit, exits — needs exactly 3 consumed wakes.
+Phase 1 settle proves the FCFS cascade gave every slot a
+timeslice (hits==1, BLOCKED/RUNNABLE). Phase 2 wakes each slot
+with a bounded settle-wait for re-block between wakes so no CAS
+is lost to a still-running slot. Result:
+`kthreads 5/5 spawned, 5/5 parked, 15/15 woke, 5/5 exited
+(cpu1 last-slot 2, cpu2 last-slot 1)` — five independent
+kthreads multiplexed across two cpus, each progressing only on
+its own wakes. KT_HITS is now [cpu][slot]; KT_LAST records the
+last-run slot per cpu as a multiplexing witness.
+
+Gate: `make run` exit 33 (twice — pre- and post-clippy), frames
+174482->174482 zero leak, 3/3 APs, echo 4/4, remote call 4/4,
+shootdown 3/3, ticks 3/3, resched kicks 3/3, workqueue 12/12
+routed, kthreads 5/5 all phases, smptest ok, 256/256 fuzz sites
+clean, clippy clean (fixed: three needless_range_loop -> iterators).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Invariants re-verified for N slots: RUNNABLE is only
+reachable with a fresh sp (spawn writes sp before the Release
+state store; wake CAS requires prior BLOCKED which implies a
+saved sp); the respawn/EXIT_SP fix from run-550 still covers the
+DEAD->RUNNABLE window because the dying switch never touches
+slot.sp; kthread_block's range guard now selects the slot AND
+proves context. needs_validation/notes: cooperative only — a
+kthread that never blocks starves its cpu's siblings until it
+exits (preemption is the next architectural rung); every spawn
+allocs a FRESH 16 KiB stack so spawn/death cycles leak the old
+stack (kernel-lifetime; per-slot stack cache later); KTHR_MAX=4
+is a correctness substrate not a capacity plan; poll's
+continue-at-next-index can defer a just-woken lower-index slot
+by one cycle (kick/tick backstop bounds it). cve-now
+`kernel scheduler run queue race SMP` sweep: same two tracked
+hits as run-548 (CVE-2026-74264 watchdog refcount, CVE-2026-74441
+ucsi teardown UAF) — N/A, no refcounting, no teardown, no
+workqueue-destruction ordering in the run set.
