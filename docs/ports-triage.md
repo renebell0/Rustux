@@ -50,18 +50,23 @@ in every rust-anything.json; record compiled symbol-less original.so and
 produced all-throws corpora. The five re-recording scripts are now
 self-healing: they rewrite root to the actual checkout before recording.
 
-SWEEP RESULT after repairs: **19/20 ports pass end-to-end** — every port
-green except lib-seqbuf, plus lib-assoc-array whose check-sources flags
-intentional upstream drift (class 2 above, needs the re-extraction rung).
+SWEEP RESULT after repairs: **20/20 ports pass end-to-end** — every port
+green. lib-assoc-array remains the one known-divergent port: its
+check-sources flags intentional upstream drift (class 2 above, needs the
+re-extraction rung), which is the sweep working as designed, not breakage.
 
-lib-seqbuf REMAINING ISSUE (real shim fragility, not mechanical): the
-harness linux/sprintf.h mini-printer collides on this machine's glibc/gcc13
-(fortify era) — `redefinition of kshim_snprintf`/`kshim_vsnprintf` during
-the record-time compile of original sources. The shim defines the libc
-names as static inlines and then macro-routes them; include-order/fortify
-interactions on Ubuntu 24.04 break assumptions that held on the old
-machine. Evidence in `/tmp/v4-lib-seqbuf.log` (reproduced manually with
-`rust-anything record`). Fix direction: guard the shim against glibc's
-stdio2.h macro state (undef before redefine, or compile the original with
-`-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0`). int-sqrt/ has no verify-all.sh
+lib-seqbuf RESOLVED (root-caused and fixed): the harness linux/sprintf.h
+defined kshim_snprintf/kshim_vsnprintf and then macro-routed the libc
+names. On this machine's glibc include order — perturbed by rust-anything's
+`-iquote` compile flags vs the old machine — a LATER `#include <stdio.h>`
+(pulled transitively in the fortify-era chain) was processed with the
+routing macros live, rewriting glibc's OWN extern declarations of
+snprintf/vsnprintf into colliding kshim_* redefinitions. Diagnosis path:
+manual compile passed, exact rust-anything invocation reproduced, bisect
+isolated `-iquote` as the trigger, then `cc -E` showed `/usr/include/stdio.h`
+line 385/389 expanding THROUGH the shim macros — the smoking gun. Fix: the
+shim now pre-includes <stdio.h> BEFORE the routing macros; stdio.h is
+include-guarded, so every later inclusion is a no-op and glibc's
+declarations are never vandalized regardless of downstream include order.
+Verified: 599/599 cases match, gate passed. int-sqrt/ has no verify-all.sh
 (oldest port).

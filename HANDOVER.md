@@ -14176,3 +14176,20 @@ investigated, not waved: the test's own comments document this margin-race
 flake mode (200ms margin vs preemption; foreign qemu load all session), my
 diff cannot touch sysv mq. Confirmation boot: pass, baseline exit(1) count
 5 restored. Evidence-recorded flake, class consistent with pgtest precedent.
+
+## ports rescue final: lib-seqbuf root-caused — 20/20 ports green
+
+Continuation of the ports verification pipeline rescue (prior commits this
+session: exec-bit rot, cd "" corruption, missing build steps, stale WSL
+root paths self-healing). lib-seqbuf was the last failing port: harness
+linux/sprintf.h macro-routing vandalized glibc's own stdio.h declarations
+when stdio.h was included after the routing macros — include order
+perturbed by rust-anything's -iquote flags vs the authoring machine.
+Root-caused via exact-invocation reproduction, -iquote bisect, and cc -E
+preprocessor forensics showing /usr/include/stdio.h line 385/389 expanding
+through the shim macros. Fixed by pre-including <stdio.h> inside the shim
+before the macros (include-guard makes later inclusions no-ops). Verified
+end-to-end: 599/599 cases match, gate passed. docs/ports-triage.md updated
+to 20/20; only remaining known debt: lib-assoc-array re-extraction rung
+(genuine upstream refactor, sweep working as designed). Scoped audit:
+zero findings (host test-harness include reordering, no CVE class).
