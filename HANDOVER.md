@@ -13808,3 +13808,14 @@ userspace; cli state doesn't gate NMI but QEMU sends none). cve-now
 (irdma tasklet, mshv irqfd publish, ucsi workqueue, sch_ets) — the
 publish-ordering lesson is already honored via Release/AcqRel stores
 on AP_ONLINE/AP_APICID/N_CPUS and the ack-after-init mailbox protocol.
+
+## nvdriver-m3-multirun — multi-run radix3 data placement validation
+
+Coverage gap closed: the production boot loads firmware data into scattered
+pages (NV_MEMORY_NONCONTIGUOUS) but the capstone tested one contiguous run.
+Validated: page_run_address walk exactness across run boundaries (empty-run
+skip, past-end None, u64 overflow safety), level-2 PTEs carrying raw exact
+addresses in run order (format corrected from masked assumption after reading
+vendor source — entries carry no flags), zero-fill beyond image end, short-run
+fail-closed (never a wild PTE), level/page/alignment rejection. Audit
+run-525-multirun scoped quick: no confirmed findings; cve-now sweep empty.
