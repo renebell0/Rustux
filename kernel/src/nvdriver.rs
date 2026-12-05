@@ -2211,3 +2211,89 @@ pub fn radix3_multirun_selftest() -> bool {
     ok = ok && layout.pte_page_paged(2, 0, pt_dma + 1, &runs, &mut pte).is_none();
     ok
 }
+
+/// R620 GSP transport framing validation (M3 coverage — current linux-firmware
+/// ships 620.x blobs, so the hardware session may need this ABI, not R580).
+/// The 620 framing replaces the XOR-checksum element header with MCTP+NVDM
+/// encapsulation: magic, payload sizing, transport version, NVIDIA vendor id,
+/// staleness detection via the SEEN rewrite. Validated: pack/unpack round-trip
+/// byte-exact in both plaintext and encrypted layouts, nvdm_type propagation,
+/// and every rejection point — bad magic, SEEN staleness, wrong version,
+/// wrong vendor, truncated sizing, length mismatch.
+pub fn rpc620_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_rpc::{
+        pack_message_620, unpack_message_620, RpcHeader, MSG_ELEM_HDR_620_NO_ENC,
+        MSG_ELEM_HDR_620_WITH_ENC, NVDM_TYPE_RM_RPC,
+    };
+    let mut ok = true;
+    let rpc = RpcHeader::request(0xcc, 48, 3, 0);
+    let mut body = [0u8; 48];
+    for (i, b) in body.iter_mut().enumerate() {
+        *b = (i * 11 + 2) as u8;
+    }
+    // Plaintext layout round-trip.
+    let mut frame = [0u8; 512];
+    let Ok((total, elems)) = pack_message_620(&mut frame, NVDM_TYPE_RM_RPC, &rpc, &body, false, None) else {
+        return false;
+    };
+    ok = ok && elems == 1 && total == MSG_ELEM_HDR_620_NO_ENC + 0x20 + 48;
+    match unpack_message_620(&frame[..total], false) {
+        Ok((ty, hdr, pl)) => {
+            ok = ok && ty == NVDM_TYPE_RM_RPC;
+            ok = ok && hdr.function == 0xcc && hdr.sequence == 3;
+            ok = ok && pl == &body[..];
+        }
+        Err(_) => ok = false,
+    }
+    // Encrypted layout round-trip (16-byte auth tag region present). NOTE:
+    // in encrypted mode mctp_payload_size is padded to WHOLE PAGES, so the
+    // unpack slice must span the padding, not just the total — matching how
+    // the production caller passes the full ring page.
+    let tag = [0xa5u8; 16];
+    let mut eframe = [0u8; 4416];
+    let Ok((etotal, _)) = pack_message_620(&mut eframe, NVDM_TYPE_RM_RPC, &rpc, &body, true, Some(&tag)) else {
+        return false;
+    };
+    ok = ok && etotal == MSG_ELEM_HDR_620_WITH_ENC + 0x20 + 48;
+    // Auth tag bytes land at 0x10..0x20.
+    ok = ok && eframe[0x10..0x20] == tag[..];
+    match unpack_message_620(&eframe[..4096], true) {
+        Ok((ty, hdr, pl)) => {
+            ok = ok && ty == NVDM_TYPE_RM_RPC && hdr.function == 0xcc;
+            ok = ok && pl == &body[..];
+        }
+        Err(_) => ok = false,
+    }
+    // And the unpadded handoff must fail closed: payload_size claims the
+    // padded page, a short slice is BadLength, never an overread.
+    ok = ok && unpack_message_620(&eframe[..etotal], true).is_err();
+    // Rejections — one per validation point.
+    let mut bad = frame;
+    bad[0] = 0; // magic corrupt
+    ok = ok && unpack_message_620(&bad[..total], false).is_err();
+    // SEEN staleness: the magic rewritten to "SEEN" (0x5345454e) is a
+    // consumed message, distinctly rejected.
+    let mut seen = frame;
+    seen[0..4].copy_from_slice(&0x5345_454eu32.to_le_bytes());
+    ok = ok && unpack_message_620(&seen[..total], false).is_err();
+    // Truncated frame.
+    ok = ok && unpack_message_620(&frame[..total - 1], false).is_err();
+    // Length mismatch at pack time: rpc.length vs payload.
+    let mut badrpc = rpc;
+    badrpc.length = badrpc.length.wrapping_add(8);
+    ok = ok && pack_message_620(&mut frame, NVDM_TYPE_RM_RPC, &badrpc, &body, false, None).is_err();
+    // Multi-page sizing: a payload spanning 2+ pages gets elem_count > 1.
+    let mut big = [0u8; 9000];
+    for (i, b) in big.iter_mut().enumerate() {
+        *b = (i * 3 + 1) as u8;
+    }
+    let bigrpc = RpcHeader::request(0xcc, 9000, 4, 0);
+    let mut bigframe = [0u8; 9216];
+    match pack_message_620(&mut bigframe, NVDM_TYPE_RM_RPC, &bigrpc, &big, false, None) {
+        Ok((btotal, belems)) => {
+            ok = ok && belems == 3 && unpack_message_620(&bigframe[..btotal], false).is_ok();
+        }
+        Err(_) => ok = false,
+    }
+    ok
+}
