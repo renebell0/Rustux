@@ -213,6 +213,9 @@ added `hex_to_bin`/`hex2bin`/`bin2hex`). 327 tests; audit run-20 clean.
 **Started**: `lib-timer-wheel` (kernel/time/timer.c wheel core) — distilled
 extraction model: verbatim function bodies minus environmental machinery,
 sentinel drift detection, 664/664 corpus green. Extraction lesson: digest
+sentinel drift detection, 664/664 corpus green. `lib-waitqueue`, `lib-buddy` (446/446)
+(kernel/sched/wait.c) followed: 447/447 green. Workqueues deferred — 8891
+lines of inherently-concurrent machinery, needs a dedicated session. Extraction lesson: digest
 parity cannot catch shared-extraction bugs (the MOD_TIMER_NOTPENDING=0x04
 constant was wrong in BOTH sides) — behavior-verifying selftests are
 mandatory for every wave-2 unit.

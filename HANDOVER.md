@@ -14491,3 +14491,34 @@ expected, same as any cpu's ring; WORK_LOCK remains single-global
 cve-now `CPU hotplug workqueue` sweep: device-hotplug/driver races
 only (thunderbolt stack OOB, vp_vdpa remove UAF, t7xx alignment) —
 N/A, no hotplug, no device teardown, static rings.
+
+## ports-buddy — wave-2 port: buddy allocator freelist core (this thread)
+
+Third wave-2 unit. Extracted mm/page_alloc.c's buddy core verbatim
+(master 28a23309c): XOR buddy math, __free_one_page merge loop with
+pageblock migratetype rules + buddy_merge_likely tail heuristic,
+expand/page_del_and_expand split, __rmqueue_smallest, exact zone
+accounting. Distilled model: single contiguous zone, no compaction
+capture/guard pages/CMA/isolate types/rmqueue_fallback (documented);
+pageblock_order=4 harness constant (upstream x86 9) for denser
+pageblock interaction.
+
+Verification: selftest PASS (8 behavioral groups: cascade coalescing,
+expand fragment shapes, non-buddy no-merge, conservation under
+mixed-type churn, exhaustion, type separation incl. the no-fallback
+contract), 446/446 corpus, gate passed, verify-all green.
+
+Two bring-up bugs, both instructive: (1) the mt-agnostic delete —
+upstream's list_del unlinks pointer-wise from whatever list the node
+is on (mt arg unused in the extraction); the VecDeque model must scan
+all type lists at that order. (2) THE subtle one: upstream
+find_buddy_page_pfn writes *buddy_pfn UNCONDITIONALLY, before
+validation — the failed-merge XOR value feeds buddy_merge_likely's
+tail heuristic. Option-returning Rust lost that; trace-diff forensics
+(per-op fnv streams, divergence at op 37 of scenario 2) pinned it.
+Lesson for future ports: out-params written before validation are
+part of the semantic surface.
+
+cve-now audit: consumer-side hits only (bnxt_re unzeroed shared page,
+CMA lifetime/acceptance pair, alloc_tag init ordering) — nothing in
+the freelist math. Zero findings.

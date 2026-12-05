@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**727 unique CVEs recorded.**
+**730 unique CVEs recorded.**
 
 ## klib ports
 
@@ -385,6 +385,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-4378 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2022-48631 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2022-48651 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
+| CVE-2022-48721 | ports-waitqueue | scan termination/priority-ordering/poll-exclusive semantics faithful to master; harness spec excludes the re-add-while-linked misuse class explicitly |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… |  |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… |  |
 | CVE-2022-48832 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
@@ -873,6 +874,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46141 | NVMe-MSI-X rung: I/O CQ interrupt delivery — msix_cap 64-bit BAR fix (type bits 0b100 rec… |  |
 | CVE-2026-46141 | NVMe-MSI-X rung: I/O CQ interrupt delivery — msix_cap 64-bit BAR fix (type bits 0b100 rec… |  |
 | CVE-2026-46150 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
+| CVE-2026-46279 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-46315 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
 | CVE-2026-46315 | run-487 | fixed in-tree — waitid gained compat param (x86-64 arm false, int80 284 true); new waitid_sig_rec emits the i386 siginfo_t layout (signo@0, code@8, pid@12, uid@16, status@20, utim… |
 | CVE-2026-46315 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
@@ -1012,6 +1014,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74576 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
+| CVE-2026-74584 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-74631 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-74631 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-74635 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
@@ -1219,6 +1222,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99645 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
+| CVE-2026-99645 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-99652 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-99652 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-99658 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
@@ -1227,6 +1231,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99682 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… |  |
 | CVE-2026-99695 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-99695 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
+| CVE-2026-99699 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-99699 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
