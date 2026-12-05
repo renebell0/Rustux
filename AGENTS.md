@@ -73,6 +73,19 @@ before.
   literals, silently blinding ~3/4 of the file until run-348
   replaced them with \0 escapes.)
 
+## Ports verification environment (learned run-541n cleanup)
+
+- The `ports/*/verify-all.sh` pipeline diffs harness copies against the
+  upstream reference tree at `$LINUX_REF` (default `~/linux-ref`). The
+  base tag is **v7.4-rc3** (the docs say "v7.4.0-rc3" — that tag does
+  not exist; real tags drop the `.0`). If the tree is missing:
+  `git clone --depth 1 --branch v7.4-rc3 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git ~/linux-ref`
+  (~2.1 GiB checkout). Restored on this machine 2026-12-05.
+- The port scripts were committed 100644 while invoking each other as
+  `./name.sh` — a fresh clone could never run them. Fixed in-tree
+  (all 43 now 100755); if a NEW script ever fails with Permission
+  denied, check the mode before debugging content.
+
 ## The QEMU hdd is a test artifact — fix the media, not the disk
 
 - `target.img` / the installed ext2 root is a **test medium only**.
