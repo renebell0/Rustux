@@ -268,7 +268,13 @@ pub extern "C" fn bios_entry(magic: u32, mbi: u64) -> ! {
                                 (b, l)
                             };
                             if l >= 4096 {
-                                push_ent(b, l / 4096, t == 1, matches!(t, 1 | 3 | 4 | 5));
+                                let kind = match t {
+                                    1 => crate::mm::MEMK_RAM,
+                                    3 => crate::mm::MEMK_ACPI_TBL,
+                                    4 => crate::mm::MEMK_ACPI_NVS,
+                                    _ => crate::mm::MEMK_RESERVED,
+                                };
+                                push_ent(b, l / 4096, t == 1, matches!(t, 1 | 3 | 4 | 5), kind);
                             }
                             e += esz;
                         }

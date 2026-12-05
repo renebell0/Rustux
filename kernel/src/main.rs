@@ -85,13 +85,19 @@ fn qemu_exit(code: u32) -> ! {
 /// normalized memory map must outlive the caller's scope.
 const MAX_BOOT_ENTS: usize = 512;
 static mut BOOT_ENTS: [mm::MapEnt; MAX_BOOT_ENTS] =
-    [mm::MapEnt { phys_start: 0, page_count: 0, usable: false, ram_backed: false }; MAX_BOOT_ENTS];
+    [mm::MapEnt { phys_start: 0, page_count: 0, usable: false, ram_backed: false, kind: 0 }; MAX_BOOT_ENTS];
 static mut BOOT_N: usize = 0;
 static mut BOOT_MAP_DROPPED: bool = false;
 
 /// Normalize one firmware map record into BOOT_ENTS. Shared by the UEFI
 /// and Multiboot2 front ends; entries past the cap are dropped.
-pub(crate) fn push_ent(phys_start: u64, page_count: u64, usable: bool, ram_backed: bool) {
+pub(crate) fn push_ent(
+    phys_start: u64,
+    page_count: u64,
+    usable: bool,
+    ram_backed: bool,
+    kind: u8,
+) {
     let Some(bytes) = page_count.checked_mul(4096) else {
         unsafe { *core::ptr::addr_of_mut!(BOOT_MAP_DROPPED) = true };
         return;
@@ -106,8 +112,13 @@ pub(crate) fn push_ent(phys_start: u64, page_count: u64, usable: bool, ram_backe
     unsafe {
         let n = *core::ptr::addr_of!(BOOT_N);
         if n < MAX_BOOT_ENTS {
-            (*core::ptr::addr_of_mut!(BOOT_ENTS))[n] =
-                mm::MapEnt { phys_start, page_count, usable, ram_backed };
+            (*core::ptr::addr_of_mut!(BOOT_ENTS))[n] = mm::MapEnt {
+                phys_start,
+                page_count,
+                usable,
+                ram_backed,
+                kind,
+            };
             *core::ptr::addr_of_mut!(BOOT_N) = n + 1;
         } else {
             *core::ptr::addr_of_mut!(BOOT_MAP_DROPPED) = true;
@@ -553,7 +564,20 @@ fn main() -> Status {
                 | MemoryType::PERSISTENT_MEMORY
                 | MemoryType::UNACCEPTED
         );
-        push_ent(d.phys_start, d.page_count, d.ty == MemoryType::CONVENTIONAL, ram_backed);
+        let kind = match d.ty {
+            MemoryType::CONVENTIONAL => mm::MEMK_RAM,
+            MemoryType::ACPI_RECLAIM => mm::MEMK_ACPI_TBL,
+            MemoryType::ACPI_NON_VOLATILE => mm::MEMK_ACPI_NVS,
+            MemoryType::PERSISTENT_MEMORY => mm::MEMK_PMEM,
+            _ => mm::MEMK_RESERVED,
+        };
+        push_ent(
+            d.phys_start,
+            d.page_count,
+            d.ty == MemoryType::CONVENTIONAL,
+            ram_backed,
+            kind,
+        );
     }
     rustux_main(con, boot_map(), initrd, &[])
 }

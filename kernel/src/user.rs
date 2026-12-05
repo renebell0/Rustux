@@ -31883,11 +31883,11 @@ const PROC_TFILES: [&[u8]; 17] = [
     b"task", b"mem", b"ns", b"mountinfo",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 17] = [
+const PROC_GFILES: [&[u8]; 18] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
     b"filesystems", b"mounts", b"partitions", b"diskstats",
     b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo", b"vmstat",
-    b"keys", b"devices",
+    b"keys", b"devices", b"iomem",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32990,6 +32990,48 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                       254 vd\n\
                       259 nvme\n",
                 );
+            }
+            b"iomem" => {
+                // /proc/iomem — upstream resource seq show: one
+                // "%08llx-%08llx : name" row per firmware map
+                // entry (start-end inclusive, page granular).
+                // Names follow the MapEnt::kind labels Linux's
+                // e820/EFI sanitization produces; loader/boot/
+                // runtime regions collapse to "Reserved" like
+                // upstream's unclaimed ranges. No child
+                // resources exist (no PCI BAR or kernel-section
+                // split model) so the tree is flat.
+                let map = crate::boot_map();
+                for d in map {
+                    let Some(end) = d
+                        .phys_start
+                        .checked_add(d.page_count.saturating_mul(4096))
+                    else {
+                        continue;
+                    };
+                    if end <= d.phys_start {
+                        continue;
+                    }
+                    let name: &[u8] = match d.kind {
+                        crate::mm::MEMK_RAM => b"System RAM",
+                        crate::mm::MEMK_ACPI_TBL => b"ACPI Tables",
+                        crate::mm::MEMK_ACPI_NVS => {
+                            b"ACPI Non-volatile Storage"
+                        }
+                        crate::mm::MEMK_PMEM => {
+                            b"Persistent Memory (pmem)"
+                        }
+                        _ => b"Reserved",
+                    };
+                    s.printf(
+                        b"%08llx-%08llx : %s\n",
+                        &[
+                            Arg::U(d.phys_start),
+                            Arg::U(end - 1),
+                            Arg::S(name),
+                        ],
+                    );
+                }
             }
             _ => {}
         },

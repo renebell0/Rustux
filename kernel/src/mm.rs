@@ -24,7 +24,18 @@ pub struct MapEnt {
     /// positive host-bridge aperture validation is still required before
     /// treating a hole as device MMIO.
     pub ram_backed: bool,
+    /// Normalized firmware class for /proc/iomem naming — finer than
+    /// `usable`/`ram_backed`: the EFI/e820 type collapsed to the labels
+    /// Linux's iomem actually prints.
+    pub kind: u8,
 }
+
+/// MapEnt::kind values — keep in sync with the push_ent call sites.
+pub const MEMK_RESERVED: u8 = 0;
+pub const MEMK_RAM: u8 = 1;
+pub const MEMK_ACPI_TBL: u8 = 2;
+pub const MEMK_ACPI_NVS: u8 = 3;
+pub const MEMK_PMEM: u8 = 4;
 
 pub const PAGE: u64 = 4096;
 const PAGE_2M: u64 = 2 * 1024 * 1024;
