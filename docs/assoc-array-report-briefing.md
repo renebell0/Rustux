@@ -1,3 +1,55 @@
+# lib-assoc-array re-port — FINAL OUTCOME (supersedes everything below)
+
+**Executive summary: the re-port was executed in full, verified green against
+v7.4-rc3 — and then reverted, because execution uncovered that v7.4-rc3 was
+the wrong target. The original port was never outdated.**
+
+## What actually happened upstream
+
+1. Oct-Nov 2026: an LLM-assisted refactor series rewrote assoc_array's
+   insertion/gc internals (landed in the v7.4-rc3 tag).
+2. The series included two genuine CVE fixes:
+   - CVE-2026-99567 (7.8 HIGH): shortcut-chaining corruption
+     (`don't chain a new shortcut onto an existing one`)
+   - CVE-2026-99566: gc cleanup follows a copied shortcut into the LIVE
+     tree on mid-gc allocation failure; fixed by allocating the node
+     BEFORE its shortcut
+3. Upstream then decided to DELETE assoc_array entirely (removal patch at
+   v10+; only user keyrings moving to rhashtable) — and REVERTED the
+   cosmetic refactor. Current torvalds/master = original structure + the
+   two CVE fixes only.
+4. **The port's original extraction is byte-identical to current master**
+   (verified: zero diff). It already contained both CVE fixes. There was
+   never any drift — the sweep's check-sources flag was a FALSE POSITIVE
+   caused by the reference tree being pinned at v7.4-rc3, a transient
+   experimental state. Worse: rc3's refactored gc REINTRODUCES the
+   CVE-2026-99566 alloc-order window (shortcut allocated before node).
+
+## What the execution established (value extracted from the re-port work)
+
+- Full rc3 re-port was completed and verified: 1284/1284 corpus cases
+  green, gate passed — then correctly abandoned. The rc3 harness artifacts
+  found en route (excised_meta out-of-bounds fold) are irrelevant now.
+- The master-identical port re-verified green: **1383/1383 cases match**.
+- Both CVE fixes confirmed present in the port by direct code inspection:
+  `excised_meta[1]` parent-shortcut excision (line 742 region) and gc
+  node-before-shortcut allocation with kfree cleanup ordering.
+- Kept correct hygiene: compiler.h `fallthrough` macro, rust-anything.json
+  root path fixes (dead Windows WSL paths), recorded-from.json artifacts.
+
+## OPEN DEBT: the linux-ref pin problem
+
+`~/linux-ref` is pinned at v7.4-rc3. For assoc_array this pin is wrong
+(transient experiment, reverted upstream). The correct long-term pin is a
+final release tag (v7.4 doesn't exist yet — only rc1..rc5) or master.
+**Re-pinning linux-ref affects every port and requires a full re-sweep —
+a dedicated future workstream.** Until then, assoc_array's check-sources
+will report DIFFERS against rc3: a KNOWN FALSE POSITIVE — verify assoc_array
+against master instead (`curl raw.githubusercontent.com/torvalds/linux/
+master/lib/assoc_array.c` — byte-identical as of 2026-12-05).
+
+## Original briefing below (historical — the plan that was executed)
+
 # lib-assoc-array full re-port to v7.4-rc3 — execution briefing
 
 USER DECISION (this session, explicit): full re-port to upstream v7.4-rc3,

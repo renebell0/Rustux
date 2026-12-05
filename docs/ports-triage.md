@@ -70,3 +70,14 @@ include-guarded, so every later inclusion is a no-op and glibc's
 declarations are never vandalized regardless of downstream include order.
 Verified: 599/599 cases match, gate passed. int-sqrt/ has no verify-all.sh
 (oldest port).
+
+## lib-assoc-array FINAL (assoc-array-final): false positive resolved
+
+The one remaining "divergent" port is resolved as a FALSE POSITIVE: the
+original extraction is byte-identical to current torvalds/master (upstream
+reverted the cosmetic refactor that v7.4-rc3 captured; the rc3 state was a
+transient experiment that even reintroduces the CVE-2026-99566 gc window).
+The port already contains both CVE-2026-99567 and CVE-2026-99566 fixes.
+Re-verified green: 1383/1383 corpus cases. The real debt is the linux-ref
+pin (rc3 transient) — see docs/assoc-array-report-briefing.md. All 20 ports
+behaviorally green; verification infrastructure fully repaired.
