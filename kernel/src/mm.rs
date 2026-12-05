@@ -279,11 +279,13 @@ pub const PCD: u64 = 1 << 4;
 /// type ever disagrees with itself. Returns the number of 4 KiB pages
 /// marked; short of the request only if frame allocation fails.
 ///
-/// TLB: invlpg per page on this cpu. Other cpus need no shootdown for
-/// the nvdriver use-case — the aperture is marked before any cpu first
-/// touches it, so no stale WB translation can exist anywhere (the
-/// physmap PD/PDPT tables themselves are shared across cr3 copies, so
-/// the split is visible everywhere immediately).
+/// TLB: invlpg per page on this cpu, then an IPI shootdown flushes
+/// every AP — the physmap PD/PDPT tables are shared across cr3 copies
+/// so the split is visible everywhere immediately, but each cpu's
+/// TLB caches the OLD large-page translation until it flushes. The
+/// nvdriver aperture happens to be marked before any cpu touches it,
+/// but the shootdown makes the general case correct too (no-op before
+/// APs exist).
 pub fn mark_physmap_uc(phys: u64, bytes: u64) -> u64 {
     if bytes == 0 {
         return 0;
@@ -353,6 +355,12 @@ pub fn mark_physmap_uc(phys: u64, bytes: u64) -> u64 {
         }
         marked += 1;
         pa += PAGE;
+    }
+    if marked != 0 {
+        // APs share these tables but cache the old translations —
+        // flush every remote TLB once for the whole range (one IPI
+        // round per AP regardless of size). No-op pre-SMP.
+        crate::smp::shootdown_all();
     }
     marked
 }

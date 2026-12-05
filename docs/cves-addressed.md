@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**706 unique CVEs recorded.**
+**709 unique CVEs recorded.**
 
 ## klib ports
 
@@ -750,6 +750,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-71089 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT\ |
 | CVE-2025-71239 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2025-71239 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
+| CVE-2026-100037 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
+| CVE-2026-100039 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-102068 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-102643 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
 | CVE-2026-104795 | run-511 | fixed in-tree — FdKind::NsFd pinning target's current slot; proc ns subdir parse/enum/link/open; sys_setns nsfd+pidfd paths all-or-nothing validate (Landlock→uid→mntns rules→pidns… |
@@ -817,6 +819,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43029 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2026-43075 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2026-43075 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
+| CVE-2026-43258 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2026-43442 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2026-43445 | `e1000` TX | **design note** — no multi-buffer skb mapping yet; when TX gains error paths, unmap exactly the buffers mapped |

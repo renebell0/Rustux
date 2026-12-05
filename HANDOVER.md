@@ -13957,3 +13957,40 @@ update) where the assertion demanded > 10; every behavioral assertion passed
 unchanged. Audit run-532n: no confirmed findings. Every driver-side behavior
 of the GA102 boot is now validated; only device-internal behavior remains for
 hardware day.
+## run-545 — IPI TLB shootdown primitive + mark_physmap_uc wiring (SMP rung 4)
+
+smp::call's first real consumer: shootdown_invlpg(va) and
+shootdown_all() post shoot_invlpg/shoot_flush_tlb through the per-cpu
+IPI slots to every online AP (cpu 0 excluded — the mutator flushes its
+own TLB at the site). shoot_flush_tlb reads CR3 and writes the SAME
+value back — flushing whatever mm is loaded on that cpu, never an
+assumed one; hardcoding kernel_pml4 would force the wrong mm onto an
+AP the day the scheduler runs user tasks there (the cve-now sweep
+found the exact bug class: CVE-2026-43258 Alpha compaction stale
+shootdown, CVE-2026-100039/100037 Alpha flush-the-loaded-context /
+wrong-context tbi — all "flush what the cpu actually has", which the
+read-cr3-write-cr3 form satisfies by construction). mark_physmap_uc
+now calls shootdown_all() once per call after its per-page invlpg
+loop — the old comment's "no shootdown needed" reasoning is replaced
+by an enforced flush; no-op before APs exist since shootdown_with
+iterates 1..cpu_count(). Boot proof prints "tlb shootdown flush 3/3
+invlpg 3/3". Audit self-check: shoot fns are leaf-ish (no locks, no
+sleep — invlpg/cr3 only), safe from any caller IF state since remote
+APs take IPIs on their own IF; shootdown_with's per-cpu call() budget
+bounds worst case; fn provenance still kernel-only.
+
+Gate: `make run` exit 33, frames 207277->207277 zero leak, 3/3 APs,
+echo 4/4, remote call 4/4, tlb shootdown flush 3/3 invlpg 3/3,
+256/256 fuzz sites clean, clippy clean.
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings; the cr3 write-back form was itself hardened mid-rung after
+the cve-now Alpha shootdown hits (first draft loaded kernel_pml4
+unconditionally — would have forced the wrong mm post-scheduler;
+second draft's single-asm out+in register pair would have fed cr3 a
+garbage second operand — split into read-then-write). needs_validation:
+shootdown granularity is per-call-site choice (invlpg vs full flush)
+— future mm-teardown paths must pick correctly; APs running user mms
+is still future work. cve-now `TLB shootdown stale translation
+invlpg` sweep: 3 Alpha hits, lessons applied (flush loaded context,
+per-cpu targeting, bounded wait).
