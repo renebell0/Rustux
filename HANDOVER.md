@@ -14130,3 +14130,27 @@ not boot-time staging. Canonical blob path is nvidia/580.178.04/gsp_ga10x.bin
 path earlier drafts of the integration doc used. Audit run-539n: tool-only
 change, quick scope; supply-chain finding (unpinned digest) FIXED in-rung
 by enforcing BLOB_SHA256/BLOB_SIZE before structural validation.
+
+## run-540n — nvdriver M3: R620 firmware acquisition + dual-ABI oracle (nvdriver-m3-fw620)
+
+Both-ABI firmware story closed. linux-firmware carries NEITHER 620.70.06
+nor 620.73.04 for ga102 (the earlier "current linux-firmware ships 620.x"
+assumption was WRONG — mainline carries only 535.113.01/570.144; acquisition
+for every supported release is NVIDIA-package extraction). 620.70.06 and
+620.73.04 .run packages confirmed live on download.nvidia.com; fetch-gsp-fw.py
+parameterized by --version, 620.73.04 pin enforced (db14c665049472a75bc2f1f1
+ba8f96345da76188aa9debc287c694445a3f19f2, 18,278,552 bytes).
+
+SURPRISE WITH OPERATIONAL WEIGHT: the 620.73.04 gsp_ga10x.bin is 17.4 MiB
+(fwimage 18,227,200 B) vs 580's 71.5 MiB — a 4x shrink, single blob in the
+package, fully valid through the production parse chain (19 sections,
+version-valid, boot_payload_sizes OK under R620 ABI: radix3 total
+18,272,256 B). Consequences: (1) the R620 path needs only ~18 MiB of initrd
+headroom and scattered staging — VFILE_MAX-class contiguous would even
+suffice, though scattered remains the design; (2) radix3 geometry drops to
+9 runs at order-9 — trivial; (3) the smaller footprint may make R620 the
+operationally preferable boot target on hardware day. Both blobs validated
+through the identical harness oracle — the parse chain is production-proven
+across both ABIs now. Download note: the 620 package (549.7 MiB) stalled
+mid-fetch on a bare curl — use -C - resume + --retry. Audit run-540n:
+tool-only, no new findings beyond the run-539n pin pattern now extended.

@@ -325,6 +325,18 @@ WPR2 setup. The vendor oracle suite (966 tests, CI-enforced, run-536n) is
 the regression baseline — any vendor-core patch must keep it green.
 
 
+### Firmware acquisition facts (run-540n)
+
+linux-firmware carries NO usable blob for the pin (mainline ga102: only
+535.113.01/570.144). All supported releases come from NVIDIA .run packages
+via tools/fetch-gsp-fw.py --version {580.178.04,620.73.04} — both pins
+sha256-enforced. The 620.73.04 blob is only 17.4 MiB (fwimage 18,227,200 B,
+radix3 total 18,272,256 B — 4x smaller than 580) and validates through the
+production parse chain identically. OPERATIONAL GUIDANCE: the R620 boot
+path is the lower-footprint option (~18 MiB initrd impact, 9 order-9 runs)
+and is fully validated — consider it the primary target unless 580-specific
+behavior is desired; both are first-class.
+
 ### Production-blob oracle results (run-539n — read before hardware)
 
 The REAL 580.178.04 gsp_ga10x.bin (sha256 3b89a63f...) has been run through

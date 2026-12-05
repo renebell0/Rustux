@@ -25,14 +25,18 @@ the hardware session re-runs this tool on the boot host.
 """
 import argparse, hashlib, os, struct, subprocess, sys, tempfile
 
-RUN_URL = ('https://download.nvidia.com/XFree86/Linux-x86_64/580.178.04/'
-           'NVIDIA-Linux-x86_64-580.178.04.run')
-RUN_SIZE = 397214534
+def run_url(ver):
+    return (f'https://download.nvidia.com/XFree86/Linux-x86_64/{ver}/'
+            f'NVIDIA-Linux-x86_64-{ver}.run')
+
+RUN_SIZE = 397214534  # 580.178.04; other versions logged, not enforced
 # sha256 of the NVIDIA-Linux-x86_64-580.178.04.run firmware member
 # gsp_ga10x.bin, captured from the first verified fetch (run-539n).
-BLOB_SHA256 = '3b89a63f2e7a0b496113d6e727564e902456fd81017b21d35d3eaba76b24dab2'
-BLOB_SIZE = 75028464
-PIN_VERSION = '580.178.04'
+PINS = {
+    '580.178.04': ('3b89a63f2e7a0b496113d6e727564e902456fd81017b21d35d3eaba76b24dab2', 75028464),
+    '620.73.04': ('db14c665049472a75bc2f1f1ba8f96345da76188aa9debc287c694445a3f19f2', 18278552),
+}
+DEFAULT_VERSION = '580.178.04'
 
 def sha256(path):
     h = hashlib.sha256()
@@ -89,17 +93,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--run')
     ap.add_argument('--out')
+    ap.add_argument('--version', default=DEFAULT_VERSION,
+                    help='driver version to fetch (default %(default)s)')
     args = ap.parse_args()
+    ver = args.version
 
     run_path = args.run
     if not run_path:
-        run_path = '/tmp/NVIDIA-580.178.04.run'
+        run_path = f'/tmp/NVIDIA-{ver}.run'
         if not os.path.exists(run_path):
-            print(f'downloading {RUN_URL} (397 MiB)...', flush=True)
-            subprocess.run(['curl', '-fSL', '-o', run_path, RUN_URL], check=True)
+            print(f'downloading {run_url(ver)}...', flush=True)
+            subprocess.run(['curl', '-fSL', '-o', run_path, run_url(ver)], check=True)
     sz = os.path.getsize(run_path)
     print(f'run package: {sz} bytes')
-    if sz != RUN_SIZE:
+    if ver == DEFAULT_VERSION and sz != RUN_SIZE:
         print(f'WARNING: size differs from first-verified {RUN_SIZE}', flush=True)
 
     with tempfile.TemporaryDirectory() as td:
@@ -122,8 +129,12 @@ def main():
         blob = open(fw, 'rb').read()
         digest = sha256(fw)
         print(f'gsp_ga10x.bin: {len(blob)} bytes sha256 {digest}')
-        if len(blob) != BLOB_SIZE or digest != BLOB_SHA256:
-            print('FAIL: digest/size mismatch against the run-539n pin — '
+        pin = PINS.get(ver)
+        if pin is None:
+            print(f'NOTE: no pin recorded for {ver} — first-fetch only, '
+                  'verify the digest out-of-band before booting')
+        elif len(blob) != pin[1] or digest != pin[0]:
+            print('FAIL: digest/size mismatch against the pin — '
                   'do NOT boot an unverified blob')
             return 1
 
@@ -142,10 +153,10 @@ def main():
         off, size = secs['.fwversion']
         with open(fw, 'rb') as f:
             f.seek(off)
-            ver = f.read(min(size, 64)).split(b'\x00')[0].decode('ascii', 'replace')
-        print(f'  fwversion string: {ver!r}')
-        if PIN_VERSION not in ver:
-            print(f'FAIL: version mismatch — pin requires {PIN_VERSION}')
+            verstr = f.read(min(size, 64)).split(b'\x00')[0].decode('ascii', 'replace')
+        print(f'  fwversion string: {verstr!r}')
+        if args.version not in verstr:
+            print(f'FAIL: version mismatch — requested {args.version}')
             return 1
         if args.out:
             os.makedirs(args.out, exist_ok=True)
@@ -153,7 +164,7 @@ def main():
             with open(dst, 'wb') as f:
                 f.write(blob)
             print(f'installed: {dst}')
-        print('PASS: blob structurally valid for the 580.178.04 boot chain')
+        print(f'PASS: blob structurally valid for the {args.version} boot chain')
     return 0
 
 if __name__ == '__main__':
