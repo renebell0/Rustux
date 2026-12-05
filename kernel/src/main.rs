@@ -2111,6 +2111,9 @@ pub(crate) fn rustux_main(
     let nv_cont = nvdriver::continuation_selftest();
     kprintln!(con, "rustux: nvdriver: continuation split/reassembly selftest {nv_cont}");
     assert!(nv_cont);
+    let nv_boot = nvdriver::gsp_boot_composition_selftest();
+    kprintln!(con, "rustux: nvdriver: gsp boot composition selftest {nv_boot}");
+    assert!(nv_boot);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

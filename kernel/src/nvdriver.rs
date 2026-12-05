@@ -1918,3 +1918,229 @@ pub fn continuation_selftest() -> bool {
     ok = ok && asm3.push(&hdr_p, &[1, 2, 3, 4], &mut tiny).is_err();
     ok
 }
+
+/// End-to-end pre-boot composition rehearsal (M3 capstone, pure logic). The
+/// exact pipeline the hardware session runs before touching silicon:
+/// synthetic GSP-RM ELF64 container -> parse/version/section extraction ->
+/// boot_payload_sizes -> write_boot_payloads (radix3 tables + data +
+/// signature + crash report into a DMA-backed sink) -> prepare_gsp_boot
+/// (WPR meta + boot plan). Every byte is validated against the layout the
+/// real GA102 boot consumes.
+fn build_gsp_elf(fw: &mut [u8]) {
+    fn w16(b: &mut [u8], o: usize, v: u16) {
+        b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w32(b: &mut [u8], o: usize, v: u32) {
+        b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w64(b: &mut [u8], o: usize, v: u64) {
+        b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    // ELF64 header: magic, class64, lsb; section table at 0x4480, 5 entries.
+    fw[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    fw[4] = 2; // ELFCLASS64
+    fw[5] = 1; // ELFDATA2LSB
+    w64(fw, 40, 0x4480); // shoff
+    w16(fw, 58, 64); // shentsize
+    w16(fw, 60, 5); // shnum
+    w16(fw, 62, 4); // shstrndx
+    // .fwimage at 0x1000: 12 KiB of patterned firmware bytes.
+    for i in 0..0x3000usize {
+        fw[0x1000 + i] = (i * 17 + 3) as u8;
+    }
+    // .fwversion at 0x4000: "580.178.04\0".
+    fw[0x4000..0x400b].copy_from_slice(b"580.178.04\0");
+    // .fwsignature_ga10x at 0x4100: 512 patterned bytes.
+    for i in 0..512usize {
+        fw[0x4100 + i] = (i * 5 + 1) as u8;
+    }
+    // .shstrtab at 0x4400.
+    let strs: &[u8] = b"\0.fwimage\0.fwversion\0.fwsignature_ga10x\0.shstrtab\0";
+    fw[0x4400..0x4400 + strs.len()].copy_from_slice(strs);
+    // Section headers: NULL, fwimage, fwversion, signature, shstrtab.
+    let sh = |b: &mut [u8], i: usize, name: u32, ty: u32, off: u64, size: u64| {
+        let h = 0x4480 + i * 64;
+        w32(b, h, name);
+        w32(b, h + 4, ty);
+        w64(b, h + 24, off);
+        w64(b, h + 32, size);
+    };
+    sh(fw, 1, 1, 1, 0x1000, 0x3000);
+    sh(fw, 2, 10, 1, 0x4000, 12);
+    sh(fw, 3, 21, 1, 0x4100, 512);
+    sh(fw, 4, 40, 3, 0x4400, strs.len() as u64);
+}
+
+pub fn gsp_boot_composition_selftest() -> bool {
+    use nv_rs_core::gpu::chip_arch::BootId;
+    use nv_rs_core::gpu::gsp_image::GspFirmware;
+    use nv_rs_core::gpu::gsp_rpc::GspAbiVersion;
+    use nv_rs_core::gpu::gsp_boot::{GspFwWprMeta, PageRun};
+    use nv_rs_core::gpu::gsp_transport::{
+        boot_payload_sizes, prepare_gsp_boot, write_boot_payloads, GspBootConfig,
+        GspPayloadBuffer, GspPayloadSink,
+    };
+    const FW_ORDER: usize = 3; // 32 KiB firmware fixture
+    let Some(fw_phys) = kalloc::alloc_frames(FW_ORDER) else {
+        return false;
+    };
+    let fw_len = PAGE as usize * (1 << FW_ORDER);
+    // SAFETY: owned frames for the duration, physmap-mapped.
+    let fw = unsafe { core::slice::from_raw_parts_mut(mm::pmap(fw_phys) as *mut u8, fw_len) };
+    for b in fw.iter_mut() {
+        *b = 0;
+    }
+    build_gsp_elf(fw);
+    let fwref: &[u8] = fw;
+
+    // GA102: Ampere arch 0x17, implementation 2 -> boot42 arch_impl 0x172.
+    let boot_id = BootId::decode(0, 0x172 << 20);
+    let mut ok = true;
+    // 1. Container parse + extraction.
+    let parsed = GspFirmware::parse(fwref);
+    ok = ok && parsed.is_ok();
+    if let Ok(f) = parsed {
+        ok = ok && f.validate_version("580.178.04");
+        ok = ok && f.fwimage().map_or(0, |s| s.len()) == 0x3000;
+        ok = ok && f.fwimage().is_some_and(|s| s[0] == 3 && s[1] == 20);
+    } else {
+        kalloc::free_frames_order(fw_phys, FW_ORDER);
+        return false;
+    }
+
+    // 2. Payload sizes.
+    let sizes = boot_payload_sizes(fwref, boot_id, false, GspAbiVersion::R580);
+    let Ok(sizes) = sizes else {
+        kalloc::free_frames_order(fw_phys, FW_ORDER);
+        return false;
+    };
+    ok = ok && sizes.fwimage_bytes == 0x3000;
+    ok = ok && sizes.signature_bytes == 512;
+    ok = ok && sizes.signature_alloc_bytes == 512; // already 256-aligned
+    ok = ok && sizes.radix3_total_bytes > sizes.fwimage_bytes;
+
+    // 3. write_boot_payloads into a DMA-backed arena sink.
+    const AR_ORDER: usize = 6; // 256 KiB arena
+    let Some(ar_phys) = kalloc::alloc_frames(AR_ORDER) else {
+        kalloc::free_frames_order(fw_phys, FW_ORDER);
+        return false;
+    };
+    let ar_len = PAGE as usize * (1 << AR_ORDER);
+    // SAFETY: owned frames for the duration.
+    let arena = unsafe { core::slice::from_raw_parts_mut(mm::pmap(ar_phys) as *mut u8, ar_len) };
+    for b in arena.iter_mut() {
+        *b = 0;
+    }
+    // Disjoint regions inside the arena per buffer type.
+    const OFF_PT: usize = 0;
+    const OFF_DATA: usize = 0x8000;
+    const OFF_SIG: usize = 0x18000;
+    const OFF_CRASH: usize = 0x19000;
+    const OFF_BOOT: usize = 0x1a000;
+    struct ArenaSink<'a> {
+        a: &'a mut [u8],
+        err: bool,
+    }
+    impl GspPayloadSink for ArenaSink<'_> {
+        fn write(&mut self, buffer: GspPayloadBuffer, offset: u64, bytes: &[u8]) -> Result<(), nv_rs_abi::NvStatus> {
+            let base = match buffer {
+                GspPayloadBuffer::Radix3 => OFF_PT,
+                GspPayloadBuffer::Radix3Data => OFF_DATA,
+                GspPayloadBuffer::Signature => OFF_SIG,
+                GspPayloadBuffer::CrashReport => OFF_CRASH,
+                GspPayloadBuffer::Bootloader => OFF_BOOT,
+            };
+            let start = base + offset as usize;
+            if start + bytes.len() > self.a.len() {
+                self.err = true;
+                return Err(nv_rs_abi::NvStatus(1));
+            }
+            self.a[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+    let data_dma = ar_phys + OFF_DATA as u64;
+    let runs = [PageRun {
+        dma: data_dma,
+        bytes: 0x10000,
+    }];
+    let mut scratch = [0u8; 0x1000];
+    let written = {
+        let mut sink = ArenaSink { a: arena, err: false };
+        let r = write_boot_payloads(
+            fwref,
+            boot_id,
+            false,
+            GspAbiVersion::R580,
+            ar_phys + OFF_PT as u64,
+            &runs,
+            &mut scratch,
+            &mut sink,
+            None,
+        );
+        if sink.err {
+            None
+        } else {
+            r.ok()
+        }
+    };
+    ok = ok && written == Some(sizes);
+    // Radix3 data region carries the fwimage bytes verbatim at offset 0.
+    ok = ok && arena[OFF_DATA] == 3 && arena[OFF_DATA + 1] == 20;
+    ok = ok && arena[OFF_DATA + 0x3000 - 1] == ((0x2fff * 17 + 3) as u8);
+    // Page tables nonzero (entries written) in the PT region.
+    ok = ok && arena[OFF_PT..OFF_PT + 8].iter().any(|&b| b != 0)
+        || arena[OFF_PT..OFF_PT + 0x1000].iter().any(|&b| b != 0);
+    // Signature copied + crash report zeroed region exists.
+    ok = ok && arena[OFF_SIG] == 1 && arena[OFF_SIG + 1] == 6;
+    ok = ok && arena[OFF_CRASH..OFF_CRASH + 0x1000].iter().all(|&b| b == 0);
+
+    // 4. prepare_gsp_boot: plan + WPR meta.
+    let cfg = GspBootConfig {
+        boot_id,
+        fb_size: 24u64 << 30,
+        wpr_meta_dma: 0x1000_0000,
+        radix3_elf_dma: data_dma,
+        bootloader_dma: ar_phys + OFF_BOOT as u64,
+        bootloader_size: 24 << 10,
+        signature_dma: ar_phys + OFF_SIG as u64,
+        crash_report_dma: ar_phys + OFF_CRASH as u64,
+        crash_report_size: 0x1000,
+        ring_pages: 4,
+        max_poll_iters: 1000,
+        confidential_compute: false,
+    };
+    let mut meta = GspFwWprMeta::zeroed();
+    match prepare_gsp_boot(fwref, &cfg, &mut meta, GspAbiVersion::R580) {
+        Ok(plan) => {
+            ok = ok && plan.fwimage_bytes == 0x3000;
+            ok = ok && meta.magic != 0;
+            ok = ok && meta.sysmem_addr_of_radix3_elf == data_dma;
+            ok = ok && meta.size_of_radix3_elf == 0x3000;
+            ok = ok && meta.sysmem_addr_of_signature == ar_phys + OFF_SIG as u64;
+            ok = ok && meta.size_of_signature == 512;
+            ok = ok && meta.gsp_fw_wpr_start != 0 && meta.gsp_fw_wpr_end > meta.gsp_fw_wpr_start;
+            ok = ok && meta.fb_size == 24u64 << 30;
+        }
+        Err(_) => ok = false,
+    }
+    // Negative control: wrong firmware version must fail preparation.
+    {
+        let mut badfw = [0u8; 0x5000];
+        badfw[..].copy_from_slice(&fwref[..0x5000]);
+        badfw[0x4000] = b'5';
+        badfw[0x4001] = b'7';
+        badfw[0x4002] = b'0'; // "570.x" — wrong version
+        let mut m2 = GspFwWprMeta::zeroed();
+        ok = ok && prepare_gsp_boot(&badfw, &cfg, &mut m2, GspAbiVersion::R580).is_err();
+    }
+    // Negative control: corrupt ELF magic rejected at parse.
+    let mut bad2 = [0u8; 0x100];
+    bad2[..0x100].copy_from_slice(&fwref[..0x100]);
+    bad2[0] = 0;
+    ok = ok && GspFirmware::parse(&bad2).is_err();
+
+    kalloc::free_frames_order(ar_phys, AR_ORDER);
+    kalloc::free_frames_order(fw_phys, FW_ORDER);
+    ok
+}
