@@ -2455,3 +2455,93 @@ pub fn ring_sendrecv_selftest() -> bool {
     );
     ok && rx_idx.next_seq == 0
 }
+
+/// WPR2/FRTS readback verification validation: verify_frts_wpr2 is the
+/// acceptance gate the SEC2 booter relies on after the fwsec DMEM patch —
+/// pure comparison logic over register readback, every rejection point
+/// mockable. Pinned here: the frts-cmd path unit conversion
+/// (wpr2_lo >> 4 == expected_offset >> 12 — an off-by-one in either shift
+/// direction silently accepts a misplaced carve-out), the hi-zero rejection
+/// (WPR2 never programmed), scratch error-bit rejection, and the non-frts
+/// path (ready bit, status 0xff, vbios status zero).
+struct FrtsRegs {
+    scratch_err: u32,
+    wpr2_hi: u32,
+    wpr2_lo: u32,
+    wpr2_ready: u32,
+    frts_status: u32,
+    vbios_status: u32,
+}
+
+impl nv_rs_core::gpu::registers::RegisterIo for FrtsRegs {
+    fn read32(&mut self, offset: u32) -> Result<u32, nv_rs_abi::NvStatus> {
+        use nv_rs_core::gpu::gsp_boot::riscv_reg::{
+            NV_PBUS_VBIOS_SCRATCH_FRTS_ERR, NV_PBUS_VBIOS_SCRATCH_FRTS_STATUS,
+            NV_PFB_PRI_MMU_WPR2_ADDR_HI, NV_PFB_PRI_MMU_WPR2_ADDR_LO,
+            NV_PSEC_FALCON_FRTS_STATUS, NV_PSEC_FALCON_WPR2_READY,
+        };
+        match offset {
+            NV_PBUS_VBIOS_SCRATCH_FRTS_ERR => Ok(self.scratch_err),
+            NV_PFB_PRI_MMU_WPR2_ADDR_HI => Ok(self.wpr2_hi),
+            NV_PFB_PRI_MMU_WPR2_ADDR_LO => Ok(self.wpr2_lo),
+            NV_PSEC_FALCON_WPR2_READY => Ok(self.wpr2_ready),
+            NV_PSEC_FALCON_FRTS_STATUS => Ok(self.frts_status),
+            NV_PBUS_VBIOS_SCRATCH_FRTS_STATUS => Ok(self.vbios_status),
+            _ => Err(nv_rs_abi::NvStatus(1)),
+        }
+    }
+    fn write32(&mut self, _offset: u32, _value: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        Err(nv_rs_abi::NvStatus(1))
+    }
+}
+
+pub fn frts_verify_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_boot::verify_frts_wpr2;
+    let good = FrtsRegs {
+        scratch_err: 0,
+        wpr2_hi: 0x10,
+        wpr2_lo: 0x1000,
+        wpr2_ready: 1,
+        frts_status: 0xff,
+        vbios_status: 0,
+    };
+    let mut ok = true;
+    // Positive: both paths accept a correct readback. frts-cmd: expected
+    // offset 0x100000 (1 MiB) -> expected>>12 = 0x100 == wpr2_lo>>4 (0x1000>>4).
+    let mut r = FrtsRegs { ..copy_frts(&good) };
+    ok = ok && verify_frts_wpr2(&mut r, 0x100000, true).is_ok();
+    let mut r2 = FrtsRegs { ..copy_frts(&good) };
+    ok = ok && verify_frts_wpr2(&mut r2, 0, false).is_ok();
+    // frts-cmd rejections.
+    let mut bad = copy_frts(&good);
+    bad.scratch_err = 0x1_0000; // error bits in upper half
+    ok = ok && verify_frts_wpr2(&mut bad, 0x100000, true).is_err();
+    let mut bad2 = copy_frts(&good);
+    bad2.wpr2_hi = 0x8; // >>4 == 0 -> never programmed
+    ok = ok && verify_frts_wpr2(&mut bad2, 0x100000, true).is_err();
+    let mut bad3 = copy_frts(&good);
+    bad3.wpr2_lo = 0x2000; // >>4 = 0x200 != 0x100: misplaced carve-out
+    ok = ok && verify_frts_wpr2(&mut bad3, 0x100000, true).is_err();
+    // Non-frts rejections.
+    let mut bad4 = copy_frts(&good);
+    bad4.wpr2_ready = 0;
+    ok = ok && verify_frts_wpr2(&mut bad4, 0, false).is_err();
+    let mut bad5 = copy_frts(&good);
+    bad5.frts_status = 0xfe; // not the 0xff completion marker
+    ok = ok && verify_frts_wpr2(&mut bad5, 0, false).is_err();
+    let mut bad6 = copy_frts(&good);
+    bad6.vbios_status = 1;
+    ok = ok && verify_frts_wpr2(&mut bad6, 0, false).is_err();
+    ok
+}
+
+fn copy_frts(r: &FrtsRegs) -> FrtsRegs {
+    FrtsRegs {
+        scratch_err: r.scratch_err,
+        wpr2_hi: r.wpr2_hi,
+        wpr2_lo: r.wpr2_lo,
+        wpr2_ready: r.wpr2_ready,
+        frts_status: r.frts_status,
+        vbios_status: r.vbios_status,
+    }
+}
