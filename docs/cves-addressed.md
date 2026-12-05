@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**722 unique CVEs recorded.**
+**724 unique CVEs recorded.**
 
 ## klib ports
 
@@ -638,6 +638,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-58090 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2024-8612 | virtio-scsi rung (fourth storage transport): virtio.rs gains the scsi driver — DEV_SCSI 0… |  |
 | CVE-2025-21645 | run-388 | fixed in-tree — `irq_save`/`irq_restore` + `STS_AUX` filtering in `kbd::on_irq`, Linux `mc146818_get_time` double-read snapshot equality + strict `<= 9` BCD validation in `rtc.rs`… |
+| CVE-2025-21688 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2025-21691 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2025-21691 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2025-21696 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
@@ -999,10 +1000,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
+| CVE-2026-74264 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2026-74359 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2026-74359 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2026-74359 | run-488 | fixed in-tree — fd_getdents legacy:bool -> fmt:u8 (0=dirent64 both ABIs, 1=x86-64 legacy nr78, 2=i386 dirent); fmt2 reclen (11+namelen+1+3)&!3, u32 ino/off@0/4, u16 reclen@8, u8 t… |
 | CVE-2026-74441 | run-543 | fixed in-tree — stub_irq_ipi gate at 0xf6 + IRQ_IPI dispatch arm + apic::ipi_vec fixed-vector sender; cpu::load_ap_tables() lgdt/data/CS-return/lidt on AP before any IRQ can land… |
+| CVE-2026-74441 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74576 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |

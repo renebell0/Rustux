@@ -15,7 +15,7 @@
 //! scheduler state, and TLB shootdown are later rungs.
 
 use crate::{acpi, apic, cpu, kalloc, mm, Console};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Trampoline code page — SIPI vector is the page frame number.
 const TRAMP_PHYS: u64 = 0x8000;
@@ -52,6 +52,16 @@ static IPI_ECHO: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_AP
 /// periodic wake; accounting only until the scheduler learns
 /// per-cpu state.
 static AP_TICKS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// Per-cpu reschedule-requested flags (index = cpu_id). Set by
+/// resched_kick, consumed by the target's ipi_isr or ap_timer_tick —
+/// the edge that tells an idle cpu "look for schedulable work".
+/// cpu 0's flag is set but unpolled until the UP scheduler learns
+/// per-cpu state; a stale set only costs one spurious check later.
+static NEED_RESCHED: [AtomicBool; MAX_APS + 1] =
+    [const { AtomicBool::new(false) }; MAX_APS + 1];
+/// Per-cpu count of consumed resched kicks — the boot proof that the
+/// flag->IPI->consume edge works end to end on every AP.
+static RESCHED_HITS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 
 /// IA32_TSC_AUX MSR — per-CPU, written once at ap_entry (BSP stays 0).
 const MSR_TSC_AUX: u32 = 0xc000_0103;
@@ -86,6 +96,41 @@ pub fn ipi_isr() {
             CALL_RET[c].store(ret, Ordering::Relaxed);
             CALL_DONE[c].fetch_add(1, Ordering::AcqRel);
         }
+        consume_resched(c);
+    }
+}
+
+/// Shared NEED_RESCHED consume path for ipi_isr and ap_timer_tick —
+/// swap(false) makes exactly one consumer see each kick; the hit
+/// counter is the proof and the future hook point for real
+/// scheduler work.
+fn consume_resched(c: usize) {
+    if NEED_RESCHED[c].swap(false, Ordering::AcqRel) {
+        RESCHED_HITS[c].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Ask cpu `cpu` (0 = BSP, 1..=MAX_APS = AP slots) to look for
+/// schedulable work — the resched_curr primitive. Edge-triggered:
+/// the IPI is sent only on a false->true flag transition, so a cpu
+/// already kicked isn't re-interrupted for the same pending request.
+/// Remote APs get IRQ_IPI so the flag is consumed immediately; the
+/// AP's own IRQ_APTIMER tick re-checks as a backstop for an IPI
+/// that landed while the target had IF=0. cpu 0 sets the flag only —
+/// nothing polls it until the UP scheduler goes per-cpu.
+pub fn resched_kick(cpu: u32) {
+    let c = cpu as usize;
+    if c > MAX_APS {
+        return;
+    }
+    if NEED_RESCHED[c].swap(true, Ordering::AcqRel) {
+        return; // a kick is already pending — don't re-interrupt
+    }
+    if cpu != 0 {
+        let id = ap_apic_id(c);
+        if id != 0 {
+            apic::ipi_vec(id, apic::IRQ_IPI as u8);
+        }
     }
 }
 
@@ -102,6 +147,11 @@ static CALL_FN: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS
 static CALL_ARG: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 static CALL_RET: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 static CALL_DONE: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// Workqueue proof surface: arg < WORK_PROBE_CAP slots; WORK_DONE
+/// counts runs, WORK_CPU records the cpu that ran each item.
+const WORK_PROBE_CAP: usize = 32;
+static WORK_DONE: [AtomicU64; WORK_PROBE_CAP] = [const { AtomicU64::new(0) }; WORK_PROBE_CAP];
+static WORK_CPU: [AtomicU64; WORK_PROBE_CAP] = [const { AtomicU64::new(0) }; WORK_PROBE_CAP];
 
 /// IRQ_APTIMER gate handler — the AP's own LAPIC tick. Deliberately
 /// does NOT call user::tick/vvar_tick: those are UP-assumptive and
@@ -111,6 +161,130 @@ pub fn ap_timer_tick() {
     let c = current_cpu() as usize;
     if c <= MAX_APS {
         AP_TICKS[c].fetch_add(1, Ordering::Relaxed);
+        // Backstop consume: an IRQ_IPI kick that arrived while this
+        // cpu had IF=0 pends until some later interrupt gate — the
+        // tick guarantees the flag is seen within one period even if
+        // that IPI was the only one in flight.
+        consume_resched(c);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel workqueue — the first real cross-cpu work distribution.
+//
+// queue_work() posts (fn, arg) into a locked ring and kicks an AP with
+// IRQ_IPI; the AP's idle loop drains the ring after every hlt wake (the
+// 100 Hz IRQ_APTIMER tick is the latency backstop). Work runs on the
+// AP's own park stack in thread-ish context — NOT irq context — with
+// the same leaf-ish contract as smp::call callees: no sleeping, no
+// locks the target might already hold. This is the degenerate
+// scheduler the real run queues will replace.
+// ---------------------------------------------------------------------------
+
+const WORK_CAP: usize = 32;
+
+struct WorkSlot {
+    f: u64,
+    arg: u64,
+}
+
+static WORK_LOCK: AtomicBool = AtomicBool::new(false);
+static mut WORK_Q: [WorkSlot; WORK_CAP] = [const { WorkSlot { f: 0, arg: 0 } }; WORK_CAP];
+static WORK_HEAD: AtomicUsize = AtomicUsize::new(0);
+static WORK_TAIL: AtomicUsize = AtomicUsize::new(0);
+/// Items dropped because the ring was full or the lock would not
+/// come free within the spin budget — proof surface, not silent loss.
+static WORK_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Round-robin target for queue_work kicks — spreads wake IPIs.
+static WORK_NEXT: AtomicUsize = AtomicUsize::new(1);
+
+/// Spin-lock acquire with a bounded budget: a wedged holder must not
+/// hang the boot path or an AP's idle loop forever. Returns false on
+/// timeout — callers degrade to drop/skip, never block.
+fn work_lock() -> bool {
+    let mut spins = 0u32;
+    while WORK_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        spins += 1;
+        if spins > 4_000_000 {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
+}
+
+fn work_unlock() {
+    WORK_LOCK.store(false, Ordering::Release);
+}
+
+/// Post `f(arg)` to the shared work ring and kick a round-robin AP.
+/// Returns false when the ring is full or the lock timed out — the
+/// item is dropped (counted), never queued halfway.
+pub fn queue_work(f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
+    if !work_lock() {
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    // SAFETY: WORK_Q/WORK_HEAD/WORK_TAIL are only touched under
+    // WORK_LOCK; indices are masked to the ring.
+    let q = unsafe { &mut *core::ptr::addr_of_mut!(WORK_Q) };
+    let head = WORK_HEAD.load(Ordering::Relaxed);
+    let tail = WORK_TAIL.load(Ordering::Relaxed);
+    if (tail + 1) % WORK_CAP == head {
+        work_unlock();
+        WORK_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    q[tail].f = f as usize as u64;
+    q[tail].arg = arg;
+    WORK_TAIL.store((tail + 1) % WORK_CAP, Ordering::Relaxed);
+    work_unlock();
+    // Wake one AP so the item doesn't wait a full tick period. The
+    // IPI does no work itself — it just interrupts the target's hlt.
+    let n = N_CPUS.load(Ordering::Acquire) as usize;
+    if n > 1 {
+        let c = WORK_NEXT.fetch_add(1, Ordering::Relaxed) % (n - 1) + 1;
+        let id = ap_apic_id(c);
+        if id != 0 {
+            apic::ipi_vec(id, apic::IRQ_IPI as u8);
+        }
+    }
+    true
+}
+
+/// Drain every queued work item and run it — called from the AP idle
+/// loop after each hlt wake. Items are popped under the lock into a
+/// local batch, then run unlocked so a slow fn can't stall pushers.
+/// Safe on any cpu; only APs call it today (the BSP's idle path is
+/// the UP scheduler's, unchanged).
+pub fn work_drain() {
+    if !work_lock() {
+        return;
+    }
+    let mut batch = [(0u64, 0u64); 8];
+    let mut n = 0usize;
+    // SAFETY: same WORK_LOCK discipline as queue_work.
+    let q = unsafe { &*core::ptr::addr_of!(WORK_Q) };
+    let mut h = WORK_HEAD.load(Ordering::Relaxed);
+    let tail = WORK_TAIL.load(Ordering::Relaxed);
+    while h != tail && n < batch.len() {
+        batch[n] = (q[h].f, q[h].arg);
+        n += 1;
+        h = (h + 1) % WORK_CAP;
+    }
+    WORK_HEAD.store(h, Ordering::Relaxed);
+    work_unlock();
+    for &(f, arg) in &batch[..n] {
+        if f == 0 {
+            continue;
+        }
+        // SAFETY: f was posted by queue_work from a kernel fn
+        // pointer; u64<->fn-ptr transmute is size-preserving.
+        let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
+        fun(arg);
     }
 }
 
@@ -241,6 +415,18 @@ extern "C" fn call_probe(arg: u64) -> u64 {
     } else {
         0
     }
+}
+
+/// Workqueue proof target: arg indexes WORK_DONE/WORK_CPU; records
+/// the running cpu so the boot log proves items actually executed on
+/// APs, not just got dequeued.
+extern "C" fn work_probe(arg: u64) -> u64 {
+    let i = arg as usize;
+    if i < WORK_PROBE_CAP {
+        WORK_CPU[i].store(current_cpu() as u64, Ordering::Relaxed);
+        WORK_DONE[i].fetch_add(1, Ordering::AcqRel);
+    }
+    arg
 }
 
 pub fn cpu_count() -> u32 {
@@ -499,10 +685,12 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     // Park: LAPIC is up with all LVTs masked except the timer, so
     // `sti` delivers IRQ_APTIMER ticks plus NMI/spurious — all
     // handled by the shared IDT. `hlt` sleeps until one arrives;
-    // the loop re-parks after it.
+    // each wake drains the workqueue before re-parking, so posted
+    // items run on THIS cpu's stack in thread-ish context.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
     loop {
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+        work_drain();
     }
 }
 
@@ -749,5 +937,59 @@ pub fn start(con: &mut Console) {
         tok,
         n_live,
         crate::apic::TICKS.load(Ordering::Relaxed)
+    );
+
+    // Resched-kick proof: resched_kick sets NEED_RESCHED and IPIs the
+    // target; its ipi_isr consumes the flag (ap_timer_tick is the
+    // backstop). One kick per live AP, polled like the echo test —
+    // proves the edge-triggered flag->IPI->consume path end to end.
+    let mut kok = 0usize;
+    for &(cpu_id, _) in &live[..n_live] {
+        let c = cpu_id as usize;
+        let base = RESCHED_HITS[c].load(Ordering::Relaxed);
+        resched_kick(cpu_id);
+        let w0 = unsafe { core::arch::x86_64::_rdtsc() };
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(w0) < budget {
+            if RESCHED_HITS[c].load(Ordering::Relaxed) != base {
+                kok += 1;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: resched kicks {}/{} APs consumed",
+        kok,
+        n_live
+    );
+
+    // Workqueue proof: post WORK_PROBES items across the ring; each
+    // AP's idle loop drains them after its next hlt wake (IPI kick
+    // or 100 Hz tick backstop). work_probe records which cpu ran it
+    // — the first real cross-cpu work distribution.
+    const WORK_PROBES: usize = 12;
+    for i in 0..WORK_PROBES {
+        queue_work(work_probe, i as u64);
+    }
+    delay_us(300_000);
+    let mut wok = 0usize;
+    let mut on_aps = 0usize;
+    for i in 0..WORK_PROBES {
+        if WORK_DONE[i].load(Ordering::Relaxed) != 0 {
+            wok += 1;
+            if WORK_CPU[i].load(Ordering::Relaxed) != 0 {
+                on_aps += 1;
+            }
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: kernel workqueue {}/{} ran, {}/{} on APs (dropped {})",
+        wok,
+        WORK_PROBES,
+        on_aps,
+        WORK_PROBES,
+        WORK_DROPPED.load(Ordering::Relaxed)
     );
 }
