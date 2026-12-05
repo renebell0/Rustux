@@ -189,7 +189,7 @@ run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
 		-device nvme-ns,drive=nvm0,nsid=1 \
 		-device nvme-ns,drive=nvm1,nsid=2 \
 		-device nvme-ns,drive=nvm2,nsid=3 \
-		-netdev user,id=n0 -device e1000e,netdev=n0 \
+		-netdev user,id=n0 -device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-netdev user,id=n1 -device virtio-net-pci-non-transitional,netdev=n1 \
 		-device virtio-rng-pci \
 		-device virtio-serial-pci \
@@ -245,7 +245,7 @@ run-net: build
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-snapshot \
 		-netdev user,id=n0 \
-		-device e1000e,netdev=n0 \
+		-device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-serial stdio -display none \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 		-no-reboot; \
@@ -459,7 +459,7 @@ run-apt: $(ESP_APT)
 		-drive file=$(ESP_APT),format=raw,if=ide \
 		-snapshot \
 		-netdev user,id=n0 \
-		-device e1000e,netdev=n0 \
+		-device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-serial stdio -display none \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 		-no-reboot; \
@@ -751,7 +751,7 @@ run-iso: $(ISO) $(INSTALLDISK) tools/sendkey.py
 		-device ide-hd,drive=hd0,bus=ide.0,unit=0,bootindex=1 \
 		-drive file=$(ISO),format=raw,if=none,id=cd0,media=cdrom \
 		-device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0 \
-		-netdev user,id=n0 -device e1000e,netdev=n0 \
+		-netdev user,id=n0 -device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-boot order=dc \
 		-serial file:isoph.log -display none \
 		-monitor unix:isomon.sock,server,nowait \
@@ -908,7 +908,7 @@ run-bios-gui: $(ISO_BIOS)
 		-cpu qemu64,+rdrand,+smep,+umip \
 		-drive file=$(ISO_BIOS),format=raw,if=none,id=cd0,media=cdrom \
 		-device ide-cd,drive=cd0,bus=ide.1,unit=0 \
-		-netdev user,id=n0 -device e1000e,netdev=n0 \
+		-netdev user,id=n0 -device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-serial stdio -display $(DISPLAY_MODE) \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 		-no-reboot; \
@@ -924,7 +924,7 @@ run-bios: $(ISO_BIOS)
 		-cpu qemu64,+rdrand,+smep,+umip \
 		-drive file=$(ISO_BIOS),format=raw,if=none,id=cd0,media=cdrom \
 		-device ide-cd,drive=cd0,bus=ide.1,unit=0 \
-		-netdev user,id=n0 -device e1000e,netdev=n0 \
+		-netdev user,id=n0 -device e1000e,netdev=n0,romfile=roms/test-rom.bin \
 		-serial stdio -display none \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 		-no-reboot; \

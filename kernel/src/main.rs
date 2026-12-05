@@ -2086,6 +2086,9 @@ pub(crate) fn rustux_main(
     let nv_bootdry = nvdriver::booter_dryrun_selftest();
     kprintln!(con, "rustux: nvdriver: production-booter dryrun selftest {nv_bootdry}");
     assert!(nv_bootdry);
+    let rom_ok = pci::rom_selftest();
+    kprintln!(con, "rustux: pci: expansion-ROM extraction selftest {rom_ok}");
+    assert!(rom_ok);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
