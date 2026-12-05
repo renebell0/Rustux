@@ -60,6 +60,10 @@ kernel/user/peitest: kernel/user/peitest.S tools/mkpe.py
 kernel/user/pipetest3.elf: kernel/user/pipetest3.c
 	gcc -static -nostdlib -no-pie -Wl,-Ttext-segment,0x555500000000 -e _start -fno-builtin -O2 -o $@ $<
 
+kernel/user/vdso.so: kernel/user/vdso.c kernel/user/vdso.lds
+	gcc -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -O2 -Wl,-T,kernel/user/vdso.lds -Wl,--hash-style=both -Wl,-soname,linux-vdso.so.1 -Wl,-e,__vdso_clock_gettime -o $@ $<
+	python3 tools/vdso-phdr.py $@
+
 kernel/user/%.elf: kernel/user/%.c
 	gcc -static-pie -O2 -o $@ $<
 
@@ -145,7 +149,7 @@ $(VIRTIO_DISK): $(EXT4_TEST)
 	    d[510]=0x55; d[511]=0xaa; \
 	    open('$@','r+b').write(d)"
 
-$(KERNEL): kernel/src/*.rs kernel/Cargo.toml klib/src/*.rs klib/Cargo.toml Cargo.toml kernel/user/hello.elf $(EXT2_TEST) $(EXT3_TEST) $(EXT4_TEST) FORCE
+$(KERNEL): kernel/src/*.rs kernel/Cargo.toml klib/src/*.rs klib/Cargo.toml Cargo.toml kernel/user/hello.elf kernel/user/vdso.so $(EXT2_TEST) $(EXT3_TEST) $(EXT4_TEST) FORCE
 	cargo build --release --target $(TARGET) -p kernel
 
 $(ESP_IMG): $(KERNEL) $(INITRD)

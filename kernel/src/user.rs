@@ -6271,6 +6271,12 @@ impl Task {
                 }
             };
         }
+        // vvar first: unregister the frame BEFORE the walk below can
+        // free it — a tick landing between free_frame and unregister
+        // would write into reallocated memory (the run-531 UAF class).
+        if let Some(vp) = vvar_leaf_phys(self.pml4) {
+            vvar_unregister(vp);
+        }
         // A compat task's private PDPT under slot 0: free only what
         // map_page32 spliced in — USER-marked table pointers and
         // USER leaves. Shared supervisor PDs and IDENT fill entries
@@ -14489,6 +14495,11 @@ pub fn sys_clock_settime(clk: u64, ts: u64, ts32: bool) -> u64 {
 fn wall_set(sec: u64) {
     let (old, _) = crate::rtc::wall_now();
     crate::rtc::set_wall(sec);
+    // vvar frames carry {tick, epoch_base} at tick granularity — a
+    // vdso clock_gettime right after the set must not read the old
+    // epoch, so publish synchronously like Linux's do_clock_settime
+    // -> update_vsyscall path.
+    vvar_publish();
     let (new, _) = crate::rtc::wall_now();
     // Sec-resolution delta in 100 Hz ticks, i128-clamped so an
     // absurd epoch can't wrap the i64 slide.
@@ -14934,6 +14945,9 @@ pub fn sys_sigaltstack(ss: u64, oss: u64, ctx: &UCtx, compat: bool) -> u64 {
                 )
             }
         };
+        // ss_flags is an int: the u64 slot's high half is struct
+        // padding and may hold stack garbage — Linux reads 32 bits.
+        let v = (v.0, v.1 & 0xffff_ffff, v.2);
         if v.1 & !(SS_DISABLE | SS_AUTODISARM) != 0 {
             return EINVAL;
         }
@@ -17306,6 +17320,136 @@ pub fn collect_exec_args(argv_va: u64, envp_va: u64, out: &mut ExecArgs) -> u64 
     0
 }
 
+// --- vDSO + vvar ------------------------------------------------------
+//
+// Every native task gets the prebuilt vdso.so image mapped read-only+exec
+// at VDSO_VA (its PT_LOADs ride the same map_loads walker exec uses, so
+// VMAs/fork/teardown treat it like any file-backed page) plus a private
+// vvar page at VVAR_VA carrying {tick, epoch_base} that vvar_tick
+// refreshes every apic tick. AT_SYSINFO_EHDR advertises the image;
+// glibc's dl-vdso setup finds __vdso_clock_gettime & friends through the
+// ordinary ELF hash tables — no kernel involvement per call.
+//
+// Per-task vvar frames (not one shared page) because fork_address_space
+// deep-copies every user PTE: a shared phys would be freed by the first
+// teardown while siblings still mapped it, and a copied snapshot would
+// freeze the child's clock. Each mm owns its frame; VVAR_PMAS registers
+// live frames for the tick publisher and free_user_mappings unregisters
+// before the walk frees anything (a stale phys would let a tick write
+// into a reallocated frame).
+
+// High user window, above MMAP_HI and clear of the 0x7f0000000000
+// "unmapped probe" address the C tests use for EFAULT checks.
+const VDSO_VA: u64 = 0x7f80_0000_0000;
+const VVAR_VA: u64 = 0x7f80_0010_0000;
+static VDSO_IMG: &[u8] = include_bytes!("../user/vdso.so");
+static VVAR_PMAS: [core::sync::atomic::AtomicU64; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_TASKS];
+
+/// Read-only walk to VVAR_VA's leaf — the phys of this mm's vvar frame,
+/// or None when the task never got one (compat, pre-vdso exec, OOM).
+fn vvar_leaf_phys(pml4: u64) -> Option<u64> {
+    let mut tab = pml4;
+    for shift in [39u64, 30, 21] {
+        let e = rd64(tab + 8 * ((VVAR_VA >> shift) & 0x1ff));
+        if e & (PRESENT | USER) != (PRESENT | USER) || e & (1 << 7) != 0 {
+            return None;
+        }
+        tab = e & PHYS_MASK;
+    }
+    let e = rd64(tab + 8 * ((VVAR_VA >> 12) & 0x1ff));
+    (e & (PRESENT | USER) == (PRESENT | USER)).then_some(e & PHYS_MASK)
+}
+
+fn vvar_register(phys: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    // Dedup: a fork child can briefly alias before relink, and a
+    // retried setup must not burn a second slot on the same frame.
+    if VVAR_PMAS.iter().any(|s| s.load(Relaxed) == phys) {
+        return;
+    }
+    for s in VVAR_PMAS.iter() {
+        if s.compare_exchange(0, phys, Relaxed, Relaxed).is_ok() {
+            return;
+        }
+    }
+}
+
+fn vvar_unregister(phys: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    for s in VVAR_PMAS.iter() {
+        if s.load(Relaxed) == phys {
+            s.store(0, Relaxed);
+            return;
+        }
+    }
+}
+
+/// Write {tick, epoch_base} into every registered vvar frame through
+/// the physmap; frames are per-mm so CLONE_VM siblings share one
+/// entry.
+fn vvar_publish() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let t = crate::apic::TICKS.load(Relaxed);
+    let b = crate::rtc::epoch_base();
+    for s in VVAR_PMAS.iter() {
+        let p = s.load(Relaxed);
+        if p == 0 {
+            continue;
+        }
+        // SAFETY: p is a live alloc_frame'd page owned by a task mm —
+        // free_user_mappings unregisters before any free, so the phys
+        // cannot dangle between the load and the store.
+        unsafe {
+            let v = crate::mm::pmap(p) as *mut u64;
+            v.write_volatile(t);
+            v.add(1).write_volatile(b);
+        }
+    }
+}
+
+/// Timer-tick publisher — called from apic::timer_tick at 100 Hz.
+pub fn vvar_tick() {
+    vvar_publish();
+}
+
+/// Map the vvar page + vdso image into `t`; true when both landed.
+/// All-or-nothing for the auxv advertisement: a half-mapped vdso is
+/// worse than none (glibc would fault walking it).
+fn vdso_setup(t: &mut Task) -> bool {
+    if t.is_compat {
+        return false;
+    }
+    // parse_at bias 0: the vdso is PRELINKED at VDSO_VA — plain
+    // parse() would add LOAD_BIAS like a relocatable ET_DYN.
+    let Some(de) = elf::parse_at(VDSO_IMG, 0) else {
+        return false;
+    };
+    let Some(vf) = kalloc::alloc_frame() else {
+        return false;
+    };
+    // Seed {tick, epoch_base} so the first vdso read before the next
+    // tick is already sane; vvar_tick keeps it fresh after.
+    // SAFETY: vf is an owned zeroed frame, identity-mapped via physmap.
+    unsafe {
+        let v = crate::mm::pmap(vf) as *mut u64;
+        v.write_volatile(crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed));
+        v.add(1).write_volatile(crate::rtc::epoch_base());
+    }
+    // USER but not WRITE: the vvar page is read-only to tasks exactly
+    // like upstream's — kernel updates go through the physmap.
+    if !map_frame(t, VVAR_VA, vf, USER) {
+        kalloc::free_frame(vf);
+        return false;
+    }
+    vvar_register(vf);
+    // map_loads validates every PT_LOAD extent against the user window
+    // and records VMAs — the vdso gets the same teardown/fork/mprotect
+    // semantics as the main image. track_brk stays false: the vdso
+    // sits far above the mmap arena and must not move the break.
+    map_loads(t, &de, VDSO_IMG, false)
+}
+
 /// Build the Linux initial stack: strings top-down, 16B AT_RANDOM,
 /// then [argc][argv ptrs][NULL][envp ptrs][NULL][auxv][AT_NULL].
 /// Returns the final rsp — launch's ctx needs exactly this.
@@ -17316,6 +17460,10 @@ fn setup_stack(
     args: &ExecArgs,
     at_base: u64,
 ) -> Option<u64> {
+    // vDSO before the auxv is built — AT_SYSINFO_EHDR must only be
+    // advertised when the image actually mapped (vdso_setup is
+    // all-or-nothing and a no-op for compat tasks).
+    let vdso = vdso_setup(t);
     let mut sp = t.stack_top;
     let mut str_va = |s: &[u8]| -> u64 {
         sp -= s.len() as u64;
@@ -17348,7 +17496,7 @@ fn setup_stack(
             at_phdr = p.va + (e.phoff() as u64 - p.off);
         }
     }
-    let auxv: [(u64, u64); 16] = [
+    let auxv: [(u64, u64); 17] = [
         (3, at_phdr),          // AT_PHDR
         (4, e.phentsize() as u64),
         (5, e.phnum() as u64),
@@ -17364,6 +17512,7 @@ fn setup_stack(
         (17, 100),             // AT_CLKTCK — apic runs at 100Hz
         (23, 0),               // AT_SECURE
         (25, at_random),       // AT_RANDOM
+        (33, if vdso { VDSO_VA } else { 0 }), // AT_SYSINFO_EHDR
         (0, 0),                // AT_NULL
     ];
     let slots = 1 + args.argc + 1 + args.envc + 1 + auxv.len() * 2;
@@ -59188,6 +59337,12 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         sigtab_release(csigh);
         c.release_ll();
         return ENOMEM;
+    }
+    // The child's vvar page is a private deep-copy — register its
+    // frame so vvar_tick keeps it live like the parent's. Compat
+    // children have no vvar leaf and skip via the walk's USER gate.
+    if let Some(vp) = vvar_leaf_phys(c.pml4) {
+        vvar_register(vp);
     }
     let ks = kstack_alloc();
     if ks == 0 {

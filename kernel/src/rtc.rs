@@ -132,7 +132,7 @@ pub fn rtc_epoch() -> u64 {
 /// Boot-anchored epoch base: unix seconds at TICKS==0. Lazily read
 /// once — the tick counter then carries wall time monotonically.
 /// 0 means "no RTC" and callers stay boot-relative.
-fn epoch_base() -> u64 {
+pub(crate) fn epoch_base() -> u64 {
     let b = EPOCH_BASE.load(Ordering::Relaxed);
     if b != 0 {
         return b;

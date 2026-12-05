@@ -116,6 +116,9 @@ fn eoi() {
 /// dedicated stub bypasses irq_dispatch so a tick can switch tasks.
 pub fn timer_tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    // vDSO vvar pages: refresh {tick, epoch_base} for every live mm —
+    // a no-op scan until the first native exec registers a frame.
+    crate::user::vvar_tick();
     eoi();
 }
 

@@ -100,8 +100,13 @@ a hierarchical VFS with real symlinks (`symlink`/`symlinkat`,
 `readlink`, `lstat` `S_IFLNK`, relative/absolute targets,
 ELOOP-bounded resolution) and a generated `/proc` (per-pid
 `stat`/`status`/`comm`/`cmdline`/`statm`/`fd`/`fdinfo`, the
-`exe`/`cwd`/`root`/`self` links, real utime/stime accounting,
-`uptime`/`meminfo`/`loadavg`/`stat`/`cpuinfo`/`mounts`),
+`exe`/`cwd`/`root`/`self` links, `mountinfo`,
+`environ`/`wchan`/`io`/`task`/`ns`, real utime/stime accounting,
+and the global tables — `uptime`/`meminfo`/`loadavg`/`stat`/
+`cpuinfo`/`mounts`/`filesystems`/`partitions`/`diskstats`/
+`buddyinfo`/`interrupts`/`softirqs`/`slabinfo`/`vmstat`/`keys`/
+`devices`/`iomem`, `/proc/net/{arp,dev,netlink,packet,protocols,
+route,snmp,sockstat,tcp,udp,unix}`, and `/proc/sysvipc`),
 pipes, sockets (`socket`/`bind`/
 `listen`/`accept`/`connect`, `poll`/`ppoll`/`pselect6`, `epoll`,
 `eventfd`, `timerfd`, `signalfd`, `inotify`, `getsockname`/
@@ -133,7 +138,12 @@ RESOLVE_*, `process_mrelease`, `pidfd_*`, `futex_waitv`,
 `process_vm_readv`/`writev`, `copy_file_range`, `splice`/`tee`/
 `vmsplice`, `fallocate`, `preadv`/`pwritev`, `sigaltstack`,
 `execveat` + real credential handover, POSIX per-process
-timers, `waitid`), and socket families beyond TCP — `AF_UNIX`
+timers, `waitid`), a real **vDSO** + **vvar** — every native
+task gets a prebuilt prelinked `vdso.so` mapped at
+`AT_SYSINFO_EHDR` (`__vdso_clock_gettime`/`gettimeofday`/`time`/
+`getcpu` resolve userspace-side through the ELF hash tables
+against a per-task vvar page ticked at 100 Hz and republished
+synchronously on `settimeofday`), and socket families beyond TCP — `AF_UNIX`
 stream/dgram/`socketpair` with `SCM_RIGHTS` fd-passing,
 `SOCK_SEQPACKET`, `AF_PACKET`, `AF_NETLINK` route dumps,
 `/dev/net/tun`, `recvmmsg`.
@@ -264,7 +274,8 @@ GNU bash and native `.exe` tasks in five days:
 | **Dec 2-5** | **nvdriver integration begins (M0-M2)** — the MIT-licensed clean-room no_std Rust NVIDIA driver core vendored and linked into the kernel: boot-verified GA102 (RTX 3090 Ti) chip-profile resolution, upstream pin db720ba, integration path in docs/nvdriver-integration.md. M1 adds the read-only PCI probe structure — NVIDIA display-function selection, BAR0 validation, PMC_BOOT_0/42 reads through the physmap, and nv_rs_core chip-arch identification — with qemu boot neutrality proven; M2 starts the native adapter layer with authoritative BAR0 sizing/resource validation, bounded RegisterIo/config-window access, plus a generation-checked coherent DMA64 backend driven through nv_rs_core pin/unmap/release lifecycle selftests, bounded host timer/delay services with a calibrated TSC clock driving the real nv_rs_core GSP sequencer executor, request_firmware-style blob loading with coherent-DMA staging proven against nv_rs_core's actual booter parser, and the full timeout::Io service (OS_TIMER/OS_DELAY expiry through the vendor Session state machine), plus the MSI-X decode/validation layer bounding table/PBA geometry against authoritative BAR sizing (qemu-proven against the real NVMe controller capability layout) explicit UC MMIO memory-type control (PAT programmed, physmap retyped in place without aliasing), and the checksum-verified ACPI table layer for the host-bridge aperture-validation arc, while real RTX hardware validation stays deferred. Plus the CI build fix (fifotest time.h) and the non-root permission matrix proof (permtest, run-479). |
 
 
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 682 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+| **Dec 4-5** | **The `/proc` surface completes and the kernel grows a vDSO.** The generated procfs now covers the whole standard inventory — per-pid `mountinfo`/`environ`/`wchan`/`io`/`task`/`ns`, the global tables (`partitions` with real DEV_PARTS rows across every `blk_window` transport, `devices` mirroring the /dev mint, `iomem` from the retained firmware map, the full 197-field `vmstat`, `keys` under upstream's VIEW gate, `buddyinfo`/`interrupts`/`softirqs`/`slabinfo`/`diskstats`), `/proc/net/{arp,dev,netlink,packet,protocols,route,snmp,sockstat,tcp,udp,unix}` with real MIB counters at the socket choke points, and `/proc/sysvipc/{msg,shm,sem}`. Then **run-540 vDSO**: a prebuilt prelinked `vdso.so` (built by `kernel/user/vdso.c` + `vdso.lds`, phdr-patched so the ELF header sits inside the first LOAD for glibc's `l_addr=0` path) maps into every native task at `AT_SYSINFO_EHDR`, backed by a per-task vvar page carrying `{tick, epoch_base}` published at 100 Hz and synchronously on `settimeofday` — glibc resolves `__vdso_clock_gettime`/`gettimeofday`/`time`/`getcpu` userspace-side with zero syscalls. The rung also caught a real latent bug: `sigaltstack` read `ss_flags` as u64 including struct padding, now masked to u32. |
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 688 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 ## Acknowledgements
 
 - **Linus Torvalds** — for the Linux kernel itself
