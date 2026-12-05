@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**738 unique CVEs recorded.**
+**739 unique CVEs recorded.**
 
 ## klib ports
 
@@ -637,6 +637,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-53142 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2024-53151 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
 | CVE-2024-56548 | loop-device rung: /dev/loop-control (misc 10:237, LOOP_CTL_GET_FREE 0x4C82 answers first… | window-bound class (off/lim saturating_sub+min — span<=backing); lifetime class (fixed in-run: OFD pin prevents VFile slot aliasing); recursion class (Dev backing EINVAL — no loop… |
+| CVE-2024-56610 | run-552 | fixed in-tree — kthr_preempt in IRQ_APTIMER suspends via isr_sp + KTHR_PREEMPTED, poll/preempt resume paths, eoi-before-switch + owned-EOI, irq_exit/enter depth pairing |
 | CVE-2024-56642 | UDP sockets: socket/bind/sendto/recvfrom + live RX path | sockaddr_in is fully zeroed before fields (47597 uninit-struct class structurally absent); synchronous endpoint teardown at last-fd-close — no deferred-cleanup UAF (56642 n/a); rx… |
 | CVE-2024-56664 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-56695 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |

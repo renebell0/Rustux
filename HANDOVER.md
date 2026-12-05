@@ -14848,3 +14848,87 @@ deadlock — consumer misuse of the primitive, nothing in the primitive
 itself; validates WHY correct FIFO/handoff semantics matter: consumer
 deadlock-avoidance strategies like mlx5_esw_lock_wait depend on wake
 delivery guarantees). Zero findings in semaphore/completion proper.
+
+## run-552 — kthread preemption: the tick ISR suspends mid-flight (SMP rung 11)
+
+run-551's run set was cooperative — a kthread held its cpu until it
+blocked or exited, so N spinning kthreads would have serialized
+forever. This rung makes IRQ_APTIMER a real preemption source:
+the tick handler itself performs the context switch when it lands
+inside a kthread.
+
+The mechanism suspends the interrupted context INSIDE its irq
+frame. When the tick fires on a kthread's stack, kthr_preempt
+identifies the slot by stack range (same trick as block — the irq
+frame and handler frames sit below the interrupted rsp but inside
+the kthread's stack, so own_slot still matches), picks a sibling,
+and kctx_switches with out=&slot.isr_sp — saving the irq-context
+rsp. New state KTHR_PREEMPTED=2 marks the suspended slot: not
+runnable via sp (that's the stale block-point), not wakeable
+(wake needs BLOCKED), resumed only through isr_sp.
+
+Resume is symmetric: kthr_poll's scan now handles PREEMPTED slots
+by switching to isr_sp — execution returns inside the suspended
+kthr_preempt after its kctx_switch, unwinds through
+ap_timer_tick/irq_dispatch/irq_exit, and iret lands the kthread
+back in its own context with its own rflags. Preemption can also
+chain: a later tick on the new current kthread may itself preempt
+and resume an older PREEMPTED frame — N suspended frames compose.
+
+Target selection prefers the lowest-index RUNNABLE sibling (fresh
+spawn/woken work) and falls back to the lowest-index PREEMPTED —
+round-robin resume, so spinning kthreads share the cpu evenly.
+
+THREE non-obvious correctness pieces, all gate-verified:
+
+1. EOI BEFORE the switch. The LAPIC in-service bit for vector
+   0xf7 masks same-vector interrupts until EOI; suspending the
+   handler without EOI'd would freeze the cpu's ticks and the
+   round-robin would deadlock on the first switch. ap_timer_tick
+   now owns its EOI on every path (dispatch arm no longer sends
+   it): preempt path EOIs before switching and the resumed path
+   returns early — exactly one EOI per tick.
+
+2. IRQ_DEPTH nets to zero per suspended frame (the run-547
+   per-cpu counter). irq_exit() unconditionally before switching
+   away suspends the frame's +1; the matching +1 is armed at
+   resume — poll's irq_enter for a PREEMPTED slot, or irq_enter
+   inside kthr_preempt when the preempt TARGET is itself
+   PREEMPTED (its suspended irq_exit needs an armed +1). A
+   RUNNABLE target runs outside irq context and correctly sees
+   depth 0 — without this, a fault in the preempting kthread
+   would misclassify as in-IRQ and UNSURVIVABLE-halt, the exact
+   run-547 bug class.
+
+3. The running slot is always RUNNABLE. BLOCKED can't be on-cpu
+   (state stored before the block switch), PREEMPTED can't be
+   running (resume sets RUNNABLE first), DEAD exited — so the
+   state check cleanly gates preemption, including the tick that
+   lands mid-kthread_block.
+
+Proof: KTHR_MAX spin probes on cpu1 that never block — without
+preemption only the lowest slot would run; after a 200 ms window
+all 4 slots show hits > 0, then settle to DEAD. Result:
+`kthread preemption 4/4 slots progressed (cpu1)` alongside the
+unchanged `kthreads 5/5 ... 15/15 woke, 5/5 exited`.
+
+Gate: `make run` exit 33 (twice — pre/post-clippy), frames
+174464->174464 zero leak, all prior SMP proofs intact, 256/256
+fuzz sites clean, clippy clean (fixed: collapsible_match).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Invariants re-verified: isr_sp written during the
+switch before PREEMPTED is observable to same-cpu readers; remote
+cpus can't see PREEMPTED (wake CAS needs BLOCKED); sp/isr_sp
+state-gated so no stale-pointer resume path exists; eoi() is
+pub(crate) and the single-EOI invariant holds on all three exits
+(normal, suspended, resumed). needs_validation/notes: a tick can
+preempt inside ipi_isr running a smp::call fn — the call's DONE
+is delayed by at most one slice (~10 ms) against its ~50 ms
+budget, fine today but worth knowing if calls get latency-
+sensitive; a future kthread that holds WORK_LOCK across a
+preemption stalls remote drainers for one slice (bounded spin,
+degrades not hangs); RUNNABLE-preference can starve PREEMPTED
+slots under a continuous spawn stream (bounded by KTHR_MAX).
+cve-now `preemption timer interrupt race kernel` sweep: one
+unrelated KCSAN spinlock-context hit (CVE-2024-56610) — N/A.
