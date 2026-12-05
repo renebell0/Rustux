@@ -905,6 +905,7 @@ stub!(stub_irq_net, "0xf3");
 stub!(stub_irq_vnet, "0xf4");
 stub!(stub_irq_nvme, "0xf5");
 stub!(stub_irq_ipi, "0xf6");
+stub!(stub_irq_aptimer, "0xf7");
 stub!(stub_irq_spurious, "0xff");
 
 /// Install our GDT (reload CS via far return, data segments via ax), TSS
@@ -1014,7 +1015,7 @@ pub fn init() {
         core::arch::asm!("mov cr4, {}", in(reg) cr4);
     }
 
-    let gates: [(usize, u64, u8); 29] = [
+    let gates: [(usize, u64, u8); 30] = [
         (0, stub_de as *const () as u64, 0),
         (1, stub_db as *const () as u64, 0),
         (2, stub_nmi as *const () as u64, 0),
@@ -1043,6 +1044,7 @@ pub fn init() {
         (0xf4, stub_irq_vnet as *const () as u64, 0),
         (0xf5, stub_irq_nvme as *const () as u64, 0),
         (0xf6, stub_irq_ipi as *const () as u64, 0),
+        (0xf7, stub_irq_aptimer as *const () as u64, 0),
         (0xff, stub_irq_spurious as *const () as u64, 0),
     ];
     for v in 0..256 {

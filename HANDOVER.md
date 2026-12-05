@@ -14194,6 +14194,47 @@ to 20/20; only remaining known debt: lib-assoc-array re-extraction rung
 (genuine upstream refactor, sweep working as designed). Scoped audit:
 zero findings (host test-harness include reordering, no CVE class).
 
+## run-546 — per-cpu LAPIC timer ticks on APs (SMP scheduler rung 1)
+
+First slice of the SMP scheduler program: each AP now takes its own
+periodic timer interrupt instead of sleeping through a fully-masked
+LVT set. New vector IRQ_APTIMER=0xf7 with a dedicated stub/gate —
+deliberately NOT IRQ_TIMER (0xf0), whose stub_irq_timer->sched_
+dispatch path builds a user UCtx and runs user::tick, both
+UP-assumptive; an AP parked in kernel hlt has no schedulable ctx and
+must never enter that path. apic::ap_timer_arm() runs on the AP
+itself in ap_entry (after load_ap_tables, before the park sti — IF
+is still clear so nothing can fire early): TMRDIV /16, TMRINIT at
+the BSP-measured LAPIC_HZ/HZ rate (new static, stored by init()),
+then LVT_TIMER unmasked LAST so the masked entry ap_init() left
+can't deliver mid-setup. irq_dispatch_inner gained the IRQ_APTIMER
+arm -> smp::ap_timer_tick() (bounded cpu_id -> AP_TICKS[c], Relaxed
+atomic, count-only — NO user::tick/vvar_tick) + eoi. ap_timer_arm
+no-ops on cpu 0 and when hz==0, so a stray BSP call can't re-vector
+the scheduler's own tick source. Boot proof: 250 ms window ->
+"per-cpu timer ticks 3/3 APs (BSP ticks 481)". This is the wake
+mechanism later rungs hang NEED_RESCHED checks and per-cpu
+preemption on; IRQ_COUNT[7] already folds AP ticks into
+/proc/interrupts.
+
+Gate: `make run` exit 33, frames 207278->207278 zero leak, 3/3 APs,
+echo 4/4, remote call 4/4, shootdown 3/3, per-cpu timer ticks 3/3,
+256/256 fuzz sites clean, clippy clean.
+
+Security posture: scoped self-audit (quick profile), one finding
+fixed pre-commit — ap_timer_arm was pub and would have re-vectored
+the BSP's LAPIC timer to 0xf7 (scheduler starvation) if ever called
+on cpu 0; now guarded. needs_validation/hardening: AP_TICKS slot 0
+unused by design (BSP ticks live in TICKS); IRQ_COUNT folds all AP
+ticks into one row until per-cpu /proc/interrupts lands; timer
+fires can now interrupt smp::call/shootdown callees on the AP's
+park stack — IF=0 inside ipi_isr makes them pending-not-nested,
+stack depth bounded (~hundreds of bytes of 16 KiB). cve-now `LAPIC
+timer local APIC interrupt` sweep: 2 hits, both Linux driver
+use-after-free-via-delayed-work (CVE-2025-39944 octeontx2 PTP,
+CVE-2025-39996 b2c2 flexcop) — N/A, no deferred-work or device
+teardown exists on this path.
+
 ## ports-assoc-array-final: re-port executed, then correctly reverted
 
 User approved full re-port to v7.4-rc3. Executed completely: ported the

@@ -47,6 +47,11 @@ static AP_APICID: [AtomicU32; MAX_APS] = [const { AtomicU32::new(0) }; MAX_APS];
 /// Per-cpu-id IPI receive counters (index = cpu_id; 0 = BSP) — the
 /// echo proof and later the shootdown/resched accounting surface.
 static IPI_ECHO: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// Per-cpu-id LAPIC timer ticks on IRQ_APTIMER (index = cpu_id; slot
+/// 0 stays 0 — the BSP ticks on IRQ_TIMER instead). The AP's own
+/// periodic wake; accounting only until the scheduler learns
+/// per-cpu state.
+static AP_TICKS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 
 /// IA32_TSC_AUX MSR — per-CPU, written once at ap_entry (BSP stays 0).
 const MSR_TSC_AUX: u32 = 0xc000_0103;
@@ -97,6 +102,17 @@ static CALL_FN: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS
 static CALL_ARG: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 static CALL_RET: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 static CALL_DONE: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+
+/// IRQ_APTIMER gate handler — the AP's own LAPIC tick. Deliberately
+/// does NOT call user::tick/vvar_tick: those are UP-assumptive and
+/// the AP has no schedulable ctx yet. Count and return; the EOI is
+/// the dispatch arm's job.
+pub fn ap_timer_tick() {
+    let c = current_cpu() as usize;
+    if c <= MAX_APS {
+        AP_TICKS[c].fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Run `f(arg)` on remote cpu `cpu` (1..=MAX_APS, or 0 for a
 /// self-IPI round-trip) and return its result. Requires the sender's
@@ -474,9 +490,16 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
         (mm::pmap(P_DEBUG as u64) as *mut u64)
             .write_volatile(0xdead_0000_0000_0005);
     }
-    // Park: LAPIC is up with all LVTs masked, so `sti` can only deliver
-    // an NMI/spurious — both handled by the shared IDT. `hlt` sleeps
-    // until one arrives; the loop re-parks after it.
+    // Arm this cpu's own LAPIC timer on IRQ_APTIMER — the per-cpu
+    // periodic wake. Must happen AFTER load_ap_tables (a tick before
+    // the real IDT would vector into the trampoline's tables) and
+    // while IF is still clear, so the first tick lands cleanly on
+    // the park loop below.
+    apic::ap_timer_arm();
+    // Park: LAPIC is up with all LVTs masked except the timer, so
+    // `sti` delivers IRQ_APTIMER ticks plus NMI/spurious — all
+    // handled by the shared IDT. `hlt` sleeps until one arrives;
+    // the loop re-parks after it.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
     loop {
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
@@ -708,5 +731,23 @@ pub fn start(con: &mut Console) {
         n_live,
         sd_pg,
         n_live
+    );
+
+    // Per-cpu LAPIC tick proof: every AP armed IRQ_APTIMER before
+    // parking; ~250 ms at HZ=100 must move each online cpu's counter.
+    // cpu0's count is the BSP's IRQ_TIMER TICKS for the same window.
+    delay_us(250_000);
+    let mut tok = 0usize;
+    for &(cpu_id, _) in &live[..n_live] {
+        if AP_TICKS[cpu_id as usize].load(Ordering::Relaxed) != 0 {
+            tok += 1;
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: per-cpu timer ticks {}/{} APs (BSP ticks {})",
+        tok,
+        n_live,
+        crate::apic::TICKS.load(Ordering::Relaxed)
     );
 }
