@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source ~/.cargo/env
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 for d in wrappers-rs div64-rs int-log-rs gcd-rs lcm-rs int-pow-rs prime-numbers-rs; do
   echo "== $d =="
   (cd "rust/$d" && rust-anything diff . 2>&1 | tail -2 && rust-anything gate . 2>&1 | tail -2)

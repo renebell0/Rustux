@@ -7,7 +7,7 @@
 #   4. the rust-anything gate is green
 set -euo pipefail
 source ~/.cargo/env
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 ./check-sources.sh
 gcc -O2 -w -I. -o /tmp/selftest-assoc-array selftest.c wrappers.c assoc_array.c
 /tmp/selftest-assoc-array | tail -1

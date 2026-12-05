@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source ~/.cargo/env
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 ./check-sources.sh
 for d in crc4-rs wrappers-rs; do
   echo "== $d =="

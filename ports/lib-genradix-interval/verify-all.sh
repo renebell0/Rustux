@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source ~/.cargo/env
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 ./check-sources.sh
 gcc -O2 -w -I. -o /tmp/selftest-genradix-interval selftest.c \
   generic-radix-tree.c interval_tree.c rbtree.c

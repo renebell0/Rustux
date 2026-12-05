@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source ~/.cargo/env 2>/dev/null || export PATH=$HOME/.cargo/bin:$PATH
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 ./check-sources.sh
 gcc -O2 -fPIC -shared -I. -o rust/wrappers-rs/.rust-anything/original.so wrappers.c maple_tree.c
 gcc -O2 -I. -o /tmp/mt_selftest selftest.c maple_tree.c && /tmp/mt_selftest

@@ -3,7 +3,7 @@
 # differential replay and the rust-anything gate.
 set -u
 source ~/.cargo/env
-cd ""/usr/bin"
+cd "$(dirname "$0")"
 fail=0
 
 echo "=== 1/5 source identity ==="
