@@ -14546,3 +14546,25 @@ part of the semantic surface.
 cve-now audit: consumer-side hits only (bnxt_re unzeroed shared page,
 CMA lifetime/acceptance pair, alloc_tag init ordering) — nothing in
 the freelist math. Zero findings.
+## ports-futex — wave-2 port: futex hash+queue+wake core (this thread)
+
+Fourth wave-2 unit, first in the fresh .wt-slabx worktree (nvmsix is
+shared-mutable with the SMP session — buddy rung lost commits to a
+reset). Extracted kernel/futex/ core verbatim: jhash2 key mixing,
+bucket selection, plist priority-ordered queueing (RT waiters before
+FIFO, min(normal_prio, MAX_RT_PRIO) clamp), ordered wake-mark scan.
+Documented scope: no PI/rt_mutex/requeue/bitsets/private-hash-resize —
+the CVE-bearing layer, per cve-now (CVE-2026-31555, CVE-2025-39977,
+CVE-2026-74658, CVE-2026-52977 all PI/requeue/robust). The ported core
+itself carries zero CVE content.
+
+Verification: selftest PASS first-try (8 groups: jhash2 determinism,
+FIFO-within-priority, RT preemption ordering, strict wake order,
+wrong-key no-wake, unqueue return contract, waiter accounting balance,
+hash spread), 444/444 corpus, gate passed, verify-all green. 13/13
+digest match on FIRST build — the playbook is now fully mechanical.
+
+Note on scope decision: slab was surveyed and deferred — upstream slub.c
+is now dominated by the percpu-sheaves layer (10k lines, heavy
+machinery), needs a dedicated session like workqueues. Recorded in
+roadmap.

@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**730 unique CVEs recorded.**
+**731 unique CVEs recorded.**
 
 ## klib ports
 
@@ -736,6 +736,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-39977 | futex(202): FUTEX_WAIT/WAKE + real CHILD_CLEARTID (exit zeroes *ctid + futex-wakes = pthr… | all hits are requeue-PI and private-hash-pivot races — structurally absent: no PI/requeue ops (ENOSYS), no hash table to pivot (waiters live as WaitOn::Futex in TASKS), synchronou… |
 | CVE-2025-39977 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2025-39977 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
+| CVE-2025-39977 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2025-39996 | run-546 | fixed in-tree — IRQ_APTIMER 0xf7 + stub/gate + irq_dispatch arm -> smp::ap_timer_tick (bounded AP_TICKS count, no scheduler touch); apic::ap_timer_arm on the AP post-load_ap_table… |
 | CVE-2025-40026 | Ring 0 Surgeon Phase B — SKIP/PATCH self-surgery on whitelisted stores. Survivable CPL0 f… |  |
 | CVE-2025-40026 | klib::x86dec — x86-64 instruction length/class decoder + static patch verifier for Ring 0… |  |
@@ -823,6 +824,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31507 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
+| CVE-2026-31555 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-31613 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
 | CVE-2026-31692 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-31717 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
@@ -901,6 +903,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52977 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-52977 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-52977 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
+| CVE-2026-52977 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-52977 | run-519 | fixed in-tree — ptimer_expire checks sig_ignored (upstream send-time drop): periodic expiries set p.parked, one-shots drop; sig_dispo_commit gains was_ign (strict old==SIG_IGN per… |
 | CVE-2026-52990 | run-403 | fixed in-tree — capability-gated `nt_terminate_thread` (`0`/`-2`/self `task_exit`, dead-handle `STATUS_SUCCESS` preserving exit code, live `NTH_THREAD` two-phase teardown + `NT_TH… |
 | CVE-2026-53005 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
@@ -1021,6 +1024,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74653 | run-394 | fixed in-tree — `NEXT_SEQ = info.seq.saturating_add(1)` + `DROPPED += info.seq - want`, `.min(buf.len())` clamp in `drain` & `kmsg_render`, `DESC_BITS = 6` (`64` descriptors over… |
 | CVE-2026-74658 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2026-74658 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
+| CVE-2026-74658 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-74673 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
 | CVE-2026-74673 | i386 stat64 shims rung: glibc's stat family — fstatat64 (300), stat64/lstat64/fstat64 (19… |  |
 | CVE-2026-74683 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
