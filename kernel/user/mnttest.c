@@ -115,6 +115,23 @@ int main(void) {
           "mount tmpfs rw");
     check(has_mount("tmpfs", "/t_mnt", "tmpfs", "rw"),
           "proc/mounts shows tmpfs rw");
+
+    // /proc/self/mountinfo — upstream show_mountinfo rows: the
+    // tmpfs mount must appear with 0:0 dev, "/" root, "/t_mnt"
+    // mountpoint, "-" separator, and tmpfs source+type.
+    {
+        FILE *f = fopen("/proc/self/mountinfo", "r");
+        check(f != NULL, "open /proc/self/mountinfo");
+        char mi[8192];
+        size_t mn = f ? fread(mi, 1, sizeof(mi) - 1, f) : 0;
+        if (f) fclose(f);
+        mi[mn] = 0;
+        check(mn > 0 && strstr(mi, "0:0 / /t_mnt rw,relatime - tmpfs tmpfs rw") != NULL,
+              "mountinfo tmpfs row");
+        // Every line carries the six-field prefix + " - ".
+        check(mn > 0 && strstr(mi, " / / ") != NULL &&
+              strstr(mi, " - ") != NULL, "mountinfo shape");
+    }
     check(statfs("/t_mnt", &sf) == 0 && sf.f_type == TMPFS_MAGIC,
           "statfs /t_mnt = tmpfs magic");
     check(n2h_mid("/t_mnt") > 1,

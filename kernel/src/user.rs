@@ -31877,10 +31877,10 @@ fn dir_exists(p: &[u8]) -> bool {
 /// Leaf entries a per-task dir exports. "exe"/"cwd"/"root" aren't
 /// rendered text — they resolve like symlinks; "fd"/"fdinfo" are
 /// directories of the task's live fd table.
-const PROC_TFILES: [&[u8]; 16] = [
+const PROC_TFILES: [&[u8]; 17] = [
     b"stat", b"status", b"comm", b"cmdline", b"statm", b"environ",
     b"wchan", b"io", b"exe", b"cwd", b"root", b"fd", b"fdinfo",
-    b"task", b"mem", b"ns",
+    b"task", b"mem", b"ns", b"mountinfo",
 ];
 /// Synthetic system files under /proc itself.
 const PROC_GFILES: [&[u8]; 16] = [
@@ -33375,6 +33375,90 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     } else {
                         s.putmem(&t.exe[..t.exe_len as usize]);
                         s.putc(0);
+                    }
+                }
+                b"mountinfo" => {
+                    // /proc/<pid>/mountinfo — upstream
+                    // fs/namespace.c show_mountinfo: "<id> <parent>
+                    // <maj>:<min> <root> <mntpt> <vfsopts> [opt…] -
+                    // <fstype> <source> <superopts>". Mounts carry no
+                    // parent link or dev: parent derives as the
+                    // longest proper-prefix mount in the TARGET
+                    // task's namespace (0 when none — upstream's
+                    // root parent likewise points outside the
+                    // listing), dev is the statmount-consistent 0:0,
+                    // root is always "/" (no subroot mounts), and the
+                    // propagation opt-fields stay absent — prop
+                    // stores a mode, not peer-group ids. Super
+                    // options report only rw/ro: per-fs superblock
+                    // options aren't modeled anywhere.
+                    let ns = t.mnti;
+                    let ms = mounts();
+                    let mut par = [0u32; MAX_MOUNTS];
+                    for i in 0..MAX_MOUNTS {
+                        let Some(m) = &ms[i] else { continue };
+                        if m.detached || m.ns != ns {
+                            continue;
+                        }
+                        let mut best = 0u32;
+                        let mut bestlen = 0usize;
+                        for (j, p) in ms.iter().enumerate() {
+                            if i == j {
+                                continue;
+                            }
+                            let Some(p) = p else { continue };
+                            if p.detached || p.ns != ns {
+                                continue;
+                            }
+                            // p is an ancestor of m when p.path is a
+                            // proper prefix of m.path ending at a '/'
+                            // boundary — or p.path is empty (the "/"
+                            // root covers everything). Longest wins.
+                            let anc = if p.n == 0 {
+                                m.n > 0
+                            } else {
+                                m.n > p.n
+                                    && m.path[..p.n as usize]
+                                        == p.path[..p.n as usize]
+                                    && m.path[p.n as usize] == b'/'
+                            };
+                            // Rank by rendered length (p.n+1 for the
+                            // leading '/') so the empty-path root
+                            // (rank 1) still beats bestlen's 0 start.
+                            let rank = p.n as usize + 1;
+                            if anc && rank > bestlen {
+                                best = p.id;
+                                bestlen = rank;
+                            }
+                        }
+                        par[i] = best;
+                    }
+                    for (i, slot) in ms.iter().enumerate() {
+                        let Some(m) = slot else { continue };
+                        if m.detached || m.ns != ns {
+                            continue;
+                        }
+                        s.printf(
+                            b"%u %u 0:0 / /",
+                            &[Arg::U(m.id as u64), Arg::U(par[i] as u64)],
+                        );
+                        s.putmem(&m.path[..m.n as usize]);
+                        let f = m.flags;
+                        s.puts(if f & 1 != 0 { b" ro" } else { b" rw" });
+                        if f & 0x2 != 0 {
+                            s.puts(b",nosuid");
+                        }
+                        if f & 0x4 != 0 {
+                            s.puts(b",nodev");
+                        }
+                        if f & 0x8 != 0 {
+                            s.puts(b",noexec");
+                        }
+                        s.puts(b",relatime - ");
+                        s.putmem(&m.fstype[..m.fnlen as usize]);
+                        s.putc(b' ');
+                        s.putmem(&m.source[..m.slen as usize]);
+                        s.puts(if f & 1 != 0 { b" ro\n" } else { b" rw\n" });
                     }
                 }
                 _ => {}
