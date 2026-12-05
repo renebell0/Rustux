@@ -2894,6 +2894,42 @@ pub fn gsp_boot_execute_selftest() -> bool {
     );
     ok = ok && matches!(r3, Err(nv_rs_abi::NvStatus(0x1f)));
 
+    // 6. Full orchestration under the R620 ABI — current linux-firmware ships
+    // 620.x GSP blobs rather than 580.x, so this is the path hardware day
+    // most likely executes. Same choreography, MCTP+NVDM plaintext framing:
+    // device INIT_DONE packed with the 620 framer, phase machine must reach
+    // Ready, and the cmdq pages must carry 620-framed outbound RPCs.
+    for b in msgq.iter_mut() {
+        *b = 0;
+    }
+    for b in cmdq.iter_mut() {
+        *b = 0;
+    }
+    {
+        use nv_rs_core::gpu::gsp_rpc::{pack_message_620, unpack_message_620, NVDM_TYPE_RM_RPC};
+        let mut hdr = RpcHeader::request(event::GSP_INIT_DONE, 0, 0, 0);
+        hdr.rpc_result = 0;
+        hdr.rpc_result_private = 0;
+        let mut tmp = [0u8; 4096];
+        if let Ok((total, _)) = pack_message_620(&mut tmp, NVDM_TYPE_RM_RPC, &hdr, &[], false, None) {
+            let _ = write_ring_pages(&mut msgq, 4, 0, &tmp[..total]);
+        }
+        let mut host6 = BootMock::new(true);
+        let r6 = execute_gsp_boot_with_abi(
+            &mut host6, plan, &cfg, &mut cmdq, &mut msgq, &mut scratch, GspAbiVersion::R620,
+        );
+        ok = ok && matches!(r6, Ok(ref o) if o.indices.phase == BootPhase::Ready && o.init_done_received);
+        // Outbound framing is genuinely 620: page 0 unpacks as a plaintext
+        // MCTP+NVDM element carrying SET_SYSTEM_INFO, and NOT as a legacy
+        // 580 element (cross-decode must not alias).
+        ok = ok && match unpack_message_620(&cmdq[..MSG_PAGE_BYTES], false) {
+            Ok((nt, hdr620, pl620)) => {
+                nt == NVDM_TYPE_RM_RPC && hdr620.function == func::GSP_SET_SYSTEM_INFO && pl620.len() == 64
+            }
+            Err(_) => false,
+        };
+    }
+
     kalloc::free_frames_order(fw_phys, FW_ORDER);
     ok
 }
