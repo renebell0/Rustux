@@ -2132,6 +2132,9 @@ pub(crate) fn rustux_main(
     let nv_620 = nvdriver::rpc620_selftest();
     kprintln!(con, "rustux: nvdriver: r620 transport framing selftest {nv_620}");
     assert!(nv_620);
+    let nv_sr = nvdriver::ring_sendrecv_selftest();
+    kprintln!(con, "rustux: nvdriver: ring send/recv production-path selftest {nv_sr}");
+    assert!(nv_sr);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

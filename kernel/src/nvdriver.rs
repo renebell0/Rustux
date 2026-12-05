@@ -2297,3 +2297,161 @@ pub fn rpc620_selftest() -> bool {
     }
     ok
 }
+
+/// Production ring transport validation (M3 coverage gap): send_rpc/recv_rpc
+/// themselves — the functions the boot sequence actually calls — never went
+/// through validation, only their primitives did. Driven against a register-
+/// file mock here: free-space accounting from the device tail register, frame
+/// placement at the correct ring position, head-register publish semantics
+/// and value, sequence/phase progression, insufficient-space rejection,
+/// device-response decode with tail advancement, empty-queue None, corrupt-
+/// frame rejection, and a full cmdq->msgq loopback. Device responses are
+/// built with the independently validated pack/framing primitives (run-520),
+/// so this is not circular.
+struct MockGspRegs {
+    cmdq_head: u32,
+    cmdq_tail: u32,
+    msgq_head: u32,
+    msgq_tail: u32,
+    head_writes: u32,
+    last_head: u32,
+}
+
+impl nv_rs_core::gpu::registers::RegisterIo for MockGspRegs {
+    fn read32(&mut self, offset: u32) -> Result<u32, nv_rs_abi::NvStatus> {
+        match offset {
+            0x11_0c00 => Ok(self.cmdq_head),
+            0x11_0c04 => Ok(self.cmdq_tail),
+            0x11_0c80 => Ok(self.msgq_head),
+            0x11_0c84 => Ok(self.msgq_tail),
+            _ => Err(nv_rs_abi::NvStatus(1)),
+        }
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), nv_rs_abi::NvStatus> {
+        match offset {
+            0x11_0c00 => {
+                self.cmdq_head = value;
+                self.head_writes += 1;
+                self.last_head = value;
+                Ok(())
+            }
+            0x11_0c84 => {
+                self.msgq_tail = value;
+                Ok(())
+            }
+            _ => Err(nv_rs_abi::NvStatus(1)),
+        }
+    }
+}
+
+pub fn ring_sendrecv_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_rpc::{pack_message, unpack_message, RpcHeader, MSG_PAGE_BYTES};
+    use nv_rs_core::gpu::gsp_transport::{recv_rpc, send_rpc, write_ring_pages, RingIndices};
+    const RP: u32 = 4;
+    let mut regs = MockGspRegs {
+        cmdq_head: 0,
+        cmdq_tail: 0,
+        msgq_head: 0,
+        msgq_tail: 0,
+        head_writes: 0,
+        last_head: 0,
+    };
+    let mut cmdq = [0u8; 4 * 4096];
+    let mut msgq = [0u8; 4 * 4096];
+    let mut scratch = [0u8; 4096];
+    let mut indices = RingIndices::new(RP);
+    let mut ok = true;
+
+    // 1. send_rpc: frame lands at ring position 0, head published correctly.
+    let payload = [0xabu8; 40];
+    let Ok(seq) = send_rpc(&mut regs, &mut indices, 0, &mut cmdq, &mut scratch, 0xcc, &payload, 0) else {
+        return false;
+    };
+    ok = ok && seq == 0 && indices.next_seq == 1;
+    // One message fits one page? total = 0x30+0x20+40 = 0x80 -> 1 page.
+    ok = ok && indices.tx_head == 1 && regs.last_head == 1 && regs.head_writes == 1;
+    // Decode what landed in the ring — valid checksum, right content.
+    ok = ok && match unpack_message(&cmdq[..MSG_PAGE_BYTES]) {
+        Ok((s, hdr, pl)) => s == 0 && hdr.function == 0xcc && pl == &payload[..],
+        Err(_) => false,
+    };
+    // Second send goes to the next page.
+    let Ok(seq2) = send_rpc(&mut regs, &mut indices, 0, &mut cmdq, &mut scratch, 0xcd, &payload, 0) else {
+        return false;
+    };
+    ok = ok && seq2 == 1 && indices.tx_head == 2 && regs.last_head == 2;
+    // 2. Free-space accounting: device tail at 2 (caught up), head at 2 ->
+    // ring has RP-1 free; fill it, then the next send must fail with the
+    // device tail pinned (simulating a stuck device).
+    regs.cmdq_tail = indices.tx_head; // device consumed everything
+    let mut fills = 0u32;
+    while fills <= 8 {
+        if send_rpc(&mut regs, &mut indices, 0, &mut cmdq, &mut scratch, 0xce, &payload, 0).is_err() {
+            break;
+        }
+        fills += 1;
+    }
+    // With tail==head at fill time, free was RP-1 = 3: exactly 3 fit.
+    ok = ok && fills == RP - 1;
+    // 3. recv_rpc empty queue: head == tail -> None.
+    ok = ok && matches!(
+        recv_rpc(&mut regs, &mut indices, 0, &mut msgq, &mut scratch),
+        Ok(None)
+    );
+    // 4. Device posts a response: pack + write into msgq, set head reg.
+    let rx_idx = RingIndices::new(RP);
+    let dev_payload = [0x42u8; 24];
+    let dev_rpc = RpcHeader::request(0x100, 24, 7, 0);
+    let Ok((dtotal, _)) = pack_message(&mut scratch, 7, &dev_rpc, &dev_payload) else {
+        return false;
+    };
+    let mut frame_copy = [0u8; 4096];
+    frame_copy[..dtotal].copy_from_slice(&scratch[..dtotal]);
+    if write_ring_pages(&mut msgq, RP, 0, &frame_copy[..dtotal]).is_err() {
+        return false;
+    }
+    regs.msgq_head = 1; // device published 1 page
+    match recv_rpc(&mut regs, &mut indices, 0, &mut msgq, &mut scratch) {
+        Ok(Some((s, hdr, plen))) => {
+            ok = ok && s == 7 && hdr.function == 0x100 && plen == 24;
+            ok = ok && scratch[0x30 + 0x20] == 0x42;
+        }
+        _ => ok = false,
+    }
+    // Tail advanced and published.
+    ok = ok && indices.rx_tail == 1 && regs.msgq_tail == 1;
+    // 5. Corrupt frame: checksum failure surfaces as error, tail NOT advanced.
+    let mut bad_frame = frame_copy;
+    bad_frame[0x30 + 0x20] ^= 0xff;
+    if write_ring_pages(&mut msgq, RP, 1, &bad_frame[..dtotal]).is_err() {
+        return false;
+    }
+    regs.msgq_head = 2;
+    let before_tail = indices.rx_tail;
+    ok = ok && recv_rpc(&mut regs, &mut indices, 0, &mut msgq, &mut scratch).is_err();
+    ok = ok && indices.rx_tail == before_tail;
+    // 6. Full loopback: host sends into cmdq; the "device" copies the frame
+    // verbatim into msgq (it is a valid frame, so decode must succeed).
+    let mut regs2 = MockGspRegs {
+        cmdq_head: 0,
+        cmdq_tail: 0,
+        msgq_head: 0,
+        msgq_tail: 0,
+        head_writes: 0,
+        last_head: 0,
+    };
+    let mut cmdq2 = [0u8; 4 * 4096];
+    let mut msgq2 = [0u8; 4 * 4096];
+    let mut idx2 = RingIndices::new(RP);
+    let lb_payload = [0x5au8; 32];
+    if send_rpc(&mut regs2, &mut idx2, 0, &mut cmdq2, &mut scratch, 0xee, &lb_payload, 0).is_err() {
+        return false;
+    }
+    msgq2[..4096].copy_from_slice(&cmdq2[..4096]);
+    regs2.msgq_head = 1;
+    ok = ok && matches!(
+        recv_rpc(&mut regs2, &mut idx2, 0, &mut msgq2, &mut scratch),
+        Ok(Some((_, hdr, _))) if hdr.function == 0xee
+    );
+    ok && rx_idx.next_seq == 0
+}
