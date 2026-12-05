@@ -14701,3 +14701,44 @@ machine races only; closest lesson CVE-2024-38613 (m68k kthread
 creation enabling IRQs prematurely / lock ownership across switch)
 — our kthreads hold NO locks across kctx_switch and per-context
 rflags are deliberate, N/A.
+## lib-sched-eevdf (run: ports wave — sched policy math, 2026-12-05)
+Scope: kernel/sched/fair.c EEVDF vruntime/deadline accounting core —
+calc_delta_fair/__calc_delta weight scaling (inv_weight WMULT machinery,
+mul_u64_u32_shr 128-bit path), entity_key wraparound s64 subtraction,
+zero_vruntime compression (avg_vruntime weighted-average with negative
+bias floor division, update_zero_vruntime sum adjustment), entity_lag
+clamping (max_slice+TICK_NSEC limit), update_entity_lag, place_entity
+lag-inflation (div64_long(lag*weight, load) inversion), update_deadline,
+vruntime_eligible 128-bit cross-multiplication, entity_before strict
+deadline ordering, pick earliest-eligible-deadline with curr tiebreak.
+Distilled flat model: single cfs_rq, no group scheduling (h_load.weight
+== weight), no PELT, no migration, no bandwidth/throttle, no delayed
+dequeue, no buddies, no protect-slice/vprot, no rel_deadline, custom_slice
+never set. Timeline modeled as sequence ordered by (deadline, insertion
+seq) — rbtree in-order equivalent (rotations preserve in-order; equal
+keys insert after, matching rb_insert linkage). TICK_NSEC=1e6 (HZ=1000).
+PARANOID_AVG default-off so sum_shift stays 0 and the non-paranoid add
+path is the behavioral one. Time is harness-explicit: tick ops supply
+delta_exec, no real clock — matches how update_curr consumes it.
+Results: 446/446 recorded cases; gate passed; selftest PASS first-try
+after fixing test artifact; 11/11 digests first build (5th consecutive
+port immediate parity). cmp semantics caught during bring-up: strict
+wraparound-less `<` vs `<=` in entity_before/update_deadline/tree order —
+the extraction had them right, the initial Rust port wrong; digest
+cross-check pinned it before the corpus existed.
+cve-now audit: CVE-2026-99595 (throttle state across class change —
+bandwidth machinery, stripped layer), CVE-2026-52980 (rel_deadline stale
+in forked entities — fork/init lifecycle bug; its mechanism VALIDATES the
+port's core hazard: vruntime-derived key * weight overflow corrupting
+sum_w_vruntime, exactly why eligibility has the 128-bit compare and
+non-int128 fallback key<=0). Both are state-lifecycle bugs around the
+math core, not in it; zero findings in the ported functions. The port
+preserves wraparound-exact arithmetic throughout (wrapping_add/sub/mul),
+so upstream's overflow behavior — including the overflow-guard semantics
+— is reproduced bit-exactly.
+Caveat recorded honestly: upstream curr-in-tree bookkeeping (set_curr
+removes/keeps entity in rbtree across pick/put_prev transitions) is
+simplified in the flat harness — curr stays in the timeline while
+running per the EEVDF invariant comment, and sum membership follows
+tree membership. The invariant the math depends on (sum reflects exactly
+the in-tree set) is preserved by construction in both harness and port.

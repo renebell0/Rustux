@@ -234,7 +234,7 @@ fair scheduling decisions) — not yet started, same playbook applies. Each
 needs a hand-written userspace shim exposing the unit's contract;
 record/diff still applies to the algorithmic core. ~2k files (`kernel/`+`mm/`).
 
-### Next unit turnkey briefing: lib-sched-eevdf (fair.c math core)
+### DONE: lib-sched-eevdf — 446/446, gate passed, selftest PASS (2026-12-05; notes below kept as record)
 
 Survey done (master 28a23309c, fair.c = 15996 lines). Extractable core:
 

@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**735 unique CVEs recorded.**
+**737 unique CVEs recorded.**
 
 ## klib ports
 
@@ -911,6 +911,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52977 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2026-52977 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-52977 | run-519 | fixed in-tree — ptimer_expire checks sig_ignored (upstream send-time drop): periodic expiries set p.parked, one-shots drop; sig_dispo_commit gains was_ign (strict old==SIG_IGN per… |
+| CVE-2026-52980 | ports-sched-eevdf | distilled flat model documented: single cfs_rq, no groups/PELT/migration/bandwidth/delayed-dequeue/buddies/protect-slice; timeline = (deadline, insertion-seq) order, rbtree in-ord… |
 | CVE-2026-52990 | run-403 | fixed in-tree — capability-gated `nt_terminate_thread` (`0`/`-2`/self `task_exit`, dead-handle `STATUS_SUCCESS` preserving exit code, live `NTH_THREAD` two-phase teardown + `NT_TH… |
 | CVE-2026-53005 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2026-53005 | run-525 | fixed in-tree — PROC_NFILES{sockstat,unix}; sockstat sums live entries across UDPSOCKS/TCPSOCKS/UNIXSOCKS/PKTSOCKS/NLSOCKS with upstream line format; unix emits one row per live U… |
@@ -1225,6 +1226,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
+| CVE-2026-99595 | ports-sched-eevdf | distilled flat model documented: single cfs_rq, no groups/PELT/migration/bandwidth/delayed-dequeue/buddies/protect-slice; timeline = (deadline, insertion-seq) order, rbtree in-ord… |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
