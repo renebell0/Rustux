@@ -2144,3 +2144,70 @@ pub fn gsp_boot_composition_selftest() -> bool {
     kalloc::free_frames_order(fw_phys, FW_ORDER);
     ok
 }
+
+/// Multi-run radix3 data placement validation (M3 coverage gap). The real
+/// boot loads firmware data into SCATTERED pages — that's the whole point
+/// of the radix3/NV_MEMORY_NONCONTIGUOUS design — but the capstone tested
+/// one contiguous run. Validated here: page_run_address walk across run
+/// boundaries (exact first/last/boundary/past-end behavior), level-2 PTE
+/// construction picking the correct run address at the crossing, short-run
+/// fail-closed behavior (no wild PTEs), saturating-overflow safety.
+pub fn radix3_multirun_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_boot::{page_run_address, page_run_bytes, GspRadix3Layout, PageRun};
+    let mut ok = true;
+    // Two runs: run0 3 pages at 0x10000000, run1 2 pages at 0x20004000
+    // (deliberately nonadjacent and offset within the address space).
+    let runs = [
+        PageRun { dma: 0x1000_0000, bytes: 0x3000 },
+        PageRun { dma: 0x2000_4000, bytes: 0x2000 },
+    ];
+    ok = ok && page_run_bytes(&runs) == 0x5000;
+    // Walk exactness: first/mid/last of run0, boundary into run1, last page.
+    ok = ok && page_run_address(&runs, 0) == Some(0x1000_0000);
+    ok = ok && page_run_address(&runs, 2) == Some(0x1000_2000);
+    ok = ok && page_run_address(&runs, 3) == Some(0x2000_4000); // first of run1
+    ok = ok && page_run_address(&runs, 4) == Some(0x2000_5000); // last valid
+    ok = ok && page_run_address(&runs, 5).is_none(); // past end
+    ok = ok && page_run_address(&runs, u64::MAX / 0x1000 + 1).is_none(); // overflow-safe
+    // Empty run contributes nothing.
+    let with_empty = [
+        PageRun { dma: 0x4000_0000, bytes: 0 },
+        PageRun { dma: 0x5000_0000, bytes: 0x1000 },
+    ];
+    ok = ok && page_run_address(&with_empty, 0) == Some(0x5000_0000);
+    ok = ok && page_run_address(&with_empty, 1).is_none();
+
+    // Level-2 PTE construction across the run boundary: a 5-page image
+    // whose pages 0-2 live in run0 and 3-4 in run1.
+    let Some(layout) = GspRadix3Layout::compute(0x5000) else {
+        return false;
+    };
+    ok = ok && layout.num_pages == 5;
+    let mut pte = [0u8; 0x1000];
+    let pt_dma = 0x8000_0000u64;
+    if layout.pte_page_paged(2, 0, pt_dma, &runs, &mut pte).is_none() {
+        return false;
+    }
+    let rd = |o: usize| u64::from_le_bytes(pte[o..o + 8].try_into().unwrap());
+    // Entries 0..4 carry the data page addresses in run order.
+    ok = ok && rd(0) == 0x1000_0000;
+    ok = ok && rd(8 * 2) == 0x1000_2000;
+    ok = ok && rd(8 * 3) == 0x2000_4000;
+    ok = ok && rd(8 * 4) == 0x2000_5000;
+    // Entry 5 onward: zero (only 5 pages in the image).
+    ok = ok && rd(8 * 5) == 0;
+    // Short runs: 2 pages of runs for a 5-page image must fail closed,
+    // never write entries pointing outside the allocation.
+    let short = [PageRun { dma: 0x1000_0000, bytes: 0x2000 }];
+    let mut pte2 = [0u8; 0x1000];
+    ok = ok && layout.pte_page_paged(2, 0, pt_dma, &short, &mut pte2).is_none();
+    // Levels 0/1 map page tables arithmetically regardless of runs.
+    let mut l0 = [0u8; 0x1000];
+    ok = ok && layout.pte_page_paged(0, 0, pt_dma, &short, &mut l0).is_some();
+    // Out-of-range level/page rejected.
+    ok = ok && layout.pte_page_paged(3, 0, pt_dma, &runs, &mut pte).is_none();
+    ok = ok && layout.pte_page_paged(2, 1, pt_dma, &runs, &mut pte).is_none();
+    // Misaligned base rejected.
+    ok = ok && layout.pte_page_paged(2, 0, pt_dma + 1, &runs, &mut pte).is_none();
+    ok
+}
