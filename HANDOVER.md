@@ -14154,3 +14154,25 @@ through the identical harness oracle — the parse chain is production-proven
 across both ABIs now. Download note: the 620 package (549.7 MiB) stalled
 mid-fetch on a bare curl — use -C - resume + --retry. Audit run-540n:
 tool-only, no new findings beyond the run-539n pin pattern now extended.
+
+## run-541n — nvdriver M3: initrd firmware drop-in mirror (nvdriver-m3-gspfw)
+
+The firmware pipeline's last mechanical gap closed: mkinitrd.py mirrors
+kernel/user/gspfw/ into the archive at relative paths — hardware day is now
+literally "fetch-gsp-fw.py --out kernel/user/gspfw/nvidia/<ver> (renaming
+to the canonical blob name), make, boot". Nested .gitignore (star + self
+exception) keeps the proprietary blobs untracked — verified with
+git-check-ignore. Live proof in qemu: the sha256-pinned 620.73.04 blob at
+canonical path nvidia/620.70.06/gsp_ga10x.bin surfaces through production
+firmware_load in the booted kernel — informational probe in the bigfw
+selftest, non-fatal when absent (CI/dev machines unchanged). The complete
+firmware path is now: official NVIDIA package -> sha256-pinned extraction
+-> structural validation -> drop-in -> initrd mirror -> production
+firmware_load -> scattered staging -> radix3 — every link proven, most of
+them with production bytes. Audit run-541n: no confirmed findings.
+
+Gate forensics: first boot showed msgtest "blocked rcv sees EIDRM" FAIL —
+investigated, not waved: the test's own comments document this margin-race
+flake mode (200ms margin vs preemption; foreign qemu load all session), my
+diff cannot touch sysv mq. Confirmation boot: pass, baseline exit(1) count
+5 restored. Evidence-recorded flake, class consistent with pgtest precedent.
