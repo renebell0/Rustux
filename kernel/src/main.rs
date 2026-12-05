@@ -1400,6 +1400,9 @@ pub(crate) fn rustux_main(
     let nv_msix = nvdriver::msix_selftest();
     kprintln!(con, "rustux: nvdriver: MSI-X decode/validation selftest {nv_msix}");
     assert!(nv_msix);
+    let nv_uc = nvdriver::uc_mmio_selftest();
+    kprintln!(con, "rustux: nvdriver: UC-MMIO memory-type selftest {nv_uc}");
+    assert!(nv_uc);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);

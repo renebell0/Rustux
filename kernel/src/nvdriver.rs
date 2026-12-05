@@ -895,6 +895,86 @@ pub fn msix_selftest() -> bool {
     found
 }
 
+/// UC MMIO memory-type proof — the M2 piece that makes BAR access
+/// deliberate instead of a firmware-MTRR accident. mm::mark_physmap_uc
+/// retypes the physmap translation in place (no aliasing window, no
+/// separate remap to keep coherent); this selftest proves the full
+/// machinery on an owned RAM frame: PAT layout programmed, 2 MiB leaf
+/// split on demand, PCD|PWT set exactly on the in-range pages, siblings
+/// untouched, data surviving the split, reads/writes through the very
+/// same pmap() address drivers already use. Production wiring is
+/// one line at probe time after authoritative sizing; qemu has no
+/// NVIDIA BAR, so the machinery proof stands in until hardware.
+pub fn uc_mmio_selftest() -> bool {
+    if !crate::cpu::pat_verify() {
+        return false;
+    }
+    // Two owned consecutive frames so the in-range/out-of-range split
+    // boundary can live inside the allocation.
+    let Some(frames) = crate::kalloc::alloc_frames(1) else {
+        return false;
+    };
+    let va = crate::mm::pmap(frames) as *mut u8;
+    // SAFETY: frames is a 2-page allocation we own for the duration.
+    unsafe {
+        for i in 0..(2 * crate::mm::PAGE as usize) {
+            va.add(i).write_volatile((i & 0xff) as u8);
+        }
+    }
+    // Pre-state: the covering leaf should still be a 2 MiB page (bit7
+    // set in what physmap_pte_flags reports for a large entry).
+    let Some(pre) = crate::mm::physmap_pte_flags(frames) else {
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    };
+    if pre & (1 << 7) == 0 {
+        // Already split by an earlier consumer — the proof can still
+        // run, the sibling-flag comparison just loses its large-page
+        // precondition. Treat as inconclusive-pass only if the flags
+        // are otherwise sane; simpler and honest: fail loudly, the
+        // boot log will say.
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    }
+    // Mark only the first page UC.
+    if crate::mm::mark_physmap_uc(frames, crate::mm::PAGE) != 1 {
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    }
+    let uc_bits = crate::mm::PCD | crate::mm::PWT;
+    let ok = match (
+        crate::mm::physmap_pte_flags(frames),
+        crate::mm::physmap_pte_flags(frames + crate::mm::PAGE),
+    ) {
+        (Some(in_range), Some(out_range)) => {
+            // In range: a 4K PTE (bit7 clear or PAT-only semantics —
+            // the split PTE bit7 is the PAT bit, which must stay clear
+            // for the UC encoding) with PCD|PWT set.
+            in_range & uc_bits == uc_bits
+                && in_range & (1 << 7) == 0
+                // Out of range: PCD|PWT NOT set (sibling untouched).
+                && out_range & uc_bits != uc_bits
+        }
+        _ => false,
+    };
+    // Data must have survived the split and still be accessible through
+    // the same pmap() address — the no-aliasing invariant in action.
+    let data_ok = unsafe {
+        let mut good = true;
+        for i in 0..(2 * crate::mm::PAGE as usize) {
+            if va.add(i).read_volatile() != (i & 0xff) as u8 {
+                good = false;
+                break;
+            }
+        }
+        // Write-then-readback through the UC-marked page.
+        va.write_volatile(0xa5);
+        good && va.read_volatile() == 0xa5
+    };
+    crate::kalloc::free_frames_order(frames, 1);
+    ok && data_ok
+}
+
 /// nv_rs_core timeout::Io host adapter: the OS clock/delay services ride
 /// HostClock; GPU-time services fail closed until the GPU manager exists.
 ///
