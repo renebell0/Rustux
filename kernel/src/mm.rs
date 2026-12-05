@@ -264,6 +264,136 @@ pub fn set_kernel_range_prot(
     updated
 }
 
+/// Page-cache-control bits: PWT (bit3) + PCD (bit4). With the PAT bit
+/// (bit7 of a 4K PTE) clear, PCD|PWT selects PAT entry 3 — programmed
+/// to UC by cpu::init_pat and UC in the reset state too, so the encoding
+/// means uncacheable on every cpu whether or not its PAT write has run.
+pub const PWT: u64 = 1 << 3;
+pub const PCD: u64 = 1 << 4;
+
+/// Mark the physmap pages covering `[phys, phys+bytes)` uncacheable in
+/// place: split any 2 MiB leaf into 4 KiB PTEs (preserving the sibling
+/// flags) and set PCD|PWT on the in-range entries. There is no aliasing
+/// window — the SAME physmap translation every driver already uses
+/// becomes UC, so pmap()-based MMIO access needs no remap and no cache
+/// type ever disagrees with itself. Returns the number of 4 KiB pages
+/// marked; short of the request only if frame allocation fails.
+///
+/// TLB: invlpg per page on this cpu. Other cpus need no shootdown for
+/// the nvdriver use-case — the aperture is marked before any cpu first
+/// touches it, so no stale WB translation can exist anywhere (the
+/// physmap PD/PDPT tables themselves are shared across cr3 copies, so
+/// the split is visible everywhere immediately).
+pub fn mark_physmap_uc(phys: u64, bytes: u64) -> u64 {
+    if bytes == 0 {
+        return 0;
+    }
+    let Some(end_phys) = phys.checked_add(bytes) else {
+        return 0;
+    };
+    let lo = phys & !(PAGE - 1);
+    let hi = end_phys.div_ceil(PAGE) * PAGE;
+    let pml4 = kernel_pml4();
+    if pml4 == 0 {
+        return 0;
+    }
+    let mut marked = 0u64;
+    let mut pa = lo;
+    while pa < hi {
+        // Physmap VA = PHYSMAP + phys; slot index math on the VA.
+        let va = PHYSMAP + pa;
+        let i4 = (va >> 39) & 0x1ff;
+        let e4 = unsafe { read64(pml4 + i4 * 8) };
+        if e4 & PRESENT == 0 {
+            break;
+        }
+        let pdpt = e4 & PTE_ADDR_MASK;
+        let i3 = (va >> 30) & 0x1ff;
+        let e3 = unsafe { read64(pdpt + i3 * 8) };
+        if e3 & PRESENT == 0 || e3 & PS != 0 {
+            break;
+        }
+        let pd = e3 & PTE_ADDR_MASK;
+        let i2 = (va >> 21) & 0x1ff;
+        let pde_addr = pd + i2 * 8;
+        let mut e2 = unsafe { read64(pde_addr) };
+        if e2 & PRESENT == 0 {
+            break;
+        }
+        if e2 & PS != 0 {
+            let Some(pt_frame) = crate::kalloc::alloc_frame() else {
+                break;
+            };
+            let base_2m = e2 & 0x000f_ffff_ffe0_0000;
+            // Preserve EVERYTHING but the PS/large-page bit-position
+            // semantics: in a 2M PD entry bit7 is PS and bit12 is PAT;
+            // in a 4K PTE bit7 is the PAT bit itself. The physmap was
+            // built P|RW|PS|NX with PAT/PCD/PWT all clear, so carrying
+            // PRESENT|RW|NX forward is exact, not lossy.
+            let inh = e2 & (PRESENT | RW | NX);
+            for j in 0..512u64 {
+                unsafe { write64(pt_frame + j * 8, (base_2m + j * PAGE) | inh) };
+            }
+            e2 = pt_frame | PRESENT | RW;
+            unsafe { write64(pde_addr, e2) };
+        }
+        let pt = e2 & PTE_ADDR_MASK;
+        let i1 = (va >> 12) & 0x1ff;
+        let pte_addr = pt + i1 * 8;
+        let old = unsafe { read64(pte_addr) };
+        if old & PRESENT != 0 && old & (PCD | PWT) != (PCD | PWT) {
+            unsafe { write64(pte_addr, old | PCD | PWT) };
+            unsafe {
+                core::arch::asm!(
+                    "invlpg [{}]",
+                    in(reg) va,
+                    options(nostack, preserves_flags),
+                );
+            }
+        }
+        marked += 1;
+        pa += PAGE;
+    }
+    marked
+}
+
+/// Read-only physmap 4K-PTE walker for the selftest: split-aware, so
+/// the flags a small-page translation would use are visible after a
+/// mark_physmap_uc split. None when the translation is absent or the
+/// covering leaf is still a 2 MiB page (reported as the large entry's
+/// flags with bit7 set so the caller can tell).
+pub fn physmap_pte_flags(phys: u64) -> Option<u64> {
+    let pml4 = kernel_pml4();
+    if pml4 == 0 {
+        return None;
+    }
+    let va = PHYSMAP + (phys & !(PAGE - 1));
+    let i4 = (va >> 39) & 0x1ff;
+    let e4 = unsafe { read64(pml4 + i4 * 8) };
+    if e4 & PRESENT == 0 {
+        return None;
+    }
+    let i3 = (va >> 30) & 0x1ff;
+    let e3 = unsafe { read64((e4 & PTE_ADDR_MASK) + i3 * 8) };
+    if e3 & PRESENT == 0 || e3 & PS != 0 {
+        return None;
+    }
+    let i2 = (va >> 21) & 0x1ff;
+    let e2 = unsafe { read64((e3 & PTE_ADDR_MASK) + i2 * 8) };
+    if e2 & PRESENT == 0 {
+        return None;
+    }
+    if e2 & PS != 0 {
+        return Some(e2);
+    }
+    let i1 = (va >> 12) & 0x1ff;
+    let e1 = unsafe { read64((e2 & PTE_ADDR_MASK) + i1 * 8) };
+    if e1 & PRESENT == 0 {
+        return None;
+    }
+    Some(e1)
+}
+
 /// Switch CR3 to a freshly built PML4.
 pub fn load_cr3(pml4_phys: u64) {
     // SAFETY: pml4_phys is a valid 4-level root identity-mapping the address

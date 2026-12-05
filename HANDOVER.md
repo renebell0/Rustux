@@ -13403,3 +13403,141 @@ pre-change baseline.
 - cve-now sweeps (`vdso vsyscall sigaltstack ELF loader auxv`, `linux kernel vdso`, `sigaltstack`): CVE-2008-3527 (i386 vdso bounds — no 32-bit vdso shipped), CVE-2014-9585 (vdso ASLR — fixed address is the design, no ASLR claim), CVE-2025-38696/CVE-2024-50133 (kthread stack_top NULL vdso — no such path), CVE-2022-50674 (riscv timens vfork — N/A); CVE-2009-2847 sigaltstack padding leak — our oss write zeroes the padding u64 high half, protected.
 - Audit: scoped self-audit (subagent infra unavailable) — verified vvar_leaf_phys USER|PRESENT|!huge walk per level (leaf now USER-checked too), unregister-before-free ordering under MM_BUSY, fork deep-copy gives private snapshot, pmap writes bounded to the frame's first 16 bytes, table sized MAX_TASKS with CAS+dedup, auxv 64-bit-only advertisement, setup_stack32 correctly omits type 33. needs_validation: VVAR_PMAS full-table silent skip would freeze a task's vvar clock (unreachable while live tasks <= MAX_TASKS since dedup caps at one slot per mm), vdso partial-map on mid-map_loads failure leaves vvar+partial image but auxv=0 (freed at teardown), SMP would need publish-side locking (UP IRQ-atomic today).
 - Gate: `make run` exit 33, 149 tasks, frames 206773->206773 zero leak, iotest exit(0) with all six vdso probes ok (AT_SYSINFO_EHDR, ELF magic, PT_DYNAMIC, dyn tags, symbol lookup, clock_gettime matches syscall within 2 tick quanta), stest/pgtest/seltest/msltest/xat2test/pmtvtest all 0 failures.
+## nvdriver M2 — firmware blob loading + DMA staging (Dec 5)
+
+The firmware service now exists as native Rust rather than the C shim's
+rom_fw_adapter: firmware_load is the request_firmware equivalent —
+canonical-path policy (nvidia/ namespace prefix, no dot/dotdot/empty
+components, no leading slash, printable-ASCII only, <=127 bytes) followed
+by exact lookup through fs_lookup, vfiles first so an installed rootfs can
+override the initrd underlay the way /lib/firmware shadows anything else.
+CVE-2024-47742's traversal class is closed by construction, strictly
+stronger than upstream's dotdot-only fix; the lookup itself exact-matches
+archive member names with no normalization, so no traversal resolution
+even exists. stage_firmware copies a blob into coherent DMA memory through
+the proven lifecycle Manager (allocate/copy/sync-for-device, backing
+released on every failure path) — the shape GSP boot needs, since the
+firmware image must be GPU-visible, not just kernel-readable.
+
+Fixture chain: tools/mknvfwfixture.py generates a minimal valid
+booter-format image (nvfw_bin_hdr magic 0x10de + hs_header_v2 indirection
+table + hs_load_header_v2, every indirect offset landing on a real u32,
+imem/dmem nonzero 256-aligned, sig extents inside image_len, count 1) and
+the Makefile wires it into the initrd as nvidia/ga102/gsp-test.bin. The
+boot proof resolves it through the REAL firmware path and runs nv_rs_core's
+actual parse_booter: every parsed field checked against the fixture layout
+(data_off/sigs_off, imem/dmem sizes, dmem_sign, sig count/size/base,
+engine_id GSP bit, ucode_id, fuse_ver), corruption and truncation both
+rejected, then a full DMA staging round-trip (byte-identical readback, pin
+blocks free, unpin, clean release, empty-blob refusal). The selftest hook
+moved after set_initrd — firmware resolution needs the archive, unlike the
+register/timer proofs.
+
+Security posture: scoped quick audit run-508-nvfw, no confirmed finding
+(independence degraded — parent-performed passes, subagent infra down).
+needs_validation: real GA102 gsp.bin size vs the 32MiB initrd cap (delivery
+through the vfile/rootfs override or a raised cap), firmware authenticity
+chain (hardware fwsec/HS validation is hardware-gated; no load-time
+signature check, same posture as Linux /lib/firmware). cve-now sweep hit
+CVE-2024-47742 — on-point, mitigated by construction.
+
+Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
+149 tasks, frames 206776->206776 zero leak, firmware-load/DMA-staging
+selftest true first try, lltest/ioptest clean, exit(1) profile identical
+to baseline.
+
+## nvdriver M2 — timeout::Io completion of the timer/delay service (Dec 5)
+
+The timer rung's HostClock now plugs into nv_rs_core's real timeout
+interface: TimeoutIo implements timeout::Io with monotonic_ns/tick_resolution
+/os_delay_us over the calibrated TSC clock and the four GPU-time services
+fail-closed NOT_SUPPORTED until the GPU manager exists. Policy decisions are
+documented rather than invented: tick resolution is the honest APIC tick
+period (100Hz/10ms — resolution is only ever ADDED to deadlines by the
+vendor Token logic, so coarse-but-honest can never expire early); yield_cpu
+is a PAUSE, exactly cpu_relax on a single-CPU driver context that owns the
+core; journal/deadline events increment observable counters instead of
+dropping silently. The key correctness read: thread_timeout answers
+Ok(NOT_SUPPORTED) because inside vendor check() a non-OK non-EXPIRED status
+is the DESIGNED cannot-decide signal that falls back to the local clock —
+Ok(OK) would suppress the fallback and be a genuine fail-open, Err would
+make every default timeout unusable. The selftest exercises that fallback
+for real: default flags auto-set USE_THREAD_STATE, so every check routes
+through thread_timeout -> NOT_SUPPORTED -> local clock.
+
+Boot proof (timeout_selftest) through the vendor Session/Token state
+machine: a 2ms OS_TIMER session is unexpired immediately and expired after
+a real 13ms (duration+resolution) with exactly one journal event; a 250us
+OS_DELAY session decrements 100us per check and expires deterministically
+on the third; GPU_TIMER begin fails closed both without a gpu id
+(INVALID_STATE) and with one (NOT_SUPPORTED services); a fresh 50ms
+OS_TIMER session survives repeated immediate checks (no premature expiry).
+
+Security posture: scoped quick audit run-509-nvtimeout, no confirmed
+finding, no unsafe added. needs_validation: yield policy if the production
+driver ever runs in preemptible syscall-context threads, tick-resolution
+latency vs real GSP boot timeout budgets. cve-now sweep empty for the
+class. Independence degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, timeout-io selftest true.
+
+## nvdriver M2 — MSI-X decode/validation rung
+
+nv_rs_core has no interrupt trait, so MSI/MSI-X is host-side design. This
+rung lands the decode + bounds-validation layer every future handler
+registration relies on: validate_msix_layout as a pure arithmetic validator
+(table/PBA extents inside the authoritatively sized BAR, no table/PBA
+overlap, qword alignment, checked arithmetic, zero-vector/zero-size
+rejection) and decode_nv_msix walking the real capability (BIR validity,
+split-BIR table/PBA rejected as spec-conservative, fail-closed on missing
+BAR sizing). The security-critical invariant comes from run-504: an
+out-of-BAR MSI-X table would put vector writes into unrelated physical
+memory, so geometry is validated before any table write can ever happen.
+
+QEMU proof without touching live BARs: the pure validator gets the
+synthetic edge matrix (escapes, overlaps, misalignment, overflow,
+exact-fit boundaries both directions); the real-device half decodes the
+qemu NVMe controller's genuine MSI-X capability by class-code scan and
+verifies the validator against its real layout numbers — exactly-fitting
+BAR size accepted, one byte short rejected.
+
+Security posture: scoped quick audit run-510-nvmsix, no confirmed finding,
+no unsafe added. needs_validation: cap-chain offsets never validated for
+minimum structure span (shared pre-existing pattern with pci.rs msix_cap).
+CVE class: CVE-2016-8826 GPU interrupt-storm DoS — forward requirement
+recorded: vector registration must keep vectors masked until a handler
+exists (pci::msix_set masked=true path already supports it). Independence
+degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, MSI-X selftest true.
+
+## nvdriver M2 — UC-MMIO memory-type rung
+
+MMIO memory type was a firmware-MTRR accident: the physmap maps everything
+WB and nothing programmed the PAT. This rung makes it explicit. cpu::init
+programs MSR 0x277 with the Linux-compatible layout (WB/WC/UC-/UC/WB/WP/
+UC-/WT); entry 3 (PCD|PWT, PAT-bit clear) is UC in both the reset state and
+the programmed layout, so APs that never run the write stay consistent.
+mm::mark_physmap_uc retypes the physmap translation IN PLACE — split the
+covering 2 MiB leaf into 4 KiB PTEs on demand (fully populated before the
+atomic PDE redirect, no absent-translation window), set PCD|PWT on exactly
+the in-range pages, invlpg per page. No aliasing pair ever exists: the same
+pmap() translation every driver uses becomes UC, closing the WB/UC-alias
+hazard by construction. physmap_pte_flags adds a split-aware read-only
+walker for verification.
+
+QEMU proof: uc_mmio_selftest drives the machinery on an owned 2-frame RAM
+allocation — PAT readback verified, pre-state confirmed as a large leaf,
+one page marked, in-range PTE carries PCD|PWT with the PAT bit clear,
+sibling page untouched, data survives the split, write/readback through
+the same pmap() address. Production wiring is one line at probe time after
+authoritative sizing; qemu has no NVIDIA BAR so the machinery proof stands
+in until hardware.
+
+Security posture: scoped quick audit run-511-nvuc, no confirmed finding.
+needs_validation: cross-cpu shootdown if marking is ever reused after
+concurrent aperture access (valid at probe time by construction). cve-now
+sweep for the memory-type/aliasing class empty. Independence degraded as
+in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, UC-MMIO selftest true.

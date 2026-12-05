@@ -1394,6 +1394,15 @@ pub(crate) fn rustux_main(
     let nv_timer = nvdriver::timer_selftest();
     kprintln!(con, "rustux: nvdriver: host-clock/GSP-sequencer selftest {nv_timer}");
     assert!(nv_timer);
+    let nv_timeout = nvdriver::timeout_selftest();
+    kprintln!(con, "rustux: nvdriver: timeout-io selftest {nv_timeout}");
+    assert!(nv_timeout);
+    let nv_msix = nvdriver::msix_selftest();
+    kprintln!(con, "rustux: nvdriver: MSI-X decode/validation selftest {nv_msix}");
+    assert!(nv_msix);
+    let nv_uc = nvdriver::uc_mmio_selftest();
+    kprintln!(con, "rustux: nvdriver: UC-MMIO memory-type selftest {nv_uc}");
+    assert!(nv_uc);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);
@@ -2010,6 +2019,11 @@ pub(crate) fn rustux_main(
         // zlib.crc32 manifest and livemenu's verify.
         kprintln!(con, "rustux: initrd crc32 = {:#x}", !klib::crc::crc32_le(!0, arc));
     }
+    // Firmware resolution needs the initrd/vfile store, so this nvdriver
+    // proof runs here rather than in the early adapter cluster above.
+    let nv_fw = nvdriver::firmware_selftest();
+    kprintln!(con, "rustux: nvdriver: firmware-load/DMA-staging selftest {nv_fw}");
+    assert!(nv_fw);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

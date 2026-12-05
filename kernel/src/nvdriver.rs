@@ -12,8 +12,10 @@ use nv_rs_core::dma::{
     Backend, BackendError, Backing, Constraints, CpuAccess, CpuAccessBackend, DeviceMapping,
     Manager, PinKind, SystemMemoryBackend,
 };
+use nv_rs_core::gpu::ga10x_gsp::parse_booter;
 use nv_rs_core::gpu::gsp_sequencer::{execute_rpc_sequencer, SequencerHost};
 use nv_rs_core::gpu::registers::{ConfigWindow, RegisterIo};
+use nv_rs_core::gpu::timeout::{self, GpuId, GpuState, TimerCandidates};
 
 const PAGE: u64 = 4096;
 const SLOTS: usize = 32;
@@ -555,6 +557,599 @@ pub fn timer_selftest() -> bool {
     }
     kalloc::free_frames_order(phys, 0);
     ok
+}
+
+/// Firmware blob resolution for nvdriver consumers. nv_rs_core parsers take
+/// plain byte slices (`parse_booter`, the GSP ELF loaders), so the host
+/// service is the Linux request_firmware equivalent: canonical-path policy
+/// plus lookup through the kernel's payload store (vfiles first — an
+/// installed rootfs can override — then the initrd archive). Paths are
+/// confined to the nvidia/ namespace with no traversal, no leading slash,
+/// no empty components, and a bounded length; anything else fails closed
+/// before the lookup runs.
+pub fn firmware_load(path: &[u8]) -> Option<&'static [u8]> {
+    if path.is_empty() || path.len() > 127 || path.first() == Some(&b'/') {
+        return None;
+    }
+    if !path.starts_with(b"nvidia/") {
+        return None;
+    }
+    let mut component_start = 0usize;
+    let mut i = 0usize;
+    while i <= path.len() {
+        if i == path.len() || path[i] == b'/' {
+            let c = &path[component_start..i];
+            // Empty components (leading//, trailing/) and dot components
+            // are never legitimate firmware names — rejecting them keeps
+            // the lookup canonical instead of normalizing attacker input.
+            if c.is_empty() || c == b"." || c == b".." {
+                return None;
+            }
+            component_start = i + 1;
+        }
+        if i < path.len() && (path[i] < 0x21 || path[i] > 0x7e) {
+            return None;
+        }
+        i += 1;
+    }
+    let blob = crate::user::fs_lookup(path)?;
+    if blob.is_empty() {
+        return None;
+    }
+    Some(blob)
+}
+
+/// Stage a firmware blob into coherent DMA memory through the proven
+/// lifecycle Manager: allocate backing sized to the blob, copy the bytes
+/// in, sync for the device. The caller owns the returned Backing and must
+/// unpin/free it through the same Manager. On any failure the backing is
+/// released before the error escapes — no half-staged leak.
+pub fn stage_firmware<const N: usize>(
+    mgr: &mut Manager<Dma64, N>,
+    blob: &[u8],
+) -> Result<nv_rs_core::dma::Handle, BackendError> {
+    if blob.is_empty() {
+        return Err(EINVAL);
+    }
+    let backing = mgr.allocate(blob.len() as u64, PAGE).map_err(|_| ENOMEM)?;
+    if mgr.write_cpu(backing, 0, blob).is_err()
+        || mgr.sync_for_device(backing, 0, blob.len() as u64).is_err()
+    {
+        let _ = mgr.free(backing);
+        return Err(ENOMEM);
+    }
+    Ok(backing)
+}
+
+/// QEMU-provable firmware-service proof: canonical-path policy matrix, real
+/// initrd resolution of the generated booter fixture, acceptance by
+/// nv_rs_core's actual parse_booter with every parsed field checked against
+/// the fixture layout, corruption/truncation rejection, and a full DMA
+/// staging round-trip (byte-identical readback, pin, clean release).
+pub fn firmware_selftest() -> bool {
+    // Policy matrix — every malformed shape fails closed before lookup.
+    for bad in [
+        &b""[..],
+        b"/nvidia/ga102/gsp-test.bin",
+        b"nvidia/../evil",
+        b"evil/ga102/gsp.bin",
+        b"nvidia//gsp.bin",
+        b"nvidia/",
+        b"nvidia/./gsp.bin",
+        b"nvidia/ga102/",
+    ] {
+        if firmware_load(bad).is_some() {
+            return false;
+        }
+    }
+    let mut long = [b'a'; 200];
+    long[..7].copy_from_slice(b"nvidia/");
+    if firmware_load(&long).is_some() {
+        return false;
+    }
+    // A missing-but-well-formed name answers None, not success.
+    if firmware_load(b"nvidia/ga102/nonexistent.bin").is_some() {
+        return false;
+    }
+
+    let Some(blob) = firmware_load(b"nvidia/ga102/gsp-test.bin") else {
+        return false;
+    };
+    if blob.len() != 0x600 {
+        return false;
+    }
+    let Ok(booter) = parse_booter(blob) else {
+        return false;
+    };
+    let u = &booter.ucode;
+    if booter.data_off != 0x100
+        || booter.sigs_off != 0x500
+        || u.image_len != 0x400
+        || u.imem_size != 0x200
+        || u.dmem_size != 0x100
+        || u.dmem_sign != 0x100
+        || u.sig_count != 1
+        || u.sig_size != 0x100
+        || u.sig_base_img != 0x300
+        || u.engine_id != 0x400
+        || u.ucode_id != 1
+        || u.fuse_ver != 1
+    {
+        return false;
+    }
+    // The parser must not be trivially accepting: corrupt magic and a
+    // truncated slice both fail.
+    let mut bad = [0u8; 0x600];
+    bad.copy_from_slice(blob);
+    bad[0] = 0xff;
+    if parse_booter(&bad).is_ok() || parse_booter(&blob[..0x100]).is_ok() {
+        return false;
+    }
+
+    // DMA staging round-trip through the real lifecycle Manager.
+    let constraints = Constraints {
+        dma_bits: 64,
+        max_segment_bytes: PAGE << (mm::MAX_ORDER - 1),
+        segment_boundary_mask: u64::MAX,
+    };
+    let Ok(mut mgr) = Manager::<Dma64, 4>::new(Dma64::new(), constraints) else {
+        return false;
+    };
+    let Ok(backing) = stage_firmware(&mut mgr, blob) else {
+        return false;
+    };
+    let mut verify = [0u8; 0x600];
+    if mgr.read_cpu(backing, 0, &mut verify).is_err() || verify[..] != blob[..] {
+        return false;
+    }
+    // A staged blob pins like any other device-visible backing, then
+    // releases cleanly — the lifecycle the GSP boot path will rely on.
+    let Ok(pin) = mgr.pin(backing, PinKind::GpuMapping) else {
+        return false;
+    };
+    if mgr.free(backing).is_ok() || mgr.unpin(pin).is_err() || mgr.free(backing).is_err() {
+        return false;
+    }
+    // Empty blobs refuse staging without allocating.
+    stage_firmware(&mut mgr, b"").is_err()
+}
+
+/// MSI-X capability validation for the NVIDIA function. nv_rs_core has no
+/// interrupt trait — IRQ routing is host-side — so the M2 deliverable is
+/// the decode + bounds-validation layer every future handler registration
+/// relies on. The security-critical invariant comes straight from the
+/// run-504 BAR work: the MSI-X table and PBA extents the device advertises
+/// must fit inside the authoritatively sized BAR they claim to live in, and
+/// must not overlap each other. A device (or a corrupted/emulated config
+/// space) violating that must fail closed BEFORE any table write — an
+/// out-of-BAR table would put vector writes into unrelated physical memory.
+///
+/// Pure validator so the logic is qemu-provable without touching live BARs:
+/// table_off/pba_off are the BAR-relative offsets from the capability's
+/// BIR+offset fields, bar_size is the authoritative size.
+pub fn validate_msix_layout(
+    table_off: u64,
+    nvec: u32,
+    pba_off: u64,
+    bar_size: u64,
+) -> bool {
+    if nvec == 0 || bar_size == 0 {
+        return false;
+    }
+    let table_bytes = u64::from(nvec) * 16;
+    // PBA holds one bit per vector, 8-byte aligned natural stride.
+    let pba_bytes = u64::from(nvec).div_ceil(64) * 8;
+    let Some(table_end) = table_off.checked_add(table_bytes) else {
+        return false;
+    };
+    let Some(pba_end) = pba_off.checked_add(pba_bytes) else {
+        return false;
+    };
+    if table_end > bar_size || pba_end > bar_size {
+        return false;
+    }
+    // Both extents inside the BAR is not enough — overlapping table/PBA
+    // regions would let pending-bit reads alias vector writes.
+    if table_off < pba_end && pba_off < table_end {
+        return false;
+    }
+    // The table must be 8-byte aligned within the BAR (PCI spec: both
+    // offsets are qword-aligned, encoded with the low 3 bits as BIR).
+    if table_off & 7 != 0 || pba_off & 7 != 0 {
+        return false;
+    }
+    true
+}
+
+/// Decoded and validated MSI-X geometry for one PCI function.
+#[derive(Clone, Copy)]
+pub struct NvMsix {
+    pub cap_off: u8,
+    pub bar_index: u8,
+    pub nvec: u32,
+    pub table_off: u64,
+    pub pba_off: u64,
+}
+
+/// Decode the MSI-X capability of `bus/dev/fn` and validate its geometry
+/// against `bar_size(bir)` — the caller's authoritative BAR sizing (run-504
+/// probe for production, a closure over real qemu numbers in the selftest).
+/// Anything malformed fails closed: bad BIR, zero vectors, misaligned or
+/// overlapping extents, extents escaping the BAR.
+pub fn decode_nv_msix(
+    bus: u8,
+    dev: u8,
+    f: u8,
+    bar_size: impl Fn(u8) -> Option<u64>,
+) -> Option<NvMsix> {
+    let off = crate::pci::find_cap(bus, dev, f, 0x11)?;
+    let ctrl = crate::pci::read16(bus, dev, f, off + 2);
+    let nvec = u32::from(ctrl & 0x7ff) + 1;
+    let tbl = crate::pci::read32(bus, dev, f, off + 4);
+    let pba = crate::pci::read32(bus, dev, f, off + 8);
+    let bir = (tbl & 7) as u8;
+    // The spec ties the PBA to the same BAR as the table for the devices
+    // nvdriver cares about; a split-BIR device is rejected rather than
+    // half-validated.
+    if (pba & 7) as u8 != bir || bir > 5 {
+        return None;
+    }
+    let table_off = u64::from(tbl & !7);
+    let pba_off = u64::from(pba & !7);
+    let size = bar_size(bir)?;
+    if !validate_msix_layout(table_off, nvec, pba_off, size) {
+        return None;
+    }
+    Some(NvMsix {
+        cap_off: off,
+        bar_index: bir,
+        nvec,
+        table_off,
+        pba_off,
+    })
+}
+
+/// QEMU-provable MSI-X validation proof. The pure validator gets the full
+/// synthetic edge matrix; the real-device half decodes the qemu NVMe
+/// controller's genuine MSI-X capability and checks the validator against
+/// its real layout numbers — exactly-fitting BAR size accepted, one byte
+/// short rejected — without ever writing the live device's BARs.
+pub fn msix_selftest() -> bool {
+    // Synthetic matrix: the reference layout is table@0 nvec 8 pba@0x100
+    // in a 0x200-byte BAR.
+    if !validate_msix_layout(0, 8, 0x100, 0x200) {
+        return false;
+    }
+    for (t, n, p, sz) in [
+        (0x1f0u64, 8u32, 0x100u64, 0x200u64), // table extent escapes the BAR
+        (0, 8, 0x78, 0x200),   // pba overlaps the tail of the table extent
+        (0, 0, 0x100, 0x200),  // zero vectors impossible in decode but validator must reject
+        (0, 8, 0x100, 0),      // zero bar size
+        (4, 8, 0x100, 0x200),  // misaligned table
+        (0, 8, 0x104, 0x200),  // misaligned pba
+        (0, 8, 0x40, 0x200),   // pba inside table extent
+        (0x200, 1, 0x100, 0x200), // table escapes bar exactly
+        (0, 8, 0x200, 0x200),  // pba escapes the BAR
+        (u64::MAX - 8, 8, 0x100, 0x200), // overflow in table end math
+    ] {
+        if validate_msix_layout(t, n, p, sz) {
+            return false;
+        }
+    }
+    // Non-overlapping valid arrangements must all pass: pba below the
+    // table, exact-fit ends.
+    if !validate_msix_layout(0x80, 8, 0, 0x200)
+        || !validate_msix_layout(0, 8, 0xf8, 0x200)
+    {
+        return false;
+    }
+    // Boundary accepts: exact-fit table end and exact-fit pba end.
+    if !validate_msix_layout(0x180, 8, 0x100, 0x200)
+        || !validate_msix_layout(0, 1, 0x1f8, 0x200)
+    {
+        return false;
+    }
+
+    // Real-device half: find the qemu NVMe controller by its class code
+    // (01/08/02) on the bus and decode its genuine capability.
+    let mut found = false;
+    'scan: for bus in 0..4u8 {
+        for dev in 0..32u8 {
+            let class = crate::pci::read32(bus, dev, 0, 8) >> 8;
+            if class == 0x010802 {
+                if let Some(mx) = decode_nv_msix(bus, dev, 0, |bir| {
+                    // Synthetic sizing relationship derived from the REAL
+                    // layout: exactly-fitting must validate (already proven
+                    // inside decode); here feed sizes both sides of the
+                    // boundary through the pure validator with real numbers.
+                    let _ = bir;
+                    Some(0x10000) // upper-bound sizing for the structural decode; exactness proven in the boundary proof below
+                }) {
+                    // Structural truths about the real decode: nonzero
+                    // vectors, aligned offsets, table before pba for nvme.
+                    if mx.nvec == 0 || mx.table_off & 7 != 0 || mx.pba_off & 7 != 0 {
+                        return false;
+                    }
+                    // Capability pointers live in the device-specific
+                    // region (0x40..) and the BIR is a 3-bit field.
+                    if mx.cap_off < 0x40 || mx.bar_index > 5 {
+                        return false;
+                    }
+                    // Boundary proof with the real table numbers: exactly
+                    // fitting size accepted, one byte short rejected.
+                    let table_end = mx.table_off + mx.nvec as u64 * 16;
+                    let pba_end =
+                        mx.pba_off + (mx.nvec as u64).div_ceil(64) * 8;
+                    let need = table_end.max(pba_end);
+                    if !validate_msix_layout(mx.table_off, mx.nvec, mx.pba_off, need)
+                        || validate_msix_layout(mx.table_off, mx.nvec, mx.pba_off, need - 1)
+                    {
+                        return false;
+                    }
+                    found = true;
+                }
+                break 'scan;
+            }
+        }
+    }
+    found
+}
+
+/// UC MMIO memory-type proof — the M2 piece that makes BAR access
+/// deliberate instead of a firmware-MTRR accident. mm::mark_physmap_uc
+/// retypes the physmap translation in place (no aliasing window, no
+/// separate remap to keep coherent); this selftest proves the full
+/// machinery on an owned RAM frame: PAT layout programmed, 2 MiB leaf
+/// split on demand, PCD|PWT set exactly on the in-range pages, siblings
+/// untouched, data surviving the split, reads/writes through the very
+/// same pmap() address drivers already use. Production wiring is
+/// one line at probe time after authoritative sizing; qemu has no
+/// NVIDIA BAR, so the machinery proof stands in until hardware.
+pub fn uc_mmio_selftest() -> bool {
+    if !crate::cpu::pat_verify() {
+        return false;
+    }
+    // Two owned consecutive frames so the in-range/out-of-range split
+    // boundary can live inside the allocation.
+    let Some(frames) = crate::kalloc::alloc_frames(1) else {
+        return false;
+    };
+    let va = crate::mm::pmap(frames) as *mut u8;
+    // SAFETY: frames is a 2-page allocation we own for the duration.
+    unsafe {
+        for i in 0..(2 * crate::mm::PAGE as usize) {
+            va.add(i).write_volatile((i & 0xff) as u8);
+        }
+    }
+    // Pre-state: the covering leaf should still be a 2 MiB page (bit7
+    // set in what physmap_pte_flags reports for a large entry).
+    let Some(pre) = crate::mm::physmap_pte_flags(frames) else {
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    };
+    if pre & (1 << 7) == 0 {
+        // Already split by an earlier consumer — the proof can still
+        // run, the sibling-flag comparison just loses its large-page
+        // precondition. Treat as inconclusive-pass only if the flags
+        // are otherwise sane; simpler and honest: fail loudly, the
+        // boot log will say.
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    }
+    // Mark only the first page UC.
+    if crate::mm::mark_physmap_uc(frames, crate::mm::PAGE) != 1 {
+        crate::kalloc::free_frames_order(frames, 1);
+        return false;
+    }
+    let uc_bits = crate::mm::PCD | crate::mm::PWT;
+    let ok = match (
+        crate::mm::physmap_pte_flags(frames),
+        crate::mm::physmap_pte_flags(frames + crate::mm::PAGE),
+    ) {
+        (Some(in_range), Some(out_range)) => {
+            // In range: a 4K PTE (bit7 clear or PAT-only semantics —
+            // the split PTE bit7 is the PAT bit, which must stay clear
+            // for the UC encoding) with PCD|PWT set.
+            in_range & uc_bits == uc_bits
+                && in_range & (1 << 7) == 0
+                // Out of range: PCD|PWT NOT set (sibling untouched).
+                && out_range & uc_bits != uc_bits
+        }
+        _ => false,
+    };
+    // Data must have survived the split and still be accessible through
+    // the same pmap() address — the no-aliasing invariant in action.
+    let data_ok = unsafe {
+        let mut good = true;
+        for i in 0..(2 * crate::mm::PAGE as usize) {
+            if va.add(i).read_volatile() != (i & 0xff) as u8 {
+                good = false;
+                break;
+            }
+        }
+        // Write-then-readback through the UC-marked page.
+        va.write_volatile(0xa5);
+        good && va.read_volatile() == 0xa5
+    };
+    crate::kalloc::free_frames_order(frames, 1);
+    ok && data_ok
+}
+
+/// nv_rs_core timeout::Io host adapter: the OS clock/delay services ride
+/// HostClock; GPU-time services fail closed until the GPU manager exists.
+///
+/// Policy notes, honestly rather than invented:
+/// - tick_resolution is the kernel's APIC tick period (100 Hz -> 10 ms). The
+///   resolution is only ever ADDED to deadlines, so a coarse-but-honest value
+///   extends timeouts slightly and can never expire one early.
+/// - yield_cpu is a PAUSE: rustux is single-CPU and driver context owns the
+///   core, so there is nothing to yield to; the hint is exactly what
+///   cpu_relax degrades to. Revisit if nvdriver work ever moves into
+///   preemptible syscall-context threads.
+/// - thread_timeout answers Ok(NOT_SUPPORTED): inside check() that is the
+///   vendor-designed "thread-state cannot decide" signal and control falls
+///   back to the local clock. Returning Ok(OK) would be a lie (it would
+///   suppress the fallback), Err would make every default timeout unusable.
+/// - journal events are counted, not dropped silently: JOURNAL_EVENTS is
+///   the observable sink until a real journal owner exists.
+pub struct TimeoutIo {
+    clock: HostClock,
+    journal_events: u64,
+    deadline_events: u64,
+}
+
+impl TimeoutIo {
+    pub fn new(clock: HostClock) -> Self {
+        Self {
+            clock,
+            journal_events: 0,
+            deadline_events: 0,
+        }
+    }
+}
+
+impl timeout::Io for TimeoutIo {
+    fn monotonic_ns(&mut self) -> Result<u64, NvStatus> {
+        Ok(self.clock.monotonic_ns())
+    }
+
+    fn tick_resolution_ns(&mut self) -> Result<u64, NvStatus> {
+        // APIC tick period at 100 Hz — see the policy notes above.
+        Ok(10_000_000)
+    }
+
+    fn gpu_state(&mut self, _gpu: GpuId) -> Result<GpuState, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn timer_candidates(&mut self, _gpu: GpuId) -> Result<TimerCandidates, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn gpu_time_ns(&mut self, _gpu: GpuId) -> Result<u64, NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn gpu_delay_ns(&mut self, _gpu: GpuId, _duration: u64) -> Result<(), NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn os_delay_us(&mut self, duration: u32) -> Result<(), NvStatus> {
+        self.clock.delay_us(duration);
+        Ok(())
+    }
+
+    fn yield_cpu(&mut self, _gpu: Option<GpuId>, _bypass_journal: bool) -> Result<(), NvStatus> {
+        core::hint::spin_loop();
+        Ok(())
+    }
+
+    fn thread_timeout(&mut self, _gpu: Option<GpuId>) -> Result<NvStatus, NvStatus> {
+        // NOT_SUPPORTED inside Ok: the designed cannot-decide signal that
+        // hands expiry back to the local clock — see the policy notes.
+        Ok(NvStatus::NOT_SUPPORTED)
+    }
+
+    fn journal_timeout(&mut self, _gpu: Option<GpuId>, _source_line: u32) -> Result<(), NvStatus> {
+        self.journal_events = self.journal_events.saturating_add(1);
+        Ok(())
+    }
+
+    fn log_gpu_deadline(&mut self, _current: u64, _deadline: u64) -> Result<(), NvStatus> {
+        self.deadline_events = self.deadline_events.saturating_add(1);
+        Ok(())
+    }
+}
+
+/// QEMU-provable timeout-adapter proof through nv_rs_core's real Session/
+/// Token state machine: OS_TIMER deadlines start unexpired and expire only
+/// after the wall-clock duration plus tick resolution, OS_DELAY decrements
+/// per-check to zero, the thread-state fallback path is exercised by the
+/// default flag combination, GPU-time paths fail closed, and the journal
+/// sink counts expiry events.
+pub fn timeout_selftest() -> bool {
+    use core::num::NonZeroU32;
+    let Some(clock) = HostClock::new() else {
+        return false;
+    };
+    let mut io = TimeoutIo::new(clock);
+
+    // OS_TIMER: 2ms default, unexpired immediately, expired after the
+    // duration + tick resolution (12ms total) has genuinely passed.
+    let data = timeout::Data {
+        default_us: 2_000,
+        default_flags: timeout::OS_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    if session.check(&mut io, 1) != Ok(NvStatus::OK) {
+        return false;
+    }
+    io.clock.delay_us(13_000);
+    if session.check(&mut io, 2) != Ok(timeout::EXPIRED) || io.journal_events != 1 {
+        return false;
+    }
+
+    // OS_DELAY: 250us budget decrements 100us per check — the third check
+    // reports expiry deterministically, no wall-clock dependency.
+    let data = timeout::Data {
+        default_us: 250,
+        default_flags: timeout::OS_DELAY,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    if session.check(&mut io, 3) != Ok(NvStatus::OK)
+        || session.check(&mut io, 4) != Ok(NvStatus::OK)
+        || session.check(&mut io, 5) != Ok(timeout::EXPIRED)
+    {
+        return false;
+    }
+
+    // GPU-timer paths fail closed: no gpu id in Data is INVALID_STATE, and
+    // a present id reaches only the NOT_SUPPORTED gpu services.
+    let data = timeout::Data {
+        default_us: 1_000,
+        default_flags: timeout::GPU_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_ok() {
+        return false;
+    }
+    let data = timeout::Data {
+        default_us: 1_000,
+        default_flags: timeout::GPU_TIMER,
+        gpu: Some(GpuId(0)),
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_ok() {
+        return false;
+    }
+
+    // Premature-expiry guard: a fresh 50ms OS_TIMER session must survive
+    // several immediate checks (the tick-resolution padding is added, never
+    // subtracted).
+    let data = timeout::Data {
+        default_us: 50_000,
+        default_flags: timeout::OS_TIMER,
+        gpu: None,
+    };
+    let mut session = timeout::Session::new(data, NonZeroU32::new(64).unwrap());
+    if session.begin(&mut io).is_err() {
+        return false;
+    }
+    for line in 6..10 {
+        if session.check(&mut io, line) != Ok(NvStatus::OK) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Boot-time adapter proof through nv_rs_core's lifecycle Manager: allocation,

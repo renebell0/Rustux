@@ -910,6 +910,13 @@ stub!(stub_irq_spurious, "0xff");
 /// (#DF gets a dedicated IST stack), and IDT (all 256 vectors, incl. IRQ
 /// stubs for the LAPIC timer and spurious vectors). Interrupts stay
 /// masked — apic::init + `sti` come later.
+/// Verify the BSP PAT layout stuck — selftest hook.
+pub fn pat_verify() -> bool {
+    let v = unsafe { rdmsr(0x277) };
+    v == 0x06 | (0x01 << 8) | (0x07 << 16) | (0x00 << 24)
+        | (0x06 << 32) | (0x05 << 40) | (0x07 << 48) | (0x04 << 56)
+}
+
 pub fn init() {
     // Fill the TSS descriptor and the DF IST stack before lgdt — the base
     // address only exists at runtime.
@@ -973,6 +980,19 @@ pub fn init() {
         // honor read-only PTEs (kernel .text/.rdata W^X + user RO pages).
         let efer = rdmsr(MSR_EFER);
         wrmsr(MSR_EFER, efer | 0x800);
+        // PAT: program the deliberate memory-type layout instead of
+        // trusting the reset state. byte i = type of entry i; index is
+        // (PAT-bit<<2)|(PCD<<1)|PWT. Layout mirrors Linux x86:
+        // 0=WB 1=WC 2=UC- 3=UC 4=WB 5=WP 6=UC- 7=WT. Entry 3 (the
+        // encoding mm::mark_physmap_uc uses) is UC both here and in the
+        // architectural reset state, so APs that never run this write
+        // still interpret MMIO markings correctly.
+        // e0=WB(06) e1=WC(01) e2=UC-(07) e3=UC(00) e4=WB e5=WP(05) e6=UC- e7=WT(04)
+        wrmsr(
+            0x277,
+            0x06 | (0x01 << 8) | (0x07 << 16) | (0x00 << 24)
+                | (0x06 << 32) | (0x05 << 40) | (0x07 << 48) | (0x04 << 56),
+        );
         let mut cr0: u64;
         core::arch::asm!("mov {}, cr0", out(reg) cr0);
         cr0 = (cr0 & !0xc) | 0x10002;

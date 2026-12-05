@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**688 unique CVEs recorded.**
+**689 unique CVEs recorded.**
 
 ## klib ports
 
@@ -227,6 +227,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | real Debian apt-get install end-to-end: aptprobe run() children now execve with PATH envp… |  |
 | CVE-2016-8655 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
+| CVE-2016-8826 | nvdriver-m2-msix |  |
 | CVE-2017-1000111 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2017-1000255 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2017-1000255 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
@@ -587,6 +588,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-47680 | block-flush rung (write-cache durability): transport flush across all three write-capable… |  |
 | CVE-2024-47740 | run-501 | fixed in-tree — OpenFile.ll_allowed records ll_path_allowed() mask at mint (16 sites; fd_open/opath_mint evaluate the resolved open path = upstream f_path; synthetic kinds LL_MASK… |
 | CVE-2024-47742 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
+| CVE-2024-47742 | nvdriver-m2-fw | implemented in-tree — firmware_load canonical-path policy + fs_lookup resolution (vfiles override initrd, /lib/firmware semantics); stage_firmware coherent-DMA copy through the li… |
 | CVE-2024-47745 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2024-47745 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
