@@ -13710,3 +13710,19 @@ in both primary and continuation slots, tiny-output-buffer overflow protection.
 This closes the transport layer: ring mechanics (run-520), framing/checksum
 (run-520), fragmentation (this rung) all pinned. Audit run-523-continuation
 scoped quick: no confirmed findings; cve-now sweep empty.
+
+## nvdriver-m3-bootcomp — end-to-end pre-boot composition rehearsal (M3 capstone)
+
+The exact pre-silicon pipeline run in qemu: synthetic GSP-RM ELF64 container
+(.fwimage/.fwversion/.fwsignature_ga10x sections) -> GspFirmware::parse +
+version enforcement -> boot_payload_sizes -> write_boot_payloads through a
+byte-recording DMA-backed arena sink (radix3 tables + data + signature +
+crash report) -> prepare_gsp_boot (WPR meta + boot plan). Validated: fwimage
+bytes land verbatim in the radix3 data pages, signature placed and padded,
+crash report zeroed, WPR meta sysmem addresses echo the config DMA addresses
+exactly (a mismatch = falcon reads wrong memory), GA102 boot42 decode
+(arch 0x17/impl 2 -> Ga10x -> embedded GA10X bootloader selected). Negative
+controls: wrong version prefix rejected, corrupt ELF magic rejected. This
+composes every prior unit validation into the sequence the hardware session
+executes; what remains is purely silicon-side register behavior. Audit
+run-524-bootcomp scoped quick: no confirmed findings; cve-now sweep empty.
