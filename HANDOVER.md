@@ -13903,3 +13903,57 @@ cpu's IRQ slot, acceptable until shootdown/resched callers exist and
 can be audited then. cve-now `inter-processor interrupt call function
 pointer` sweep empty; `APIC IPI SMP race` class already covered
 run-543 (Linux-driver races only, publish-ordering honored here too).
+
+## run-528n — nvdriver M3: FRTS/WPR2 readback verification validation (nvdriver-m3-frtsverify)
+
+NOTE: parallel /proc+SMP sessions independently numbered their rungs 528-531;
+the nvdriver sections carry an 'n' suffix here for uniqueness (impl commits
+are the 528/529/530-labelled ones). These sections were lost in a merge and
+are restored from the audit record.
+
+`verify_frts_wpr2` is the acceptance gate the SEC2 booter relies on after the
+fwsec DMEM patch — pure comparison logic over register readback, so every
+rejection point is mockable in qemu. Validated against a register-file mock
+(unknown offsets/all writes error): frts-cmd positive (unit conversion exact:
+wpr2_lo>>4 == expected_offset>>12 — a one-bit shift error either direction
+would silently accept a misplaced carve-out, now pinned by a 0x200-vs-0x100
+control), hi-zero never-programmed rejection, scratch upper-half error-bit
+rejection, non-frts positive plus ready-bit / frts-status-0xff /
+vbios-status-zero individual rejection controls. Audit: no confirmed findings.
+
+## run-529n — nvdriver M3: SEC2 booter-load execution validation (nvdriver-m3-sec2exec)
+
+The device timing is scripted but every driver-side behavior is exact.
+Write-recording mock pins the full sequence: FBIF aperture config, DMATRFBASE
+hi/lo split of image_dma>>8 (hi bits exercised), IMEM chunk loop (256B chunks,
+MOFFS/FBOFFS progression, secure bit set exactly at sec_imem_offset boundary —
+chunk below clear, chunk at boundary set), DMEM chunk (no IMEM/secure bits),
+MAILBOX0/1 WPR-meta split, BOOTVEC 0, CPUCTL start. Error semantics:
+INVALID_ARGUMENT for unaligned dma/zero sizes before ANY register write
+(log empty); busy-bit-never-set and never-halting scripts both produce bounded
+ERR_TIMEOUT (0x65); halted-with-nonzero-MAILBOX0 produces ERR_GENERIC (0xffff)
+distinct from timeout — device-reported failure cannot masquerade as a slow
+device. Audit: no confirmed findings.
+
+## run-532n — nvdriver M3: full-boot orchestration execute validation (nvdriver-m3-bootexec)
+
+The definitive capstone: execute_gsp_boot_with_abi driven end to end in qemu
+with a real prepare_gsp_boot plan (synthetic ELF fixture from run-524) and a
+scripted-device SequencerHost mock. Proven: write-log ordering — queue-pointer
+resets are the first two writes, bootstrap mailbox writes precede the first
+nonzero cmdq head publish; the exact outbound RPC sequence
+(SET_SYSTEM_INFO/SET_REGISTRY/GET_GSP_STATIC_INFO/INIT_POST_OBJGPU) decoded
+from ring pages 0..3 where they actually landed; sysinfo payload layout
+field-exact (fb_size@0, chip_id@8, wpr_meta@24, radix3_elf@32); the INIT_DONE
+handshake consumed through the production recv path advancing the phase
+machine to Ready; bounded timeout (0x65) when INIT_DONE never arrives;
+exact rpc_result (0x1f) propagation distinct from timeout. Device frames
+built with run-520's independently validated primitives — non-circular.
+Honest forensics: first gate FALSE — host-side repro harness (scratch cargo
+project linking nv_rs_core, the run-526 methodology) isolated it in two
+compile-run loops to a wrong TEST invariant, not vendor behavior: happy-path
+write count is exactly 10 (2 resets + 3 bootstrap + 4 publishes + 1 tail
+update) where the assertion demanded > 10; every behavioral assertion passed
+unchanged. Audit run-532n: no confirmed findings. Every driver-side behavior
+of the GA102 boot is now validated; only device-internal behavior remains for
+hardware day.
