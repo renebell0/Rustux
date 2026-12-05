@@ -1354,10 +1354,13 @@ int main(void) {
         // A forked descendant shares our hierarchy nodes — still
         // inside the subtree, so the probe passes.
         pid_t g = fork();
-        cchk(g > 0, "fork domain child");
         if (g == 0) {
             for (;;) pause();
         }
+        // Parent-only check — the grandchild never falls through the
+        // pause loop, so it can't print a spurious FAIL while racing
+        // its own SIGKILL (g==0 there is the expected child path).
+        cchk(g > 0, "fork domain child");
         if (g > 0) {
             cchk(kill(g, 0) == 0, "signal domain child ok");
             kill(g, 9);

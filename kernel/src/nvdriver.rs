@@ -12,6 +12,7 @@ use nv_rs_core::dma::{
     Backend, BackendError, Backing, Constraints, CpuAccess, CpuAccessBackend, DeviceMapping,
     Manager, PinKind, SystemMemoryBackend,
 };
+use nv_rs_core::gpu::gsp_sequencer::{execute_rpc_sequencer, SequencerHost};
 use nv_rs_core::gpu::registers::{ConfigWindow, RegisterIo};
 
 const PAGE: u64 = 4096;
@@ -357,6 +358,202 @@ pub fn register_selftest() -> bool {
             && win.function_read(2, 0).is_err();
     }
     kalloc::free_frames_order(phys, ORDER);
+    ok
+}
+
+/// Calibrated host clock for nvdriver OS-delay services. The TSC frequency
+/// comes from rtc::tsc_hz's bounded PIT calibration; the origin only anchors
+/// a monotonic local epoch, so callers must treat the nanoseconds as a
+/// relative clock, not wall time.
+#[derive(Clone, Copy)]
+pub struct HostClock {
+    origin: u64,
+    hz: u64,
+}
+
+impl HostClock {
+    pub fn new() -> Option<Self> {
+        let hz = crate::rtc::tsc_hz();
+        // Reject a failed/degenerate calibration rather than manufacturing a
+        // clock whose delays and timeout arithmetic are meaningless.
+        if hz < 1_000_000 {
+            return None;
+        }
+        // SAFETY: rdtsc is always available on x86_64 and is read-only.
+        let origin = unsafe { core::arch::x86_64::_rdtsc() };
+        Some(Self { origin, hz })
+    }
+
+    pub fn monotonic_ns(&self) -> u64 {
+        // SAFETY: read-only TSC sample; wrapping subtraction handles a raw
+        // counter wrap the same way the kernel's other rdtsc users do.
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        let cycles = now.wrapping_sub(self.origin);
+        ((cycles as u128) * 1_000_000_000 / self.hz as u128) as u64
+    }
+
+    pub fn delay_us(&self, microseconds: u32) {
+        let cycles128 = (microseconds as u128 * self.hz as u128).div_ceil(1_000_000);
+        if cycles128 == 0 {
+            return;
+        }
+        let cycles = cycles128.min(u64::MAX as u128) as u64;
+        // SAFETY: rdtsc is read-only; the wrapping delta is the conventional
+        // x86 free-running-counter comparison used elsewhere in the kernel.
+        let start = unsafe { core::arch::x86_64::_rdtsc() };
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(start) < cycles {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// GSP CPU-sequencer host adapter: BAR0 register access plus the calibrated
+/// host delay and the sequencer's eight-slot register save area. Falcon/RISC-V
+/// core operations are intentionally fail-closed until their owner-specific
+/// implementation exists; register-only sequencer streams are fully usable.
+pub struct GspSequencerIo {
+    io: Bar0Io,
+    clock: HostClock,
+    saved: [u32; 8],
+}
+
+impl GspSequencerIo {
+    #[allow(dead_code)]
+    pub fn new(bar: &crate::pci::NvidiaBar0, clock: HostClock) -> Self {
+        Self {
+            io: Bar0Io::new(bar),
+            clock,
+            saved: [0; 8],
+        }
+    }
+
+    fn fixture(base: u64, size: u64, clock: HostClock) -> Self {
+        Self {
+            io: Bar0Io::fixture(base, size),
+            clock,
+            saved: [0; 8],
+        }
+    }
+}
+
+impl RegisterIo for GspSequencerIo {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        self.io.read32(offset)
+    }
+
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.io.write32(offset, value)
+    }
+
+    fn publish_cmdq(&mut self, ring: &[u8]) -> Result<(), NvStatus> {
+        self.io.publish_cmdq(ring)
+    }
+
+    fn refresh_msgq(&mut self, ring: &mut [u8]) -> Result<(), NvStatus> {
+        self.io.refresh_msgq(ring)
+    }
+}
+
+impl SequencerHost for GspSequencerIo {
+    fn delay_us(&mut self, us: u32) {
+        self.clock.delay_us(us);
+    }
+
+    fn store_reg(&mut self, index: u32, value: u32) -> Result<(), NvStatus> {
+        let Some(slot) = self.saved.get_mut(index as usize) else {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        };
+        *slot = value;
+        Ok(())
+    }
+
+    fn core_op(&mut self, _op: u32) -> Result<(), NvStatus> {
+        Err(NvStatus::NOT_SUPPORTED)
+    }
+}
+
+/// QEMU-provable host-clock/GSP-sequencer adapter proof. RAM backing cannot
+/// prove MMIO behavior, but it does prove the real nv_rs_core sequencer
+/// decoder/executor against the same RegisterIo implementation, the register
+/// save area, bounded invalid-index behavior, calibrated delay progress, and
+/// fail-closed core-op handling.
+pub fn timer_selftest() -> bool {
+    fn put(buf: &mut [u8], pos: &mut usize, value: u32) -> bool {
+        let Some(end) = pos.checked_add(4) else {
+            return false;
+        };
+        if end > buf.len() {
+            return false;
+        }
+        buf[*pos..end].copy_from_slice(&value.to_le_bytes());
+        *pos = end;
+        true
+    }
+
+    let Some(clock) = HostClock::new() else {
+        return false;
+    };
+    let t0 = clock.monotonic_ns();
+    clock.delay_us(100);
+    let elapsed = clock.monotonic_ns().saturating_sub(t0);
+    if elapsed < 50_000 {
+        return false;
+    }
+
+    let Some(phys) = kalloc::alloc_frames(0) else {
+        return false;
+    };
+    let mut ok = false;
+    {
+        let mut host = GspSequencerIo::fixture(phys, PAGE, clock);
+        let mut payload = [0u8; 160];
+        let mut cmds = [0u8; 96];
+        let mut cn = 0usize;
+        // REG_WRITE offset 0 = 0x123400ff.
+        let mut built = put(&mut cmds, &mut cn, 0)
+            && put(&mut cmds, &mut cn, 0)
+            && put(&mut cmds, &mut cn, 0x1234_00ff)
+            // REG_MODIFY: (cur & !0xff) | 0x8000005a.
+            && put(&mut cmds, &mut cn, 1)
+            && put(&mut cmds, &mut cn, 0)
+            && put(&mut cmds, &mut cn, 0xff)
+            && put(&mut cmds, &mut cn, 0x8000_005a)
+            // REG_STORE offset 0 into save slot 2.
+            && put(&mut cmds, &mut cn, 4)
+            && put(&mut cmds, &mut cn, 0)
+            && put(&mut cmds, &mut cn, 2)
+            // DELAY_US 5.
+            && put(&mut cmds, &mut cn, 3)
+            && put(&mut cmds, &mut cn, 5)
+            // REG_WRITE offset 4 = 0x33, then REG_POLL it.
+            && put(&mut cmds, &mut cn, 0)
+            && put(&mut cmds, &mut cn, 4)
+            && put(&mut cmds, &mut cn, 0x33)
+            && put(&mut cmds, &mut cn, 2)
+            && put(&mut cmds, &mut cn, 4)
+            && put(&mut cmds, &mut cn, 0xff)
+            && put(&mut cmds, &mut cn, 0x33)
+            && put(&mut cmds, &mut cn, 20)
+            && put(&mut cmds, &mut cn, 0);
+        let cmd_dwords = (cn / 4) as u32;
+        let mut pn = 0usize;
+        built = built
+            && put(&mut payload, &mut pn, cmd_dwords + 1)
+            && put(&mut payload, &mut pn, cmd_dwords);
+        for _ in 0..8 {
+            built = built && put(&mut payload, &mut pn, 0);
+        }
+        if built && pn + cn <= payload.len() {
+            payload[pn..pn + cn].copy_from_slice(&cmds[..cn]);
+            let total = pn + cn;
+            ok = execute_rpc_sequencer(&mut host, &payload[..total]) == Ok(6)
+                && host.read32(0) == Ok(0x9234_005a)
+                && host.saved[2] == 0x9234_005a
+                && host.store_reg(8, 0) == Err(NvStatus::INVALID_ARGUMENT)
+                && host.core_op(5) == Err(NvStatus::NOT_SUPPORTED);
+        }
+    }
+    kalloc::free_frames_order(phys, 0);
     ok
 }
 

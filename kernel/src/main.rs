@@ -1391,6 +1391,9 @@ pub(crate) fn rustux_main(
     let nv_regs = nvdriver::register_selftest();
     kprintln!(con, "rustux: nvdriver: BAR0 RegisterIo/config-window selftest {nv_regs}");
     assert!(nv_regs);
+    let nv_timer = nvdriver::timer_selftest();
+    kprintln!(con, "rustux: nvdriver: host-clock/GSP-sequencer selftest {nv_timer}");
+    assert!(nv_timer);
     let net_bounds = net::wire_bounds_selftest();
     kprintln!(con, "rustux: net: wire u16-length bounds selftest {net_bounds}");
     assert!(net_bounds);

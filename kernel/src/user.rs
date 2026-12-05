@@ -60909,11 +60909,9 @@ pub fn sys_ioperm(from: u64, num: u64, on: u64) -> u64 {
     if uid != 0 {
         return EPERM_;
     }
-    // Upstream validates from+num <= IO_BITMAP_BITS and from <=
-    // IO_BITMAP_BITS — num==0 is a legal no-op, not EINVAL.
-    if from > 65536
-        || from.checked_add(num).is_none_or(|end| end > 65536)
-    {
+    // Upstream: (from + num <= from) || (from + num > IO_BITMAP_BITS)
+    // is EINVAL — num==0 fails the first half, it is not a no-op.
+    if from.checked_add(num).is_none_or(|end| end <= from || end > 65536) {
         return EINVAL;
     }
     let i = match iops().iter().position(|c| matches!(c, Some(c) if c.tgid == tgid))
