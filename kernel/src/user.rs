@@ -31883,11 +31883,11 @@ const PROC_TFILES: [&[u8]; 17] = [
     b"task", b"mem", b"ns", b"mountinfo",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 16] = [
+const PROC_GFILES: [&[u8]; 17] = [
     b"uptime", b"meminfo", b"loadavg", b"version", b"stat", b"cpuinfo",
     b"filesystems", b"mounts", b"partitions", b"diskstats",
     b"buddyinfo", b"interrupts", b"softirqs", b"slabinfo", b"vmstat",
-    b"keys",
+    b"keys", b"devices",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -32931,6 +32931,35 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     s.putmem(&k.desc[..k.dlen as usize]);
                     s.putc(b'\n');
                 }
+            }
+            b"devices" => {
+                // /proc/devices — upstream drivers/char/mem.c
+                // proc_devices_show: "Character devices:" then
+                // "%3u %s\n" rows per registered major, "Block
+                // devices:" likewise. The table mirrors exactly the
+                // driver families the /dev mint registers — majors
+                // with no implementation (ttyS/vcs/drm/…) stay out.
+                s.puts(
+                    b"Character devices:\n\
+                      \x20\x201 mem\n\
+                      \x20\x205 tty\n\
+                      \x2010 misc\n\
+                      \x2013 input\n\
+                      \x2021 sg\n\
+                      \x2029 fb\n\
+                      128 ptm\n\
+                      136 pts\n\
+                      229 hvc\n\
+                      243 nvme\n\
+                      \n\
+                      Block devices:\n\
+                      \x20\x207 loop\n\
+                      \x20\x208 sd\n\
+                      \x2011 sr\n\
+                      \x2065 sd\n\
+                      254 vd\n\
+                      259 nvme\n",
+                );
             }
             _ => {}
         },

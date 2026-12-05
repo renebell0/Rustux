@@ -1101,6 +1101,18 @@ int main(void) {
               strstr(gbuf, "nvme0n3p") != NULL), "partitions full");
         if (fd >= 0) close(fd);
 
+        /* run-536: /proc/devices — both sections with the driver
+         * families the /dev mint registers. */
+        fd = open("/proc/devices", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Character devices:") != NULL &&
+              strstr(gbuf, "  1 mem") != NULL &&
+              strstr(gbuf, "Block devices:") != NULL &&
+              strstr(gbuf, "loop") != NULL &&
+              strstr(gbuf, "nvme") != NULL), "devices table");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/diskstats", O_RDONLY);
         n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
