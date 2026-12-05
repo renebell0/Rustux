@@ -300,8 +300,14 @@ found on the hardware host. `GspAbiVersion::R620` path is not second-class.
 
 1. ROM extraction (run-517 service) → find_fwsec on the real GA102 ROM →
    parse/patch chain with production bytes (validated semantics, real input).
-2. Obtain gsp_ga10x.bin (580.178.04 or 620.x) into the initrd as
-   nvidia/ga102/gsp.bin — transport proven (run-538n); no size work needed.
+2. Obtain gsp_ga10x.bin via tools/fetch-gsp-fw.py (run-539n — sha256-pinned,
+   structurally pre-validated, version exact) into the initrd at the CANONICAL
+   path nvidia/580.178.04/gsp_ga10x.bin (Linux request_firmware layout per
+   firmware_filename_for_abi). Transport proven (run-538n). The blob is
+   75,028,464 bytes; fwimage 71.5 MiB; radix3 total 75,141,120 bytes —
+   stage at order-9 (2 MiB chunks, 36 run descriptors): firmware loads once
+   at boot when contiguous memory is plentiful, so the running-system
+   fragmentation guidance (order-5) does not apply here.
 3. stage_blob_scattered the fwimage; write_boot_payloads into radix3 runs.
 4. execute_sec2_booter_load with real register behavior — watch the exact
    write sequence against the validated choreography.
@@ -317,3 +323,19 @@ validation on real firmware (dynamic _CRS → unavailable fallback expected
 on some AMI boards), DMA coherence/IOMMU state, GPU pre-quiescence before
 WPR2 setup. The vendor oracle suite (966 tests, CI-enforced, run-536n) is
 the regression baseline — any vendor-core patch must keep it green.
+
+
+### Production-blob oracle results (run-539n — read before hardware)
+
+The REAL 580.178.04 gsp_ga10x.bin (sha256 3b89a63f...) has been run through
+the pinned nv_rs_core parse chain host-side: parses clean (17 sections),
+R580 version validation passes, .fwsignature_ga10x present, boot_payload_sizes
+succeeds (fwimage 74,985,472 B, radix3 75,141,120 B). **The parse chain needs
+no further validation — it is production-proven.**
+
+CRITICAL TRAP: BootId::from_pmc_boot(0x1620_00a1, 0x1620_0000) — the constant
+in vendor unit tests — decodes boot42_arch 0x16 = TURING. GA102 silicon is
+arch 0x17. If hardware day copies vendor test constants, signature selection
+looks for .fwsignature_tu10x in a ga10x container and boot fails 0x25 with no
+obvious cause. ALWAYS use the real PMC_BOOT_0/PMC_BOOT_42 register values;
+confirm boot42_arch decodes 0x17 before proceeding.

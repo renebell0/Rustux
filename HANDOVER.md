@@ -14096,3 +14096,37 @@ confirmed findings. Test-invariant defect caught by the first gate:
 spot-check probe i=0 lies inside the magic-overwritten head region so
 it can never equal the pattern byte — probes moved outside both magic
 regions; no production-code change needed.
+
+## run-539n — nvdriver M3: production firmware acquisition + oracle validation (nvdriver-m3-fwacquire)
+
+Hardware-prep closeout — host-side, no silicon needed. tools/fetch-gsp-fw.py:
+downloads NVIDIA-Linux-x86_64-580.178.04.run (397 MiB, official source —
+linux-firmware does NOT carry 580.x for ga102, only 535/570), extracts the
+gsp_ga10x.bin member, sha256-pin-enforced (3b89a63f2e7a0b496113d6e727564e
+902456fd81017b21d35d3eaba76b24dab2, 75,028,464 bytes), ELF-structurally
+validates .fwimage/.fwversion/.fwsignature_ga10x, confirms the version
+string is exactly 580.178.04.
+
+PRODUCTION ORACLE VALIDATION (the deepest pre-silicon proof): the real 75
+MiB blob through the pinned nv_rs_core chain in the host harness — PARSE
+OK (17 sections), validate_version_any(R580) TRUE / R620 FALSE (correctly
+rejects mismatched ABI), .fwsignature_ga10x present (4096B), and
+boot_payload_sizes SUCCEEDS: fwimage 74,985,472 B, radix3 total 75,141,120 B.
+
+INTEGRATION-CRITICAL CATCH: vendor test constant BootId::from_pmc_boot
+(0x1620_00a1, 0x1620_0000) decodes boot42_arch 0x16 = TURING, not Ampere —
+the vendor unit tests never notice because their containers are synthetic.
+GA102 is arch 0x17. With correct arch the production chain validates
+end-to-end; with the wrong one signature_for misses .fwsignature_ga10x
+and boot_payload_sizes fails 0x25. Hardware day MUST read the real
+PMC_BOOT_0/42 and confirm arch 0x17 — do not copy vendor test constants.
+
+Geometry facts: fwimage 71.5 MiB -> 573 runs at order-5, 144 at order-7,
+36 at order-9. Firmware loads ONCE AT BOOT when contiguous memory is
+plentiful — order-9 (2 MiB chunks, 36 descriptors) is the practical choice;
+the order-5 fragmentation guidance applies to running-system allocation,
+not boot-time staging. Canonical blob path is nvidia/580.178.04/gsp_ga10x.bin
+(Linux request_firmware layout, per firmware_filename_for_abi) — NOT the
+path earlier drafts of the integration doc used. Audit run-539n: tool-only
+change, quick scope; supply-chain finding (unpinned digest) FIXED in-rung
+by enforcing BLOB_SHA256/BLOB_SIZE before structural validation.
