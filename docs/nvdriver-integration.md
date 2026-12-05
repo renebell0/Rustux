@@ -139,8 +139,11 @@ Consequences vs the original ladder:
   implemented: canonical-path resolution through the payload store
   (vfiles override initrd, /lib/firmware semantics) plus coherent-DMA
   staging, qemu-proven end-to-end with a generated booter fixture accepted
-  by nv_rs_core's real parse_booter. MSI/MSI-X registration, host-bridge
-  aperture validation, and explicit UC/WC MMIO mappings remain.
+  by nv_rs_core's real parse_booter. MSI/MSI-X registration,
+  host-bridge aperture validation, and explicit UC/WC MMIO mappings remain.
+  The timeout::Io service is complete: OS_TIMER/OS_DELAY expiry through the
+  vendor Session state machine over the TSC clock, GPU-time services
+  fail-closed until the GPU manager exists.
 - **M3 — GSP-RM bring-up on the 3090 Ti** (needs hardware): load the GA102
   GSP firmware blob, boot the GSP, establish the RM-API RPC transport, first
   control call round-trip, clock/telemetry query. Proof: hardware telemetry

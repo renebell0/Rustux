@@ -13435,3 +13435,38 @@ Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
 149 tasks, frames 206776->206776 zero leak, firmware-load/DMA-staging
 selftest true first try, lltest/ioptest clean, exit(1) profile identical
 to baseline.
+
+## nvdriver M2 — timeout::Io completion of the timer/delay service (Dec 5)
+
+The timer rung's HostClock now plugs into nv_rs_core's real timeout
+interface: TimeoutIo implements timeout::Io with monotonic_ns/tick_resolution
+/os_delay_us over the calibrated TSC clock and the four GPU-time services
+fail-closed NOT_SUPPORTED until the GPU manager exists. Policy decisions are
+documented rather than invented: tick resolution is the honest APIC tick
+period (100Hz/10ms — resolution is only ever ADDED to deadlines by the
+vendor Token logic, so coarse-but-honest can never expire early); yield_cpu
+is a PAUSE, exactly cpu_relax on a single-CPU driver context that owns the
+core; journal/deadline events increment observable counters instead of
+dropping silently. The key correctness read: thread_timeout answers
+Ok(NOT_SUPPORTED) because inside vendor check() a non-OK non-EXPIRED status
+is the DESIGNED cannot-decide signal that falls back to the local clock —
+Ok(OK) would suppress the fallback and be a genuine fail-open, Err would
+make every default timeout unusable. The selftest exercises that fallback
+for real: default flags auto-set USE_THREAD_STATE, so every check routes
+through thread_timeout -> NOT_SUPPORTED -> local clock.
+
+Boot proof (timeout_selftest) through the vendor Session/Token state
+machine: a 2ms OS_TIMER session is unexpired immediately and expired after
+a real 13ms (duration+resolution) with exactly one journal event; a 250us
+OS_DELAY session decrements 100us per check and expires deterministically
+on the third; GPU_TIMER begin fails closed both without a gpu id
+(INVALID_STATE) and with one (NOT_SUPPORTED services); a fresh 50ms
+OS_TIMER session survives repeated immediate checks (no premature expiry).
+
+Security posture: scoped quick audit run-509-nvtimeout, no confirmed
+finding, no unsafe added. needs_validation: yield policy if the production
+driver ever runs in preemptible syscall-context threads, tick-resolution
+latency vs real GSP boot timeout budgets. cve-now sweep empty for the
+class. Independence degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, timeout-io selftest true.
