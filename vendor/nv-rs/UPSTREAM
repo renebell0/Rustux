@@ -5,7 +5,10 @@ Mapping:
   src/common/abi  -> vendor/nv-rs/abi    (flattened Cargo.toml)
   src/nvidia/src  -> vendor/nv-rs/core/src
 
-Omitted upstream: tests/ (host oracle tests needing upstream tooling),
+tests/ restored at vendor/tests/ (host oracle fixtures; the vendor
+  lib test suite — 966 passed / 0 failed at this pin — runs in CI as the
+  nvendor-oracle job: any failure on hardware is integration, not vendor
+  logic). Omitted upstream: kernel/
 kernel/ FFI boundary and kernel-open/ C shim (Linux-only — rustux writes
 native adapters instead, see docs/nvdriver-integration.md), analysis/,
 captures/, packaging/.

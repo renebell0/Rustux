@@ -26,6 +26,19 @@ jobs:
     - name: Run tests
       run: cargo test -p klib --verbose
 
+  nvendor-oracle:
+    name: nv-rs-core vendor oracle tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - name: Run vendor oracle tests
+      run: cargo test --lib --manifest-path vendor/nv-rs/core/Cargo.toml
+
   clippy:
     name: Clippy (x86_64-unknown-uefi)
     runs-on: ubuntu-latest
