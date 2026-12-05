@@ -14932,3 +14932,36 @@ degrades not hangs); RUNNABLE-preference can starve PREEMPTED
 slots under a continuous spawn stream (bounded by KTHR_MAX).
 cve-now `preemption timer interrupt race kernel` sweep: one
 unrelated KCSAN spinlock-context hit (CVE-2024-56610) — N/A.
+## lib-mutex (run: ports wave — mutex owner-word protocol, 2026-12-05)
+Scope: kernel/locking/mutex.c plain-mutex core (no ww wound/wait, no
+optimistic spinning, no proxy execution — documented stripped). The
+owner-word protocol: task pointer + WAITERS/HANDOFF/PICKUP flags in the
+low 3 bits; the trylock cmpxchg state machine incl. PICKUP-completion
+(owner==curr clears PICKUP, acquires); first_waiter-anchored circular
+list (same shape as semaphore); the anti-barging handoff protocol —
+first waiter's wake-iteration trylock sets HANDOFF when it cannot
+acquire, forcing the owner's unlock into __mutex_handoff (direct
+transfer with PICKUP armed) instead of free release; the barge window
+itself (non-HANDOFF unlock leaves owner=WAITERS-only, lock effectively
+free, fresh tasks CAN win ahead of the woken waiter — upstream-real and
+selftested); abort-time remove_waiter clearing ALL MUTEX_FLAGS when the
+list empties (incl. a pending HANDOFF).
+Results: 447/447 recorded cases; gate passed; selftest PASS first-try
+(13 groups incl. FIFO wake order, handoff/pickup cycle, barge window +
+handoff demand, sole-waiter-abort all-flags clear, ring shape, deep
+chain); 14/14 digests first build — seventh consecutive immediate
+parity.
+PROCESS LESSON (cost an hour): rust-anything record EXCLUDES root .c
+files containing int main() from the compile set — the harness's
+digest-printing main() silently disqualified wrappers.c, record fell
+back to compiling mutex_core.c alone, all 447 cases KeyError'd. Other
+ports keep the printer in a separate file or use probe harnesses;
+lib-mutex now uses digestprint.c (not a root-level… it IS root-level
+but intentionally so — record only compiles files reachable for the
+unit; digestprint has main so it's excluded, which is fine: it's not
+part of the corpus surface). Rule: never put int main() in wrappers.c.
+cve-now audit: mutex-class CVEs all consumer-side — CVE-2024-35795 +
+CVE-2026-80919 (amdgpu ww_mutex misuse: no ww_acquire_ctx, recursive
+acquire), CVE-2022-48633 (gma500 lock-after-destroy). Nothing in
+mutex.c's owner-word/handoff machinery itself; validates the stripped
+ww layer as the actual risk concentration. Zero findings in ported core.
