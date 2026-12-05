@@ -1,6 +1,6 @@
 # NVdriver integration path — design document
 
-Status: **M0 vendored, M1 probe implemented, first M2 adapter pieces in progress; real-hardware proof pending**.
+Status: **M0/M1/M2 complete; M3 pre-silicon validation COMPLETE (30 rungs, run-504–run-537n); hardware bring-up is the only remaining work**.
 This document lays the path for integrating
 [nvdriver](https://github.com/QuixiAI/nvdriver) — the clean-room
 `#![no_std]` Rust NVIDIA GPU kernel driver (MIT license) — into rustux.
@@ -51,19 +51,24 @@ existing drivers:
 ## What rustux is missing (the gap list)
 
 1. **Memory-type control for GPU BARs** — BAR0/BAR1 are big MMIO + VRAM apertures
-   needing write-combining mappings. Rustux's pageattr/PAT machinery covers
-   basic UC/WB; WC for large apertures must be verified/extended.
+   needing write-combining mappings. CLOSED (M2): PAT programmed with the Linux
+   layout, mm::mark_physmap_uc retypes physmap translations in place,
+   qemu-proven.
 2. **Large contiguous / scatter-gather DMA at GPU scale** — nvdriver allocates
-   multi-MB GPU-visible buffers; rustux's allocator is frame-granular, needs a
-   scatter-gather or contiguous-range layer for this scale.
+   multi-MB GPU-visible buffers; rustux's allocator is frame-granular. CLOSED
+   (run-525/537n): radix3 NV_MEMORY_NONCONTIGUOUS design consumes scattered
+   PageRuns; stage_blob_scattered implements chunked buddy staging.
 3. **The ioctl ABI surface itself** — `/dev/nvidia*` speaks a large RM-API ioctl
    dialect. nvdriver implements it in `nv_rs_core::rmapi` — we inherit the
    implementation, but rustux's ioctl dispatch must route the full command
    space, and user-pointer copying semantics must match (the core expects
    kernel-copied buffers).
-4. **GSP firmware blobs** (Turing+) — large binary payloads; initrd machinery
-   exists, size budget needs review. Pre-GSP targets (Volta/Pascal) need
-   much smaller extracted firmware — the sane first target.
+4. **GSP firmware blobs** (Turing+) — SIZE FACT established: gsp_ga10x.bin
+   580.178.04 is **72 MiB** (gsp_tu10x 29 MiB; 570.x 61-64 MiB). Contiguous
+   staging is impossible (VFILE_MAX 32 MiB); scattered staging is mandatory
+   and implemented (run-537n). Blob transport to the kernel (72 MiB initrd
+   vs split-part vfiles vs disk read) is a hardware-day decision — the
+   scattered staging service accepts any in-memory source slice.
 5. **A test-hardware story** — see below. **This is the true gate.**
 
 ## The gating constraint: test hardware
@@ -237,3 +242,75 @@ on the GA102 host before trusting any of it): invariant-TSC on that
 machine, MMIO memory type on the real BAR0, aperture validation on real
 firmware (dynamic _CRS -> unavailable fallback expected on some AMI
 boards), DMA coherence/IOMMU state, GPU pre-quiescence before WPR2 setup.
+
+
+## FINAL PRE-SILICON ADDENDUM (run-515..run-537n) — hardware-day consumption order
+
+Everything driver-side of the GA102 boot is qemu-validated. This section is
+the authoritative semantic summary; HANDOVER.md has per-rung forensics.
+
+### Validated surface map
+
+| Boot stage | Proof rungs |
+|---|---|
+| VBIOS/fwsec chain (find/parse/patch/sigsel) | m3-fwsec, 518, 521 |
+| Booter binaries: production GA102 ucodes, parse + DMA staging | 516 |
+| SEC2 execution: exact write sequence, secure-bit boundary, bounded timeouts, error distinctness | 529n |
+| FB layout/WPR2 arithmetic, fail-closed | m3-fblayout, 528n (readback verification) |
+| Radix3: sizing, geometry, scattered multi-run placement, 1 GiB cap | m3-radix3, 525 |
+| Ring transport: primitives, fragmentation, production send/recv | m3-ring, 523, 527, 534n |
+| Both ABIs: R580 and R620 framing, orchestration end-to-end | 526, 532n, 533n, 535n |
+| Full boot composition rehearsal: ELF→parse→payloads→plan→execute | 524, 532n/533n |
+| Scattered firmware staging service (72 MiB requirement) | 537n |
+
+### Integration semantics that MUST be respected on hardware day
+
+Each of these was a genuine catch, not documentation filler:
+
+1. **Length-oracle contract** (run-534n): `recv_rpc_reassembled` treats
+   `out_payload.len()` as the EXACT expected response length. Oversized
+   buffers degrade to timeout (0x65), not error — mis-sized response buffers
+   cost debugging time, not crashes.
+2. **Padded MCTP sizing** (run-526): in encrypted mode `mctp_payload_size`
+   pads to whole pages; the unpack slice must span the padding. Boot uses
+   plaintext mode, but any encrypted-session work must pass full ring pages.
+3. **Ring-fill rule** (run-534n): never fill the ring to head==tail —
+   indistinguishable from empty. Producer must stop at RP−1.
+4. **Secure-bit boundary** (run-529n): IMEM chunks below `sec_imem_offset`
+   DMA with secure-bit clear; at/above set. Verified exactly at the boundary.
+5. **Timeout/error distinctness** (run-529n/532n): ERR_TIMEOUT 0x65 vs
+   ERR_GENERIC 0xffff vs propagated rpc_result — never conflate.
+6. **Exact happy-path write count** (run-532n): 10 register writes
+   (2 resets + 3 bootstrap + 4 head publishes + 1 tail) — deviation means
+   the sequence broke; useful as a hardware-day smoke invariant.
+7. **Decode-before-tail-advance** (run-527): corrupt frames must freeze
+   rx_tail; the production recv does this correctly — if hacking on the
+   transport, preserve it.
+
+### ABI decision
+
+The pin targets 580.178.04, but current linux-firmware ships 620.x blobs.
+BOTH ABIs are validated end-to-end — boot whichever firmware generation is
+found on the hardware host. `GspAbiVersion::R620` path is not second-class.
+
+### Hardware-day consumption order
+
+1. ROM extraction (run-517 service) → find_fwsec on the real GA102 ROM →
+   parse/patch chain with production bytes (validated semantics, real input).
+2. Obtain gsp_ga10x.bin (580.178.04 or 620.x) onto the boot medium —
+   decide transport (72 MiB initrd vs split parts vs disk).
+3. stage_blob_scattered the fwimage; write_boot_payloads into radix3 runs.
+4. execute_sec2_booter_load with real register behavior — watch the exact
+   write sequence against the validated choreography.
+5. verify_frts_wpr2 — the acceptance gate comparisons are proven exact.
+6. execute_gsp_boot_with_abi — the 10-write invariant and INIT_DONE
+   handshake; sysinfo layout field-exactness validated.
+7. First real RPC responses through production recv paths.
+
+### Known hardware-validation gates (unchanged, still open)
+
+Invariant-TSC on the GA102 host, MMIO memory type on real BAR0, aperture
+validation on real firmware (dynamic _CRS → unavailable fallback expected
+on some AMI boards), DMA coherence/IOMMU state, GPU pre-quiescence before
+WPR2 setup. The vendor oracle suite (966 tests, CI-enforced, run-536n) is
+the regression baseline — any vendor-core patch must keep it green.
