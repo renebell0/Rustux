@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**683 unique CVEs recorded.**
+**684 unique CVEs recorded.**
 
 ## klib ports
 
@@ -523,6 +523,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-26676 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2024-26732 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2024-26764 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
+| CVE-2024-26768 | nvdriver-m2-acpi |  |
 | CVE-2024-26899 | run-400 | fixed in-tree — enforced `MyLBA == 1`, power-of-2 `esz` `128..=1024` over a 1024B buffer, `first_usable >= 2`, `elba` disjoint from usable LBAs, MBR `start >= 1` + checked math, p… |
 | CVE-2024-26923 | SCM_RIGHTS through a parked stream sendmsg — unix_send_stream_slice took the pre-parsed U… |  |
 | CVE-2024-26923 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |

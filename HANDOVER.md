@@ -13531,3 +13531,27 @@ sweep for the memory-type/aliasing class empty. Independence degraded as
 in run-508.
 
 Gate: `make run` exit 33, frames zero-leak, UC-MMIO selftest true.
+
+## nvdriver M2 — ACPI table infrastructure (aperture-validation arc 1/N)
+
+Host-bridge aperture validation needs the DSDT, and the DSDT's PCI0 _CRS
+is dynamic AML (operation regions, fields, arithmetic — confirmed by
+offline dissection of qemu's real 8526-byte DSDT captured over serial).
+This rung lands the verified table layer the interpreter arc builds on:
+find_table as the shared RSDP->XSDT/RSDT walk (madt() refactored onto it,
+removing the third copy), dsdt() extraction through the FADT with
+X_DSDT/DSDT selection and checksum validation under a wide 1 MiB cap
+(real-hardware DSDTs dwarf the 16 KiB sdt_ok ceiling), and
+validate_tables as a fail-closed firmware inventory — every XSDT entry
+must be non-null, length-sane and checksum-exact, mandatory FACP+APIC
+present, DSDT extraction succeeding, or the whole inventory is rejected.
+Boot hook asserts the inventory in qemu.
+
+Security posture: scoped quick audit run-512-nvacpi, no confirmed finding,
+no unsafe added beyond the pre-existing rd<T> physmap pattern. CVE class:
+CVE-2024-26768 untrusted-ACPI-table overflow — surface closed (fixed
+arrays all explicitly bounded, checksums before content trust).
+Independence degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, table-inventory validation
+passes in qemu.
