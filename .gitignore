@@ -14,6 +14,7 @@ __pycache__/
 ports/lib-hash/libhash.so
 kernel/user/*.o
 kernel/user/*.elf
+kernel/user/vdso.so
 initrd.cpio
 kernel/user/doom.wad
 initrd-doom.cpio

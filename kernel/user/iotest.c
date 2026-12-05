@@ -26,6 +26,7 @@
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
 #include <sys/syscall.h>
+#include <sys/auxv.h>
 #include <time.h>
 #include <utime.h>
 
@@ -2103,6 +2104,93 @@ int main(void) {
             }
             check(saw_chr, "getdents d_type DT_CHR");
             close(dd);
+        }
+    }
+
+    /* vDSO: AT_SYSINFO_EHDR must point at a parseable ELF whose
+     * __vdso_clock_gettime actually runs — the kernel maps the image
+     * and publishes {tick, epoch_base} through the vvar page. */
+    {
+        unsigned long ehdr = getauxval(33 /* AT_SYSINFO_EHDR */);
+        check(ehdr != 0, "auxv AT_SYSINFO_EHDR");
+        if (ehdr != 0) {
+            const unsigned char *e = (const unsigned char *)ehdr;
+            check(e[0] == 0x7f && e[1] == 'E' && e[2] == 'L' &&
+                  e[3] == 'F', "vdso ELF magic");
+            /* ELF64 header: e_phoff@32, e_phentsize@54, e_phnum@56. */
+            const unsigned char *ph = e +
+                *(const unsigned long *)(e + 32);
+            unsigned short phentsize = *(const unsigned short *)(e + 54);
+            unsigned short phnum = *(const unsigned short *)(e + 56);
+            const unsigned char *dyn = 0;
+            for (int i = 0; i < phnum; i++) {
+                const unsigned char *p = ph + (unsigned long)i * phentsize;
+                unsigned int type = *(const unsigned int *)p;
+                if (type == 2 /* PT_DYNAMIC */) {
+                    /* p_vaddr is the absolute prelinked VA. */
+                    dyn = (const unsigned char *)
+                        *(const unsigned long *)(p + 16);
+                }
+            }
+            check(dyn != 0, "vdso PT_DYNAMIC");
+            if (dyn != 0) {
+                unsigned long hash = 0, strtab = 0, symtab = 0;
+                for (const unsigned long *d = (const unsigned long *)dyn;
+                     d[0] != 0; d += 2) {
+                    if (d[0] == 4) hash = d[1];
+                    else if (d[0] == 5) strtab = d[1];
+                    else if (d[0] == 6) symtab = d[1];
+                }
+                check(hash && strtab && symtab, "vdso dyn tags");
+                /* SysV .hash: nbucket@0, nchain@4, buckets@8,
+                 * chains after nbucket*4. elf_hash below. */
+                const unsigned int *hb = (const unsigned int *)hash;
+                const unsigned int *buckets = hb + 2;
+                const unsigned int *chains =
+                    buckets + hb[0];
+                const char *strs = (const char *)strtab;
+                const unsigned char *syms = (const unsigned char *)symtab;
+                unsigned long fnaddr = 0;
+                const char *want = "__vdso_clock_gettime";
+                /* elf_hash */
+                unsigned long h = 0, g;
+                for (const char *c = want; *c; c++) {
+                    h = (h << 4) + (unsigned char)*c;
+                    if ((g = h & 0xf0000000UL)) h ^= g >> 24;
+                    h &= ~g;
+                }
+                for (unsigned int si = buckets[h % hb[0]];
+                     si != 0; si = chains[si]) {
+                    /* Elf64_Sym: st_name@0 u32, st_info@4, st_other@5,
+                     * st_shndx@6, st_value@8 u64, st_size@16. */
+                    const unsigned char *s = syms + (unsigned long)si * 24;
+                    unsigned int noff = *(const unsigned int *)s;
+                    if (!strcmp(strs + noff, want)) {
+                        fnaddr = *(const unsigned long *)(s + 8);
+                        break;
+                    }
+                }
+                check(fnaddr != 0, "vdso symbol lookup");
+                if (fnaddr != 0) {
+                    struct timespec vts, sts;
+                    long (*vfn)(unsigned long, unsigned long) =
+                        (void *)fnaddr;
+                    long vr = vfn(1 /* MONOTONIC */, (unsigned long)&vts);
+                    long sr = syscall(SYS_clock_gettime, 1, &sts);
+                    /* The tick can advance between the two calls —
+                     * allow two 10 ms quanta of skew. */
+                    long long vd = (long long)vts.tv_sec * 1000000000LL +
+                                   vts.tv_nsec;
+                    long long sd = (long long)sts.tv_sec * 1000000000LL +
+                                   sts.tv_nsec;
+                    check(vr == 0 && sr == 0 && vd >= sd - 20000000LL &&
+                          vd <= sd + 20000000LL,
+                          "vdso clock_gettime matches");
+                    /* gettimeofday via auxv-free path: resolve
+                     * __vdso_gettimeofday the same way is overkill —
+                     * clock_gettime matching proves vvar+code. */
+                }
+            }
         }
     }
 
