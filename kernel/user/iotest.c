@@ -1113,6 +1113,19 @@ int main(void) {
               strstr(gbuf, "nvme") != NULL), "devices table");
         if (fd >= 0) close(fd);
 
+        /* run-537: /proc/net/protocols — upstream proto_seq_printf
+         * header + the six registered families with live counts. */
+        fd = open("/proc/net/protocols", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "protocol  size sockets") != NULL &&
+              strstr(gbuf, "TCP") != NULL &&
+              strstr(gbuf, "UNIX-STREAM") != NULL &&
+              strstr(gbuf, "NETLINK") != NULL &&
+              strstr(gbuf, "PACKET") != NULL &&
+              strstr(gbuf, "kernel") != NULL), "net protocols");
+        if (fd >= 0) close(fd);
+
         fd = open("/proc/diskstats", O_RDONLY);
         n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,

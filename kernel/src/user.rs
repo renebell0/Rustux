@@ -31929,9 +31929,9 @@ enum ProcEnt {
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 9] = [
-    b"arp", b"dev", b"netlink", b"packet", b"route", b"sockstat",
-    b"tcp", b"udp", b"unix",
+const PROC_NFILES: [&[u8]; 10] = [
+    b"arp", b"dev", b"netlink", b"packet", b"protocols", b"route",
+    b"sockstat", b"tcp", b"udp", b"unix",
 ];
 
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
@@ -32294,6 +32294,36 @@ fn proc_part_row(
         s.putmem(&cnm[..n]);
         s.putc(b'\n');
     }
+}
+
+/// One /proc/net/protocols row — upstream net/core/sock.c
+/// proto_seq_printf: "%-9s %4u %6d %6ld %-3s %6u %-3s %-10s "
+/// then the caller's 18 flag letters. memory/press/maxhdr/slab
+/// are honest constants for this kernel: no socket-memory
+/// accounting (-1), no pressure hooks (NI), no header reserve
+/// (0), static .bss tables not slab (no), built-in module.
+fn proto_row(
+    s: &mut klib::seqbuf::SeqBuf,
+    name: &[u8],
+    size: usize,
+    inuse: u64,
+    flags: &[u8],
+) {
+    s.printf(
+        b"%-9s %4u %6d %6ld %-3s %6u %-3s %-10s ",
+        &[
+            klib::fmt::Arg::S(name),
+            klib::fmt::Arg::U(size as u64),
+            klib::fmt::Arg::I(inuse as i64),
+            klib::fmt::Arg::I(-1),
+            klib::fmt::Arg::S(b"NI"),
+            klib::fmt::Arg::U(0),
+            klib::fmt::Arg::S(b"no"),
+            klib::fmt::Arg::S(b"kernel"),
+        ],
+    );
+    s.putmem(flags);
+    s.putc(b'\n');
 }
 
 fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
@@ -33212,6 +33242,100 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         ],
                     );
                 }
+            }
+            b"protocols" => {
+                // /proc/net/protocols — net/core/sock.c
+                // proto_seq_printf layout verified against
+                // upstream + a live file. Only families this
+                // kernel registers appear (upstream's absent-
+                // protocol zero rows would fabricate
+                // registrations). obj_size is the real struct
+                // size; inuse counts live slots across all
+                // netns like our sockstat arm; flag strings
+                // copy upstream's per-proto method tables —
+                // our unified socket layer approximates the
+                // same method surface (needs_validation).
+                s.puts(
+                    b"protocol  size sockets  memory press maxhdr  slab module     cl co di ac io in de sh ss gs se re bi br ha uh gp em\n",
+                );
+                let tcp = unsafe {
+                    (*core::ptr::addr_of!(TCPSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let udp = unsafe {
+                    (*core::ptr::addr_of!(UDPSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let (mut ustream, mut udgram) = (0u64, 0u64);
+                {
+                    let us =
+                        unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+                    for k in us.iter().flatten() {
+                        if matches!(k.kind, UnixKind::Dgram { .. }) {
+                            udgram += 1;
+                        } else {
+                            ustream += 1;
+                        }
+                    }
+                }
+                let nl = unsafe {
+                    (*core::ptr::addr_of!(NLSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                let pkt = unsafe {
+                    (*core::ptr::addr_of!(PKTSOCKS))
+                        .iter()
+                        .flatten()
+                        .count() as u64
+                };
+                proto_row(
+                    s,
+                    b"TCP",
+                    core::mem::size_of::<TcpSock>(),
+                    tcp,
+                    b" y  y  y  y  y  y  y  y  y  y  y  y  n  y  y  y  y  y",
+                );
+                proto_row(
+                    s,
+                    b"UDP",
+                    core::mem::size_of::<UdpSock>(),
+                    udp,
+                    b" y  y  y  n  y  y  y  n  y  y  y  y  n  n  y  y  y  n",
+                );
+                proto_row(
+                    s,
+                    b"UNIX-STREAM",
+                    core::mem::size_of::<UnixSock>(),
+                    ustream,
+                    b" y  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n",
+                );
+                proto_row(
+                    s,
+                    b"UNIX",
+                    core::mem::size_of::<UnixSock>(),
+                    udgram,
+                    b" y  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n",
+                );
+                proto_row(
+                    s,
+                    b"NETLINK",
+                    core::mem::size_of::<NlSock>(),
+                    nl,
+                    b" n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n",
+                );
+                proto_row(
+                    s,
+                    b"PACKET",
+                    core::mem::size_of::<PktSock>(),
+                    pkt,
+                    b" n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n",
+                );
             }
             b"tcp" => {
                 // net/ipv4/tcp_ipv4.c get_tcp4_sock — one row per
