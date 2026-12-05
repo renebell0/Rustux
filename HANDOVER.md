@@ -14335,3 +14335,65 @@ resched_kick on a never-online cpu leaves a stale flag (one
 spurious consume if it ever comes up — harmless). cve-now `IPI kick
 per-cpu race interrupt depth` sweep: empty; class covered by prior
 SMP sweeps (Linux-driver races only).
+
+## run-548 — kernel workqueue on APs: first cross-cpu work distribution
+
+The SMP program's first rung where APs do real work. smp.rs gains a
+locked ring + drain loop; nothing else changes — the BSP scheduler,
+TASKS, and every UP assumption stay exactly as they were.
+
+queue_work(f, arg) posts {f,arg} into WORK_Q[32] under WORK_LOCK —
+the kernel's first spinlock, a bounded test-and-test-and-set
+(compare_exchange_weak, 4M-spin budget -> false). A false return
+drops the item into WORK_DROPPED (proof surface, never silent).
+Full ring -> same drop path. On success it kicks a round-robin AP
+(WORK_NEXT % (N_CPUS-1) + 1) with IRQ_IPI — the IPI does no work
+itself, it just interrupts the target's hlt so the drain runs now
+instead of at the next 100 Hz IRQ_APTIMER tick (the tick is the
+latency backstop for every missed edge: pre-hlt pushes, non-dense
+cpu ids, kick targets that were offline).
+
+work_drain() pops up to 8 items per wake into a stack batch under
+the same lock, releases, then runs each fn OUTSIDE the lock — a
+slow work fn can't stall pushers, and work fns may themselves
+queue_work (re-entrant push sees a free lock). AP idle loop in
+ap_entry is now sti; loop { hlt; work_drain(); } — the drain sits
+after every hlt wake so IRQ_IPI kicks and timer ticks both funnel
+through it. Only APs call work_drain today; the BSP's idle path is
+the UP scheduler's block_switch hlt, deliberately untouched —
+BSP stealing is a later rung.
+
+Correctness notes the audit verified: every WORK_Q/HEAD/TAIL access
+is under WORK_LOCK with Acquire/Release pairing (drain reads tail
+once under the lock — no torn read); IRQ handlers never take
+WORK_LOCK so an IRQ inside the critical section can't deadlock;
+the spin budget means a wedged holder degrades to drop/skip, never
+hangs boot or an idle loop; fn pointers are kernel-provenance only
+(same transmute contract as smp::call); f==0 slots are skipped
+(static zero-init, real fn ptrs never null); WORK_PROBE_CAP=32 ==
+WORK_CAP bounds the proof surface. Known v1 limitation, documented
+not hidden: a push landing between work_drain and the next hlt
+consumes its IPI pre-sleep (missed wakeup) — the item waits for the
+tick backstop, <=10 ms; the batch-of-8 cap does the same for bursts
+>8. Both are latency bounds, not correctness bugs.
+
+Boot proof in smp::start: post WORK_PROBES=12 items, delay 300 ms,
+count WORK_DONE/WORK_CPU -> "kernel workqueue 12/12 ran, 12/12 on
+APs (dropped 0)". work_probe is the leaf-ish proof target: records
+current_cpu() (TSC_AUX) into WORK_CPU[arg] then bumps WORK_DONE —
+proves items executed ON APs, not merely dequeued.
+
+Gate: `make run` exit 33, frames 174503->174503 zero leak,
+3/3 APs, echo 4/4, remote call 4/4, shootdown 3/3, ticks 3/3,
+resched kicks 3/3, workqueue 12/12 on APs, smptest ok,
+256/256 fuzz sites clean, clippy clean (only pre-existing
+.intel_syntax warning on the trampoline blob).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings; missed-wakeup + batch-cap recorded as documented v1
+limitations above. cve-now `kernel workqueue race spinlock SMP
+scheduler` sweep: hits are Linux driver races only (watchdog
+refcount tracking, ucsi workqueue-teardown UAF, drm scheduler
+job-pointer race) — all need refcounting/teardown/dynamic-alloc
+machinery this queue deliberately lacks (kernel-lifetime static
+ring, no teardown path). N/A.
