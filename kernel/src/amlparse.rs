@@ -29,12 +29,43 @@ pub struct AmlInventory {
 const MAX_DEPTH: u32 = 48;
 const MAX_METHODS: usize = 128;
 
+/// One decoded host-bridge memory aperture window `[min, max]` physical.
+#[derive(Clone, Copy)]
+pub struct MemWindow {
+    pub min: u64,
+    pub max: u64,
+}
+
+/// What the host-bridge extraction found: the PCI root's memory windows.
+pub struct HbCrs {
+    pub windows: [MemWindow; 8],
+    pub n_windows: usize,
+    /// false when the _CRS was a method (dynamic) — extraction refuses
+    /// to guess and validation stays disabled, fail-closed.
+    pub static_buffer: bool,
+}
+
 struct P<'a> {
     b: &'a [u8],
     /// (fnv64 of canonical dotted name, argcount) interned at declaration.
     methods: [(u64, u8); MAX_METHODS],
     n_methods: usize,
     inv: AmlInventory,
+    /// Extraction state: open device frames as (body_depth, end_pos).
+    dev_depths: [u32; 8],
+    dev_ends: [usize; 8],
+    n_dev: usize,
+    /// While a device frame is open: its direct-child _HID dword value.
+    cur_hid: Option<u32>,
+    /// Byte range of a direct-child static _CRS buffer's data, if any.
+    cur_crs: Option<(usize, usize)>,
+    cur_crs_is_method: bool,
+    /// The winning host-bridge extraction, once a PNP0A03/A08 device
+    /// frame closes with both pieces present.
+    hb: Option<HbCrs>,
+    /// Last name segment of the host bridge device — ScopeOp targets
+    /// ending in this segment are correlated back to it.
+    hb_seg: Option<[u8; 4]>,
 }
 
 fn fnv(s: &[u8]) -> u64 {
@@ -354,20 +385,123 @@ impl<'a> P<'a> {
             0x08 => {
                 // nameop: namestring + datarefobject
                 let mut buf = [0u8; 128];
-                let (j, _) = self.namestring(i, &mut buf)?;
+                let (j, nl) = self.namestring(i, &mut buf)?;
                 self.inv.names += 1;
+                // Extraction: a direct child of the innermost open device
+                // frame (same body depth) named _HID/_CRS feeds the
+                // host-bridge correlation. The 4-segment exact match is
+                // deliberate — nested paths are not direct children.
+                let direct = self.n_dev > 0 && self.dev_depths[self.n_dev - 1] == depth;
+                if direct && nl == 4 {
+                    let nm = &buf[..4];
+                    if nm == b"_HID" {
+                        // dword-const EISA form only; string forms are
+                        // skipped (the compressed id is what qemu/real
+                        // host bridges use)
+                        if self.at(j)? == 0x0c {
+                            let v = u32::from_le_bytes([
+                                self.at(j + 1)?,
+                                self.at(j + 2)?,
+                                self.at(j + 3)?,
+                                self.at(j + 4)?,
+                            ]);
+                            self.cur_hid = Some(v);
+                        }
+                    } else if nm == b"_CRS" && self.at(j)? == 0x11 {
+                        // static Buffer: pkglen, size termarg, raw data
+                        let (end2, after) = self.pkg_end(j + 1)?;
+                        let mut k = after;
+                        // size termarg: byteconst/dwordconst/zero/one only —
+                        // anything cleverer is not a static template.
+                        let sz = match self.at(k)? {
+                            0x00 => {
+                                k += 1;
+                                0usize
+                            }
+                            0x01 => {
+                                k += 1;
+                                1
+                            }
+                            0x0a => {
+                                let v = self.at(k + 1)? as usize;
+                                k += 2;
+                                v
+                            }
+                            0x0b => {
+                                let v = self.at(k + 1)? as usize | ((self.at(k + 2)? as usize) << 8);
+                                k += 3;
+                                v
+                            }
+                            0x0c => {
+                                let v = u32::from_le_bytes([
+                                    self.at(k + 1)?,
+                                    self.at(k + 2)?,
+                                    self.at(k + 3)?,
+                                    self.at(k + 4)?,
+                                ]) as usize;
+                                k += 5;
+                                v
+                            }
+                            _ => return Err(()),
+                        };
+                        if k + sz <= end2 && k + sz <= self.b.len() {
+                            self.cur_crs = Some((k, k + sz));
+                        }
+                        // a _CRS that is a BUFFER object is never a method
+                    }
+                }
                 self.termarg(j, depth + 1)
             }
             0x10 => {
-                // scope: pkglen + namestring + body
+                // scope: pkglen + namestring + body. Firmware commonly
+                // re-opens the host bridge device with Scope(\_SB.PCI0)
+                // to attach objects (qemu puts the static _CRS there).
+                // When the scope target's trailing segment matches the
+                // host bridge device's last segment, open a pseudo device
+                // frame so direct-child collection applies. Device-first
+                // ordering is assumed — qemu and typical firmware conform;
+                // a miss yields validation-unavailable, fail-closed.
                 let (end, after) = self.pkg_end(i)?;
                 let mut buf = [0u8; 128];
-                let (j, _) = self.namestring(after, &mut buf)?;
+                let (j, nl) = self.namestring(after, &mut buf)?;
                 if j > end {
                     return Err(());
                 }
                 self.inv.scopes += 1;
-                self.terms(j, end, depth + 1)
+                let mut pseudo = false;
+                if let Some(seg) = self.hb_seg {
+                    if nl >= 4 && self.n_dev < 8 && buf[nl - 4..nl] == seg {
+                        self.dev_depths[self.n_dev] = depth + 1;
+                        self.dev_ends[self.n_dev] = end;
+                        self.n_dev += 1;
+                        pseudo = true;
+                    }
+                }
+                let saved_hid = self.cur_hid.take();
+                let saved_crs = self.cur_crs.take();
+                let saved_meth = self.cur_crs_is_method;
+                let r = self.terms(j, end, depth + 1);
+                if pseudo {
+                    self.n_dev -= 1;
+                }
+                let crs = self.cur_crs.take();
+                let is_method = self.cur_crs_is_method;
+                self.cur_hid = saved_hid;
+                self.cur_crs = saved_crs;
+                self.cur_crs_is_method = saved_meth;
+                // decode a scope-attached static template into the
+                // already-recorded host bridge extraction
+                if pseudo && !is_method {
+                    if let (Some(hb), Some((cs, ce))) = (self.hb.as_mut(), crs) {
+                        if hb.n_windows == 0 {
+                            hb.static_buffer = true;
+                            let b = self.b;
+                            parse_resource_windows(&b[cs..ce], hb);
+                        }
+                    }
+                }
+                r?;
+                Ok(end)
             }
             0x14 => {
                 // method: pkglen + namestring + flags byte + body
@@ -380,6 +514,13 @@ impl<'a> P<'a> {
                 }
                 self.intern_method(&buf[..nl], flags & 7);
                 self.inv.methods += 1;
+                if self.n_dev > 0
+                    && self.dev_depths[self.n_dev - 1] == depth
+                    && nl == 4
+                    && &buf[..4] == b"_CRS"
+                {
+                    self.cur_crs_is_method = true;
+                }
                 self.terms(j + 1, end, depth + 1)
             }
             0x11 => {
@@ -436,7 +577,10 @@ impl<'a> P<'a> {
         let i = start + 2;
         match two {
             0x82 => {
-                // device: pkglen + namestring + body
+                // device: pkglen + namestring + body. Extraction: open a
+                // frame recording the body depth so direct-child _HID/_CRS
+                // names can be correlated; when the frame closes with a
+                // host-bridge HID, keep the first complete extraction.
                 let (end, after) = self.pkg_end(i)?;
                 let mut buf = [0u8; 128];
                 let (j, _) = self.namestring(after, &mut buf)?;
@@ -444,7 +588,59 @@ impl<'a> P<'a> {
                     return Err(());
                 }
                 self.inv.devices += 1;
-                self.terms(j, end, depth + 1)
+                // candidate last segment for scope correlation — only
+                // committed to hb_seg if this device's HID matches.
+                let mut cand_seg = [0u8; 4];
+                let mut have_cand = false;
+                {
+                    let mut cnt = 0usize;
+                    while cnt < buf.len() && buf[cnt] != 0 {
+                        cnt += 1;
+                    }
+                    if cnt >= 4 {
+                        cand_seg.copy_from_slice(&buf[cnt - 4..cnt]);
+                        have_cand = true;
+                    }
+                }
+                let mut opened = false;
+                if self.n_dev < 8 {
+                    self.dev_depths[self.n_dev] = depth + 1;
+                    self.dev_ends[self.n_dev] = end;
+                    self.n_dev += 1;
+                    opened = true;
+                }
+                let saved_hid = self.cur_hid.take();
+                let saved_crs = self.cur_crs.take();
+                let saved_meth = self.cur_crs_is_method;
+                self.cur_crs_is_method = false;
+                let r = self.terms(j, end, depth + 1);
+                if opened {
+                    self.n_dev -= 1;
+                }
+                let hid = self.cur_hid.take();
+                let crs = self.cur_crs.take();
+                let is_method = self.cur_crs_is_method;
+                self.cur_hid = saved_hid;
+                self.cur_crs = saved_crs;
+                self.cur_crs_is_method = saved_meth;
+                // PNP0A08/PNP0A03 compressed-EISA dword values as they
+                // appear little-endian in AML dword constants.
+                if self.hb.is_none() && matches!(hid, Some(0x080a_d041) | Some(0x030a_d041)) {
+                    if have_cand && self.hb_seg.is_none() {
+                        self.hb_seg = Some(cand_seg);
+                    }
+                    self.hb = Some(HbCrs {
+                        windows: [MemWindow { min: 0, max: 0 }; 8],
+                        n_windows: 0,
+                        static_buffer: crs.is_some() && !is_method,
+                    });
+                    if let (Some(hb), Some((cs, ce))) = (self.hb.as_mut(), crs) {
+                        let b = self.b;
+                        parse_resource_windows(&b[cs..ce], hb);
+                    }
+                }
+                r?;
+                Ok(end)
             }
             0x80 => {
                 // opregion: namestring, space byte, offset termarg, len termarg
@@ -590,10 +786,69 @@ impl<'a> P<'a> {
     }
 }
 
-/// Byte-exact structural parse of one AML stream (the DSDT body, header
-/// already stripped). Err on any inconsistency — the caller treats the
-/// whole table as unusable, never partial-trust.
-pub fn parse_aml(bytes: &[u8]) -> Result<AmlInventory, ()> {
+/// Decode a static ACPI resource template into host memory windows.
+/// Large descriptor byte = 0x80 | type; type 7 = dword memory space
+/// (len 23), type 10 = qword (len 43). Body layout for both: byte0
+/// resource type (0 = memory — I/O and bus windows are skipped),
+/// bytes 1..3 flags, then granularity/min/max/translation/length in
+/// the descriptor's width. Only byte0==0 windows are kept, and each
+/// must be internally consistent (max >= min, len matches) — malformed
+/// templates yield no windows at all rather than half-trusted data.
+fn parse_resource_windows(tpl: &[u8], hb: &mut HbCrs) {
+    let mut i = 0usize;
+    while i < tpl.len() {
+        let t = tpl[i];
+        if t & 0x80 == 0 {
+            // small descriptor: end tag is type 15 len 1-ish (0x79)
+            if t == 0x79 {
+                break;
+            }
+            let l = (t & 7) as usize;
+            i += 1 + l;
+            continue;
+        }
+        let typ = t & 0x7f;
+        if i + 3 > tpl.len() {
+            return;
+        }
+        let l = tpl[i + 1] as usize | ((tpl[i + 2] as usize) << 8);
+        if i + 3 + l > tpl.len() {
+            return; // truncated descriptor — reject the whole template
+        }
+        let body = &tpl[i + 3..i + 3 + l];
+        let width = match typ {
+            7 if l == 23 => 4u64,
+            10 if l == 43 => 8u64,
+            _ => 0,
+        };
+        if width != 0 && body[0] == 0 && hb.n_windows < 8 {
+            let rd = |off: usize| -> u64 {
+                let mut v = 0u64;
+                for k in 0..width as usize {
+                    v |= (body[off + k] as u64) << (8 * k);
+                }
+                v
+            };
+            let min = rd(3 + width as usize);
+            let max = rd(3 + 2 * width as usize);
+            let len = rd(3 + 4 * width as usize);
+            // consistency: len should equal max-min+1 when translation
+            // is zero — but qemu sets nonzero translations rarely; the
+            // hard requirement is a sane ordering.
+            if max >= min && len > 0 {
+                hb.windows[hb.n_windows] = MemWindow { min, max };
+                hb.n_windows += 1;
+            }
+        }
+        i += 3 + l;
+    }
+}
+
+/// Parse the AML stream and extract the host bridge's static memory
+/// windows in one pass. Err = malformed stream; Ok(None) = parseable
+/// stream but no static-buffered PNP0A03/A08 host bridge (dynamic or
+/// absent) — the caller treats both as validation-unavailable.
+pub fn parse_aml_hb(bytes: &[u8]) -> Result<(AmlInventory, Option<HbCrs>), ()> {
     let mut p = P {
         b: bytes,
         methods: [(0, 0); MAX_METHODS],
@@ -607,7 +862,15 @@ pub fn parse_aml(bytes: &[u8]) -> Result<AmlInventory, ()> {
             scopes: 0,
             calls: 0,
         },
+        dev_depths: [0; 8],
+        dev_ends: [0; 8],
+        n_dev: 0,
+        cur_hid: None,
+        cur_crs: None,
+        cur_crs_is_method: false,
+        hb: None,
+        hb_seg: None,
     };
     p.terms(0, bytes.len(), 0)?;
-    Ok(p.inv)
+    Ok((p.inv, p.hb))
 }

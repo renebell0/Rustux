@@ -1416,15 +1416,42 @@ pub(crate) fn rustux_main(
             let bytes = unsafe {
                 core::slice::from_raw_parts(crate::mm::pmap(phys) as *const u8, len as usize)
             };
-            match amlparse::parse_aml(&bytes[36..]) {
-                Ok(inv) => {
+            match amlparse::parse_aml_hb(&bytes[36..]) {
+                Ok((inv, hb)) => {
                     kprintln!(
                         con,
                         "rustux: acpi: AML byte-exact dev={} meth={} opr={} fld={} nam={} scp={} cal={}",
                         inv.devices, inv.methods, inv.opregions, inv.fields,
                         inv.names, inv.scopes, inv.calls
                     );
-                    inv.devices > 0 && inv.methods > 0
+                    if let Some(hb) = &hb {
+                        let mut ok = inv.devices > 0 && inv.methods > 0;
+                        if hb.static_buffer && hb.n_windows > 0 {
+                            for w in &hb.windows[..hb.n_windows] {
+                                kprintln!(
+                                    con,
+                                    "rustux: acpi: host-bridge mem window {:#x}-{:#x}",
+                                    w.min, w.max
+                                );
+                            }
+                            let rep = nvdriver::validate_apertures(&hb.windows[..hb.n_windows]);
+                            kprintln!(
+                                con,
+                                "rustux: acpi: aperture validation dev={} bars={} viol={} skip={}",
+                                rep.devices, rep.bars, rep.violations, rep.skipped_unassigned
+                            );
+                            // Fail-closed in both directions: a violation
+                            // means firmware misrouted a BAR; zero checked
+                            // BARs means the oracle validated nothing.
+                            ok = ok && rep.violations == 0 && rep.bars > 0;
+                        } else {
+                            kprintln!(con, "rustux: acpi: host bridge _CRS dynamic -- aperture validation unavailable");
+                        }
+                        ok
+                    } else {
+                        kprintln!(con, "rustux: acpi: no static host-bridge _CRS -- aperture validation unavailable");
+                        inv.devices > 0 && inv.methods > 0
+                    }
                 }
                 Err(()) => {
                     kprintln!(con, "rustux: acpi: AML structural parse REJECTED");

@@ -1204,3 +1204,90 @@ pub fn dma_selftest() -> bool {
     }
     true
 }
+
+// --- Host-bridge aperture validation (M2) ---------------------------------
+//
+// The positive half of the BAR-routing question: a PCI memory BAR is only
+// addressable if it sits inside a memory window the host bridge decodes
+// downstream, as firmware declares in the PCI root's _CRS. Negative
+// validation (BAR not inside RAM) already happens at nvidia_bar0 sizing;
+// this closes the other direction for every device on the bus, using the
+// static resource template extracted by amlparse. Fail-closed: when the
+// template is dynamic/unparseable the caller treats validation as
+// unavailable rather than passed.
+
+/// Result counts for the aperture cross-check.
+pub struct ApertureReport {
+    pub devices: u32,
+    pub bars: u32,
+    pub violations: u32,
+    pub skipped_unassigned: u32,
+}
+
+/// Validate every enabled memory BAR on the PCI bus against the host
+/// bridge windows `[min,max]` physical. A nonzero memory BAR base outside
+/// all windows is a violation: firmware has routed it somewhere the host
+/// bridge does not decode — writes would be dropped or misrouted.
+/// Unassigned (zero) BARs are skipped: absence of a resource is not
+/// misrouting. I/O BARs and memory-decode-disabled devices are out of
+/// scope. Pure config-space reads — no BAR is ever written.
+pub fn validate_apertures(windows: &[crate::amlparse::MemWindow]) -> ApertureReport {
+    let mut rep = ApertureReport {
+        devices: 0,
+        bars: 0,
+        violations: 0,
+        skipped_unassigned: 0,
+    };
+    let inside = |base: u64| windows.iter().any(|w| base >= w.min && base <= w.max);
+    for bus in 0..=255u8 {
+        for dev in 0..32u8 {
+            let vendor = crate::pci::read16(bus, dev, 0, 0);
+            if vendor == 0xffff {
+                continue;
+            }
+            let nfun = if crate::pci::read8(bus, dev, 0, 0x0e) & 0x80 != 0 { 8 } else { 1 };
+            for f in 0..nfun {
+                if crate::pci::read16(bus, dev, f, 0) == 0xffff {
+                    continue;
+                }
+                rep.devices += 1;
+                // memory decode disabled -> BAR values are inert
+                if crate::pci::read16(bus, dev, f, 4) & 0x2 == 0 {
+                    continue;
+                }
+                let htype = crate::pci::read8(bus, dev, f, 0x0e) & 0x7f;
+                let nbar = if htype == 1 { 2u8 } else { 6u8 };
+                let mut slot = 0u8;
+                while slot < nbar {
+                    let bar = crate::pci::bar_raw(bus, dev, f, slot);
+                    if bar == 0 {
+                        slot += 1;
+                        continue;
+                    }
+                    if bar & 1 != 0 {
+                        slot += 1; // I/O BAR — out of scope
+                        continue;
+                    }
+                    let is64 = (bar >> 1) & 3 == 2;
+                    let lo = (bar & !0xf) as u64;
+                    let hi = if is64 {
+                        crate::pci::bar_raw(bus, dev, f, slot + 1) as u64
+                    } else {
+                        0
+                    };
+                    let base = lo | (hi << 32);
+                    if base == 0 {
+                        rep.skipped_unassigned += 1;
+                    } else {
+                        rep.bars += 1;
+                        if !inside(base) {
+                            rep.violations += 1;
+                        }
+                    }
+                    slot += if is64 { 2 } else { 1 };
+                }
+            }
+        }
+    }
+    rep
+}
