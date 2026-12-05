@@ -13303,3 +13303,14 @@ only; real BAR MMIO behavior remains hardware-gated.
 - Audit: scoped self-audit — every listed major cross-checked against an actual rdev mint site (0x103-0x109, 0x500-0x502, 0xac8/0xafa/10:237, 0xd40, 21:N, 0x1d00, 128|136:N, 229, 243, 7, 8, 11, 65, 254, 259); static literal, no indexing; needs_validation: none — registry is compile-time and matches the mint table 1:1.
 - Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, devices table probe green.
 - CI note: this rung's push also carried the nstest.c <sys/ioctl.h> fix — GCC 14's implicit-function-declaration error had been failing every CI run since run-511.
+
+## run-537 — /proc/net/protocols: the per-protocol socket registry
+
+- PROC_NFILES 9->10 adding protocols — rides Net plumbing; one proc_fill arm emits upstream net/core/sock.c proto_seq_printf layout: header row then "% -9s %4u %6d %6ld %-3s %6u %-3s %-10s " + 18 flag letters, verified against a live /proc/net/protocols. Format subtlety: upstream's "%2c " per flag renders TWO spaces between letters — the literals encode the doubled spacing.
+- Rows for the families this kernel registers: TCP, UDP, UNIX-STREAM, UNIX (dgram+listen+fresh split from Stream via UnixKind), NETLINK, PACKET. obj_size is real core::mem::size_of::<TcpSock/UdpSock/UnixSock/NlSock/PktSock>; inuse counts live table slots globally (matching sockstat's unfiltered convention); memory=-1, press=NI, maxhdr=0, slab=no, module=kernel — honest constants, no socket-memory accounting exists.
+- Flag strings copy upstream's per-proto method tables (TCP/UDP y/y/n mixes, unix/netlink/packet all-n) — our unified socket layer approximates the same method surface; documented needs_validation, not method-for-method.
+- Absent families (TCPv6/UDPv6/RAW/UDPLITE) honestly omitted rather than emitting upstream's zero-registration rows — fabricating a registered proto row would lie.
+- Probe: iotest checks the header, TCP and UNIX rows, and the two-space flag separators.
+- cve-now `proc net protocols sock diag` + `procfs information disclosure` sweeps: no applicable hits — class: info disclosure — protocol names/sizes/counts only, no pointers, same class as already-exposed sockstat.
+- Audit: scoped self-audit — iter().flatten() counts bounded by static table sizes, snapshot-at-open SeqBuf, no allocations, no per-proto state exposed beyond counts; needs_validation: flag strings approximate upstream method tables, inuse counts all netns (consistent with sockstat, diverges from upstream's per-netns file — pre-existing model).
+- Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, `net protocols ok`; one kbdtest canonical-read FAIL = known headless kbdfeed timing flake (passed runs 534-536, unrelated path).
