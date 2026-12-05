@@ -13624,3 +13624,19 @@ The vendor tree embeds the real GA102 SEC2 Booter Load/Unload ucodes — MIT-lic
 ## run-517 — PCI expansion-ROM extraction service (M3 VBIOS prerequisite)
 
 VBIOS/fwsec chain needs a ROM extraction host service before hardware day; pci::rom_bar probes config 0x30 with the run-504/515 transient discipline (type-0 headers only — 0x30 is not ROM on bridges, memory decode+busmaster quieted, decode-enable cleared before the 0xfffff800 mask write, original+command restored and verified), size sanity-bounded (power-of-two 2KiB-64MiB, natural base alignment); rom_structure_valid is the pure structural floor (0x55AA, declared-size-in-window, PCIR pointer in-bounds + tag) downstream find_fwsec builds on — nothing executes ROM content; machine fix: qemu exposes no ROM by default on the test machine (iPXE roms exist on host but outside qemu's search path and CI reproducibility cannot depend on host packages), so a deterministic 2KiB synthetic fixture roms/test-rom.bin with correct PCIR structure (Intel 8086:10d3 matching the e1000e) attaches via romfile= — extraction proof identical since qemu handles romfile content through the same BAR sizing/decode/window machinery as a factory ROM; negative evidence: pre-fixture boot correctly failed closed (selftest false, assert halted boot — the gate actually gates).
+
+## nvdriver-m3-fblayout — FB-layout/WPR2 arithmetic validation (GA102 GSP prep)
+
+Pure-logic integration proof of the vendor's `fb_layout_for_family`/`place_wpr2`/`fill_wpr_meta`
+chain against RTX 3090 Ti-realistic parameters (24 GiB FB, 24 KiB boot ucode, 33 MiB GSP-RM ELF).
+Validated invariants: strict bottom-up ordering (nonwpr guard < wpr2 < heap < elf < boot < frts < vga),
+WPR2 spanning exactly heap..frts-end (nouveau nvkm_gsp semantics — the locked region includes FRTS),
+elf 64 KiB alignment vs heap/wpr2 1 MiB (cross-checked against vendor unit vectors at ga10x_gsp.rs:1299:
+frts 0x5ffe00000, boot 0x5ffdfa000 for the 6 GiB example), all regions inside the FB, checked-arithmetic
+fail-closed (0/u32::MAX/<256 MiB floor/oversized ELF all Err, never wrap). WPR-meta handoff fields
+verified field-for-field against the layout the SEC2 booter consumes. Hardware note for the GA102
+session: usable_fb_mb and the vga_workspace register bit-3 form select vga_addr — bit3-clear takes
+fb_size - 1 MiB, bit3-set uses (vga_workspace & 0xffffff00) << 8 if >= fb_size - 2 MiB else 128 KiB
+below FB end. Audit run-518-fblayout scoped quick: no confirmed finding; cve-now sweep empty
+(framebuffer layout integer-overflow class — vendor arithmetic already checked_sub throughout, this
+rung pins the invariants so hardware-session misuse fails the boot assertion rather than corrupting FB).

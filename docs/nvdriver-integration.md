@@ -214,8 +214,10 @@ should consume it in this order, plugging the M2 adapters as noted:
    `run_hs`) — Services trait needs: RegisterIo (done), DMA64 (done),
    timeout::Io (done), delay (done) — the M2 adapter set was scoped to
    exactly this consumer.
-4. **FB layout + WPR2** (`FbLayout` in ga10x_gsp) — needs host physical
-   memory carve-out; interact with the frame allocator carefully (WPR2
+4. **FB layout + WPR2** (`FbLayout` in ga10x_gsp) — arithmetic validated
+   in qemu (nvdriver-m3-fblayout): ordering/alignment/fail-closed invariants
+   pinned with RTX 3090 Ti-realistic parameters; vga_workspace bit-3
+   semantics documented in HANDOVER. Still hardware-side: host physical
    must be invisible to the CPU after boot — security boundary).
 5. **GSP-RM RPC transport** — libos/circular buffer over the WPR2 shared
    memory, then `initialize_engines` (bringup.rs state machine).
