@@ -13819,3 +13819,20 @@ addresses in run order (format corrected from masked assumption after reading
 vendor source — entries carry no flags), zero-fill beyond image end, short-run
 fail-closed (never a wild PTE), level/page/alignment rejection. Audit
 run-525-multirun scoped quick: no confirmed findings; cve-now sweep empty.
+
+## nvdriver-m3-r620 — R620 transport framing validation
+
+The 620.x ABI validated (current linux-firmware ships 620.x blobs — the hardware
+session may need this rather than R580): MCTP+NVDM encapsulation round-trips
+byte-exact in plaintext (0x18 hdr) and encrypted (0x28 hdr) layouts, auth-tag
+placement at 0x10..0x20, nvdm_type propagation, multi-page elem_count sizing,
+and every rejection point — bad magic, SEEN staleness distinctly rejected
+(replay/rewrite confusion class), truncated sizing, length mismatch. Audit
+run-526-r620 scoped quick: no confirmed findings; hunter pass caught a
+tautological control pre-gate (replaced with the multi-page sizing test);
+boot-stack check (256 KiB) documented against the run-519 lesson; cve-now
+sweep empty. KEY INTEGRATION SEMANTIC discovered via host-side repro harness:
+encrypted-mode mctp_payload_size is padded to WHOLE PAGES — unpack callers
+must pass the padded span (production passes full ring pages); unpadded
+handoff fails closed. The host cargo harness linking nv_rs_core directly is
+a reusable fast-debug method for future vendor-logic integration questions.
