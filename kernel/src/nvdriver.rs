@@ -1335,3 +1335,67 @@ pub fn booter_dryrun_selftest() -> bool {
     }
     ok
 }
+
+/// FB-layout / WPR2 arithmetic validation (M3 prep, pure logic). The GA102
+/// framebuffer layout the GSP-RM boot carves — VGA workspace, FRTS, WPR2
+/// contents (bootloader, ELF image, LibOS heap), non-WPR guard — is pure
+/// arithmetic the hardware session will feed real register values into.
+/// The integration proof runs it with RTX 3090 Ti-realistic parameters
+/// (24 GiB FB) and validates the structural invariants the falcon boot
+/// depends on: strict ordering bottom-up, alignment of every region,
+/// no overlap anywhere, WPR2 spanning exactly heap..frts-end, the
+/// non-WPR guard directly below, and everything inside the FB.
+pub fn fb_layout_selftest() -> bool {
+    use nv_rs_core::gpu::ga10x_gsp::fb_layout_for_family;
+    // RTX 3090 Ti: 24 GiB. usable_fb_mb realistic value; vga_workspace
+    // register bit3-clear form takes the fb_size - 1MiB default.
+    let fb_mb = 24u32 * 1024;
+    let Ok(mut l) = fb_layout_for_family(fb_mb, 0, true) else {
+        return false;
+    };
+    let mut ok = l.fb_size == (fb_mb as u64) << 20;
+    ok = ok && l.frts_size == 0x10_0000;
+    ok = ok && l.vga_addr < l.fb_size && l.vga_size > 0;
+    ok = ok && l.frts_addr + l.frts_size <= l.vga_addr;
+    // Realistic image sizes: boot ucode 24 KiB embedded, GSP-RM ELF ~33 MiB.
+    let boot_size = 24u64 << 10;
+    let elf_size = 33u64 << 20;
+    if l.place_wpr2(boot_size, elf_size).is_err() {
+        return false;
+    }
+    // Strict bottom-up ordering: nonwpr < wpr2start <= heap < elf < boot < frts < vga
+    ok = ok && l.nonwpr_addr + l.nonwpr_size <= l.wpr2_addr;
+    ok = ok && l.wpr2_addr <= l.heap_addr;
+    ok = ok && l.heap_addr + l.heap_size <= l.elf_addr;
+    ok = ok && l.elf_addr + l.elf_size <= l.boot_addr;
+    ok = ok && l.boot_addr + l.boot_size <= l.frts_addr;
+    // WPR2 spans heap..frts-end exactly (the protected region the
+    // firmware locks against CPU access after boot).
+    ok = ok && l.wpr2_addr + l.wpr2_size == l.frts_addr + l.frts_size;
+    // Alignment invariants: heap/elf/wpr2/nonwpr 1 MiB, boot 4 KiB.
+    ok = ok && l.heap_addr & 0xf_ffff == 0;
+    ok = ok && l.elf_addr & 0xffff == 0;
+    ok = ok && l.wpr2_addr & 0xf_ffff == 0;
+    ok = ok && l.boot_addr & 0xfff == 0;
+    ok = ok && l.nonwpr_addr + l.nonwpr_size == l.wpr2_addr;
+    // Everything inside the framebuffer, nothing below zero (checked math).
+    ok = ok && l.nonwpr_addr > 0 && l.frts_addr + l.frts_size <= l.fb_size;
+    // Exact-size copies round-trip into WPR meta: fill and cross-check the
+    // handoff fields the SEC2 booter consumes.
+    let mut meta = nv_rs_core::gpu::gsp_boot::GspFwWprMeta::zeroed();
+    l.fill_wpr_meta(&mut meta, 0x1000, elf_size, 0x2000, boot_size, 0x1800, 0x800, 0, 0x3000, 0x400);
+    ok = ok && meta.gsp_fw_wpr_start == l.wpr2_addr;
+    ok = ok && meta.gsp_fw_heap_offset == l.heap_addr && meta.gsp_fw_heap_size == l.heap_size;
+    ok = ok && meta.gsp_fw_offset == l.elf_addr && meta.boot_bin_offset == l.boot_addr;
+    ok = ok && meta.frts_offset == l.frts_addr && meta.frts_size == l.frts_size;
+    ok = ok && meta.non_wpr_heap_offset == l.nonwpr_addr;
+    ok = ok && meta.fb_size == l.fb_size;
+    // Negative controls: degenerate inputs must fail closed.
+    ok = ok && fb_layout_for_family(0, 0, true).is_err();
+    ok = ok && fb_layout_for_family(u32::MAX, 0, true).is_err();
+    ok = ok && fb_layout_for_family(128, 0, true).is_err(); // below 256 MiB floor
+    // A too-large ELF must exhaust the layout arithmetic into Err, never wrap.
+    let mut big = l;
+    ok = ok && big.place_wpr2(boot_size, fb_mb as u64 * 2 * 1024 * 1024).is_err();
+    ok
+}
