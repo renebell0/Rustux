@@ -1101,6 +1101,14 @@ pub unsafe fn rdmsr(msr: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+/// Current CR4 (SMEP/SMAP/PAE/OSXSAVE/... feature bits).
+pub fn read_cr4() -> u64 {
+    let v: u64;
+    // SAFETY: CR4 read is always legal in ring 0.
+    unsafe { core::arch::asm!("mov {}, cr4", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
 /// Current CR3 (PML4 physical base, flags in low 12 bits).
 const MSR_EFER: u32 = 0xc000_0080;
 const MSR_STAR: u32 = 0xc000_0081;

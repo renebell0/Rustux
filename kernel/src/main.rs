@@ -46,6 +46,7 @@ mod pio;
 mod rand;
 mod rtc;
 mod sound;
+mod smp;
 mod surgeon;
 mod syscall;
 mod uart;
@@ -1324,12 +1325,17 @@ pub(crate) fn rustux_main(
     // all sit inside usable RAM and must be excluded explicitly.
     let mut resv = [(0u64, 0u64); 8];
     resv[0] = (carve, carve_end);
-    let nr = 1 + extra_reserved.len().min(resv.len() - 1);
+    // Leave one slot for the SMP trampoline pages: 0x8000..0xa000 must
+    // never reach the buddy — an AP SIPI'd onto a reallocated page
+    // would execute whatever landed there.
+    let nr = 1 + extra_reserved.len().min(resv.len() - 2);
     // Subtraction in add_range must land on page boundaries or the buddy
     // seeds blocks at unaligned bases — round each reservation outward.
     for (d, s) in resv[1..nr].iter_mut().zip(&extra_reserved[..nr - 1]) {
         *d = (s.0 & !(mm::PAGE - 1), (s.1 + mm::PAGE - 1) & !(mm::PAGE - 1));
     }
+    resv[nr] = (0x8000, 0xa000);
+    let nr = nr + 1;
     for r in &resv[..nr] {
         kprintln!(con, "rustux:   resv {:#010x}..{:#010x}", r.0, r.1);
     }
@@ -2061,6 +2067,12 @@ pub(crate) fn rustux_main(
     // (the balloonfeed script hits `balloon 1008` early in boot)
     // reads as a 4K-frame "leak" the deflate repays mid-suite.
     user::dev_init();
+    // SMP bring-up: SIPI every non-BSP MADT processor into the parked
+    // AP loop. Runs once all BSP init is done and before the scheduler
+    // takes over — APs idle in hlt until a later rung schedules them.
+    // Placed before the leak-window baseline like dev_init: the AP
+    // stacks are kernel-lifetime allocations, never freed.
+    smp::start(&mut con);
     let before = kalloc::free_frames() + virtio::balloon_held();
     let mut queued = 0u32;
     // Capture the fninit FPU image tasks start from — must run

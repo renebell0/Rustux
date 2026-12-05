@@ -1,0 +1,415 @@
+//! smp — application-processor bring-up (INIT-SIPI-SIPI).
+//!
+//! `-smp N` gives N MADT processor records; the BSP SIPIs each remaining
+//! one into a real-mode trampoline page below 1 MiB. The trampoline is
+//! a NOP sled (the SIPI start offset carries the AP's low APIC-id nibble
+//! at bits [11:8], so all sixteen 256-byte slots must reach the code)
+//! plus a position-independent 16 -> 32 -> 64-bit stub that runs on the
+//! BSP's own PML4 — the identity map makes kernel text, the mailbox,
+//! and the AP stacks reachable at their physical addresses — then calls
+//! `ap_entry`, which restores the per-CPU MSRs/LAPIC and parks in `hlt`.
+//!
+//! This rung is bring-up only: APs get no scheduler slot, no LAPIC
+//! timer (TICKS/vvar_tick stay BSP-only), and share the BSP's TSS/IDT —
+//! safe while every IRQ is routed to the BSP's LAPIC id. Per-CPU TSS,
+//! scheduler state, and TLB shootdown are later rungs.
+
+use crate::{acpi, apic, cpu, kalloc, mm, Console};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// Trampoline code page — SIPI vector is the page frame number.
+const TRAMP_PHYS: u64 = 0x8000;
+/// Data page: GDT @0x00, gdtr @0x20, mailbox params @0x40.
+const DATA_PHYS: u64 = 0x9000;
+const TRAMP_PAGE: u32 = (TRAMP_PHYS >> 12) as u32;
+/// The blob lands at the tail of the code page so every 256-byte SIPI
+/// slot NOP-slides into it.
+const CODE_OFF: usize = 0xf00;
+const MAX_APS: usize = 8;
+
+// Mailbox offsets inside the data page (absolute addrs in the stub).
+const P_CR3: usize = 0x9040;
+const P_ENTRY: usize = 0x9048;
+const P_STACK: usize = 0x9050;
+const P_CPUID: usize = 0x9058;
+const P_APICID: usize = 0x9060;
+const P_ACK: usize = 0x9068;
+const P_CR4: usize = 0x9070;
+const P_APICBASE: usize = 0x9078;
+/// Debug scratch — ap_entry writes stage/id snapshots the BSP prints
+/// on ack timeout (bring-up diagnostics; rides the same reserved page).
+const P_DEBUG: usize = 0x90a0;
+
+/// Online-CPU count including the BSP — cpuinfo's processor lines.
+static N_CPUS: AtomicU32 = AtomicU32::new(1);
+static AP_ONLINE: [AtomicU64; MAX_APS] = [const { AtomicU64::new(0) }; MAX_APS];
+static AP_APICID: [AtomicU32; MAX_APS] = [const { AtomicU32::new(0) }; MAX_APS];
+
+pub fn cpu_count() -> u32 {
+    N_CPUS.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)] // consumed by the scheduler rung
+pub fn ap_online(slot: usize) -> bool {
+    slot < MAX_APS && AP_ONLINE[slot].load(Ordering::Acquire) != 0
+}
+
+#[allow(dead_code)] // consumed by the scheduler rung
+pub fn ap_apic_id(slot: usize) -> u32 {
+    if slot < MAX_APS {
+        AP_APICID[slot].load(Ordering::Acquire)
+    } else {
+        0
+    }
+}
+
+core::arch::global_asm!(
+    r#"
+.intel_syntax noprefix
+
+/* Position-independent AP trampoline. Every memory reference is an
+ * absolute physical address — the blob is copied to 0x8f00 and the CPU
+ * arrives with an arbitrary CS base (the SIPI slot), so nothing may be
+ * RIP- or CS-relative. All targets live in the first MiB, reachable in
+ * real mode (ds=0) and under the identity half of kernel_pml4. */
+/* The blob is copied to the low trampoline page and executed THERE —
+ * the image copy is pure data. Keeping it out of any executable
+ * section matters twice over: enforce_wx would mark it R-X for no
+ * reason, and surgeon's TEXT_LO/TEXT_HI (last exec section wins)
+ * would shrink to this 153-byte stub and refuse every real .text
+ * fuzz site. */
+.section .smptramp,"a"
+.code16
+.global smp_tramp_start
+smp_tramp_start:
+    cli
+    cld
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    lgdt [0x9020]
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    /* ljmp 0x08:pm32 — ptr16:32 form (66h) so the offset is 32 bits. */
+    .byte 0x66, 0xea
+    .long (0x8f00 + pm32 - smp_tramp_start)
+    .word 0x08
+
+.code32
+    .balign 8
+pm32:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    /* CR4 straight from the BSP's value (PAE|PGE|OSFXSR|OSXMMEXCPT|
+     * SMEP|UMIP|... whatever cpu::init armed). */
+    mov eax, [0x9070]
+    mov cr4, eax
+    /* CR3 = the BSP kernel PML4 (carved below 4 GiB, so a 32-bit load
+     * suffices); it identity-maps this page, the data page, kernel
+     * text, and every AP stack. */
+    mov eax, [0x9040]
+    mov cr3, eax
+    /* EFER: LME | NXE | SCE — rdmsr/wrmsr keep the high dword. */
+    mov ecx, 0xc0000080
+    rdmsr
+    or eax, (1<<8) | (1<<11) | (1<<0)
+    wrmsr
+    /* CR0: PG|WP|NE|MP|PE, clear EM|TS. */
+    mov eax, cr0
+    and eax, ~((1<<2) | (1<<3))
+    or eax, (1<<31) | (1<<16) | (1<<5) | (1<<1) | 1
+    mov cr0, eax
+    .byte 0xea
+    .long (0x8f00 + lm64 - smp_tramp_start)
+    .word 0x18
+
+.code64
+    .balign 8
+lm64:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    xor ax, ax
+    mov fs, ax
+    mov gs, ax
+    mov ebx, 0x9040
+    mov rsp, [rbx + 0x10]
+    /* uefi-msvc ABI: integer args arrive in rcx, rdx — NOT the SysV
+     * rdi/rsi. (Loading rdi/rsi left the callee reading rcx, which
+     * still held pm32's EFER-MSR constant 0xc0000080.) */
+    mov rcx, [rbx + 0x18]
+    mov rdx, [rbx + 0x20]
+    mov rax, [rbx + 0x08]
+    call rax
+1:  cli
+    hlt
+    jmp 1b
+.global smp_tramp_end
+smp_tramp_end:
+"#
+);
+
+unsafe extern "C" {
+    static smp_tramp_start: u8;
+    static smp_tramp_end: u8;
+}
+
+/// Delay in microseconds from the calibrated TSC (rtc::tsc_hz). Falls
+/// back to a raw spin count when the PIT calibration is unavailable —
+/// INIT/SIPI timing must never collapse to zero.
+fn delay_us(us: u64) {
+    let hz = crate::rtc::tsc_hz();
+    if hz == 0 {
+        for _ in 0..us.saturating_mul(2_000) {
+            core::hint::spin_loop();
+        }
+        return;
+    }
+    let ticks = us.saturating_mul(hz) / 1_000_000;
+    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+    while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < ticks {
+        core::hint::spin_loop();
+    }
+}
+
+fn write_phys64(phys: u64, v: u64) {
+    // SAFETY: phys is inside the reserved low-memory trampoline pages,
+    // reachable through the physmap.
+    unsafe { (mm::pmap(phys) as *mut u64).write_volatile(v) };
+}
+
+/// Copy the NOP sled + code blob + GDT into the low pages once.
+fn install_trampoline(con: &mut Console) -> bool {
+    let start = core::ptr::addr_of!(smp_tramp_start) as usize;
+    let end = core::ptr::addr_of!(smp_tramp_end) as usize;
+    let len = end - start;
+    // The blob must fit the page tail [0xf00, 0x1000).
+    if len == 0 || len > 0x100 {
+        crate::kprintln!(
+            *con,
+            "rustux: smp: trampoline blob {} bytes exceeds 256",
+            len
+        );
+        return false;
+    }
+    // NOP sled across every SIPI slot, then the blob at the tail.
+    let sled = mm::pmap(TRAMP_PHYS) as *mut u8;
+    // SAFETY: TRAMP_PHYS..+0xf00 is the reserved trampoline page.
+    unsafe { core::ptr::write_bytes(sled, 0x90, CODE_OFF) };
+    // SAFETY: sled+CODE_OFF .. +len stays inside the same 4 KiB page.
+    unsafe {
+        core::ptr::copy_nonoverlapping(start as *const u8, sled.add(CODE_OFF), len)
+    };
+
+    // GDT at DATA_PHYS+0: null, 32-bit code, flat data, 64-bit code.
+    let gdt: [u64; 4] = [
+        0,
+        0x00cf_9a00_0000_ffff, // code32: base 0, 4 GiB, D/B=1
+        0x00cf_9200_0000_ffff, // data:   base 0, 4 GiB, RW
+        0x00af_9a00_0000_ffff, // code64: L=1, D=0
+    ];
+    for (i, &d) in gdt.iter().enumerate() {
+        write_phys64(DATA_PHYS + i as u64 * 8, d);
+    }
+    // GDTR at +0x20: 16-bit limit, 32-bit base (m16&32 form).
+    // SAFETY: data page reserved; base < 4 GiB.
+    unsafe {
+        let p = mm::pmap(DATA_PHYS + 0x20) as *mut u8;
+        p.write_volatile(0x1f); // limit = 4*8-1
+        p.add(1).write_volatile(0);
+        p.add(2).write_volatile(DATA_PHYS as u8);
+        p.add(3).write_volatile((DATA_PHYS >> 8) as u8);
+        p.add(4).write_volatile((DATA_PHYS >> 16) as u8);
+        p.add(5).write_volatile((DATA_PHYS >> 24) as u8);
+    }
+    true
+}
+
+/// Rust entry for each AP — the trampoline `call`s here with
+/// rcx=cpu_id, rdx=apic_id (uefi-msvc ABI) on the AP's private stack,
+/// interrupts still off. Diverges: the AP parks in `hlt` for the rest
+/// of the boot.
+#[no_mangle]
+pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
+    // Stage markers + the ids the AP actually decoded, for the BSP's
+    // ack-timeout diagnostics.
+    unsafe {
+        (mm::pmap(P_DEBUG as u64) as *mut u64)
+            .write_volatile(0xdead_0000_0000_0001);
+        (mm::pmap((P_DEBUG + 8) as u64) as *mut u64)
+            .write_volatile((cpu_id << 32) | apic_id);
+    }
+    // Per-CPU MSRs the BSP set once but every core owns privately:
+    // syscall STAR/LSTAR/SFMASK + zeroed FS/GS bases.
+    cpu::init_syscall(crate::syscall::entry_addr());
+    // IA32_APIC_BASE: INIT can clear the enable bit — restore the BSP's
+    // exact value (xAPIC MMIO base or x2APIC mode) from the mailbox.
+    // SAFETY: mailbox page is physmap-reachable and was written by the BSP.
+    let ab = unsafe { (mm::pmap(P_APICBASE as u64) as *const u64).read_volatile() };
+    if ab != 0 {
+        // SAFETY: APIC_BASE is a per-CPU MSR; the value came from the BSP.
+        unsafe { cpu::wrmsr(0x1b, ab) };
+    }
+    unsafe {
+        (mm::pmap(P_DEBUG as u64) as *mut u64)
+            .write_volatile(0xdead_0000_0000_0002);
+    }
+    apic::ap_init();
+    unsafe {
+        (mm::pmap(P_DEBUG as u64) as *mut u64)
+            .write_volatile(0xdead_0000_0000_0003);
+    }
+    let slot = cpu_id as usize;
+    if slot < MAX_APS {
+        AP_ONLINE[slot].store(0xffff_0000_0000_0000 | apic_id, Ordering::Release);
+        AP_APICID[slot].store(apic_id as u32, Ordering::Release);
+    }
+    N_CPUS.fetch_add(1, Ordering::AcqRel);
+    unsafe {
+        (mm::pmap(P_DEBUG as u64) as *mut u64)
+            .write_volatile(0xdead_0000_0000_0004);
+    }
+    // The mailbox ack doubles as the online flag the BSP polls.
+    // SAFETY: mailbox is a shared low page; the write is release-ordered
+    // after the slot stores above.
+    unsafe {
+        (mm::pmap(P_ACK as u64) as *mut u64)
+            .write_volatile(0xffff_0000_0000_0000 | cpu_id);
+    }
+    unsafe {
+        (mm::pmap(P_DEBUG as u64) as *mut u64)
+            .write_volatile(0xdead_0000_0000_0005);
+    }
+    // Park: LAPIC is up with all LVTs masked, so `sti` can only deliver
+    // an NMI/spurious — both handled by the shared IDT. `hlt` sleeps
+    // until one arrives; the loop re-parks after it.
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    loop {
+        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Bring up every enabled non-BSP processor in the MADT. Called once
+/// after the interrupt layer is live; no-op on single-CPU firmware.
+pub fn start(con: &mut Console) {
+    let Some(m) = acpi::madt() else {
+        return;
+    };
+    let bsp = apic::lapic_id();
+    let mut aps = [0u32; MAX_APS];
+    let mut nap = 0usize;
+    for &id in &m.procs[..m.n_procs] {
+        let id = id as u32;
+        if id == bsp || aps[..nap].contains(&id) {
+            continue;
+        }
+        if nap >= MAX_APS {
+            break;
+        }
+        aps[nap] = id;
+        nap += 1;
+    }
+    if nap == 0 {
+        crate::kprintln!(*con, "rustux: smp: single processor (BSP apic {})", bsp);
+        return;
+    }
+    if !install_trampoline(con) {
+        crate::kprintln!(*con, "rustux: smp: trampoline install failed -- APs stay off");
+        return;
+    }
+
+    // INIT every AP first so firmware-left state can't leak into the
+    // trampoline, then the SDM's reset window.
+    for &id in &aps[..nap] {
+        apic::init_ipi(id);
+    }
+    delay_us(10_000);
+
+    let entry = ap_entry as *const () as u64;
+    let cr3 = mm::kernel_pml4();
+    let cr4 = cpu::read_cr4();
+    // SAFETY: IA32_APIC_BASE is a valid MSR on every x86_64 with an APIC.
+    let apic_base = unsafe { cpu::rdmsr(0x1b) };
+
+    let mut online = 0usize;
+    for (i, &apic_id) in aps[..nap].iter().enumerate() {
+        // Per-AP resources: a private 16 KiB stack (order-2 block).
+        let Some(stack) = kalloc::alloc_frames(2) else {
+            crate::kprintln!(*con, "rustux: smp: cpu{} stack alloc failed", i + 1);
+            continue;
+        };
+        // 64 B below the block top: the uefi-msvc ABI gives the callee a
+        // 32 B shadow space ABOVE rsp at the call — it must land inside
+        // the allocation, not past its end.
+        let stack_top = stack + 4 * mm::PAGE - 64;
+
+        // Patch the mailbox for this AP, clear its ack, fence, SIPI.
+        write_phys64(P_CR3 as u64, cr3);
+        write_phys64(P_ENTRY as u64, entry);
+        write_phys64(P_STACK as u64, stack_top);
+        write_phys64(P_CPUID as u64, (i + 1) as u64);
+        write_phys64(P_APICID as u64, apic_id as u64);
+        write_phys64(P_ACK as u64, 0);
+        write_phys64(P_CR4 as u64, cr4);
+        write_phys64(P_APICBASE as u64, apic_base);
+        write_phys64(P_DEBUG as u64, 0);
+        write_phys64((P_DEBUG + 8) as u64, 0);
+        core::sync::atomic::fence(Ordering::SeqCst);
+
+        apic::sipi(apic_id, TRAMP_PAGE);
+        delay_us(200);
+        if unsafe { (mm::pmap(P_ACK as u64) as *const u64).read_volatile() } == 0 {
+            apic::sipi(apic_id, TRAMP_PAGE);
+        }
+        // Wait for the ack — ~50 ms ceiling keeps a dead AP from
+        // hanging the boot proof. Falls back to a fixed TSC budget
+        // when the PIT calibration is unavailable.
+        let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+        let hz = crate::rtc::tsc_hz();
+        let wait = if hz != 0 { hz / 20 } else { 400_000_000 };
+        let mut ack = 0u64;
+        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < wait {
+            ack = unsafe { (mm::pmap(P_ACK as u64) as *const u64).read_volatile() };
+            if ack != 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if ack == (0xffff_0000_0000_0000 | (i + 1) as u64) {
+            online += 1;
+            crate::kprintln!(
+                *con,
+                "rustux: smp: cpu{} online (apic {}, slot {})",
+                i + 1,
+                apic_id,
+                i + 1
+            );
+        } else {
+            // SAFETY: mailbox pages are physmap-reachable.
+            let dbg = unsafe { (mm::pmap(P_DEBUG as u64) as *const u64).read_volatile() };
+            let ids = unsafe { (mm::pmap((P_DEBUG + 8) as u64) as *const u64).read_volatile() };
+            crate::kprintln!(
+                *con,
+                "rustux: smp: cpu{} (apic {}) did NOT ack -- ack={:#x} stage={:#x} ids={:#x} hz={} tsc={}",
+                i + 1,
+                apic_id,
+                ack,
+                dbg,
+                ids,
+                hz,
+                unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0)
+            );
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: {}/{} application processors online",
+        online,
+        nap
+    );
+}
