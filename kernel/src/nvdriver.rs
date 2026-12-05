@@ -1596,3 +1596,141 @@ pub fn ring_transport_selftest() -> bool {
     kalloc::free_frames_order(phys, ORDER);
     ok
 }
+
+/// VBIOS/fwsec chain validation (M3 prep — the FIRST step of hardware
+/// bring-up). The real GA102 path reads the expansion ROM, walks PCI images,
+/// finds the BIT table, follows the falcon-ucode table to FWSEC's v3
+/// descriptor, and derives the HsUcode load geometry. A fixture validated
+/// offline against a read-by-read replica of the vendor parser is built in
+/// memory here and run through the REAL find_fwsec/parse_fwsec: positive
+/// parse with exact field decode, plus negative controls at every rejection
+/// point of both functions.
+fn build_fwsec_fixture(rom: &mut [u8]) {
+    fn w16(b: &mut [u8], o: usize, v: u16) {
+        b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w32(b: &mut [u8], o: usize, v: u32) {
+        b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    // PCI ROM header: sig, PCIR pointer, single last image kind 0x70.
+    w16(rom, 0, 0xaa55);
+    w16(rom, 0x18, 0x40);
+    w16(rom, 0x40 + 0x10, 16); // 8 KiB image in 512-byte units
+    rom[0x40 + 0x14] = 0x70;
+    rom[0x40 + 0x15] = 0x80; // last image
+    // BIT table at 0x100: one 'p' v2 entry pointing at the falcon table.
+    rom[0x100..0x105].copy_from_slice(&[0xff, 0xb8, b'B', b'I', b'T']);
+    rom[0x109] = 6; // entry_len
+    rom[0x10a] = 1; // entries
+    let e = 0x10c;
+    rom[e] = b'p';
+    rom[e + 1] = 2;
+    w16(rom, e + 2, 4);
+    w16(rom, e + 4, 0x80); // vbios addr holding the table pointer
+    w32(rom, 0x80, 0x180); // falcon ucode table at 0x180
+    // Falcon table: header 4, entry len 6, count 1, one FWSEC (0x85) entry.
+    rom[0x181] = 4;
+    rom[0x182] = 6;
+    rom[0x183] = 1;
+    rom[0x184] = 0x85;
+    w32(rom, 0x186, 0x200); // fwsec descriptor at 0x200
+    // FWSEC v3 descriptor: valid bit, version 3, size 0x2c+384.
+    let size = 0x2c + 384u32;
+    w32(rom, 0x200, 1 | (3 << 8) | (size << 16));
+    w32(rom, 0x208, 0x40); // pkc / dmem_sign
+    w32(rom, 0x20c, 0x100); // interface (< dmem_load)
+    w32(rom, 0x210, 0x10000); // imem_phys
+    w32(rom, 0x214, 0x400); // imem_load
+    w32(rom, 0x21c, 0x20000); // dmem_phys
+    w32(rom, 0x220, 0x200); // dmem_load
+    w16(rom, 0x224, 1); // engine_id (SEC2 bit)
+    rom[0x226] = 2; // ucode_id
+    rom[0x227] = 1; // sig_count
+    w16(rom, 0x228, 5); // fuse_ver
+}
+
+pub fn fwsec_selftest() -> bool {
+    use nv_rs_core::gpu::ga10x_gsp::{find_fwsec, parse_fwsec};
+    const ORDER: usize = 1; // 8 KiB
+    let Some(phys) = kalloc::alloc_frames(ORDER) else {
+        return false;
+    };
+    // SAFETY: owned frames for the duration, physmap-mapped.
+    let rom = unsafe { core::slice::from_raw_parts_mut(mm::pmap(phys) as *mut u8, PAGE as usize * 2) };
+    for b in rom.iter_mut() {
+        *b = 0;
+    }
+    build_fwsec_fixture(rom);
+    let mut ok = true;
+    let mut desc_ok = false;
+    match find_fwsec(rom) {
+        Ok(v) => {
+            desc_ok = v.desc == 0x200 && v.image0_size == 8192;
+            match parse_fwsec(rom, &v) {
+                Ok(f) => {
+                    let u = &f.ucode;
+                    ok = ok && u.imem_size == 0x400 && u.imem_base == 0x10000;
+                    ok = ok && u.dmem_size == 0x200 && u.dmem_base == 0x20000;
+                    ok = ok && u.image_len == 0x600;
+                    ok = ok && u.dmem_sign == 0x40 && u.sig_count == 1;
+                    ok = ok && u.sig_base_img == 0x440 && u.fuse_ver == 5;
+                    ok = ok && u.engine_id == 1 && u.ucode_id == 2;
+                    ok = ok && f.interface == 0x100;
+                    ok = ok && f.rom_image == 0x200 + 0x2c + 384;
+                    ok = ok && f.rom_image_len == 0x600;
+                    // fuse_register: engine_id bit0 (SEC2) -> 0x824140 + (id-1)*4.
+                    ok = ok && u.fuse_register() == Ok(0x824144);
+                }
+                Err(_) => ok = false,
+            }
+        }
+        Err(_) => ok = false,
+    }
+    ok = ok && desc_ok;
+
+    // Negative controls — each rejection point of the chain, on copies.
+    let mut bad = [0u8; 4096];
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    // 1. ROM signature corrupt -> BadMagic. NOTE: 0xaa55 little-endian
+    // is bytes 55 aa -- corruption must actually differ.
+    bad[0] = 0x00;
+    ok = ok && find_fwsec(&bad[..2048]).is_err();
+    // 2. BIT signature gone -> NotFound.
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    bad[0x102] = b'X';
+    ok = ok && find_fwsec(&bad[..2048]).is_err();
+    // 3. 'p' entry version wrong -> no table -> NotFound.
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    bad[0x10d] = 1;
+    ok = ok && find_fwsec(&bad[..2048]).is_err();
+    // 4. FWSEC app id absent -> NotFound.
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    bad[0x184] = 0x99;
+    ok = ok && find_fwsec(&bad[..2048]).is_err();
+    // 5. descriptor valid-bit clear -> parse Unsupported.
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    bad[0x200] = 0;
+    if let Ok(v) = find_fwsec(&bad[..2048]) {
+        ok = ok && parse_fwsec(&bad[..2048], &v).is_err();
+    } else {
+        ok = false;
+    }
+    // 6. interface >= dmem_load -> BadLayout.
+    bad[..2048].copy_from_slice(&rom[..2048]);
+    bad[0x20c..0x210].copy_from_slice(&0x200u32.to_le_bytes());
+    if let Ok(v) = find_fwsec(&bad[..2048]) {
+        ok = ok && parse_fwsec(&bad[..2048], &v).is_err();
+    } else {
+        ok = false;
+    }
+    // 7. truncated ROM: the chain must not complete — either the walk
+    // fails or the parse hits the truncated span. Both fail closed.
+    let trunc_ok = match find_fwsec(&rom[..0x300]) {
+        Ok(v) => parse_fwsec(&rom[..0x300], &v).is_err(),
+        Err(_) => true,
+    };
+    ok = ok && trunc_ok;
+
+    kalloc::free_frames_order(phys, ORDER);
+    ok
+}

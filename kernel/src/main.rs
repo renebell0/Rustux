@@ -2102,6 +2102,9 @@ pub(crate) fn rustux_main(
     let nv_ring = nvdriver::ring_transport_selftest();
     kprintln!(con, "rustux: nvdriver: ring transport/framing selftest {nv_ring}");
     assert!(nv_ring);
+    let nv_fwsec = nvdriver::fwsec_selftest();
+    kprintln!(con, "rustux: nvdriver: VBIOS/fwsec chain selftest {nv_fwsec}");
+    assert!(nv_fwsec);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
