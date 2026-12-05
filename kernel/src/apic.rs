@@ -29,6 +29,10 @@ pub const IRQ_VNET: u64 = 0xf4;
 pub const IRQ_NVME: u64 = 0xf5;
 /// Fixed-vector inter-processor interrupt (SMP TLB shootdown / resched).
 pub const IRQ_IPI: u64 = 0xf6;
+/// Per-CPU LAPIC timer tick — APs only. Deliberately NOT IRQ_TIMER:
+/// that vector's stub builds a user UCtx and runs the UP scheduler,
+/// which an AP parked in kernel context must never enter.
+pub const IRQ_APTIMER: u64 = 0xf7;
 /// Spurious interrupt vector — hardware requires the low nibble be 0xf.
 pub const IRQ_SPURIOUS: u64 = 0xff;
 
@@ -38,6 +42,9 @@ pub static TICKS: AtomicU64 = AtomicU64::new(0);
 pub static PIT_TICKS: AtomicU64 = AtomicU64::new(0);
 
 static LAPIC_BASE: AtomicU64 = AtomicU64::new(0);
+/// LAPIC timer input frequency measured by init() — APs reuse it to
+/// arm their own periodic timers without re-calibrating against the PIT.
+static LAPIC_HZ: AtomicU64 = AtomicU64::new(0);
 /// When the CPU/firmware put the LAPIC in x2APIC mode the MMIO window is
 /// dead — every register access must go through MSRs 0x800+off/16 instead.
 static X2APIC: AtomicBool = AtomicBool::new(false);
@@ -167,6 +174,10 @@ fn irq_dispatch_inner(vec: u64) {
             crate::smp::ipi_isr();
             eoi();
         }
+        IRQ_APTIMER => {
+            crate::smp::ap_timer_tick();
+            eoi();
+        }
         IRQ_SPURIOUS => {} // per spec: no EOI on a spurious interrupt
         _ => eoi(),
     }
@@ -241,7 +252,29 @@ pub fn init() -> Option<u64> {
     // mode is undefined and would storm the IRQ path.
     lwrite(LAPIC_LVT_TIMER, (1 << 17) | IRQ_TIMER as u32); // periodic
     lwrite(LAPIC_TMRINIT, (hz / HZ).max(1) as u32);
+    LAPIC_HZ.store(hz, Ordering::Relaxed);
     Some(hz)
+}
+
+/// Arm the calling AP's LAPIC timer on IRQ_APTIMER — the per-cpu
+/// periodic wake the scheduler program builds on. Runs on the AP
+/// itself (every LAPIC register is per-cpu); the BSP keeps its 0xf0
+/// sched path. No-op when init() never measured a frequency.
+pub fn ap_timer_arm() {
+    // BSP keeps IRQ_TIMER: re-vectoring it to IRQ_APTIMER would
+    // silently starve the scheduler of ticks.
+    if crate::smp::current_cpu() == 0 {
+        return;
+    }
+    let hz = LAPIC_HZ.load(Ordering::Relaxed);
+    if hz == 0 {
+        return;
+    }
+    lwrite(LAPIC_TMRDIV, 0x3); // divide by 16, same split as init()
+    lwrite(LAPIC_TMRINIT, (hz / HZ).max(1) as u32);
+    // Unmask last: ap_init() left LVT_TIMER masked, so nothing can
+    // fire until this write lands.
+    lwrite(LAPIC_LVT_TIMER, (1 << 17) | IRQ_APTIMER as u32);
 }
 
 // ---------------------------------------------------------------------------
