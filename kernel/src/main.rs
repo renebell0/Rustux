@@ -2150,6 +2150,9 @@ pub(crate) fn rustux_main(
     let nv_scat = nvdriver::scattered_stage_selftest();
     kprintln!(con, "rustux: nvdriver: scattered staging selftest {nv_scat}");
     assert!(nv_scat);
+    let nv_bigfw = nvdriver::bigfw_transport_selftest();
+    kprintln!(con, "rustux: nvdriver: bigfw transport selftest {nv_bigfw}");
+    assert!(nv_bigfw);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the
@@ -2278,7 +2281,11 @@ fn load_initrd() -> (Option<(u64, usize)>, InitrdVerify) {
     /// ~800KB each, so this grew with the real-binary suite. The
     /// run-130 archive crossed 30MiB; the demo ISO's initrd carries
     /// the 48MiB install image on top (~81MiB), so headroom again.
-    const MAX_INITRD: usize = 128 << 20;
+    /// run-538n: the test initrd reached 121MiB on its own, and the
+    /// GA102 hardware session must additionally carry the 72MiB
+    /// gsp_ga10x.bin blob — 128MiB cannot hold both. 256MiB costs
+    /// only reserved LOADER_DATA pages on machines with real RAM.
+    const MAX_INITRD: usize = 256 << 20;
 
     let mut sfs =
         match uefi::boot::get_image_file_system(uefi::boot::image_handle()) {
