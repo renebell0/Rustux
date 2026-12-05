@@ -14283,3 +14283,33 @@ Definitive sweep had flagged exactly 2 drifted ports. Resolution:
   mm/migrate CVE-2025-22015), none in lib/xarray.c or lib/maple_tree.c
   proper; the ported fixes are faithful mirrors of upstream master and
   the digest corpus proves behavioral equivalence. Zero findings.
+
+## ports-timer-wheel: first wave-2 port — kernel/time/timer.c wheel core
+
+Wave 2 opens. Unit chosen by user: timer wheels. Model per the roadmap:
+distilled extraction (`timer_wheel.c` — verbatim upstream function bodies
+with locking/per-cpu/nohz/debug stripped, single base, harness jiffies)
++ scalar harness (`wrappers.c`: 192-handle pool, xorshift-driven op seqs,
+canonical digest over wheel state + expiry order) + sentinel-based drift
+detection (byte-identity inapplicable to a distilled extraction).
+
+- Extraction scope: calc_index/calc_wheel_index geometry, enqueue/
+  internal_add, detach/detach_if_pending, forward_timer_base, full
+  __mod_timer incl. the same-bucket fast path + REDUCE/PENDING_ONLY
+  semantics, delete/shutdown, collect_expired_timers cascade,
+  next_pending_bucket/timer_recalc_next_expiry, expire_timers,
+  __run_timers. LVL_DEPTH=9 (HZ>100).
+- Port: 667 lines Rust, index-chain hlist fidelity (head-insert order,
+  cascade move order, reverse-level expire order), wrapping time_before
+  semantics. 664/664 recorded cases, gate passed, selftest passes.
+- CAUGHT BY SELFTEST, invisible to digests: MOD_TIMER_NOTPENDING is
+  0x04 not 0x01 — wrong constant made add_timer a silent no-op yet BOTH
+  sides agreed (digest equality can't see shared extraction bugs;
+  behavior-verifying selftests are mandatory for wave 2 — now part of
+  verify-all). Also recalc tail + detach_if_pending sentinel fixed to
+  verbatim during extraction review.
+- audit: cve-now timer sweep — all hits are consumer lifecycle bugs
+  (CVE-2024-46786 fscache, CVE-2026-53192 ALSA, CVE-2026-139218 tipc:
+  the delete-before-free contract), NONE in the wheel itself; port
+  preserves the shutdown-blocks-rearm contract exactly (selftested).
+  Zero findings.

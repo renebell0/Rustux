@@ -210,6 +210,14 @@ added `hex_to_bin`/`hex2bin`/`bin2hex`). 327 tests; audit run-20 clean.
 
 ### Wave 2 — core services (custom shims needed)
 
+**Started**: `lib-timer-wheel` (kernel/time/timer.c wheel core) — distilled
+extraction model: verbatim function bodies minus environmental machinery,
+sentinel drift detection, 664/664 corpus green. Extraction lesson: digest
+parity cannot catch shared-extraction bugs (the MOD_TIMER_NOTPENDING=0x04
+constant was wrong in BOTH sides) — behavior-verifying selftests are
+mandatory for every wave-2 unit.
+
+
 Timer wheels, workqueues, sched policy math (deadline calc, fair scheduling
 decisions), slab allocator internals, buddy allocator, waitqueues, futex hash
 logic. Each needs a hand-written userspace shim exposing the unit's contract;
