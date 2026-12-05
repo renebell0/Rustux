@@ -122,6 +122,9 @@ Consequences vs the original ladder:
   identifying the card on the RTX test machines. Zero writes to hardware;
   because BAR sizing requires config writes, BAR-length/resource validation is
   explicitly deferred to M2 hardware validation.
+  UPDATE run-514: host-bridge aperture validation DONE — static _CRS
+  extraction (device-frame + scope-reopen correlation) and read-only BAR
+  cross-check, qemu-proven viol=0. M2 adapter layer COMPLETE.
 - **M2 — adapter layer** (needs hardware): native-Rust implementations of the
   facility set — PCI/BAR access, DMA allocation, MSI registration, timers,
   firmware loading. Sized by the C shim's 7.5k lines but much of it is
@@ -145,7 +148,9 @@ Consequences vs the original ladder:
   qemu-proven) and so is the structural AML parser (byte-exact validated
   opcode walker, oracle-proven against qemu's real DSDT offline before
   the Rust port). Next: the evaluation engine for the dynamic PCI0 _CRS
-  (operation regions, fields, arithmetic), then the aperture cross-check
+  (operation regions, fields, arithmetic) — SUPERSEDED run-514: qemu's PCI0
+  _CRS is a static buffer, extraction replaced evaluation; dynamic-template
+  hardware falls back to validation-unavailable, fail-closed. Cross-check
   itself. UC memory-type control is complete: PAT programmed with the
   Linux layout, mm::mark_physmap_uc retypes physmap translations in place
   (split-on-demand, no aliasing window), qemu-proven on owned frames;
