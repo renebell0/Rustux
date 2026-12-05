@@ -2083,6 +2083,9 @@ pub(crate) fn rustux_main(
     let nv_fw = nvdriver::firmware_selftest();
     kprintln!(con, "rustux: nvdriver: firmware-load/DMA-staging selftest {nv_fw}");
     assert!(nv_fw);
+    let nv_bootdry = nvdriver::booter_dryrun_selftest();
+    kprintln!(con, "rustux: nvdriver: production-booter dryrun selftest {nv_bootdry}");
+    assert!(nv_bootdry);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
         // PIVOT: an installed root with a boot binary wins over the

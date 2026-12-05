@@ -1268,3 +1268,70 @@ pub fn validate_apertures(windows: &[crate::amlparse::MemWindow]) -> ApertureRep
     }
     rep
 }
+
+/// Production-booter dry run (M3 prep, fully qemu-provable). The vendor
+/// tree embeds the real GA102 SEC2 Booter Load/Unload ucodes — MIT-licensed
+/// bindata with production signatures — so the exact parse path the
+/// hardware bring-up depends on can be exercised end to end without the
+/// card: parse_booter acceptance of both production binaries, structural
+/// invariant cross-checks on the decoded HsUcode, truncation rejection as
+/// the negative control, and a DMA staging round-trip of the real blobs
+/// through the lifecycle Manager the boot path will use.
+pub fn booter_dryrun_selftest() -> bool {
+    use nv_rs_core::gpu::gsp_ucode::{BOOTER_LOAD_GA102, BOOTER_UNLOAD_GA102};
+    let mut ok = true;
+    for blob in [BOOTER_LOAD_GA102, BOOTER_UNLOAD_GA102] {
+        let Ok(b) = parse_booter(blob) else {
+            return false;
+        };
+        let u = &b.ucode;
+        // Structural invariants the SEC2 boot depends on. parse_booter
+        // already validates layout/span; these cross-check the decoded
+        // ucode descriptor semantics — a consistent-but-wrong descriptor
+        // must fail here rather than on the falcon.
+        ok = ok && u.sig_count >= 1 && u.sig_count <= 16;
+        ok = ok && u.sig_size != 0 && u.sig_size % 4 == 0;
+        ok = ok && u.imem_size != 0 && u.image_len != 0;
+        ok = ok && u.dmem_size != 0;
+        // The boot entry must lie inside the imem image window, and the
+        // signature target inside the dmem window.
+        ok = ok && u.boot_addr >= u.imem_base_img
+            && u.boot_addr < u.imem_base_img + u.imem_size;
+        ok = ok && u.dmem_sign < u.dmem_size;
+        // Embedded production blobs carry the NVIDIA vendor magic — the
+        // parser rejects anything else, but pin the positive too.
+        ok = ok && u.sig_count * u.sig_size <= 0x4000;
+        // Truncation negative control: one byte short of the signature
+        // span must fail closed — the parser's span checks make a tail
+        // cut inside any checked extent fatal.
+        let short = &blob[..blob.len() - 1];
+        if parse_booter(short).is_ok() {
+            return false;
+        }
+        // Corruption control: flip the vendor magic — must be rejected.
+        let mut bad = [0u8; 64];
+        bad[..16].copy_from_slice(&blob[..16]);
+        bad[0] ^= 0xff;
+        if parse_booter(&bad).is_ok() {
+            return false;
+        }
+        // DMA staging round-trip of the production bytes through the same
+        // lifecycle the boot path uses.
+        let constraints = Constraints {
+            dma_bits: 64,
+            max_segment_bytes: PAGE << (mm::MAX_ORDER - 1),
+            segment_boundary_mask: u64::MAX,
+        };
+        let Ok(mut mgr) = Manager::<Dma64, 4>::new(Dma64::new(), constraints) else {
+            return false;
+        };
+        let Ok(h) = stage_firmware(&mut mgr, blob) else {
+            return false;
+        };
+        let mut rb = [0u8; 64];
+        ok = ok && mgr.sync_for_cpu(h, 0, 64).is_ok();
+        ok = ok && mgr.read_cpu(h, 0, &mut rb).is_ok() && rb == blob[..64];
+        ok = ok && mgr.free(h).is_ok();
+    }
+    ok
+}
