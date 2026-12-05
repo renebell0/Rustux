@@ -13854,3 +13854,52 @@ ring space); empty-queue returns None; device responses constructed with
 run-520's independently validated pack/framing primitives (non-circular);
 full cmdq->msgq loopback cross-validates both production paths. Audit
 run-527: no confirmed findings; cve-now ring-producer/consumer sweep empty.
+
+## run-544 — smp::call: per-cpu IPI remote-function primitive (SMP rung 3)
+
+The generic "run this on that cpu" mechanism every later SMP rung
+needs — TLB shootdown, resched kicks, per-cpu RCU-style callbacks all
+reduce to posting (fn, arg) into a target's IPI slot. smp.rs grew four
+per-cpu slot arrays (CALL_FN/ARG/RET/DONE, indexed by cpu_id 0..=8):
+call() drains the slot (bounded TSC wait — a timed-out call can leave
+fn posted with its IPI in flight), snapshots DONE, stores arg then fn
+with Release, sends IRQ_IPI via apic::ipi_vec, and polls DONE with the
+same ~50 ms budget; ipi_isr claims fn with swap(0,AcqRel), loads arg
+Acquire, runs the fn inline on the TARGET's own kernel stack in
+interrupt context (IF=0), stores RET, bumps DONE AcqRel. Ordering is
+the standard message-passing pattern: arg-before-fn release pairs
+with claim-then-arg-load acquire; RET-before-DONE pairs with
+DONE-then-RET-load. fn provenance is kernel-only — the slot is never
+user-writable, so the u64->fn-ptr transmute in ipi_isr is safe by
+construction. Constraints documented at the definition: leaf-ish code
+only (no sleeping, no locks the target may hold), one outstanding call
+per cpu, single sender (BSP) — a second concurrent sender would need
+its own arbitration. call_probe (extern "C", returns magic iff
+current_cpu()==arg) proves identity AND delivery end-to-end: boot now
+prints "remote IPI call 4/4" — BSP self-round-trip through the same
+slot machinery plus one verified call per live AP. Gate-caught
+diagnostic saga worth recording: call(0) initially returned None while
+the ISR demonstrably completed — traced through enter/sent/got
+printks to a {:?}-format artifact on Option<u64> in the kprintln
+path, not a logic bug; the raw is_some/value print confirmed
+Some(0xc0ffee0000000000). BSP self-call also needed an explicit
+sti/popfq bracket (self-IPI requires IF=1) and an apic_id==0 guard
+fix — lapic_id() is legitimately 0 for the BSP on QEMU and ipi_vec
+to it self-delivers fine.
+
+Gate: `make run` exit 33, frames 207283->207283 zero leak, 3/3 APs
+online, IPI echo 4/4, remote IPI call 4/4, 256/256 fuzz sites clean,
+clippy clean on touched lines.
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Checked: cpu_id bounds before slot index; fn ptr only ever
+kernel-sourced; arg/fn/DONE ordering verified; drain+DONE protocol
+prevents overwrite-mid-flight; timeout path leaves a posted fn that
+the next call's drain-check absorbs (bounded, no UAF); no user ABI.
+needs_validation/hardening: multi-sender arbitration absent by design
+(single BSP sender today); fn contract (leaf-ish, no sleep) is a
+doc-comment convention — a violating callee could deadlock the target
+cpu's IRQ slot, acceptable until shootdown/resched callers exist and
+can be audited then. cve-now `inter-processor interrupt call function
+pointer` sweep empty; `APIC IPI SMP race` class already covered
+run-543 (Linux-driver races only, publish-ordering honored here too).
