@@ -14044,3 +14044,17 @@ validated prepare+execute — no independent surface. Sweep result: every
 production transport function in the pre-silicon boot path is now exercised
 under at least one ABI, and the orchestration under both. Audit run-535n:
 no confirmed findings. Harness pre-verified green before the qemu gate.
+
+## run-536n — vendor oracle suite restored + CI regression job (nvdriver-m3-oracleci)
+
+Not a validation rung but regression infrastructure: the vendoring omitted
+upstream tests/ as needing upstream tooling — investigation showed cargo
+test --lib runs the full suite with just the fixtures: 966 passed / 0 failed
+/ 124 ignored at pin db720ba in 8.8s. Fixtures restored at vendor/tests/
+(1.4MB, all subtrees — pruning risk not worth 1.4MB) with a nvendor-oracle
+CI job. Value: regression protection for the vendor layer, and the
+hardware-day baseline — the vendor's own oracles being green means any
+failure on silicon is integration, not vendor logic. No qemu gate: zero
+kernel-code change (fixtures + CI yaml + vendoring note only). No
+executable-code audit surface: fixture data plus CI config; the fixture.c
+file is upstream's own test helper compiled by nobody in our build.
