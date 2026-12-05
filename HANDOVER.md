@@ -14074,3 +14074,25 @@ crossings, zero-length/over-capacity rejection allocating nothing. Hunter
 pass caught a real design flaw pre-gate: a fixed 64-entry internal staging
 array capped blobs at 8 MiB — the real fwimage is ~40 MiB; rewritten to scale
 with caller capacity. Audit run-537n: no confirmed findings.
+
+## run-538n — nvdriver M3: large-file firmware transport end-to-end (nvdriver-m3-bigfw)
+
+The last hardware-day unknown retired. Discovery: the test initrd is
+ALREADY 120.9 MiB against MAX_INITRD 128 MiB — the 72 MiB gsp_ga10x.bin
+could never have loaded; hardware day would have opened with a silent
+initrd failure. Cap raised to 256 MiB with documented math (LOADER_DATA
+pages, real RAM only). Transport proof end-to-end: firmware blobs need
+NO new machinery — cpio::find slices the initrd archive directly,
+bypassing the 32 MiB vfile cap (the cap applies only to writable RAM
+copies). Validated at scale: build-time-generated 5 MiB deterministic
+fixture (tools/mknvbigfixture.py, gitignored — no binary bloat) through
+production firmware_load, staged scattered at the real hardware-day
+geometry (order-5 = 128 KiB chunks, 40 runs), byte-exact verification
+at every chunk crossing including boundary-tagged positions, failure
+paths allocating nothing. The 72 MiB reality scales linearly: same code
+path, 560-ish chunks instead of 40. Transport decision is now CLOSED:
+single-file cpio initrd + stage_blob_scattered. Audit run-538n: no
+confirmed findings. Test-invariant defect caught by the first gate:
+spot-check probe i=0 lies inside the magic-overwritten head region so
+it can never equal the pattern byte — probes moved outside both magic
+regions; no production-code change needed.
