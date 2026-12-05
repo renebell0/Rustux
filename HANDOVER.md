@@ -14822,3 +14822,29 @@ by one cycle (kick/tick backstop bounds it). cve-now
 hits as run-548 (CVE-2026-74264 watchdog refcount, CVE-2026-74441
 ucsi teardown UAF) — N/A, no refcounting, no teardown, no
 workqueue-destruction ordering in the run set.
+## lib-locking-core (run: ports wave — locking primitives, 2026-12-05)
+Scope: kernel/locking/semaphore.c + kernel/sched/completion.c + swait.c
+algorithmic cores. Semaphore: FIFO waiter queue with the unusual
+first_waiter-anchored circular list (first waiter's own linkage IS the
+list head; add_tail splices before first), the up() handoff — count NOT
+incremented when a waiter exists, direct ownership transfer; down_trylock
+exact count-1>=0 test; abort path (timeout/signal) self-removal with
+first_waiter relinking. Completion: done credit counter, complete wakes
+exactly one FIFO swaiter, complete_all pins done=UINT_MAX permanently
+(post-complete_all waits succeed forever, complete() can't overflow it),
+credit consumption per successful wait.
+Distilled: no spinlock/wake_q/scheduler — single-threaded interleaving,
+blocking is instantaneous enqueue, harness delivers wakes. The state
+machine (FIFO ordering, handoff accounting, credit conservation) IS the
+algorithmic content; the concurrency machinery is environmental, same
+argument as workqueues.
+Results: 445/445 recorded cases; gate passed; selftest PASS first-try
+(13 groups incl. FIFO order, handoff count non-inflation, counting-sem
+exact admission, abort head/mid/all relinking, circular linkage shape,
+completion credit conservation, UINT_MAX pinning); 13/13 digests first
+build — sixth consecutive port with immediate parity.
+cve-now audit: only hit is CVE-2026-143209 (mlx5e rwsem lock-ordering
+deadlock — consumer misuse of the primitive, nothing in the primitive
+itself; validates WHY correct FIFO/handoff semantics matter: consumer
+deadlock-avoidance strategies like mlx5_esw_lock_wait depend on wake
+delivery guarantees). Zero findings in semaphore/completion proper.

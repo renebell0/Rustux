@@ -220,6 +220,8 @@ behavior-verifying selftests, record/diff/gate corpus verification):
 - `lib-futex` (kernel/futex hash+queue+wake core) — 444/444
 - `lib-slub` (mm/slub.c classic slab-page machinery) — 442/442
 - `lib-workqueue` (kernel/workqueue.c work-item lifecycle core) — 446/446
+- `lib-sched-eevdf` (kernel/sched/fair.c EEVDF math core) — 446/446
+- `lib-locking-core` (kernel/locking/semaphore.c + completion/swait cores) — 445/445
 
 Extraction lessons encoded: digest parity cannot catch shared-extraction
 bugs (MOD_TIMER_NOTPENDING was wrong in BOTH sides) — behavior-verifying
