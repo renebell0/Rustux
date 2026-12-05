@@ -98,7 +98,10 @@ fn lread(off: u64) -> u32 {
     } else {
         // SAFETY: base was programmed from IA32_APIC_BASE in init(); off is
         // a fixed LAPIC register offset; the physmap covers <4 GiB MMIO.
-        unsafe { ((crate::mm::pmap(LAPIC_BASE.load(Ordering::Relaxed)) + off) as *const u32).read_volatile() }
+        unsafe {
+            ((crate::mm::pmap(LAPIC_BASE.load(Ordering::Relaxed)) + off) as *const u32)
+                .read_volatile()
+        }
     }
 }
 
@@ -107,13 +110,18 @@ fn lwrite(off: u64, v: u32) {
     if X2APIC.load(Ordering::Relaxed) {
         unsafe { wrmsr(0x800 + (off / 16) as u32, v, 0) }
     } else {
-        unsafe { ((crate::mm::pmap(LAPIC_BASE.load(Ordering::Relaxed)) + off) as *mut u32).write_volatile(v) }
+        unsafe {
+            ((crate::mm::pmap(LAPIC_BASE.load(Ordering::Relaxed)) + off) as *mut u32)
+                .write_volatile(v)
+        }
     }
 }
 
 /// End-of-interrupt on the local APIC. Never write this on the spurious
 /// vector — the EOI register is level-insensitive and harmless anyway.
-fn eoi() {
+/// pub(crate): smp::ap_timer_tick sends its own EOI early when a
+/// kthread preemption suspends the handler mid-flight.
+pub(crate) fn eoi() {
     if LAPIC_BASE.load(Ordering::Relaxed) != 0 || X2APIC.load(Ordering::Relaxed) {
         lwrite(LAPIC_EOI, 0);
     }
@@ -175,8 +183,10 @@ fn irq_dispatch_inner(vec: u64) {
             eoi();
         }
         IRQ_APTIMER => {
+            // ap_timer_tick owns its EOI: the kthread-preemption path
+            // must send it BEFORE suspending the handler, and the
+            // resumed path must not send it twice.
             crate::smp::ap_timer_tick();
-            eoi();
         }
         IRQ_SPURIOUS => {} // per spec: no EOI on a spurious interrupt
         _ => eoi(),

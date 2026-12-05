@@ -152,10 +152,104 @@ const WORK_PROBE_CAP: usize = 32;
 static WORK_DONE: [AtomicU64; WORK_PROBE_CAP] = [const { AtomicU64::new(0) }; WORK_PROBE_CAP];
 static WORK_CPU: [AtomicU64; WORK_PROBE_CAP] = [const { AtomicU64::new(0) }; WORK_PROBE_CAP];
 
+/// Tick-driven kthread preemption, called from ap_timer_tick on every
+/// AP tick. If the interrupted context is a RUNNABLE kthread and a
+/// sibling slot is eligible, suspend the current kthread's irq frame
+/// into isr_sp and switch to the sibling — true preemption, not a
+/// yield point.
+///
+/// Target selection: lowest-index RUNNABLE sibling preferred (fresh
+/// spawn or woken work); else lowest-index PREEMPTED (round-robin
+/// resume of an earlier slice, so N spinning kthreads share the cpu
+/// evenly instead of the first one starving the rest forever).
+///
+/// Returns true when this invocation ended by being preempted and
+/// later resumed — the caller must then skip its EOI (sent below
+/// before the switch) and just unwind.
+///
+/// IRQ_DEPTH discipline — every suspended irq frame must net 0 so
+/// the RUNNING context's faults classify correctly (run-547 lesson):
+///   - irq_exit() unconditionally: suspends THIS frame's +1; the
+///     matching +1 is armed at resume (poll's irq_enter for a
+///     PREEMPTED slot, or irq_enter below for a preempt-to-PREEMPTED).
+///   - irq_enter() only when the TARGET is PREEMPTED: arms the +1
+///     its suspended irq_exit will consume. A RUNNABLE target runs
+///     outside irq context and correctly sees depth 0.
+fn kthr_preempt() -> bool {
+    let c = current_cpu() as usize;
+    if c == 0 || c >= WORK_SLOTS {
+        return false;
+    }
+    // Am I inside a kthread? The irq frame and handler frames sit
+    // below the interrupted rsp but inside the kthread's stack, so
+    // the range test still identifies the slot. The park loop and
+    // work items run on the AP stack -> None -> never preempted.
+    let Some(s) = kthr_own_slot(c, kthr_rsp()) else {
+        return false;
+    };
+    let cur = &KTHR[c][s];
+    // Only the actually-running slot is preemptible: BLOCKED/DEAD
+    // can't be on-cpu, and PREEMPTED means this context is already
+    // suspended (its own resume path set RUNNABLE before switching
+    // in, so a live kthread always reads RUNNABLE here).
+    if cur.state.load(Ordering::Acquire) != KTHR_RUNNABLE {
+        return false;
+    }
+    let mut target = usize::MAX;
+    let mut target_preempted = false;
+    for (t, slot) in KTHR[c].iter().enumerate() {
+        if t == s {
+            continue;
+        }
+        match slot.state.load(Ordering::Acquire) {
+            KTHR_RUNNABLE => {
+                if slot.sp.load(Ordering::Acquire) != 0 {
+                    target = t;
+                    target_preempted = false;
+                    break;
+                }
+            }
+            KTHR_PREEMPTED
+                if target == usize::MAX && slot.isr_sp.load(Ordering::Acquire) != 0 =>
+            {
+                target = t;
+                target_preempted = true;
+            }
+            _ => {}
+        }
+    }
+    if target == usize::MAX {
+        return false;
+    }
+    let tgt = &KTHR[c][target];
+    // EOI BEFORE suspending: the in-service bit for this vector
+    // masks same-vector interrupts until EOI, so the next context's
+    // tick could never fire — and thus never preempt back — leaving
+    // the round-robin deadlocked on the first switch.
+    apic::eoi();
+    crate::surgeon::irq_exit();
+    if target_preempted {
+        crate::surgeon::irq_enter();
+        tgt.state.store(KTHR_RUNNABLE, Ordering::Release);
+    }
+    cur.state.store(KTHR_PREEMPTED, Ordering::Release);
+    let inp = if target_preempted {
+        tgt.isr_sp.load(Ordering::Acquire)
+    } else {
+        tgt.sp.load(Ordering::Acquire)
+    };
+    kctx_switch(cur.isr_sp.as_ptr(), inp);
+    // Resumed here when this kthread's slice continues: the EOI was
+    // already sent and IRQ_DEPTH was re-armed by the resumer, so the
+    // caller just unwinds without touching either.
+    true
+}
+
 /// IRQ_APTIMER gate handler — the AP's own LAPIC tick. Deliberately
 /// does NOT call user::tick/vvar_tick: those are UP-assumptive and
-/// the AP has no schedulable ctx yet. Count and return; the EOI is
-/// the dispatch arm's job.
+/// the AP has no schedulable ctx yet. Counts, consumes resched kicks,
+/// then offers the tick to kthread preemption; owns its own EOI on
+/// every path (the preempt path sends it before suspending).
 pub fn ap_timer_tick() {
     let c = current_cpu() as usize;
     if c <= MAX_APS {
@@ -166,6 +260,10 @@ pub fn ap_timer_tick() {
         // that IPI was the only one in flight.
         consume_resched(c);
     }
+    if kthr_preempt() {
+        return;
+    }
+    apic::eoi();
 }
 
 // ---------------------------------------------------------------------------
@@ -379,6 +477,12 @@ pub fn work_drain() {
 
 const KTHR_EMPTY: u8 = 0;
 const KTHR_RUNNABLE: u8 = 1;
+/// Suspended inside a tick-ISR preemption: the kthread's context is
+/// frozen mid-interrupt-handler on its own stack; isr_sp holds the
+/// resume point. Not runnable via sp (that is the stale block-point)
+/// and not wakeable (wake needs BLOCKED) — it self-resumes through
+/// the normal poll/preempt paths.
+const KTHR_PREEMPTED: u8 = 2;
 const KTHR_BLOCKED: u8 = 3;
 const KTHR_DEAD: u8 = 4;
 /// Kthreads per cpu — the run set is tiny by design; this is a
@@ -400,6 +504,11 @@ struct KSlot {
     /// The rsp-range test is how a kthread finds its own slot —
     /// and how kthread_block proves it is NOT on the park stack.
     sbase: AtomicU64,
+    /// Saved rsp of a PREEMPTED context — points at the r15 slot of
+    /// the kctx_switch suspended inside the tick ISR. Only meaningful
+    /// while state == KTHR_PREEMPTED; written by the preempt path
+    /// before the state store, read by the resume paths after it.
+    isr_sp: AtomicU64,
     state: AtomicU8,
     f: AtomicU64,
     arg: AtomicU64,
@@ -410,6 +519,7 @@ static KTHR: [[KSlot; KTHR_MAX]; WORK_SLOTS] = [const {
         KSlot {
             sp: AtomicU64::new(0),
             sbase: AtomicU64::new(0),
+            isr_sp: AtomicU64::new(0),
             state: AtomicU8::new(KTHR_EMPTY),
             f: AtomicU64::new(0),
             arg: AtomicU64::new(0),
@@ -532,25 +642,39 @@ extern "C" fn kthr_main() -> ! {
 }
 
 /// Called from the AP park loop after each wake: enter the lowest-
-/// index RUNNABLE kthread on this cpu (cooperative FCFS). Returns
-/// when that kthread blocks or exits — the park loop re-checks work
-/// and re-polls, so blocked siblings get their turn in order.
+/// index eligible kthread on this cpu — cooperative FCFS over both
+/// RUNNABLE slots (via their block-point sp) and PREEMPTED slots
+/// (via isr_sp, resuming the suspended tick-ISR frame). Returns
+/// when that kthread blocks, exits, or is itself preempted — the
+/// park loop re-checks work and re-polls.
 fn kthr_poll() {
     let c = current_cpu() as usize;
     if c == 0 || c >= WORK_SLOTS {
         return;
     }
     for slot in &KTHR[c] {
-        if slot.state.load(Ordering::Acquire) != KTHR_RUNNABLE {
-            continue;
+        let st = slot.state.load(Ordering::Acquire);
+        if st == KTHR_RUNNABLE {
+            let sp = slot.sp.load(Ordering::Acquire);
+            if sp == 0 {
+                continue;
+            }
+            kctx_switch(IDLE_SP[c].as_ptr(), sp);
+        } else if st == KTHR_PREEMPTED {
+            let sp = slot.isr_sp.load(Ordering::Acquire);
+            if sp == 0 {
+                continue;
+            }
+            // Resuming a suspended irq frame: arm IRQ_DEPTH for the
+            // +1 its irq_exit will consume when the ISR completes.
+            // The idle context carries no frame of its own.
+            crate::surgeon::irq_enter();
+            slot.state.store(KTHR_RUNNABLE, Ordering::Release);
+            kctx_switch(IDLE_SP[c].as_ptr(), sp);
         }
-        let sp = slot.sp.load(Ordering::Acquire);
-        if sp == 0 {
-            continue;
-        }
-        kctx_switch(IDLE_SP[c].as_ptr(), sp);
-        // Resumed here when the kthread blocked or exited — keep
-        // scanning: another slot may already be RUNNABLE.
+        // Resumed here when the kthread blocked, exited, or was
+        // preempted again — keep scanning: another slot may already
+        // be eligible.
     }
 }
 
@@ -663,6 +787,24 @@ extern "C" fn kthr_probe(_arg: u64) -> u64 {
         kthread_block();
     }
     KT_HITS[c][s].fetch_add(1, Ordering::AcqRel);
+    0
+}
+
+/// Preemption proof surface: per-(cpu,slot) spin-iteration counts.
+static KT_SPIN: [[AtomicU64; KTHR_MAX]; WORK_SLOTS] =
+    [const { [const { AtomicU64::new(0) }; KTHR_MAX] }; WORK_SLOTS];
+
+/// Preemption proof target: never blocks — spins a fixed iteration
+/// count recording a hit per iter on its own (cpu,slot). Without
+/// tick preemption the cpu's lowest-index slot would run to
+/// completion first and siblings would record zero hits; with it,
+/// all spawned slots accumulate hits concurrently.
+extern "C" fn kthr_spin(_arg: u64) -> u64 {
+    let c = current_cpu() as usize;
+    let s = kthr_own_slot(c, kthr_rsp()).unwrap_or(0);
+    for _ in 0..30_000_000u64 {
+        KT_SPIN[c][s].fetch_add(1, Ordering::Relaxed);
+    }
     0
 }
 
@@ -1493,4 +1635,46 @@ pub fn start(con: &mut Console) {
         KT_LAST[1].load(Ordering::Acquire),
         KT_LAST[2].load(Ordering::Acquire)
     );
+
+    // Preemption proof: KTHR_MAX spin probes on cpu1 — they never
+    // block, so without tick preemption only the lowest slot would
+    // ever run. After a 200 ms window every spawned slot must show
+    // hits > 0; then settle until all are DEAD.
+    if ncpu_us >= 2 {
+        let mut spin_slots = [usize::MAX; KTHR_MAX];
+        let mut nspin = 0usize;
+        for _ in 0..KTHR_MAX {
+            let s = kthread_spawn(1, kthr_spin, 0);
+            if s >= 0 {
+                spin_slots[nspin] = s as usize;
+                nspin += 1;
+            }
+        }
+        delay_us(200_000);
+        let mut progressed = 0usize;
+        for &s in &spin_slots[..nspin] {
+            if KT_SPIN[1][s].load(Ordering::Acquire) > 0 {
+                progressed += 1;
+            }
+        }
+        // Settle until every spin slot is DEAD (bounded ~4 s so a
+        // wedged preemption fails the phase instead of hanging).
+        for _ in 0..80 {
+            let mut alive = false;
+            for &s in &spin_slots[..nspin] {
+                if KTHR[1][s].state.load(Ordering::Acquire) != KTHR_DEAD {
+                    alive = true;
+                }
+            }
+            if !alive {
+                break;
+            }
+            delay_us(50_000);
+        }
+        crate::kprintln!(
+            *con,
+            "rustux: smp: kthread preemption {}/{} slots progressed (cpu1)",
+            progressed, nspin
+        );
+    }
 }
