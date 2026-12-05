@@ -194,3 +194,34 @@ scoped audit, docs. M2+ additionally gate on-hardware.
 
 MIT. Required: preserve the copyright/license notice in vendored copies and
 attribution in the README. No copyleft interaction with rustux.
+
+## M3 readiness survey (run-514 aftermath, hardware-session bridge)
+
+nv_rs_core ships the full GA10x GSP bring-up arsenal; the hardware session
+should consume it in this order, plugging the M2 adapters as noted:
+
+1. **VBIOS/fwsec chain** (`ga10x_gsp::find_fwsec`/`parse_fwsec`/`patch_fwsec_dmem`)
+   — needs the PCI expansion ROM read path (BAR0 ROM shadow or config
+   rom-enable); new host service: ROM extraction, qemu-untestable (no ROM).
+2. **Booter load** (`parse_booter` — already proven against the fixture
+   in the M2 firmware rung) — consumes the GSP firmware blob via
+   `firmware_load` + `stage_firmware` DMA staging; signatures fuse-checked
+   through SEC2 (acr_load::run_hs) — first real hardware interaction.
+3. **ACR/SEC2 heavy-load** (`acr_load::init_locked`/`write_region_image`/
+   `run_hs`) — Services trait needs: RegisterIo (done), DMA64 (done),
+   timeout::Io (done), delay (done) — the M2 adapter set was scoped to
+   exactly this consumer.
+4. **FB layout + WPR2** (`FbLayout` in ga10x_gsp) — needs host physical
+   memory carve-out; interact with the frame allocator carefully (WPR2
+   must be invisible to the CPU after boot — security boundary).
+5. **GSP-RM RPC transport** — libos/circular buffer over the WPR2 shared
+   memory, then `initialize_engines` (bringup.rs state machine).
+6. **Interrupts** — MSI-X validation layer done; vector registration +
+   handler plumbing is kernel-side work, qemu-developable against the
+   NVMe controller's real MSI-X table if desired before hardware.
+
+Known hardware-validation gates carried from M2 audits (must be checked
+on the GA102 host before trusting any of it): invariant-TSC on that
+machine, MMIO memory type on the real BAR0, aperture validation on real
+firmware (dynamic _CRS -> unavailable fallback expected on some AMI
+boards), DMA coherence/IOMMU state, GPU pre-quiescence before WPR2 setup.
