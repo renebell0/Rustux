@@ -4,6 +4,49 @@
 v7.4-rc3 — and then reverted, because execution uncovered that v7.4-rc3 was
 the wrong target. The original port was never outdated.**
 
+
+## linux-ref repin workstream — execution scope (fresh-thread turnkey)
+
+The repin is now fully scoped:
+
+1. **Repair/re-clone first**: the shallow tree at ~/linux-ref is corrupted
+   for tag fetching ("remove the file manually to continue" fatal on
+   `git fetch --depth 1 origin tag v7.4-rc5`; v7.4-rc5 objects never land,
+   and diffing rc3-vs-rc5 against absent objects produces garbage all-DIFF
+   results — do not trust such output). Simplest correct path: fresh clone
+   at the chosen pin (2.1 GiB, ~10 min), not surgery on the shallow state.
+   NOTE the real tag format is `v7.4-rc5` not `v7.4.0-rc5` (documented in
+   AGENTS.md). v7.4 FINAL DOES NOT EXIST yet — only rc1..rc5 (ls-remote
+   substring match on `v7.4` is a false positive — it matches the rc tags).
+2. **Pin choice**: master is the only state carrying the assoc_array
+   revert as of 2026-12-05; whether rc4/rc5 carry it is UNVERIFIED (fetch
+   broken). Options: (a) pin at master-snapshot-of-date — best correctness,
+   moving-target reproducibility handled by recording the commit hash;
+   (b) wait for v7.4 final. Recommend (a) with the hash recorded in
+   docs/ports-triage.md.
+3. **Sweep and triage, don't repair**: after repin, run the full
+   verify-all sweep. Expect real drift flags in some ports — each one is a
+   SEPARATE re-extraction decision (the assoc-array exercise proved the
+   cost: one port can be a full session). CRITICAL LESSON from the
+   assoc-array inversion: before re-porting ANY drifted library, check
+   whether upstream master reverted the change — compare the port's
+   extraction against master directly, and check cve-now for security
+   content in the delta. Drift toward a transient experimental state is
+   anti-value; drift toward security fixes is mandatory.
+4. Ports track these upstream paths (from check-sources.sh survey):
+   lib/crc/* (note upstream crc/ SUBDIRECTORY), lib/llist.c, lib/kfifo.c,
+   lib/string.c, lib/xarray.c, lib/maple_tree.c, lib/rbtree.c,
+   lib/seq_buf.c, kernel/printk/printk_ringbuffer.*, lib/percpu_counter.c,
+   plus include/linux headers and include/crypto for sha.
+5. assoc_array itself: verification should compare against MASTER, not
+   the ref tree, until the pin moves past the revert — documented in
+   check-sources output as known-false-positive.
+
+## Historical execution briefing below (the rc3 re-port plan — completed
+## in full, then correctly reverted; kept for the forensic lessons:
+## corpus re-record discipline, harness excised_meta artifact, KTRACE
+## fold-stream diffing technique)
+
 ## What actually happened upstream
 
 1. Oct-Nov 2026: an LLM-assisted refactor series rewrote assoc_array's
