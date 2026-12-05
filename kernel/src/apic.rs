@@ -27,6 +27,8 @@ pub const IRQ_NET: u64 = 0xf3;
 pub const IRQ_VNET: u64 = 0xf4;
 /// MSI-X delivery for the NVMe I/O completion queue.
 pub const IRQ_NVME: u64 = 0xf5;
+/// Fixed-vector inter-processor interrupt (SMP TLB shootdown / resched).
+pub const IRQ_IPI: u64 = 0xf6;
 /// Spurious interrupt vector — hardware requires the low nibble be 0xf.
 pub const IRQ_SPURIOUS: u64 = 0xff;
 
@@ -159,6 +161,10 @@ fn irq_dispatch_inner(vec: u64) {
         }
         IRQ_NVME => {
             crate::nvme::on_irq();
+            eoi();
+        }
+        IRQ_IPI => {
+            crate::smp::ipi_isr();
             eoi();
         }
         IRQ_SPURIOUS => {} // per spec: no EOI on a spurious interrupt
@@ -345,4 +351,88 @@ pub fn ioapic_probe() -> (u32, u32, u32) {
         ioapic_read(IOAPIC_VER),
         lapic_id() & 0xff,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Inter-processor interrupts — INIT/SIPI bring-up and NMI/IPI sends.
+//
+// ICR delivery modes (SDM vol.3 10.6): FIXED=0, lowest=1, SMI=2,
+// NMI=4, INIT=5, SIPI=6, EXTINT=7. Level bit14 = assert, trigger bit15 =
+// edge(0)/level(1). In xAPIC mode the destination is ICR[31:24] (8-bit
+// id); x2APIC folds it into MSR 0x830's upper dword.
+// ---------------------------------------------------------------------------
+
+const IPI_INIT: u32 = 5 << 8;
+const IPI_SIPI: u32 = 6 << 8;
+const IPI_NMI: u32 = 4 << 8;
+const IPI_LEVEL: u32 = 1 << 14;
+const ICR_BUSY: u32 = 1 << 12;
+
+/// One IPI write to `dest`. The caller sequences assert/deassert pairs
+/// for level-sensitive modes (INIT).
+fn ipi(dest: u32, icr: u32) {
+    if X2APIC.load(Ordering::Relaxed) {
+        // SAFETY: x2APIC confirmed in init(); MSR 0x830 packs the full
+        // destination id in bits 63:32.
+        let v = ((dest as u64) << 32) | icr as u64;
+        unsafe { wrmsr(0x830, v as u32, (v >> 32) as u32) };
+        return;
+    }
+    // Wait for the previous ICR write to drain before touching ICR_HI —
+    // a write while busy is dropped by hardware.
+    let mut spin = 0u32;
+    while lread(0x300) & ICR_BUSY != 0 && spin < 1_000_000 {
+        spin += 1;
+    }
+    lwrite(0x310, dest << 24);
+    lwrite(0x300, icr);
+}
+
+/// INIT IPI: assert then deassert — the AP comes out of reset state in
+/// real mode ready for the SIPI pair.
+pub fn init_ipi(dest: u32) {
+    ipi(dest, IPI_INIT | IPI_LEVEL);
+    // INIT needs a real delay between assert and deassert — a spin loop
+    // (~1 ms on QEMU) is ample; there is no timer-free udelay yet.
+    let mut i = 0u64;
+    while i < 2_000_000 {
+        i += 1;
+    }
+    ipi(dest, IPI_INIT);
+}
+
+/// SIPI: start the AP at `page << 12` (the low 12 bits of the delivered
+/// vector are replaced by the AP's low APIC-id nibble — the trampoline
+/// page must absorb every 256-byte slot, see smp.rs).
+pub fn sipi(dest: u32, page: u32) {
+    ipi(dest, IPI_SIPI | IPI_LEVEL | (page & 0xff));
+}
+
+/// Fixed-vector IPI to one cpu — the workhorse for TLB shootdown and
+/// reschedule kicks once APs run kernel code. `vec` must be a gate the
+/// shared IDT actually serves (IRQ_IPI today).
+pub fn ipi_vec(dest: u32, vec: u8) {
+    ipi(dest, vec as u32 | IPI_LEVEL);
+}
+
+/// NMI to one cpu — panic stop path later; unused in rung-1 bring-up.
+#[allow(dead_code)]
+pub fn nmi_ipi(dest: u32) {
+    ipi(dest, IPI_NMI | IPI_LEVEL);
+}
+
+/// Per-CPU LAPIC setup for an AP that just arrived via the trampoline:
+/// TPR accepts everything, SVR enables the local APIC with our spurious
+/// vector, and every LVT entry stays masked — APs get NO timer in this
+/// rung (TICKS/vvar_tick remain BSP-only until the scheduler learns
+/// per-CPU state). The APIC-base MSR itself is restored by the caller
+/// from the mailbox (INIT may have cleared the enable bit).
+pub fn ap_init() {
+    lwrite(LAPIC_TPR, 0);
+    lwrite(LAPIC_SVR, 0x100 | IRQ_SPURIOUS as u32);
+    // Masked one-shot on every LVT: timer, thermal, perf, LINT0/1,
+    // error — nothing may fire before the AP is parked.
+    for off in [0x320u64, 0x330, 0x350, 0x360, 0x370, 0x3f0] {
+        lwrite(off, 1 << 16);
+    }
 }

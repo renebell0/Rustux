@@ -33,6 +33,11 @@ pub struct Madt {
     pub isos: [Iso; 8],
     pub n_isos: usize,
     pub lapics: u32,
+    /// Local-APIC ids of the enabled processor records — the SIPI
+    /// targets for AP bring-up (BSP included; compare against our own
+    /// lapic_id() to skip it).
+    pub procs: [u8; 8],
+    pub n_procs: usize,
 }
 
 impl Madt {
@@ -293,6 +298,8 @@ pub fn madt() -> Option<Madt> {
         isos: [Iso { src: 0, gsi: 0, flags: 0 }; 8],
         n_isos: 0,
         lapics: 0,
+        procs: [0; 8],
+        n_procs: 0,
     };
     let mut off = 44u64;
     let end = len as u64;
@@ -303,9 +310,15 @@ pub fn madt() -> Option<Madt> {
             break; // corrupt or truncated subtable record (CVE-2026-92522)
         }
         match ty {
-            // Processor Local APIC (8-byte record) — count enabled ones.
+            // Processor Local APIC (8-byte record) — count enabled ones
+            // and keep their APIC ids (proc_id @+2, apic_id @+3,
+            // flags @+4).
             0 if l >= 8 && off + l <= end && rd::<u32>(madt, off + 4) & 1 != 0 => {
                 m.lapics += 1;
+                if m.n_procs < m.procs.len() {
+                    m.procs[m.n_procs] = rd::<u8>(madt, off + 3);
+                    m.n_procs += 1;
+                }
             }
             // I/O APIC (12-byte record): id, rsvd, addr u32, GSI base u32.
             1 if l >= 12 && off + l <= end && m.ioapic_addr == 0 => {

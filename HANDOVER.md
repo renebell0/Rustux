@@ -13726,3 +13726,85 @@ controls: wrong version prefix rejected, corrupt ELF magic rejected. This
 composes every prior unit validation into the sequence the hardware session
 executes; what remains is purely silicon-side register behavior. Audit
 run-524-bootcomp scoped quick: no confirmed findings; cve-now sweep empty.
+## run-542 — SMP application-processor bring-up (INIT-SIPI-SIPI)
+
+First rung of the multicore program (ferrite survey): MADT processor
+records were parsed only as a lapics count — the APIC ids are now kept
+(acpi::madt().procs, bounded 8) and apic.rs grew xAPIC/x2APIC ICR
+senders (INIT assert/deassert, SIPI, NMI stub). smp.rs copies a
+position-independent 16->32->64-bit trampoline blob to the reserved
+0x8000 page (NOP sled absorbs the SIPI slot nibble) with GDT + mailbox
+at 0x9000 — the whole 0x8000..0xa000 span is buddy-reserved at kalloc
+init so no allocation can ever land under an AP. Each AP gets a
+private 16 KiB stack (64 B slack for the uefi-msvc 32-byte shadow
+space), runs ap_entry on the BSP's kernel_pml4 (identity map reaches
+text/stack/mailbox), restores APIC_BASE + per-CPU MSRs, masks every
+LVT, and parks in sti+hlt. cpuinfo now prints one block per
+smp::cpu_count(); -smp 4 on every QEMU target; smptest proves >=2
+processors with per-block vendor_id.
+
+Gate-caught bugs, all instructive: (1) uefi-msvc ABI passes integer
+args in rcx/rdx — the first draft loaded SysV rdi/rsi so ap_entry
+decoded pm32's leftover EFER-MSR constant 0xc0000080 as cpu_id (the
+ack value 0xffff0000c0000080 was the fingerprint); (2) the blob's
+.text.sm section was executable, so enforce_wx's last-exec-section
+rule shrank surgeon TEXT_LO/HI to 153 bytes and the cross-site fuzz
+found 0 sites — the blob is now .smptram pure data (it executes from
+the low copy, never the image); (3) AP stacks allocated inside the
+task-leak window read as a 12-frame leak — smp::start moved before
+the baseline like dev_init since the stacks are kernel-lifetime.
+
+Security posture: scoped self-audit (no API providers), no confirmed
+findings. needs_validation: single shared mailbox — an AP slower
+than the 50 ms ack ceiling could read a repatched slot and share
+another AP's stack (masked-LVT parked APs make it near-unreachable;
+per-CPU state is the scheduler rung's job). cve-now `SIPI APIC IPI
+multiprocessor`/`MADT ACPI processor local APIC table`/`SMP race
+condition kernel` sweeps: only generic Linux SMP task/FS races — N/A
+to parked-AP bring-up; MADT bounds already carry the CVE-2026-92522
+guard. APs run no scheduler code, own no task state, and take no
+IRQs (LVTs masked, IOAPIC routes to BSP) — the UP assumptions hold.
+
+Gate: `make run` exit 33, frames 206642->206642 zero leak, 3/3 APs
+online, smptest all checks passed, 256/256 fuzz sites clean.
+
+## run-543 — fixed-vector IPI reception + per-CPU identity (SMP rung 2)
+
+APs can now receive IPIs and know who they are — the primitive every
+later SMP rung (shootdown, resched kick, per-CPU scheduler state)
+hangs on. cpu.rs grew stub_irq_ipi at vector 0xf6 (gates table 28->29)
+and apic.rs an IRQ_IPI const + irq_dispatch arm + ipi_vec(dest, vec)
+sender (fixed delivery, level bit, ICR low dword). smp.rs: current_cpu()
+reads IA32_TSC_AUX (0x c0000103) — APs write their slot id in ap_entry,
+the BSP is pinned to 0 explicitly since firmware may leave it nonzero;
+ipi_isr() bumps a bounded per-cpu IPI_ECHO counter. The load-bearing
+piece is cpu::load_ap_tables(): the trampoline's mini-GDT puts a
+compat-code descriptor at selector 0x08, so without swapping in the
+real GDT/IDT an IRQ on an AP would vector into 32-bit mode and die —
+ap_entry now runs lgdt/data-segs/CS-far-return/lidt (the BSP sequence
+minus ltr; the TSS stays BSP-owned until the scheduler rung) BEFORE
+init_syscall/APIC restore, all before the P_ACK release write so the
+BSP can never IPI a half-initialized cpu. start() ends with the echo
+proof: ipi_vec(IRQ_IPI) to BSP + every live AP, 50 ms TSC budget each,
+print "fixed-vector IPI echo N/M".
+
+Gate: `make run` exit 33, frames 207284->207284 zero leak, 3/3 APs
+online, `fixed-vector IPI echo 4/4 (BSP + 3 APs)`, smptest all checks,
+256/256 fuzz sites clean, clippy clean on touched lines.
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Checked: ipi_isr bounds-checks cpu_id before indexing
+IPI_ECHO[MAX_APS+1]; IRQ_COUNT idx for 0xf6 is 6 < 16; irq_dispatch's
+IPI arm EOIs on the receiving cpu's own LAPIC (per-cpu MSR write,
+correct); shared IDT/GDT are read-only after cpu::init — load_ap_tables
+only reads them; ipi_vec has no user-reachable caller (INIT/SIPI/NMI
+use dedicated delivery modes, fixed-vector IPIs are kernel-internal
+only). needs_validation/hardening note: ipi_vec accepts any u8 vector
+— a caller passing an ungated vector would #GP that cpu's IDT default;
+whitelist or const-generic it when a second caller appears. NMI window
+between lgdt and lidt is theoretical-only (no NMI source exists before
+userspace; cli state doesn't gate NMI but QEMU sends none). cve-now
+`APIC IPI SMP race`/`TSC_AUX rdtscp` sweeps: only Linux-driver races
+(irdma tasklet, mshv irqfd publish, ucsi workqueue, sch_ets) — the
+publish-ordering lesson is already honored via Release/AcqRel stores
+on AP_ONLINE/AP_APICID/N_CPUS and the ack-after-init mailbox protocol.

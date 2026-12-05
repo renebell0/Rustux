@@ -33101,8 +33101,11 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 );
             }
             b"cpuinfo" => {
-                // One processor: vendor + brand from CPUID, topology
-                // honest zeros, a compact real flags line.
+                // One block per online CPU — identical parts come from
+                // CPUID (QEMU's cores are homogeneous); only the
+                // processor index differs. smp::cpu_count() is 1 until
+                // AP bring-up runs.
+                let ncpu = crate::smp::cpu_count().max(1);
                 let r0 = core::arch::x86_64::__cpuid(0);
                 let mut vend = [0u8; 12];
                 for (d, v) in
@@ -33146,20 +33149,23 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 while bstart < brand_end && brand[bstart] == b' ' {
                     bstart += 1;
                 }
-                s.printf(
-                    b"processor\t: 0\nvendor_id\t: %s\ncpu family\t: %u\n\
-                      model\t\t: %u\nmodel name\t: %s\nstepping\t: %u\n\
-                      cpu MHz\t\t: 0.000\ncache size\t: 0 KB\n\
-                      flags\t\t: fpu tsc msr cx8 cmov fxsr sse sse2\n\
-                      bogomips\t: 0.00\n",
-                    &[
-                        Arg::S(&vend),
-                        Arg::U(fam as u64),
-                        Arg::U(model as u64),
-                        Arg::S(&brand[bstart..brand_end]),
-                        Arg::U((eax & 0xf) as u64),
-                    ],
-                );
+                for cpu in 0..ncpu {
+                    s.printf(
+                        b"processor\t: %u\nvendor_id\t: %s\ncpu family\t: %u\n\
+                          model\t\t: %u\nmodel name\t: %s\nstepping\t: %u\n\
+                          cpu MHz\t\t: 0.000\ncache size\t: 0 KB\n\
+                          flags\t\t: fpu tsc msr cx8 cmov fxsr sse sse2\n\
+                          bogomips\t: 0.00\n",
+                        &[
+                            Arg::U(cpu as u64),
+                            Arg::S(&vend),
+                            Arg::U(fam as u64),
+                            Arg::U(model as u64),
+                            Arg::S(&brand[bstart..brand_end]),
+                            Arg::U((eax & 0xf) as u64),
+                        ],
+                    );
+                }
             }
             b"filesystems" => {
                 // One line per fstype the mount table has used —
