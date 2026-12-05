@@ -13293,3 +13293,13 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `proc partitions diskstats information disclosure` sweep: no matches — class: info disclosure — device names/capacities already visible via /dev nodes + stat.
 - Audit: scoped self-audit — DEV_PARTS matched on (major,drv,part) with part bounded 1..=15 by dev_part_add's own guard, cnm buffer 12B bounds nm<=7+pfx+2digits, per-disk drv spaces verified against transport()/blk_window()/the /dev mint, loop gated on bound state, needs_validation: slave-only-ATA ordinal edge (transport() collapses present-disk ordinals — pre-existing blk_window ambiguity, parts could misattribute in that rare config), emission order transport-grouped not probe order.
 - Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, partitions full probe green.
+## run-536 — /proc/devices: the char/block major registry
+
+- PROC_GFILES 16->17 adding devices — rides Global plumbing; one proc_fill arm emits upstream drivers/char/mem.c proc_devices_show's two-section layout: "Character devices:" / "%3u %s" rows, blank line, "Block devices:" rows, majors sorted ascending in each section.
+- Static registry mirroring exactly the driver families the /dev mint registers: char 1 mem (null/zero/full/random/urandom), 5 tty (tty/console/ptmx), 10 misc (tun 200, loop-control 237, surgeon 250), 13 input (event0), 21 sg, 29 fb, 128 ptm, 136 pts, 229 hvc, 243 nvme; block 7 loop, 8 sd, 11 sr, 65 sd (virtio-scsi extended major), 254 vd, 259 nvme. Majors with no implementation (ttyS/vcs/drm/rtc/…) honestly absent.
+- Format verified against a live /proc/devices: %3u width means single digits take two leading spaces, three-digit majors flush left — the literal encodes \x20 escapes since Rust's string-continuation strips leading whitespace.
+- Probe: iotest checks both section headers, "  1 mem" (width-3 padding), "loop" and "nvme" rows.
+- cve-now `proc devices char block device list` sweep: no matches — class: info disclosure — majors/names already world-readable via stat() on every /dev node.
+- Audit: scoped self-audit — every listed major cross-checked against an actual rdev mint site (0x103-0x109, 0x500-0x502, 0xac8/0xafa/10:237, 0xd40, 21:N, 0x1d00, 128|136:N, 229, 243, 7, 8, 11, 65, 254, 259); static literal, no indexing; needs_validation: none — registry is compile-time and matches the mint table 1:1.
+- Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, devices table probe green.
+- CI note: this rung's push also carried the nstest.c <sys/ioctl.h> fix — GCC 14's implicit-function-declaration error had been failing every CI run since run-511.
