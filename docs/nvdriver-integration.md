@@ -201,8 +201,10 @@ nv_rs_core ships the full GA10x GSP bring-up arsenal; the hardware session
 should consume it in this order, plugging the M2 adapters as noted:
 
 1. **VBIOS/fwsec chain** (`ga10x_gsp::find_fwsec`/`parse_fwsec`/`patch_fwsec_dmem`)
-   — needs the PCI expansion ROM read path (BAR0 ROM shadow or config
-   rom-enable); new host service: ROM extraction, qemu-untestable (no ROM).
+   — needs the PCI expansion ROM read path; run-517 DELIVERED the host
+   service: rom_bar probe + structural validation, qemu-proven against a
+   deterministic fixture (the "untestable" assumption was wrong — qemu
+   exposes the full ROM BAR machinery to romfile content).
 2. **Booter load** (`parse_booter` — already proven against the fixture
    in the M2 firmware rung; run-516 adds the PRODUCTION embedded GA102
    binaries end-to-end: parse + invariants + DMA staging, all green in qemu) — consumes the GSP firmware blob via
