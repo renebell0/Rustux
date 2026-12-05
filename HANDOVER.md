@@ -13686,3 +13686,16 @@ invariants verified against vendor source. With this rung every hardware-indepen
 M3 prep item is done: ROM extraction, booter parse/stage, FB layout/WPR2, radix3,
 ring transport/framing, fwsec chain. Remaining is all hardware-side on the RTX 3090 Ti.
 Audit run-521-fwsec scoped quick: no confirmed findings; cve-now sweep empty.
+
+## nvdriver-m3-fwsecpatch — FWSEC DMEM-patch + signature-selection validation
+
+Final pure-logic M3 piece: patch_fwsec_dmem validated against a synthetic DMEM
+image — exact descriptor bytes for FRTS (44B: READ_VBIOS desc + FRTS region desc,
+offset/size >>12, media FB) and SB (24B, no FRTS tail), init_cmd at map+44, DMAP
+magic enforcement, non-DMEMMAPPER entries skipped to NotFound, invalid interface
+and out-of-image offsets failing closed. signature_index hand-traced both paths:
+SEC2 (idx = fuse_ver - fls(fuse), fuse=0 -> last, underflow -> NotFound) and GSP
+(bit-set walk over fuse_ver; fuse=1 correctly NotFound for bitset 0b101 — a wrong
+first-draft assertion caught by the hunter pass itself). Every byte the hardware
+session will write into the real ucode image is now pinned. Audit run-522-fwsecpatch
+scoped quick: no confirmed findings; cve-now sweep empty.
