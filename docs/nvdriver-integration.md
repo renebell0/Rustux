@@ -142,9 +142,11 @@ Consequences vs the original ladder:
   by nv_rs_core's real parse_booter. Host-bridge aperture validation is
   in progress as the AML arc: the table layer is done (shared XSDT walk,
   checksum-verified DSDT extraction, fail-closed inventory validation,
-  qemu-proven); next is the AML subset interpreter for the dynamic PCI0
-  _CRS (operation regions, fields, arithmetic — scope confirmed against
-  qemu's real DSDT), then the aperture cross-check itself. UC memory-type control is complete: PAT programmed with the
+  qemu-proven) and so is the structural AML parser (byte-exact validated
+  opcode walker, oracle-proven against qemu's real DSDT offline before
+  the Rust port). Next: the evaluation engine for the dynamic PCI0 _CRS
+  (operation regions, fields, arithmetic), then the aperture cross-check
+  itself. UC memory-type control is complete: PAT programmed with the
   Linux layout, mm::mark_physmap_uc retypes physmap translations in place
   (split-on-demand, no aliasing window), qemu-proven on owned frames;
   probe-time wiring for the real BAR is one line on hardware.

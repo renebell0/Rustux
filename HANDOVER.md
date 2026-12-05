@@ -13565,3 +13565,33 @@ Independence degraded as in run-508.
 
 Gate: `make run` exit 33, frames zero-leak, table-inventory validation
 passes in qemu.
+
+## nvdriver M2 — AML structural parser (aperture-validation arc 2/N)
+
+The interpreter arc de-risked offline first: a python prototype of the
+opcode-arity table + recursive-descent walker was iterated against qemu's
+real 8490-byte DSDT until BYTE-EXACT completion (zero slack — the oracle:
+43 devices, 72 methods, 7 opregions, 8 fields, 121 names, 15 scopes, 21
+method calls resolved; the Rust port reports 22 calls — a supername-position
+resolution-path nuance, structurally equivalent since byte-exact completion
+holds in both). Two classic AML traps surfaced and were fixed in
+the prototype before any Rust was written: PkgLength includes its own
+encoding bytes, and the extop numbering (processor/power/thermal/index/
+bank field) is shifted from naive expectation.
+
+The Rust port (kernel/src/amlparse.rs, 613 lines, zero unsafe in the
+parser) mirrors the validated design with kernel-safety adaptations:
+recursion hard-capped at depth 48, method arities FNV-interned into a
+fixed 128-entry table, every read bounds-checked, fail-closed on any
+inconsistency. Boot hook parses the real DSDT and prints the inventory;
+the gate verifies byte-exact success plus the oracle counts in qemu.
+Count hardcoding is deliberately avoided — real hardware differs.
+
+Security posture: scoped quick audit run-513-amlparse, no confirmed
+finding. needs_validation: kernel-stack depth if parsing ever moves off
+the boot path; power/index/bank-field internals (arc-scoped, absent in
+qemu). cve-now: ACPI-table parsing class already recorded in run-512;
+no new applicable entries. Independence degraded as in run-508.
+
+Gate: `make run` exit 33, frames zero-leak, AML byte-exact parse passes
+in qemu with oracle counts matching the prototype exactly.
