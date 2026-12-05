@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**680 unique CVEs recorded.**
+**681 unique CVEs recorded.**
 
 ## klib ports
 
@@ -301,6 +301,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-3901 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… | audit run-98 scoped quick (security-audit skill): 0 confirmed; cve-now perf_event_open class sweep — group-lifecycle, privesc-race, ptrace-may-access, kernel-record-permission cla… |
 | CVE-2019-5094 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… | audit run-259 scoped quick (security-audit skill): cve-now e2fsprogs class — CVE-2022-1304, CVE-2019-5188, CVE-2019-5094, CVE-2015-0247, CVE-2015-1572, CVE-2007-5497 all crafted-i… |
 | CVE-2019-5188 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… | audit run-259 scoped quick (security-audit skill): cve-now e2fsprogs class — CVE-2022-1304, CVE-2019-5188, CVE-2019-5094, CVE-2015-0247, CVE-2015-1572, CVE-2007-5497 all crafted-i… |
+| CVE-2019-8998 | run-538 | fixed in-tree — PROC_GFILES+iomem emitting upstream %08llx-%08llx : name rows from the retained boot memory map; MapEnt gained a kind byte (RAM/ACPI_TBL/ACPI_NVS/PMEM/RESERVED) cl… |
 | CVE-2019-9579 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… | audit run-81 scoped quick (security-audit skill): 0 confirmed, 4 in-run fixes (AT_FDCWD 0xffffff9c form, proc/self magic-dir EOPNOTSUPP gap, S_IFLNK excluded by node gate, test sc… |
 | CVE-2019-9857 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2020-10713 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… | audit run-120 quick scoped via safe-anything MCP (kernel/ 119 files clean; security-audit skill still absent on disk — limitation recorded) + cve.now entities.search (parsing clas… |

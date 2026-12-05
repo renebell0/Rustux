@@ -13314,3 +13314,15 @@ only; real BAR MMIO behavior remains hardware-gated.
 - cve-now `proc net protocols sock diag` + `procfs information disclosure` sweeps: no applicable hits — class: info disclosure — protocol names/sizes/counts only, no pointers, same class as already-exposed sockstat.
 - Audit: scoped self-audit — iter().flatten() counts bounded by static table sizes, snapshot-at-open SeqBuf, no allocations, no per-proto state exposed beyond counts; needs_validation: flag strings approximate upstream method tables, inuse counts all netns (consistent with sockstat, diverges from upstream's per-netns file — pre-existing model).
 - Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, `net protocols ok`; one kbdtest canonical-read FAIL = known headless kbdfeed timing flake (passed runs 534-536, unrelated path).
+
+## run-538 — /proc/iomem: the firmware physical-memory map
+
+- PROC_GFILES 17->18 adding iomem — rides Global plumbing; one proc_fill arm emits upstream resource seq show's flat "%08llx-%08llx : name" rows (inclusive end, %08 pads to upstream's minimum width, wider addresses print naturally).
+- Real backing: boot_map()'s retained firmware map (UEFI memory map / Multiboot2+e820 normalized into BOOT_ENTS at boot). MapEnt gained a `kind: u8` class byte (MEMK_RAM/ACPI_TBL/ACPI_NVS/PMEM/RESERVED) set at the two push_ent call sites — UEFI maps CONVENTIONAL/ACPI_RECLAIM/ACPI_NON_VOLATILE/PERSISTENT_MEMORY, e820 maps types 1/3/4 — finer than the usable/ram_backed bools which can't name regions.
+- Names follow Linux's iomem vocabulary: "System RAM", "ACPI Tables", "ACPI Non-volatile Storage", "Persistent Memory (pmem)", "Reserved" for everything else (loader/boot/runtime/unusable/hole — upstream shows these as reserved or absorbed regions; our map freezes them pre-sanitization).
+- Flat tree — no child resources exist (no PCI BAR claim model, no kernel-section split), needs_validation vs upstream's nested "Kernel code/rodata/data/bss" children and driver-claimed ranges.
+- Overflow-safe: checked_add on start+pages*4096, end-1 underflow guarded by end>start, degenerate entries skipped.
+- Probe: iotest checks "System RAM", "Reserved", and the " : " separator.
+- cve-now `proc iomem memory map information disclosure` + `procfs information disclosure` sweeps: only CVE-2019-8998 (BlackBerry QNX procfs — N/A); class: info disclosure — physical address ranges only, no virtual/kernel pointers, world-readable like upstream's 0444 iomem.
+- Audit: scoped self-audit — read-only snapshot-at-open, bounded 512-entry walk, no allocations, kind byte written once at boot before any reader; needs_validation: EFI-type granularity collapsed to 5 labels (loader/runtime regions can't be distinguished from holes), no child-resource tree.
+- Gate: `make run` exit 33, frames 206779->206779 zero leak, iotest exit(0) x12, `iomem map ok`.
