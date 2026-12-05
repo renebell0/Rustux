@@ -67,6 +67,99 @@ pub fn ipi_isr() {
     let c = current_cpu() as usize;
     if c <= MAX_APS {
         IPI_ECHO[c].fetch_add(1, Ordering::Relaxed);
+        // Claim a pending remote call, if any. swap(0) is the claim —
+        // the sender only posts fn after arg is stored (release), and
+        // waits for DONE before reusing the slot, so there is never a
+        // second outstanding request on this cpu.
+        let f = CALL_FN[c].swap(0, Ordering::AcqRel);
+        if f != 0 {
+            let arg = CALL_ARG[c].load(Ordering::Acquire);
+            // SAFETY: f was posted by smp::call from a kernel fn
+            // pointer; u64<->fn-ptr transmute is size-preserving.
+            let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
+            let ret = fun(arg);
+            CALL_RET[c].store(ret, Ordering::Relaxed);
+            CALL_DONE[c].fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Per-cpu remote-call slots: smp::call() posts (arg, fn) and kicks
+/// the target with IRQ_IPI; the target's ipi_isr claims and runs it
+/// inline — interrupt context, IF=0, on the TARGET's own kernel
+/// stack. This is the shootdown/resched primitive: a later rung
+/// enqueues "flush this range" or "reschedule" the same way.
+/// One outstanding call per cpu — call() spins on DONE before
+/// returning, so fn is never overwritten mid-flight. f must be
+/// leaf-ish kernel code: no sleeping, no locks the target might
+/// already hold. Single sender (the BSP) for now.
+static CALL_FN: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+static CALL_ARG: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+static CALL_RET: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+static CALL_DONE: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+
+/// Run `f(arg)` on remote cpu `cpu` (1..=MAX_APS, or 0 for a
+/// self-IPI round-trip) and return its result. Requires the sender's
+/// interrupts enabled so a self-IPI can be taken; remote APs take it
+/// regardless of sender IF. Blocks until the target completes —
+/// bounded by the same TSC budget style as the ack wait (~50 ms).
+pub fn call(cpu: u32, f: extern "C" fn(u64) -> u64, arg: u64) -> Option<u64> {
+    if cpu as usize > MAX_APS {
+        return None;
+    }
+    let c = cpu as usize;
+    // Wait for the slot to drain — a previous call() that timed out
+    // may have left fn posted with its IPI still in flight; overwriting
+    // arg/fn under it would run the stale request with new operands.
+    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+    let hz = crate::rtc::tsc_hz();
+    let budget = if hz != 0 { hz / 20 } else { 400_000_000 };
+    while CALL_FN[c].load(Ordering::Acquire) != 0 {
+        if unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) >= budget {
+            return None;
+        }
+        core::hint::spin_loop();
+    }
+    let prev = CALL_DONE[c].load(Ordering::Acquire);
+    CALL_ARG[c].store(arg, Ordering::Relaxed);
+    CALL_FN[c].store(f as usize as u64, Ordering::Release);
+    // c==0 is the BSP: lapic_id() is its own APIC ID — legitimately
+    // 0 on QEMU, and ipi_vec to it self-delivers (the echo test
+    // proved it). Only remote slots treat 0 as "not online".
+    let apic_id = if c == 0 {
+        apic::lapic_id()
+    } else {
+        // AP_APICID is indexed by cpu_id (ap_entry stores at
+        // slot = cpu_id), matching ap_apic_id's contract.
+        let id = ap_apic_id(c);
+        if id == 0 {
+            return None;
+        }
+        id
+    };
+    apic::ipi_vec(apic_id, apic::IRQ_IPI as u8);
+    while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < budget {
+        if CALL_DONE[c].load(Ordering::Acquire) != prev {
+            return Some(CALL_RET[c].load(Ordering::Acquire));
+        }
+        core::hint::spin_loop();
+    }
+    crate::log::printk(format_args!(
+        "rustux: smp: call({}) timed out (cpu did not ack IPI)",
+        cpu
+    ));
+    None
+}
+
+/// Remote-call proof target: arg is the expected cpu_id; returns
+/// magic | (actual_cpu << 32) on match, 0 on mismatch — a wrong-CPU
+/// delivery or stale TSC_AUX reads as a clean failure, not a crash.
+extern "C" fn call_probe(arg: u64) -> u64 {
+    let c = current_cpu() as u64;
+    if c == arg {
+        0xC0FF_EE00_0000_0000 | c
+    } else {
+        0
     }
 }
 
@@ -500,6 +593,42 @@ pub fn start(con: &mut Console) {
         "rustux: smp: fixed-vector IPI echo {}/{} (BSP + {} APs)",
         ok,
         sent,
+        n_live
+    );
+
+    // Remote-call proof: smp::call posts (fn, arg) into the target's
+    // IPI slot and the target's own ipi_isr runs it on ITS kernel
+    // stack — the shootdown/resched primitive, exercised end to end.
+    // call_probe returns magic only when current_cpu() == arg, so a
+    // misdelivered or misidentified cpu fails cleanly.
+    let mut cok = 0usize;
+    for &(cpu_id, _) in &live[..n_live] {
+        if call(cpu_id, call_probe, cpu_id as u64)
+            == Some(0xC0FF_EE00_0000_0000 | cpu_id as u64)
+        {
+            cok += 1;
+        }
+    }
+    // BSP self-round-trip through the same slot machinery. A self-IPI
+    // is only taken with IF=1, so bracket it in sti/popfq — popfq
+    // restores the prior IF either way.
+    unsafe { core::arch::asm!("pushfq", options(nomem, nostack)) };
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    let self_res = call(0, call_probe, 0);
+    unsafe { core::arch::asm!("popfq", options(nomem, nostack)) };
+    crate::kprintln!(
+        *con,
+        "rustux: smp: self-call result {:#x}",
+        self_res.unwrap_or(0)
+    );
+    if self_res == Some(0xC0FF_EE00_0000_0000) {
+        cok += 1;
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: remote IPI call {}/{} ({} APs + BSP)",
+        cok,
+        n_live + 1,
         n_live
     );
 }
