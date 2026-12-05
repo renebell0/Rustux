@@ -14058,3 +14058,19 @@ failure on silicon is integration, not vendor logic. No qemu gate: zero
 kernel-code change (fixtures + CI yaml + vendoring note only). No
 executable-code audit surface: fixture data plus CI config; the fixture.c
 file is upstream's own test helper compiled by nobody in our build.
+
+## run-537n — nvdriver M3: scattered firmware staging service (nvdriver-m3-scatter)
+
+Hardware-day fact established by research: gsp_ga10x.bin 580.178.04 is
+**72 MiB** (gsp_tu10x 29 MiB; 570.x 61-64 MiB) — the contiguous vfile staging
+path (VFILE_MAX 32 MiB) can NEVER load the GA102 firmware, making scattered
+staging mandatory rather than optional. stage_blob_scattered/free_scattered_runs:
+chunked buddy allocation in caller-chosen order (order-5 = 128 KiB chunks are
+the fragmentation/geometry sweet spot), byte copy across chunk boundaries,
+PageRun list production for write_boot_payloads, free-on-failure hygiene with
+descriptor zeroing (no half-allocated leak, no stale DMA addresses). Validated:
+exact run geometry for a 2.5-chunk blob, byte-exactness at both chunk
+crossings, zero-length/over-capacity rejection allocating nothing. Hunter
+pass caught a real design flaw pre-gate: a fixed 64-entry internal staging
+array capped blobs at 8 MiB — the real fwimage is ~40 MiB; rewritten to scale
+with caller capacity. Audit run-537n: no confirmed findings.
