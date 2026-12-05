@@ -8,6 +8,13 @@
 set -euo pipefail
 source ~/.cargo/env
 cd "$(dirname "$0")"
+python3 -c "
+import json
+c=json.load(open('rust/wrappers-rs/rust-anything.json'))
+import os
+c['root']=os.getcwd()
+json.dump(c,open('rust/wrappers-rs/rust-anything.json','w'),indent=2)
+" 2>/dev/null || true
 ./check-sources.sh
 gcc -O2 -w -I. -o /tmp/selftest-idr selftest.c wrappers.c xarray.c radix-tree.c
 /tmp/selftest-idr | tail -1

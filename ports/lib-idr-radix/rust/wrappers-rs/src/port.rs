@@ -1099,10 +1099,13 @@ fn xas_find(p: &mut Pool, xas: &mut Xas, max: u64) -> u64 {
             return entry;
         }
     } else if is_node_ptr(xas.node)
-        && p.n[nidx_ptr(xas.node)].shift == 0
-        && xas.offset as u64 != (xas.index & CHUNK_MASK)
+        && xas.offset as u64 != get_offset(xas.index, &p.n[nidx_ptr(xas.node)])
     {
-        xas.offset = (((xas.index.wrapping_sub(1)) & CHUNK_MASK) + 1) as u8;
+        if p.n[nidx_ptr(xas.node)].shift == 0 {
+            xas.offset = (((xas.index.wrapping_sub(1)) & CHUNK_MASK) + 1) as u8;
+        } else {
+            xas.offset = get_offset(xas.index, &p.n[nidx_ptr(xas.node)]) as u8;
+        }
     }
 
     xas_next_offset(p, xas);
