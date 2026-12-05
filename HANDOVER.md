@@ -13699,3 +13699,14 @@ SEC2 (idx = fuse_ver - fls(fuse), fuse=0 -> last, underflow -> NotFound) and GSP
 first-draft assertion caught by the hunter pass itself). Every byte the hardware
 session will write into the real ucode image is now pinned. Audit run-522-fwsecpatch
 scoped quick: no confirmed findings; cve-now sweep empty.
+
+## nvdriver-m3-continuation — continuation fragmentation/reassembly validation
+
+Multi-packet RPC fragmentation proven: ContinuationSplitter packet-count math
+(ceil(1000/224)=5 for max_rpc 0x100), per-chunk budget enforcement, sequence
+progression through the real pack/unpack framing, ContinuationAssembler
+byte-exact reassembly, rejection of out-of-sequence packets, wrong-function
+in both primary and continuation slots, tiny-output-buffer overflow protection.
+This closes the transport layer: ring mechanics (run-520), framing/checksum
+(run-520), fragmentation (this rung) all pinned. Audit run-523-continuation
+scoped quick: no confirmed findings; cve-now sweep empty.
