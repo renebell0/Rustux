@@ -12,6 +12,7 @@ use nv_rs_core::dma::{
     Backend, BackendError, Backing, Constraints, CpuAccess, CpuAccessBackend, DeviceMapping,
     Manager, PinKind, SystemMemoryBackend,
 };
+use nv_rs_core::gpu::ga10x_gsp::parse_booter;
 use nv_rs_core::gpu::gsp_sequencer::{execute_rpc_sequencer, SequencerHost};
 use nv_rs_core::gpu::registers::{ConfigWindow, RegisterIo};
 
@@ -555,6 +556,161 @@ pub fn timer_selftest() -> bool {
     }
     kalloc::free_frames_order(phys, 0);
     ok
+}
+
+/// Firmware blob resolution for nvdriver consumers. nv_rs_core parsers take
+/// plain byte slices (`parse_booter`, the GSP ELF loaders), so the host
+/// service is the Linux request_firmware equivalent: canonical-path policy
+/// plus lookup through the kernel's payload store (vfiles first — an
+/// installed rootfs can override — then the initrd archive). Paths are
+/// confined to the nvidia/ namespace with no traversal, no leading slash,
+/// no empty components, and a bounded length; anything else fails closed
+/// before the lookup runs.
+pub fn firmware_load(path: &[u8]) -> Option<&'static [u8]> {
+    if path.is_empty() || path.len() > 127 || path.first() == Some(&b'/') {
+        return None;
+    }
+    if !path.starts_with(b"nvidia/") {
+        return None;
+    }
+    let mut component_start = 0usize;
+    let mut i = 0usize;
+    while i <= path.len() {
+        if i == path.len() || path[i] == b'/' {
+            let c = &path[component_start..i];
+            // Empty components (leading//, trailing/) and dot components
+            // are never legitimate firmware names — rejecting them keeps
+            // the lookup canonical instead of normalizing attacker input.
+            if c.is_empty() || c == b"." || c == b".." {
+                return None;
+            }
+            component_start = i + 1;
+        }
+        if i < path.len() && (path[i] < 0x21 || path[i] > 0x7e) {
+            return None;
+        }
+        i += 1;
+    }
+    let blob = crate::user::fs_lookup(path)?;
+    if blob.is_empty() {
+        return None;
+    }
+    Some(blob)
+}
+
+/// Stage a firmware blob into coherent DMA memory through the proven
+/// lifecycle Manager: allocate backing sized to the blob, copy the bytes
+/// in, sync for the device. The caller owns the returned Backing and must
+/// unpin/free it through the same Manager. On any failure the backing is
+/// released before the error escapes — no half-staged leak.
+pub fn stage_firmware<const N: usize>(
+    mgr: &mut Manager<Dma64, N>,
+    blob: &[u8],
+) -> Result<nv_rs_core::dma::Handle, BackendError> {
+    if blob.is_empty() {
+        return Err(EINVAL);
+    }
+    let backing = mgr.allocate(blob.len() as u64, PAGE).map_err(|_| ENOMEM)?;
+    if mgr.write_cpu(backing, 0, blob).is_err()
+        || mgr.sync_for_device(backing, 0, blob.len() as u64).is_err()
+    {
+        let _ = mgr.free(backing);
+        return Err(ENOMEM);
+    }
+    Ok(backing)
+}
+
+/// QEMU-provable firmware-service proof: canonical-path policy matrix, real
+/// initrd resolution of the generated booter fixture, acceptance by
+/// nv_rs_core's actual parse_booter with every parsed field checked against
+/// the fixture layout, corruption/truncation rejection, and a full DMA
+/// staging round-trip (byte-identical readback, pin, clean release).
+pub fn firmware_selftest() -> bool {
+    // Policy matrix — every malformed shape fails closed before lookup.
+    for bad in [
+        &b""[..],
+        b"/nvidia/ga102/gsp-test.bin",
+        b"nvidia/../evil",
+        b"evil/ga102/gsp.bin",
+        b"nvidia//gsp.bin",
+        b"nvidia/",
+        b"nvidia/./gsp.bin",
+        b"nvidia/ga102/",
+    ] {
+        if firmware_load(bad).is_some() {
+            return false;
+        }
+    }
+    let mut long = [b'a'; 200];
+    long[..7].copy_from_slice(b"nvidia/");
+    if firmware_load(&long).is_some() {
+        return false;
+    }
+    // A missing-but-well-formed name answers None, not success.
+    if firmware_load(b"nvidia/ga102/nonexistent.bin").is_some() {
+        return false;
+    }
+
+    let Some(blob) = firmware_load(b"nvidia/ga102/gsp-test.bin") else {
+        return false;
+    };
+    if blob.len() != 0x600 {
+        return false;
+    }
+    let Ok(booter) = parse_booter(blob) else {
+        return false;
+    };
+    let u = &booter.ucode;
+    if booter.data_off != 0x100
+        || booter.sigs_off != 0x500
+        || u.image_len != 0x400
+        || u.imem_size != 0x200
+        || u.dmem_size != 0x100
+        || u.dmem_sign != 0x100
+        || u.sig_count != 1
+        || u.sig_size != 0x100
+        || u.sig_base_img != 0x300
+        || u.engine_id != 0x400
+        || u.ucode_id != 1
+        || u.fuse_ver != 1
+    {
+        return false;
+    }
+    // The parser must not be trivially accepting: corrupt magic and a
+    // truncated slice both fail.
+    let mut bad = [0u8; 0x600];
+    bad.copy_from_slice(blob);
+    bad[0] = 0xff;
+    if parse_booter(&bad).is_ok() || parse_booter(&blob[..0x100]).is_ok() {
+        return false;
+    }
+
+    // DMA staging round-trip through the real lifecycle Manager.
+    let constraints = Constraints {
+        dma_bits: 64,
+        max_segment_bytes: PAGE << (mm::MAX_ORDER - 1),
+        segment_boundary_mask: u64::MAX,
+    };
+    let Ok(mut mgr) = Manager::<Dma64, 4>::new(Dma64::new(), constraints) else {
+        return false;
+    };
+    let Ok(backing) = stage_firmware(&mut mgr, blob) else {
+        return false;
+    };
+    let mut verify = [0u8; 0x600];
+    if mgr.read_cpu(backing, 0, &mut verify).is_err() || verify[..] != blob[..] {
+        return false;
+    }
+    // A staged blob pins like any other device-visible backing, then
+    // releases cleanly — the lifecycle the GSP boot path will rely on.
+    let Ok(pin) = mgr.pin(backing, PinKind::GpuMapping) else {
+        return false;
+    };
+    if mgr.free(backing).is_ok() || mgr.unpin(pin).is_err() || mgr.free(backing).is_err() {
+        return false;
+    }
+    // Empty blobs refuse staging without allocating.
+    stage_firmware(&mut mgr, b"").is_err()
 }
 
 /// Boot-time adapter proof through nv_rs_core's lifecycle Manager: allocation,

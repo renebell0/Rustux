@@ -19,3 +19,4 @@ kernel/user/doom.wad
 initrd-doom.cpio
 esp-doom.img
 kernel/src/ext2_test.img
+kernel/user/gsp-test.bin
