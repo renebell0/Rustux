@@ -15501,3 +15501,39 @@ keylen 255/256, depth 15/16/17, 32767-byte configs) zero panics, full
 parity. 12/12 digests first build. 262/262, gate passed, selftest
 PASS, 8 Rust unit tests. cve-now: no applicable CVE in the ported
 surface (CVE-2026-97906 is initrd-footer code outside the port).
+
+## lib-bch — binary BCH encoder/decoder, 230/230, gate passed
+
+Fourteenth post-scan unit and the last large pure-math one. lib/bch.c:
+GF(2^m) log/exp tables from a primitive polynomial, generator-polynomial
+build, encode (upstream word-oriented mod8_tab path — the port encodes
+byte-wise into the same mathematical result, corpus-verified), decode:
+compute_syndromes (negative-s wrapping arithmetic mirrored exactly),
+Berlekamp-Massey error-locator polynomial, Chien/affine4/Berlekamp-trace
+root finding, bit-flip error-location post-processing with the swap_bits
+nibble reversal. Bring-up catch: find_affine4_roots transpose — C's
+comma-operator for-loop halves j BEFORE updating mask
+(for (j = 8; j != 0; j >>= 1, mask ^= (mask << j))) — the port originally
+used the stale mask; the corpus missed it because harness lens often
+exceeded (n-ecc_bits)/8 making both sides trivially EINVAL — lens clamped
+in both harnesses (same RNG draw count) after which real decode paths are
+covered. 88/88 digests first build. Audit (quick, scoped): no confirmed
+exploitable finding — 55k adversarial decode + 55k arbitrary field-valid
+syndrome + 300 max-config (m=15,t=64) Rust fuzz runs zero panics, 16.5k
+ASan+UBSan C fuzz clean; solve_linear_system r-p>=0 invariant proven by
+construction plus exhaustive m<=4 and 200k random matrices m=5..7;
+mod8_tab indexing exact (1024*words allocation, max index 1024*words-1).
+Two audit-actionable items both fixed: (1) harness coverage defect — the
+m=14 polynomial 0x4023 is non-primitive in BOTH implementations, so
+sel%11==9 corpus cases degenerated to comparing init failure; corrected
+to the kernel-default primitive 0x402b in both harnesses, corpus
+re-recorded (230/230), 88/88 digests re-verified on real m=14 decode
+paths; (2) len validation hardened in usize before multiplication —
+upstream truncates len*8 in u32 (debug panic/release wrap for
+len>=0x20000000), the port rejects cleanly; equivalent to C's check for
+every in-range len. needs_validation cluster recorded: caller-contract
+panics on malformed syn_in values/short slices are safe Rust panics
+requiring violation of the C-style API contract — no kernel integration
+exists yet to cross that trust boundary. 230/230, gate passed, selftest
+PASS, 6 Rust unit tests. cve-now: no CVE against lib/bch.c (nearest
+adjacent CVE-2025-38398 is a Qualcomm SPI-NAND driver issue).
