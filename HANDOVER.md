@@ -15276,3 +15276,20 @@ allocator/gfp layer distilled to caller buffer (kstrndup collapse). The
 kernel isspace is only six chars (' ',\t,\n,\v,\f,\r) — selftest verifies
 UTF-8 NBSP does NOT split. 6/6 digests first build. 231/231, gate passed.
 cve-now clean (coincidental argv mentions only). Fully safe Rust.
+## lib-btree — generic B+tree, 232/232, gate passed
+
+Fifth post-scan unit, deepest lib/ extraction yet. lib/btree.c generic
+btree (geo32: keylen=1, no_pairs=8): descending key order, split/grow/
+shrink, merge-only rebalancing (no neighbor stealing — upstream comment),
+btree_last/get_prev with retry-key path, ENOMEM injection modeled. Index
+pool models pointers; node 0 is the NULL sentinel (real bug found during
+bring-up: valid index 0 collided with the empty-slot val). Verified
+upstream-faithful quirks: empty root retained at height 1 after draining,
+btree_last returns LARGEST key (child-0 descent), and adversarial remove
+churn loses present keys in verbatim upstream itself (FIXME territory —
+port mirrors, not 'fixes'). Corpus cast bug: C (int)failpct on INT64_MAX
+truncates to -1; Rust must cast to i32 too. Gate's size check counts
+wrappers.c FILE lines — btree_core.c inlined into wrappers.c per the
+maple-tree single-file convention. 6/6 digests first build. 232/232,
+gate passed. cve-now clean. Safe Rust (MergeSides struct for 9-arg fn).
+
