@@ -15320,3 +15320,24 @@ digests first build after two harness-order fixes. 231/231, gate
 passed. cve-now: only consumer-side refcount/UAF CVEs (the class this
 primitive prevents), nothing in the units. Safe Rust.
 
+
+## lib-dql — dynamic queue limits feedback controller, 261/261, gate passed
+
+Eighth post-scan unit. lib/dynamic_queue_limits.c + header inlines:
+dql_queued/dql_avail/dql_completed feedback loop (POSDIFF/AFTER_EQ
+signed-diff idioms, starvation growth by completed+prev_ovlimit, slack
+tracking with hold-time expiry that RESETS lowest_slack, min/max clamp),
+stall detection over a 4-word jiffy history ring, dql_reset/dql_init.
+jiffies modeled as u64. Bring-up catches: C mix() sign-extends int
+dql_avail (Rust must `as i64 as u64`, not u32 truncation); C's `static
+struct dql` persists across wrap calls and dql_reset does NOT clear
+stall_cnt/stall_max — s4's stalls leaked into s5's mix, mirrored with a
+persistent static. Harness divergence traced via mix-stream diff to a
+sel2 min_limit %200-vs-%300 transcription slip. Audit (quick, scoped)
+found no security findings but three fidelity fixes: clamp is
+min(max(v,lo),hi) hi-first in upstream minmax.h (lo>hi yields hi, not
+lo), dql_avail needs wrapping_sub (debug-profile panic otherwise), and
+max_t must cast operands to t BEFORE comparing (stall_max divergence at
+now-t>65535). 12/12 digests first build. 261/261, gate passed, selftest
+PASS, 7 Rust unit tests. cve-now: three consumer-side BQL-reset CVEs
+(ibmvnic/mlx5e/bgmac) tripping the BUG_ON contract — core clean.
