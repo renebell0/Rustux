@@ -1,0 +1,423 @@
+//! lib/errname.c — errno-name lookup, verbatim port.
+//! Table generated from the reference errno headers (x86-64, asm-generic)
+//! by resolving each upstream E() name; EDEADLOCK deduped per upstream's
+//! `#if EDEADLK != EDEADLOCK` (equal on asm-generic). Unset slots are ""
+//! (upstream's NULL).
+
+static NAMES_0: [&str; 301] = [
+    "",
+    "-EPERM",
+    "-ENOENT",
+    "-ESRCH",
+    "-EINTR",
+    "-EIO",
+    "-ENXIO",
+    "-E2BIG",
+    "-ENOEXEC",
+    "-EBADF",
+    "-ECHILD",
+    "-EAGAIN",
+    "-ENOMEM",
+    "-EACCES",
+    "-EFAULT",
+    "-ENOTBLK",
+    "-EBUSY",
+    "-EEXIST",
+    "-EXDEV",
+    "-ENODEV",
+    "-ENOTDIR",
+    "-EISDIR",
+    "-EINVAL",
+    "-ENFILE",
+    "-EMFILE",
+    "-ENOTTY",
+    "-ETXTBSY",
+    "-EFBIG",
+    "-ENOSPC",
+    "-ESPIPE",
+    "-EROFS",
+    "-EMLINK",
+    "-EPIPE",
+    "-EDOM",
+    "-ERANGE",
+    "-EDEADLK",
+    "-ENAMETOOLONG",
+    "-ENOLCK",
+    "-ENOSYS",
+    "-ENOTEMPTY",
+    "-ELOOP",
+    "",
+    "-ENOMSG",
+    "-EIDRM",
+    "-ECHRNG",
+    "-EL2NSYNC",
+    "-EL3HLT",
+    "-EL3RST",
+    "-ELNRNG",
+    "-EUNATCH",
+    "-ENOCSI",
+    "-EL2HLT",
+    "-EBADE",
+    "-EBADR",
+    "-EXFULL",
+    "-ENOANO",
+    "-EBADRQC",
+    "-EBADSLT",
+    "",
+    "-EBFONT",
+    "-ENOSTR",
+    "-ENODATA",
+    "-ETIME",
+    "-ENOSR",
+    "-ENONET",
+    "-ENOPKG",
+    "-EREMOTE",
+    "-ENOLINK",
+    "-EADV",
+    "-ESRMNT",
+    "-ECOMM",
+    "-EPROTO",
+    "-EMULTIHOP",
+    "-EDOTDOT",
+    "-EBADMSG",
+    "-EOVERFLOW",
+    "-ENOTUNIQ",
+    "-EBADFD",
+    "-EREMCHG",
+    "-ELIBACC",
+    "-ELIBBAD",
+    "-ELIBSCN",
+    "-ELIBMAX",
+    "-ELIBEXEC",
+    "-EILSEQ",
+    "-ERESTART",
+    "-ESTRPIPE",
+    "-EUSERS",
+    "-ENOTSOCK",
+    "-EDESTADDRREQ",
+    "-EMSGSIZE",
+    "-EPROTOTYPE",
+    "-ENOPROTOOPT",
+    "-EPROTONOSUPPORT",
+    "-ESOCKTNOSUPPORT",
+    "-EOPNOTSUPP",
+    "-EPFNOSUPPORT",
+    "-EAFNOSUPPORT",
+    "-EADDRINUSE",
+    "-EADDRNOTAVAIL",
+    "-ENETDOWN",
+    "-ENETUNREACH",
+    "-ENETRESET",
+    "-ECONNABORTED",
+    "-ECONNRESET",
+    "-ENOBUFS",
+    "-EISCONN",
+    "-ENOTCONN",
+    "-ESHUTDOWN",
+    "-ETOOMANYREFS",
+    "-ETIMEDOUT",
+    "-ECONNREFUSED",
+    "-EHOSTDOWN",
+    "-EHOSTUNREACH",
+    "-EALREADY",
+    "-EINPROGRESS",
+    "-ESTALE",
+    "-EUCLEAN",
+    "-ENOTNAM",
+    "-ENAVAIL",
+    "-EISNAM",
+    "-EREMOTEIO",
+    "-EDQUOT",
+    "-ENOMEDIUM",
+    "-EMEDIUMTYPE",
+    "-ECANCELED",
+    "-ENOKEY",
+    "-EKEYEXPIRED",
+    "-EKEYREVOKED",
+    "-EKEYREJECTED",
+    "-EOWNERDEAD",
+    "-ENOTRECOVERABLE",
+    "-ERFKILL",
+    "-EHWPOISON",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+];
+
+static NAMES_512: [&str; 39] = [
+    "-ERESTARTSYS",
+    "-ERESTARTNOINTR",
+    "-ERESTARTNOHAND",
+    "-ENOIOCTLCMD",
+    "-ERESTART_RESTARTBLOCK",
+    "-EPROBE_DEFER",
+    "-EOPENSTALE",
+    "-ENOPARAM",
+    "",
+    "-EBADHANDLE",
+    "-ENOTSYNC",
+    "-EBADCOOKIE",
+    "-ENOTSUPP",
+    "-ETOOSMALL",
+    "-ESERVERFAULT",
+    "-EBADTYPE",
+    "-EJUKEBOX",
+    "-EIOCBQUEUED",
+    "-ERECALLCONFLICT",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+];
+
+fn __errname(err: u32) -> Option<&'static str> {
+    if (err as usize) < NAMES_0.len() {
+        let s = NAMES_0[err as usize];
+        return if s.is_empty() { None } else { Some(s) };
+    }
+    if err >= 512 && ((err - 512) as usize) < NAMES_512.len() {
+        let s = NAMES_512[(err - 512) as usize];
+        return if s.is_empty() { None } else { Some(s) };
+    }
+    None
+}
+
+/// errname(EIO) -> "EIO"; errname(-EIO) -> "-EIO"
+pub fn errname(err: i32) -> Option<&'static str> {
+    let aerr = if err < 0 {
+        (-(err as i64)) as u32
+    } else {
+        err as u32
+    };
+    let name = __errname(aerr)?;
+    Some(if err > 0 { &name[1..] } else { name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_examples() {
+        assert_eq!(errname(5), Some("EIO"));
+        assert_eq!(errname(-5), Some("-EIO"));
+        assert_eq!(errname(0), None);
+    }
+
+    #[test]
+    fn unknown_values_are_none() {
+        for e in [301, 511, 551, 1000, -1000, 2147483647, -2147483647 - 1] {
+            assert_eq!(errname(e), None, "e={e}");
+        }
+    }
+
+    #[test]
+    fn every_table_entry_resolves_both_signs() {
+        for (v, name) in NAMES_0.iter().enumerate().skip(1) {
+            if name.is_empty() {
+                continue;
+            }
+            assert_eq!(errname(v as i32), Some(&name[1..]), "v={v}");
+            assert_eq!(errname(-(v as i32)), Some(*name), "v=-{v}");
+        }
+        for (i, name) in NAMES_512.iter().enumerate() {
+            if name.is_empty() {
+                continue;
+            }
+            let v = 512 + i;
+            assert_eq!(errname(v as i32), Some(&name[1..]), "v={v}");
+            assert_eq!(errname(-(v as i32)), Some(*name), "v=-{v}");
+        }
+    }
+
+    #[test]
+    fn x86_64_spot_checks() {
+        assert_eq!(errname(11), Some("EAGAIN"));
+        assert_eq!(errname(122), Some("EDQUOT"));
+        assert_eq!(errname(133), Some("EHWPOISON"));
+        assert_eq!(errname(-35), Some("-EDEADLK"));
+        assert_eq!(errname(512), Some("ERESTARTSYS"));
+        assert_eq!(errname(-517), Some("-EPROBE_DEFER"));
+        assert_eq!(errname(530), Some("ERECALLCONFLICT"));
+    }
+}
