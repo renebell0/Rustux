@@ -15120,3 +15120,21 @@ s_umount double-unlock corrupting rwsem state — the misuse class),
 CVE-2022-50059 (ceph snap_rwsem leak), CVE-2024-35934 + CVE-2026-139678
 (lock-ordering/lifetime consumers). Nothing in rwsem.c count machinery.
 Zero findings in ported core.
+
+## process: the rbtree duplication near-miss (no rung — lesson only)
+
+A continuation session surveyed lib/rbtree.c and built a distilled
+extraction+port from scratch — WITHOUT first checking ports/. It
+turned out lib-rbtree was already a complete wave-1 port (verbatim
+compile with shim headers, augmented callbacks, rb_node_linked,
+1811-case corpus, fully safe Rust). Hours of duplicate work, caught
+only at commit time by git status showing 'M' on files supposedly
+new. Reverted cleanly; the superior committed port re-verified
+green end-to-end (1811/1811, gate passed). The distillation work
+was not pure waste — it independently rediscovered two real
+algorithmic subtleties and CONFIRMED the verbatim port has them
+right: erase case-4 uses rb_set_parent (color-PRESERVING relink),
+not blackening, on the moved nephew; rb_replace_node reparents
+children color-preserved. RULE: before scoping any extraction unit,
+ls ports/ and grep the roadmap — the unit list is long and memory
+of what's done is unreliable in long threads.
