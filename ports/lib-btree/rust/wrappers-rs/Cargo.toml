@@ -1,0 +1,12 @@
+[package]
+name = "wrappers-rs"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+
+[workspace]
