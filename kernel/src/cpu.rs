@@ -497,6 +497,12 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
     // user-controlled exception delivery must never outrun the
     // kernel's expectations).
     let user_fault = f.cs & 3 == 3;
+    // A CPL3 exception is ring-0 task work — same BKL coverage as a
+    // syscall. The faulted task may be torn down inside (diverging
+    // switch_to), in which case the resume boundary owns the lock.
+    if user_fault {
+        crate::smp::bkl_lock();
+    }
     match f.vec {
         // #UD boot proof: report and skip the 2-byte ud2 (kernel only).
         6 if !user_fault => {
@@ -631,6 +637,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                         (*regs).rsi = ctx.rsi;
                         (*regs).rdx = ctx.rdx;
                     }
+                    crate::smp::bkl_unlock();
                     return;
                 }
             }
@@ -973,7 +980,19 @@ extern "C" fn sched_dispatch() -> ! {
 extern "win64" fn sched_tick_frame(f: &mut crate::user::UCtx) -> *const crate::user::UCtx {
     crate::surgeon::irq_enter();
     crate::apic::timer_tick();
-    let r = crate::user::tick(f);
+    // IRQ context must never spin on the BKL: a contended tick skips
+    // scheduling and defers via NEED_RESCHED; the periodic tick
+    // retries it. A switch inside tick drops the lock at the resume
+    // boundary — release_all here is then a no-op, and stays the
+    // unlock for the no-switch return.
+    let r = if crate::smp::bkl_try_lock() {
+        let r = crate::user::tick(f);
+        crate::smp::bkl_release_all();
+        r
+    } else {
+        crate::smp::defer_resched();
+        f
+    };
     crate::surgeon::irq_exit();
     r
 }

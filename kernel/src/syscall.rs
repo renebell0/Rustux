@@ -652,6 +652,16 @@ const MAX_READ: u64 = 1 << 20;
 /// diverge entirely (exit).
 #[no_mangle]
 extern "win64" fn handle_syscall(c: *mut user::UCtx) {
+    // Ring-3 -> 0 entry: own the BKL for the whole handler. Paths
+    // that diverge (block_switch, task_exit) hand the hold to the
+    // resume boundary — a kernel-frame resume keeps it, a user-ctx
+    // resume drops it — so depth can't leak across the switch.
+    crate::smp::bkl_lock();
+    handle_syscall_body(c);
+    crate::smp::bkl_unlock();
+}
+
+extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
     // SAFETY: the stub built this UCtx on the current task's kstack.
     let ctx = unsafe { &mut *c };
     // Publish the live frame for in-syscall parks that must save the
@@ -1202,6 +1212,12 @@ fn pos64(lo: u64, hi: u64) -> i64 {
 
 #[no_mangle]
 extern "win64" fn handle_int80(c: *mut user::UCtx) {
+    crate::smp::bkl_lock();
+    handle_int80_body(c);
+    crate::smp::bkl_unlock();
+}
+
+extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
     // SAFETY: int80_entry built this UCtx on the current kstack.
     let ctx = unsafe { &mut *c };
     // Linux's compat entry loads the arg registers as 32-bit values —

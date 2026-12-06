@@ -62,6 +62,133 @@ static NEED_RESCHED: [AtomicBool; MAX_APS + 1] = [const { AtomicBool::new(false)
 /// flag->IPI->consume edge works end to end on every AP.
 static RESCHED_HITS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
 
+// ---------------------------------------------------------------------------
+// Big Kernel Lock (run-556): serializes ring-0 task-kernel execution
+// across cpus while user mode runs fully parallel.
+//
+// The owner is a CPU, not a task — blocking/exiting is a transfer,
+// never a leak. The lock is held ONLY while executing ring-0 task
+// code: acquired at every ring-3->0 entry (syscall stubs, int80,
+// user faults, the BSP tick's trylock), dropped at every ring-0 exit
+// (sched_iret/sysret to a user ctx, idle park in block_switch). A
+// kernel-frame resume KEEPS the cpu's hold — the suspended syscall's
+// epilogue balances it; a user-ctx resume releases outright.
+//
+// IF is clear for the whole hold. Acquisition spins test-and-
+// test-and-set with IF=1 between polls so a spinning cpu still
+// services IPIs — a BKL holder waiting on an smp::call/shootdown
+// ack can never wedge behind a spinner that can't take the IPI.
+// The CAS completes under cli so the holder can't be interrupted
+// mid-hold by its own tick.
+//
+// THE IRQ rule (the deadlock constraint): interrupt handlers NEVER
+// spin on the BKL. The tick uses try_lock; on contention it skips
+// scheduling and sets NEED_RESCHED — the defer+republish pattern
+// (a deferral that published no request could wait indefinitely).
+// This keeps every IRQ path bounded: no lock->irq->lock cycle can
+// form because IRQ context is a trylock-only client.
+// ---------------------------------------------------------------------------
+
+/// BKL owner slot value when the lock is free.
+const BKL_FREE: usize = usize::MAX;
+/// Owning cpu's dense index, or BKL_FREE.
+static BKL: AtomicUsize = AtomicUsize::new(BKL_FREE);
+/// Per-cpu recursion depth — only the owning cpu ever writes its slot.
+static mut BKL_DEPTH: [usize; WORK_SLOTS] = [0; WORK_SLOTS];
+
+/// Restore IF only outside IRQ context — a release inside a handler
+/// must leave IF clear or the next tick could nest mid-handler.
+fn bkl_maybe_sti() {
+    if !crate::surgeon::in_irq() {
+        // SAFETY: enabling interrupts at a lock-release boundary.
+        unsafe { core::arch::asm!("sti", options(nostack, nomem)) };
+    }
+}
+
+/// Process-context acquire: recursive per-cpu depth; IF held clear
+/// for the hold duration.
+pub(crate) fn bkl_lock() {
+    let c = cpu::cpu_slot();
+    // SAFETY: only cpu c ever touches its own slot.
+    let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
+    if *d > 0 {
+        *d += 1;
+        return;
+    }
+    loop {
+        // SAFETY: masking IF around the claim attempt.
+        unsafe { core::arch::asm!("cli", options(nostack, nomem)) };
+        if BKL
+            .compare_exchange(BKL_FREE, c, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            *d = 1;
+            return;
+        }
+        // Lost the race — spin interruptible so IPIs/ack-waits
+        // elsewhere can complete through this cpu.
+        bkl_maybe_sti();
+        while BKL.load(Ordering::Acquire) != BKL_FREE {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// IRQ-context acquire: single CAS, never spins. False = contended;
+/// the caller defers its scheduler work (see sched_tick_frame).
+pub(crate) fn bkl_try_lock() -> bool {
+    let c = cpu::cpu_slot();
+    // SAFETY: only cpu c ever touches its own slot.
+    let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
+    if *d > 0 || BKL
+        .compare_exchange(BKL_FREE, c, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        *d += 1;
+        return true;
+    }
+    false
+}
+
+/// Drop one level; at depth 0 the cpu stops owning the lock.
+pub(crate) fn bkl_unlock() {
+    let c = cpu::cpu_slot();
+    // SAFETY: only cpu c ever touches its own slot.
+    let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
+    if *d > 1 {
+        *d -= 1;
+        return;
+    }
+    if *d == 1 {
+        *d = 0;
+        BKL.store(BKL_FREE, Ordering::Release);
+        bkl_maybe_sti();
+    }
+}
+
+/// Drop the entire hold (block entry / resume-to-user boundary).
+/// No-op when not held — the resume paths are shared between
+/// lock-holding and non-holding callers. Returns the prior depth.
+pub(crate) fn bkl_release_all() -> usize {
+    let c = cpu::cpu_slot();
+    // SAFETY: only cpu c ever touches its own slot.
+    let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
+    let saved = *d;
+    if saved > 0 {
+        *d = 0;
+        BKL.store(BKL_FREE, Ordering::Release);
+        bkl_maybe_sti();
+    }
+    saved
+}
+
+/// Mark this cpu's reschedule flag — the defer side of a failed
+/// tick trylock. BSP's flag is advisory (the periodic tick retries
+/// anyway); AP ticks consume it in the park loop.
+pub(crate) fn defer_resched() {
+    NEED_RESCHED[cpu::cpu_slot()].store(true, Ordering::Release);
+}
+
 /// IA32_TSC_AUX MSR — per-CPU, written once at ap_entry (BSP stays 0).
 const MSR_TSC_AUX: u32 = 0xc000_0103;
 

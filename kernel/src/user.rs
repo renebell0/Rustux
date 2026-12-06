@@ -58562,6 +58562,8 @@ fn switch_to(n: usize) -> ! {
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) pml4) };
         unsafe { crate::syscall::kf_restore(kf) }
     }
+    // Resuming a user ctx leaves ring-0 entirely — release the hold.
+    crate::smp::bkl_release_all();
     unsafe { syscall::sched_iret(ctx, pml4) }
 }
 
@@ -59291,10 +59293,18 @@ fn run_over(tasks: &[Option<Task>]) -> bool {
 /// stored in `ctx`. Switch to any Runnable task; if none exists,
 /// idle on hlt until a tick re-arms the pick loop.
 fn block_switch() -> ! {
+    // The blocked syscall's BKL hold ends here: a parked cpu must not
+    // serialize other cpus' syscalls. The pick below re-acquires —
+    // scheduler state is lock-protected — and switch_to decides the
+    // hand-off (a kernel-frame resume keeps the hold for that frame's
+    // syscall epilogue; a user-ctx resume drops it).
+    crate::smp::bkl_release_all();
     loop {
+        crate::smp::bkl_lock();
         if let Some(n) = pick_ready() {
             switch_to(n)
         }
+        crate::smp::bkl_unlock();
         // Nothing runnable — sleep one tick. A child exiting or any
         // wake makes the next pick find a Runnable task.
         // SAFETY: halts with interrupts enabled, masks again after.
@@ -59319,6 +59329,9 @@ fn resume_kf_irq(n: usize) -> ! {
     // IRQ_DEPTH leaks and every later CPL0 fault misclassifies as
     // in-IRQ (unsurvivable) instead of recovering.
     crate::surgeon::irq_exit();
+    // The tick's BKL claim likewise transfers INTO the resumed kernel
+    // frame — it is mid-syscall and its epilogue balances the hold.
+    // (No release here; user-ctx resumes release in resume_ctx.)
     if let Some(t) = unsafe {
         (*core::ptr::addr_of_mut!(TASKS))[(*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()]].as_mut()
     } {
@@ -59390,6 +59403,10 @@ fn resume_ctx(n: usize) -> *const UCtx {
     cpu::load_iomap(iop_map(t.tgid));
     load_ldt_of(t);
     load_data_sels(t);
+    // Resumed-to-user: the tick's BKL claim ends at this boundary —
+    // release_all is what makes sched_tick_frame's release a no-op
+    // on the switched path.
+    crate::smp::bkl_release_all();
     &t.ctx
 }
 
