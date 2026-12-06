@@ -1,0 +1,1 @@
+/home/zorin/.wt-slabx/ports/lib-rwsem/rust/wrappers-rs/target/release/rwstrace: /home/zorin/.wt-slabx/ports/lib-rwsem/rust/wrappers-rs/src/bin/rwstrace.rs /home/zorin/.wt-slabx/ports/lib-rwsem/rust/wrappers-rs/src/lib.rs /home/zorin/.wt-slabx/ports/lib-rwsem/rust/wrappers-rs/src/port.rs
