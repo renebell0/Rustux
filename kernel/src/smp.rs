@@ -245,6 +245,34 @@ fn kthr_preempt() -> bool {
     true
 }
 
+/// Per-cpu table probe results — written by tbl_probe running on the
+/// target cpu via call(), read back by the BSP boot proof.
+static mut TBL_GDTR: [u64; WORK_SLOTS] = [0; WORK_SLOTS];
+static mut TBL_TR: [u16; WORK_SLOTS] = [0; WORK_SLOTS];
+
+/// Read this cpu's live GDTR base and TR selector. Runs on the target
+/// cpu through call(), so cpu_slot()-equivalent indexing uses
+/// current_cpu() — the values prove the AP installed ITS OWN GDT/TSS
+/// in load_ap_tables, not the BSP's.
+extern "C" fn tbl_probe(_arg: u64) -> u64 {
+    #[repr(C, packed)]
+    struct Gdtr {
+        lim: u16,
+        base: u64,
+    }
+    let c = current_cpu() as usize;
+    let mut g = Gdtr { lim: 0, base: 0 };
+    let mut sel: u16 = 0;
+    // SAFETY: sgdt/str are unprivileged reads of this cpu's own state.
+    unsafe {
+        core::arch::asm!("sgdt [{}]", in(reg) &mut g, options(nostack));
+        core::arch::asm!("str {0:x}", out(reg) sel, options(nostack));
+        TBL_GDTR[c] = g.base;
+        TBL_TR[c] = sel;
+    }
+    0
+}
+
 /// IRQ_APTIMER gate handler — the AP's own LAPIC tick. Deliberately
 /// does NOT call user::tick/vvar_tick: those are UP-assumptive and
 /// the AP has no schedulable ctx yet. Counts, consumes resched kicks,
@@ -287,7 +315,9 @@ pub fn ap_timer_tick() {
 const WORK_CAP: usize = 32;
 /// One ring per cpu slot (cpu_id space 0..=MAX_APS; ids are dense —
 /// BSP is 0, APs are 1..=nap — so cpu < N_CPUS is the online check).
-const WORK_SLOTS: usize = MAX_APS + 1;
+/// cpu slots = BSP + APs — pub(crate) so cpu.rs can size its
+/// per-cpu descriptor tables (GDT/TSS/stacks) to match.
+pub(crate) const WORK_SLOTS: usize = MAX_APS + 1;
 
 #[derive(Clone, Copy)]
 struct WorkSlot {
@@ -1144,13 +1174,15 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
         (mm::pmap(P_DEBUG as u64) as *mut u64).write_volatile(0xdead_0000_0000_0001);
         (mm::pmap((P_DEBUG + 8) as u64) as *mut u64).write_volatile((cpu_id << 32) | apic_id);
     }
+    // Per-CPU identity FIRST: load_ap_tables resolves this cpu's
+    // private GDT/TSS slot through current_cpu()/TSC_AUX, so the pin
+    // must precede it or every AP would install slot 0's tables.
+    // SAFETY: TSC_AUX is per-CPU and always writable in ring 0.
+    unsafe { cpu::wrmsr(MSR_TSC_AUX, cpu_id) };
     // The trampoline's mini-GDT has no valid kernel-code slot at 0x08 —
     // swap in the real GDT/IDT BEFORE any interrupt can be taken, or an
     // IRQ would vector into compat mode and die.
     cpu::load_ap_tables();
-    // Per-CPU identity for current_cpu()/ipi_isr (BSP reads 0).
-    // SAFETY: TSC_AUX is per-CPU and always writable in ring 0.
-    unsafe { cpu::wrmsr(MSR_TSC_AUX, cpu_id) };
     // Per-CPU MSRs the BSP set once but every core owns privately:
     // syscall STAR/LSTAR/SFMASK + zeroed FS/GS bases.
     cpu::init_syscall(crate::syscall::entry_addr());
@@ -1481,6 +1513,33 @@ pub fn start(con: &mut Console) {
         *con,
         "rustux: smp: resched kicks {}/{} APs consumed",
         kok,
+        n_live
+    );
+
+    // Per-cpu GDT/TSS proof: each AP's load_ap_tables installed its
+    // OWN descriptor tables. tbl_probe reads the live GDTR base and
+    // TR on the target cpu; the BSP checks the base against that
+    // slot's GDT and decodes the TSS descriptor to TSSB[slot].
+    let mut tok2 = 0usize;
+    for &(cpu_id, _) in &live[..n_live] {
+        let c = cpu_id as usize;
+        if call(cpu_id, tbl_probe, 0).is_none() {
+            continue;
+        }
+        // SAFETY: tbl_probe completed on cpu c before call() returned;
+        // the BSP is the only other reader and c indexes its own slot.
+        let (gdtr, tr) = unsafe { (TBL_GDTR[c], TBL_TR[c]) };
+        if gdtr == cpu::gdt_addr(c)
+            && tr == 0x18
+            && cpu::tss_addr(c) == cpu::tss_slot_addr(c)
+        {
+            tok2 += 1;
+        }
+    }
+    crate::kprintln!(
+        *con,
+        "rustux: smp: per-cpu GDT/TSS {}/{} APs (own tables)",
+        tok2,
         n_live
     );
 

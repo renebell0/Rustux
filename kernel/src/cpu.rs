@@ -96,12 +96,22 @@ pub const UC32_SEL: u16 = 0x38 | 3;
 // TLS-entry scheme. Compat %gs bases come from the descriptor, so the
 // slots must be live while the task runs. Slots 12-13 hold the
 // per-task LDT descriptor (modify_ldt), installed on every switch.
-static mut GDT: [u64; 14] = [
+/// Per-cpu GDTs: each cpu owns a private copy so TLS/LDT slots and
+/// the TSS descriptor are cpu-local — two cpus running different
+/// tasks must never share descriptor state (the UP kernel had one
+/// GDT because only one task ran at a time). Layout is IDENTICAL on
+/// every cpu, so every selector constant (KCODE/KDATA/UD_SEL/TLS
+/// slots/LDT_SEL/TSS_SEL) stays valid everywhere; only the base
+/// address differs. cpu.rs helpers resolve the slot via
+/// smp::current_cpu() internally — callers never pass it.
+static mut GDT: [[u64; 14]; crate::smp::WORK_SLOTS] = [GDT_TEMPLATE; crate::smp::WORK_SLOTS];
+
+const GDT_TEMPLATE: [u64; 14] = [
     0,
     0x00af_9a00_0000_ffff, // 0x08 kernel code
     0x00af_9200_0000_ffff, // 0x10 kernel data
     0,
-    0,                     // 0x18-0x1f TSS (filled at init)
+    0, // 0x18-0x1f TSS (filled per-cpu at init)
     // user data: D/B=1 like Linux's __USER_DS — ignored in 64-bit
     // mode, but a compat task's pushes on this SS take the stack
     // width from B (B=0 would truncate esp to sp, 16 bits).
@@ -110,13 +120,50 @@ static mut GDT: [u64; 14] = [
     // 32-bit compat code: P|DPL3|S|Exec|Read, D=1 L=0 (0xcf/0xfa) —
     // a task iret'd here runs its ring-3 code in IA-32e compat mode.
     0x00cf_fa00_0000_ffff, // 0x38 user32 code (DPL3)
-    0, // 0x40-0x5f i386 TLS slots 8-11 (set_thread_area, per task)
+    0,                     // 0x40-0x5f i386 TLS slots 8-11 (set_thread_area, per task)
     0,
     0,
     0,
     0, // 0x60-0x67 per-task LDT descriptor (lldt, installed per switch)
     0,
 ];
+
+/// This cpu's slot in the per-cpu tables. TSC_AUX is pinned by
+/// smp::start before any AP runs load_ap_tables; on the BSP (and
+/// any pre-smp call) it reads 0. Out-of-range residue clamps to 0 —
+/// the BSP slot — matching the UP behavior those paths had.
+fn cpu_slot() -> usize {
+    let c = crate::smp::current_cpu() as usize;
+    if c < crate::smp::WORK_SLOTS {
+        c
+    } else {
+        0
+    }
+}
+
+/// Boot-proof accessors for the smp per-cpu-table check: the
+/// address of cpu `slot`'s private GDT, and the TSS base encoded
+/// in that GDT's system descriptor (entries 3-4).
+pub fn gdt_addr(slot: usize) -> u64 {
+    unsafe { core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(GDT))[slot]) as u64 }
+}
+
+/// Address of cpu `slot`'s TSS — the value its GDT descriptor must
+/// decode to for the ltr'd task register to be armed correctly.
+pub fn tss_slot_addr(slot: usize) -> u64 {
+    unsafe { core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(TSSB))[slot].tss) as u64 }
+}
+
+pub fn tss_addr(slot: usize) -> u64 {
+    unsafe {
+        let g = &(*core::ptr::addr_of!(GDT))[slot];
+        let (lo, hi) = (g[3], g[4]);
+        ((lo >> 16) & 0xffff)
+            | (((lo >> 32) & 0xff) << 16)
+            | (((lo >> 56) & 0xff) << 24)
+            | ((hi & 0xffff_ffff) << 32)
+    }
+}
 
 /// First GDT slot of the i386 TLS entries (selectors 0x43/0x4b/0x53/0x5b
 /// with RPL 3) and how many there are — Linux's GDT_ENTRY_TLS_MIN
@@ -132,9 +179,11 @@ pub fn install_tls(slot: usize, desc: u64) {
     if slot >= TLS_SLOTS {
         return;
     }
-    // SAFETY: single-CPU; the slot index is bounded above and the GDT
-    // outlives every task.
-    unsafe { (*core::ptr::addr_of_mut!(GDT))[TLS_SLOT_BASE + slot] = desc };
+    // SAFETY: slot index bounded above; the running cpu's GDT
+    // outlives every task on it.
+    unsafe {
+        (*core::ptr::addr_of_mut!(GDT))[cpu_slot()][TLS_SLOT_BASE + slot] = desc
+    };
 }
 
 /// Load a user GS selector (0 clears the segment). CPL0 may load a
@@ -165,8 +214,8 @@ pub fn gdt_entry(i: usize) -> u64 {
     if i >= GDT_LEN {
         return 0;
     }
-    // SAFETY: i is bounded; the GDT is a live static.
-    unsafe { (*core::ptr::addr_of!(GDT))[i] }
+    // SAFETY: i is bounded; this cpu's GDT is a live static.
+    unsafe { (*core::ptr::addr_of!(GDT))[cpu_slot()][i] }
 }
 
 /// Read the live ds/es selectors — called at switch-out so a compat
@@ -240,18 +289,31 @@ struct TssBlock {
     iomap: [u8; 8192],
     tail: u8,
 }
-static mut TSSB: TssBlock = TssBlock {
-    tss: Tss { _r0: 0, _rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iopb: 0 },
-    iomap: [0xff; 8192],
-    tail: 0xff,
-};
+/// Per-cpu TSS blocks: rsp0 (the ring-3 interrupt stack pointer)
+/// and the I/O bitmap are cpu-local state — two cpus running tasks
+/// with different ioperm must not share one bitmap.
+static mut TSSB: [TssBlock; crate::smp::WORK_SLOTS] = [const {
+    TssBlock {
+        tss: Tss {
+            _r0: 0,
+            _rsp: [0; 3],
+            _r1: 0,
+            ist: [0; 7],
+            _r2: 0,
+            _r3: 0,
+            iopb: 0,
+        },
+        iomap: [0xff; 8192],
+        tail: 0xff,
+    }
+}; crate::smp::WORK_SLOTS];
 
 /// Swap the live I/O bitmap for the incoming task: `src` is the
 /// task-group's 8K deny bitmap, or null for deny-all. Called at every
 /// context-switch site; the unconditional copy is ~1µs at this scale
 /// and keeps the TSS honest even after a same-tgid ioperm mutation.
 pub fn load_iomap(src: *const u8) {
-    let b = unsafe { &mut *core::ptr::addr_of_mut!(TSSB) };
+    let b = unsafe { &mut (*core::ptr::addr_of_mut!(TSSB))[cpu_slot()] };
     if src.is_null() {
         b.iomap = [0xff; 8192];
     } else {
@@ -260,8 +322,13 @@ pub fn load_iomap(src: *const u8) {
     }
 }
 
-static mut DF_STACK: DfStack = DfStack([0; 8192]);
-static mut INTR_STACK: DfStack = DfStack([0; 8192]);
+/// Per-cpu DF/INTR stacks: two cpus must never share an interrupt
+/// stack — a #DF or ring-3 interrupt landing on the wrong cpu's
+// stack would corrupt the other cpu's in-flight frame.
+static mut DF_STACK: [DfStack; crate::smp::WORK_SLOTS] =
+    [const { DfStack([0; 8192]) }; crate::smp::WORK_SLOTS];
+static mut INTR_STACK: [DfStack; crate::smp::WORK_SLOTS] =
+    [const { DfStack([0; 8192]) }; crate::smp::WORK_SLOTS];
 
 /// Selector of the LDT descriptor (GDT slots 12-13).
 pub const LDT_SEL: u16 = 12 << 3;
@@ -284,14 +351,16 @@ fn ldt_descriptor(base: u64, limit: u64) -> (u64, u64) {
 pub fn load_ldt(base: *const u64, limit: u16) {
     unsafe {
         if base.is_null() {
-            (*core::ptr::addr_of_mut!(GDT))[12] = 0;
-            (*core::ptr::addr_of_mut!(GDT))[13] = 0;
+            let g = &mut (*core::ptr::addr_of_mut!(GDT))[cpu_slot()];
+            g[12] = 0;
+            g[13] = 0;
             core::arch::asm!("lldt ax", in("ax") 0u16, options(nostack));
             return;
         }
         let (lo, hi) = ldt_descriptor(base as u64, limit as u64);
-        (*core::ptr::addr_of_mut!(GDT))[12] = lo;
-        (*core::ptr::addr_of_mut!(GDT))[13] = hi;
+        let g = &mut (*core::ptr::addr_of_mut!(GDT))[cpu_slot()];
+        g[12] = lo;
+        g[13] = hi;
         core::arch::asm!("lldt {0:x}", in(reg) LDT_SEL as u64, options(nostack));
     }
 }
@@ -349,15 +418,19 @@ fn set_gate(v: usize, handler: u64, ist: u8) {
 fn set_gate_attr(v: usize, handler: u64, ist: u8, attr: u8) {
     // SAFETY: single-threaded early boot; writes stay inside the static IDT.
     unsafe {
-        (*core::ptr::addr_of_mut!(IDT)).0.as_mut_ptr().add(v).write(IdtEntry {
-            off_lo: handler as u16,
-            sel: KCODE,
-            ist,
-            attr,
-            off_mid: (handler >> 16) as u16,
-            off_hi: (handler >> 32) as u32,
-            zero: 0,
-        });
+        (*core::ptr::addr_of_mut!(IDT))
+            .0
+            .as_mut_ptr()
+            .add(v)
+            .write(IdtEntry {
+                off_lo: handler as u16,
+                sel: KCODE,
+                ist,
+                attr,
+                off_mid: (handler >> 16) as u16,
+                off_hi: (handler >> 32) as u32,
+                zero: 0,
+            });
     }
 }
 
@@ -427,11 +500,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
     match f.vec {
         // #UD boot proof: report and skip the 2-byte ud2 (kernel only).
         6 if !user_fault => {
-            let _ = writeln!(
-                u,
-                "rustux: cpu: caught #UD rip={:#x} -- skipping",
-                f.rip
-            );
+            let _ = writeln!(u, "rustux: cpu: caught #UD rip={:#x} -- skipping", f.rip);
             f.rip += 2;
         }
         // #BP/int3 resumes in place (kernel only — a user int3 would
@@ -456,10 +525,10 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                 // NMI) still halt — a task-fault teardown is not a
                 // trustworthy answer to a double fault.
                 let signo = match v {
-                    1 | 3 => 5,                      // #DB/#BP -> SIGTRAP
-                    6 => 4,                          // #UD    -> SIGILL
-                    0 | 4 | 7 | 16 | 19 => 8,        // #DE/#OF/#NM/#MF/#XM -> SIGFPE
-                    5 | 17 => 7,                     // #BR/#AC -> SIGBUS
+                    1 | 3 => 5,                        // #DB/#BP -> SIGTRAP
+                    6 => 4,                            // #UD    -> SIGILL
+                    0 | 4 | 7 | 16 | 19 => 8,          // #DE/#OF/#NM/#MF/#XM -> SIGFPE
+                    5 | 17 => 7,                       // #BR/#AC -> SIGBUS
                     10 | 11 | 12 | 13 | 14 | 20 => 11, // #TS/#NP/#SS/#GP/#PF/#VE -> SIGSEGV
                     _ => 0,
                 };
@@ -487,17 +556,28 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     let r = unsafe { &*regs };
                     let ir = f as *mut TrapFrame as *const u64;
                     let mut ctx = crate::user::UCtx {
-                        r15: r.r15, r14: r.r14, r13: r.r13, r12: r.r12,
+                        r15: r.r15,
+                        r14: r.r14,
+                        r13: r.r13,
+                        r12: r.r12,
                         // SAFETY: dispatch pushed interrupted rbp at
                         // f-16 and interrupted rcx at f-8.
                         rbp: unsafe { *ir.sub(2) },
                         rbx: r.rbx,
-                        r11: r.r11, r10: r.r10, r9: r.r9, r8: r.r8,
-                        rdi: r.rdi, rsi: r.rsi, rdx: r.rdx,
+                        r11: r.r11,
+                        r10: r.r10,
+                        r9: r.r9,
+                        r8: r.r8,
+                        rdi: r.rdi,
+                        rsi: r.rsi,
+                        rdx: r.rdx,
                         rcx: unsafe { *ir.sub(1) },
                         rax: r.rax,
-                        rip: f.rip, cs: f.cs, rflags: f.rflags,
-                        rsp: f.rsp, ss: f.ss,
+                        rip: f.rip,
+                        cs: f.cs,
+                        rflags: f.rflags,
+                        rsp: f.rsp,
+                        ss: f.ss,
                     };
                     // Returns (handler, frame rsp, signo) on delivery
                     // or tears the task down internally on a
@@ -509,13 +589,11 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     // cr2 for a page fault and the faulting rip for
                     // the rest (matching Linux's fill_sig_fault).
                     let (code, addr) = match signo {
-                        11 if v == 14 => {
-                            (if f.err & 1 != 0 { 2 } else { 1 }, cr2)
-                        }
-                        4 => (2, f.rip),  // ILL_ILLOPC
-                        5 => (2, f.rip),  // TRAP_BRKPT/TRACE
-                        8 => (1, f.rip),  // FPE_INTDIV
-                        7 => (1, f.rip),  // BUS_ADRALN
+                        11 if v == 14 => (if f.err & 1 != 0 { 2 } else { 1 }, cr2),
+                        4 => (2, f.rip),    // ILL_ILLOPC
+                        5 => (2, f.rip),    // TRAP_BRKPT/TRACE
+                        8 => (1, f.rip),    // FPE_INTDIV
+                        7 => (1, f.rip),    // BUS_ADRALN
                         _ => (0x80, f.rip), // SI_KERNEL
                     };
                     if v == 14 {
@@ -631,7 +709,10 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                                     return;
                                 }
                                 // Patch implausible — fall through to kill.
-                                let _ = writeln!(u, "rustux: surgeon: patch refused, falling back to KILL_TASK");
+                                let _ = writeln!(
+                                    u,
+                                    "rustux: surgeon: patch refused, falling back to KILL_TASK"
+                                );
                             }
                             crate::surgeon::Action::KillTask => {}
                         }
@@ -889,9 +970,7 @@ extern "C" fn sched_dispatch() -> ! {
 
 /// Rust half of the timer path: tick accounting, then the scheduler
 /// picks which ctx the stub resumes. rcx = &mut UCtx (Windows x64).
-extern "win64" fn sched_tick_frame(
-    f: &mut crate::user::UCtx,
-) -> *const crate::user::UCtx {
+extern "win64" fn sched_tick_frame(f: &mut crate::user::UCtx) -> *const crate::user::UCtx {
     crate::surgeon::irq_enter();
     crate::apic::timer_tick();
     let r = crate::user::tick(f);
@@ -915,64 +994,82 @@ stub!(stub_irq_spurious, "0xff");
 /// Verify the BSP PAT layout stuck — selftest hook.
 pub fn pat_verify() -> bool {
     let v = unsafe { rdmsr(0x277) };
-    v == 0x06 | (0x01 << 8) | (0x07 << 16) | (0x00 << 24)
-        | (0x06 << 32) | (0x05 << 40) | (0x07 << 48) | (0x04 << 56)
+    v == 0x06
+        | (0x01 << 8)
+        | (0x07 << 16)
+        | (0x00 << 24)
+        | (0x06 << 32)
+        | (0x05 << 40)
+        | (0x07 << 48)
+        | (0x04 << 56)
+}
+
+/// Fill cpu `slot`'s TSS (iopb, DF IST1 stack, ring-3 intr rsp0)
+/// and write its descriptor into that cpu's own GDT. The bases only
+/// exist at runtime, so this runs once per cpu before lgdt/ltr.
+/// Per-cpu since the SMP rung: rsp0/IST/iomap are cpu-local state.
+unsafe fn fill_tss(slot: usize) {
+    let tb = &mut (*core::ptr::addr_of_mut!(TSSB))[slot];
+    let tss = core::ptr::addr_of_mut!(tb.tss);
+    (*tss).iopb = core::mem::size_of::<Tss>() as u16;
+    (*tss).ist[0] =
+        core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(DF_STACK))[slot]) as u64 + 8192;
+    // CPL3->CPL0 interrupt entries (e.g. the LAPIC timer firing
+    // while user code runs) get a dedicated kernel stack.
+    (*tss)._rsp[0] =
+        core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(INTR_STACK))[slot]) as u64 + 8192;
+    let (lo, hi) = tss_descriptor(tss as u64, core::mem::size_of::<TssBlock>() as u64 - 1);
+    let g = &mut (*core::ptr::addr_of_mut!(GDT))[slot];
+    g[3] = lo;
+    g[4] = hi;
+}
+
+/// Install cpu `slot`'s GDT and TSS: fill the TSS descriptor, lgdt
+/// that cpu's private GDT, reload data segments, far-return CS onto
+/// KCODE (interrupt frames must carry a cs that exists in OUR GDT),
+/// and ltr so IST/rsp0 are armed. Shared by cpu::init (BSP, slot 0)
+/// and load_ap_tables (each AP, its own slot).
+unsafe fn install_gdt_tss(slot: usize) {
+    fill_tss(slot);
+    let gdtr = TablePtr {
+        limit: (core::mem::size_of::<[u64; 14]>() - 1) as u16,
+        base: core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(GDT))[slot]) as u64,
+    };
+    // SAFETY: gdtr points at this cpu's populated GDT; the far return
+    // reloads CS onto KCODE. The cpu's cached CS descriptor survives
+    // lgdt until the reload.
+    core::arch::asm!("lgdt [{}]", in(reg) &gdtr, options(readonly, nostack));
+    core::arch::asm!(
+        "mov rax, {sel}",
+        "mov ds, ax",
+        "mov es, ax",
+        "mov ss, ax",
+        sel = in(reg) KDATA as u64,
+        out("rax") _,
+        options(nostack, preserves_flags),
+    );
+    core::arch::asm!(
+        "push {sel}",
+        "lea rax, [rip + 2f]",
+        "push rax",
+        ".byte 0x48, 0xcb", // lretq: REX.W makes it pop 8-byte rip + cs
+        "2:",
+        sel = in(reg) KCODE as u64,
+        out("rax") _,
+        options(nostack),
+    );
+    // Load the task register so the IST mechanism is armed; #DF gates
+    // reference IST1 below.
+    core::arch::asm!("ltr {0:x}", in(reg) TSS_SEL, options(nostack, preserves_flags));
 }
 
 pub fn init() {
     // Fill the TSS descriptor and the DF IST stack before lgdt — the base
-    // address only exists at runtime.
+    // address only exists at runtime. BSP always owns slot 0.
     // SAFETY: single-threaded; the statics are written once, before ltr.
-    unsafe {
-        let tb = core::ptr::addr_of_mut!(TSSB);
-        let tss = core::ptr::addr_of_mut!((*tb).tss);
-        (*tss).iopb = core::mem::size_of::<Tss>() as u16;
-        (*tss).ist[0] = core::ptr::addr_of!(DF_STACK) as u64 + 8192;
-        // CPL3->CPL0 interrupt entries (e.g. the LAPIC timer firing
-        // while user code runs) get a dedicated kernel stack.
-        (*tss)._rsp[0] = core::ptr::addr_of!(INTR_STACK) as u64 + 8192;
-        let (lo, hi) =
-            tss_descriptor(tss as u64, core::mem::size_of::<TssBlock>() as u64 - 1);
-        let gdt = core::ptr::addr_of_mut!(GDT);
-        (*gdt)[3] = lo;
-        (*gdt)[4] = hi;
-    }
+    unsafe { install_gdt_tss(0) }
 
-    let gdtr = TablePtr {
-        limit: (core::mem::size_of::<[u64; 14]>() - 1) as u16,
-        base: core::ptr::addr_of!(GDT) as u64,
-    };
-    // SAFETY: gdtr points at our valid flat GDT; CS reload uses a far return
-    // to the next instruction; running code/data remain reachable under the
-    // identity map.
     unsafe {
-        core::arch::asm!("lgdt [{}]", in(reg) &gdtr, options(readonly, nostack));
-        core::arch::asm!(
-            "mov rax, {sel}",
-            "mov ds, ax",
-            "mov es, ax",
-            "mov ss, ax",
-            sel = in(reg) KDATA as u64,
-            out("rax") _,
-            options(nostack, preserves_flags),
-        );
-        // Reload CS with our kernel code selector via a far return so that
-        // interrupt frames carry a cs that exists in OUR GDT -- otherwise
-        // iretq back to the firmware's 0x38 selector would #GP on return.
-        core::arch::asm!(
-            "push {sel}",
-            "lea rax, [rip + 2f]",
-            "push rax",
-            ".byte 0x48, 0xcb", // lretq: REX.W makes it pop 8-byte rip + cs
-            "2:",
-            sel = in(reg) KCODE as u64,
-            out("rax") _,
-            options(nostack),
-        );
-        // Load the task register so the IST mechanism is armed; #DF gates
-        // reference IST1 below.
-        core::arch::asm!("ltr {0:x}", in(reg) TSS_SEL, options(nostack, preserves_flags));
-
         // FPU/SSE on: CR0 clear EM|TS (no emulation, no task-switch
         // traps), set MP; CR4.OSFXSR|OSXMMEXCPT so fxsave/SSE insn
         // work at CPL3. The UEFI firmware usually has these set —
@@ -992,8 +1089,13 @@ pub fn init() {
         // e0=WB(06) e1=WC(01) e2=UC-(07) e3=UC(00) e4=WB e5=WP(05) e6=UC- e7=WT(04)
         wrmsr(
             0x277,
-            0x06 | (0x01 << 8) | (0x07 << 16) | (0x00 << 24)
-                | (0x06 << 32) | (0x05 << 40) | (0x07 << 48) | (0x04 << 56),
+            0x06 | (0x01 << 8)
+                | (0x07 << 16)
+                | (0x00 << 24)
+                | (0x06 << 32)
+                | (0x05 << 40)
+                | (0x07 << 48)
+                | (0x04 << 56),
         );
         let mut cr0: u64;
         core::arch::asm!("mov {}, cr0", out(reg) cr0);
@@ -1073,40 +1175,13 @@ pub fn init() {
 /// code64 — interrupt gates hardcode KCODE=0x08, which in THAT table
 /// is a compat (L=0) code segment, so any IRQ would vector into
 /// 32-bit mode and die. This mirrors the BSP sequence: lgdt, data
-/// segments, far-return CS reload, lidt. Called with interrupts off
-/// from smp::ap_entry before the AP is parked. No ltr: the TSS is
-/// still the BSP's (rsp0/IST are BSP stacks) — per-CPU TSS arrives
-/// with the scheduler rung.
+/// segments, far-return CS reload, ltr, lidt — all on the AP's OWN
+/// GDT/TSS so rsp0/IST/iomap are cpu-local. Called with interrupts
+/// off from smp::ap_entry before the AP is parked.
 pub fn load_ap_tables() {
-    let gdtr = TablePtr {
-        limit: (core::mem::size_of::<[u64; 14]>() - 1) as u16,
-        base: core::ptr::addr_of!(GDT) as u64,
-    };
-    // SAFETY: gdtr points at the populated kernel GDT; the far return
-    // reloads CS onto KCODE exactly like cpu::init's BSP path. The AP's
-    // cached CS descriptor survives lgdt until the reload, same as BSP.
-    unsafe {
-        core::arch::asm!("lgdt [{}]", in(reg) &gdtr, options(readonly, nostack));
-        core::arch::asm!(
-            "mov rax, {sel}",
-            "mov ds, ax",
-            "mov es, ax",
-            "mov ss, ax",
-            sel = in(reg) KDATA as u64,
-            out("rax") _,
-            options(nostack, preserves_flags),
-        );
-        core::arch::asm!(
-            "push {sel}",
-            "lea rax, [rip + 2f]",
-            "push rax",
-            ".byte 0x48, 0xcb", // lretq
-            "2:",
-            sel = in(reg) KCODE as u64,
-            out("rax") _,
-            options(nostack),
-        );
-    }
+    // SAFETY: the AP's slot tables are populated here exactly once,
+    // single-threaded on that cpu; lgdt/lret/ltr mirror cpu::init.
+    unsafe { install_gdt_tss(cpu_slot()) }
     let idtr = TablePtr {
         limit: (256 * 16 - 1) as u16,
         base: core::ptr::addr_of!(IDT) as u64,
@@ -1185,9 +1260,9 @@ pub fn init_syscall(lstar: u64) {
         wrmsr(MSR_STAR, (0x20u64 << 48) | (0x08u64 << 32));
         wrmsr(MSR_LSTAR, lstar);
         wrmsr(MSR_SFMASK, 0x44700); // TF|IF|DF|NT|AC cleared on syscall entry
-        // The kernel uses no FS/GS state (no swapgs, no percpu), so
-        // all three bases zero cleanly: user code must not inherit
-        // firmware leftovers as its TLS/segment bases.
+                                    // The kernel uses no FS/GS state (no swapgs, no percpu), so
+                                    // all three bases zero cleanly: user code must not inherit
+                                    // firmware leftovers as its TLS/segment bases.
         wrmsr(MSR_FS_BASE, 0);
         wrmsr(MSR_GS_BASE, 0);
         wrmsr(MSR_KGS_BASE, 0);
