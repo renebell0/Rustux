@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**775 unique CVEs recorded.**
+**780 unique CVEs recorded.**
 
 ## klib ports
 
@@ -222,6 +222,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2016-10229 | udp/dhcp (ipv4) | csum field zeroed before csum4 (CVE-2025-38432 fix shape); no MSG_PEEK/socket layer — 2016-10229 n/a; malformed csums dropped-and-reposted not error-looped (2015-5364/66 class abs… |
+| CVE-2016-2053 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2016-5195 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2016-6753 | process groups + sessions + job control: Task.pgid/sid/did_exec, TaskState::Stopped, Wait… | run-63 scoped audit: 4 confirmed all fixed — (c1) no-runnable teardown/hang: Stopped made "no runnable != run over" false, and hlt-idle kernel frames skipped poll_expire/rx_drain/… |
 | CVE-2016-6786 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
@@ -297,10 +298,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-3665 | FPU resume fix: resume_ctx lacked fxrstor | the tick/IRQ resume path set CUR_I/cr3/ctx but never restored the incoming task's fx image -- a timer switch left the PREVIOUS task's live xmm registers in the FPU, so a resuming… |
 | CVE-2018-3665 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2018-3665 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
+| CVE-2018-6003 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-8897 | per-task fault isolation (user exceptions kill the task) | a CPL3 exception on the task's own kstack (interrupt gate -> IF clear, no nested timer) kills the task with the bare-signo wstatus instead of halting the kernel — maps #BP/#DB->TR… |
 | CVE-2018-8897 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
+| CVE-2018-9383 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
@@ -1004,6 +1007,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
 | CVE-2026-64418 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
+| CVE-2026-64448 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2026-64460 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-64460 | nvdriver-m2-regio | implemented in-tree — Bar0Io requires the validated sized NVIDIA BAR0 type, enforces dword alignment and end bounds before volatile physmap access, uses checked base arithmetic, C… |
 | CVE-2026-64460 | nvdriver-m2-timer | implemented in-tree — HostClock calibrated TSC monotonic_ns + round-up div_ceil delay_us busywait (degenerate <1MHz calibration rejected); GspSequencerIo implements nv_rs_core Seq… |
@@ -1133,6 +1137,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89638 | run-515 | fixed in-tree — 17 uid16/gid16 arms via shared 32-bit impls + u16 get/setgroups16 + getres*16 triple-validate; misc reuses on audited impls (fchmodat2-era dispatch); setgroups/set… |
 | CVE-2026-89651 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-89704 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
+| CVE-2026-89720 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |

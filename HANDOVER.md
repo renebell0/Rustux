@@ -15441,3 +15441,32 @@ blind too (none covered them). Fixed (goto_literal set in the
 malformed branch) + directed regressions in both selftests. cve-now:
 clean; the wcmatch ReDoS class is structurally covered by the
 preserved quadratic bound.
+
+## lib-asn1 — ASN.1 BER/DER decoder VM, 262/262, gate passed
+
+Twelfth post-scan unit, the deepest VM port yet. lib/asn1_decoder.c:
+the bytecode-VM decoder verbatim — op-length table, tag matching with
+CONS-bit masking (optag^tag masked by ~(optag&CONS)), short/long/
+indefinite length parsing, 10-deep cons/jump stacks, END_* repetition
+loops (OF continue jumps back), action callbacks. THE methodological
+step: machines are REAL scripts/asn1_compiler output for the five
+crypto/asymmetric_keys grammars (pkcs7, x509, mscode, pkcs8,
+x509_akid) — built the compiler from the reference tree and generated
+the machines, so the differential corpus exercises the exact bytecode
+the kernel ships — plus hand-crafted edge machines (stack over/
+underflow, reserved opcodes, machine overrun). A real openssl X.509
+certificate decodes identically (ret=0) on both sides; pkcs7 correctly
+rejects it. Bring-up catches: my hand-crafted m_jump machine was wrong
+twice (jump target off by one; the sub-machine must END the jumped-to
+cons before RETURN — the real grammars do this); the first quick-test
+blob had a wrong length byte (the decoder correctly rejected it).
+Audit (quick, scoped): PASS on the shipping artifact — three upstream
+hazard classes structurally defused (op-length table OOB read
+CVE-2018-9383 class: C reads asn1_op_lengths[op] for op>=0x29, Rust
+match returns 0; action-table OOB on mismatched pairing: checked panic;
+datalen-overrun: checked index). One confirmed low fix: M_RESERVED
+mistranscribed as [0,29] instead of [41] (both forms return EBADMSG
+for every input, so digests were blind — the audit's direct probes
+verified the reserved path). SAFETY contract now documents the
+datalen<=data.len() + action-index caller invariants. 12/12 digests
+first build. 262/262, gate passed, selftest PASS, 7 Rust unit tests.
