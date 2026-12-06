@@ -15190,3 +15190,24 @@ MSR kernel stack` sweep: KVM/ISST driver hits only (CVE-2025-23141,
 CVE-2024-49886, CVE-2024-46830) — N/A; the syscall-entry CVE class
 that matters (CVE-2012-0217/CVE-2014-4699 sysret guard) is
 unchanged and still enforced.
+
+
+## lib-sort — bottom-up heapsort, 443/443, gate passed (immediate parity)
+
+The unstarted lib/ scan after the rwsem push found sort.c unported — a
+pure-algorithmic unit, no concurrency anywhere. Extraction: byte-scaled
+offset arithmetic preserved exactly (the lsbit parent bit-trick is
+semantic content — verified numerically against upstream's expression
+across all offsets for sizes 4/8 before recording), the two-element
+extraction optimization, bottom-up sift-down with backtracking, the
+final two-element fixup. cmp callback direct, byte-swap only — the
+upstream swap_words32/64/bytes selection is alignment-dependent memory
+machinery, behaviorally identical permutations, documented as stripped.
+Compare-count mixed into the digest: it is the bottom-up optimization's
+observable signature, not just sortedness. Selftest PASS first-try —
+6 groups: sortedness+permutation across sizes 0..48, adversarial
+patterns (ascending/descending/all-equal), compare-count O(n log n)
+bound, width-4 elements, degenerate n=0/1/2, and 12-byte elements
+exercising the general (non-power-of-2) lsbit path. 443/443 corpus,
+gate passed, 12/12 digests first build. cve-now: zero hits — pure
+algorithm, no memory surface. Port is fully safe Rust, zero unsafe.
