@@ -14965,3 +14965,64 @@ CVE-2026-80919 (amdgpu ww_mutex misuse: no ww_acquire_ctx, recursive
 acquire), CVE-2022-48633 (gma500 lock-after-destroy). Nothing in
 mutex.c's owner-word/handoff machinery itself; validates the stripped
 ww layer as the actual risk concentration. Zero findings in ported core.
+
+## run-553 — per-cpu GDT/TSS: the hardware substrate for tasks on APs (SMP rung 12)
+
+The survey for user-tasks-on-APs found the coupling is deeper than
+CUR_I: switch_to writes GLOBAL GDT TLS slots + LDT state, and the
+single TSS's rsp0/IST/iomap are consumed by hardware on ring-3->0
+transitions — two cpus running different tasks on shared descriptor
+tables is impossible even for native tasks. This rung per-cpu-ifies
+the descriptor-table layer; run-554 (per-cpu CUR_I/affinity) and
+run-555 (first pinned task end-to-end) build on it.
+
+GDT/TSSB/DF_STACK/INTR_STACK are now per-cpu arrays indexed by
+cpu_slot() — a helper resolving smp::current_cpu()/TSC_AUX with a
+clamp-to-0 fallback. The layout is IDENTICAL on every cpu, so every
+selector constant (KCODE/KDATA/UD_SEL/TLS slots/LDT_SEL/TSS_SEL)
+stays valid everywhere — only the base differs. All cpu.rs helpers
+(install_tls/gdt_entry/load_ldt/load_iomap) index internally, so
+user.rs's 21 call sites needed ZERO changes — the per-cpu switch
+happens behind the existing API.
+
+The BSP/AP install paths factored into install_gdt_tss(slot): fill
+the cpu's TSS (iopb, DF IST1, rsp0 INTR_STACK — all cpu-local now),
+write its descriptor into its own GDT, lgdt it, reload data segs,
+far-return CS, ltr. cpu::init runs it for slot 0; load_ap_tables
+now runs it for the AP's OWN slot and ltr's its own TSS (previously
+skipped entirely — ring-3 on an AP would have used the BSP's rsp0).
+
+GATE-CAUGHT BUG (the rung's real find): the first gate printed
+`per-cpu GDT/TSS 0/3 APs` — every AP's live GDTR base read back as
+GDT[0]. Root cause: ap_entry called load_ap_tables BEFORE pinning
+TSC_AUX, so cpu_slot() read 0 on every AP and all of them installed
+the BSP's tables. Silent in practice (identical layout, no ring-3
+traffic on APs yet) but exactly the kind of dormant wrongness the
+rung existed to fix. The TSC_AUX wrmsr moved ahead of
+load_ap_tables — and the proof itself is what caught it.
+
+Proof: tbl_probe runs on each AP through smp::call and reads the
+LIVE gdtr base + str; the BSP checks gdtr == gdt_addr(c) AND the
+decoded TSS descriptor base == tss_slot_addr(c). Result:
+`per-cpu GDT/TSS 3/3 APs (own tables)` — with tbldbg showing exact
+base equality per slot before the debug line was stripped.
+
+Gate: `make run` exit 33 (x3 — initial-fail, fixed, post-debug-
+strip), frames 174415->174415 zero leak, all prior SMP proofs
+intact (ticks 3/3, kicks 3/3, workqueue 12/12 routed, kthreads
+5/5+15/15), 256/256 fuzz sites clean, clippy clean on touched lines
+(the two identity_op hits are pre-existing PAT-layout constants).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Verified: no cross-cpu GDT write race (TSC_AUX unique per
+cpu, every writer touches only its own slot — no lock needed);
+indexing in-range by construction (clamp is memory-safe, worst
+case conservative BSP fallback); probe sync via call()'s existing
+DONE chain; this rung REMOVED a latent hazard — APs had no TSS at
+all before. needs_validation/notes: cpu_slot() clamps OOB TSC_AUX
+to 0 — a corrupt-aux cpu installs BSP tables rather than faulting
+(deliberate, matches pre-SMP behavior); sgdt/str are unprivileged
+so the proof carries no privilege risk. cve-now sweep (`GDT TSS
+per-cpu SMP descriptor`, `segment register privilege escalation`):
+no relevant entries — two keyword-collision hits were web-app
+RBAC/path-traversal advisories, N/A.
