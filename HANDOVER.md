@@ -15138,3 +15138,55 @@ not blackening, on the moved nephew; rb_replace_node reparents
 children color-preserved. RULE: before scoping any extraction unit,
 ls ports/ and grep the roadmap — the unit list is long and memory
 of what's done is unreliable in long threads.
+## run-555 — per-cpu syscall substrate: the entry path splits (SMP rung 14)
+
+The last shared-statics layer before user tasks can dispatch on APs:
+CUR_KSTACK/USER_RSP/KSP/KCR3/KF_KFP/KF_NEXT were all singleton
+statics read by entry asm — two cpus in syscall entries concurrently
+would corrupt each other's kernel stacks. All are now per-cpu
+arrays (9 slots, compile-time WORK_SLOTS==9 assert).
+
+The interesting design constraint: SYSCALL hands control with rsp
+still on the USER stack and every register live — there is no
+scratch register and no safe memory to discriminate the cpu with.
+The solution is the LSTAR MSR itself (already per-cpu, written by
+each cpu's init_syscall): nine tiny entry stubs, each hardcoding
+its slot's byte offsets — stash user rsp, load this cpu's kstack,
+push ss+user-rsp — then jmp into the shared body. entry_addr()
+picks the stub by cpu_slot(), so the existing BSP/AP init_syscall
+callers needed no changes. int80/sched_launch/user_terminate/
+kframe_yield already run with a live kernel stack or dead registers,
+so they index by rdmsr TSC_AUX inline (int80 brackets the read in
+push/pop so every downstream frame offset matches the UP original).
+
+ALSO in this rung: the run-554 audit's needs_validation fix —
+pick_next's zombie-reap guard scanned only the LOCAL cursor; it now
+scans every cpu's cursor, so an Exited-still-unwinding task on one
+cpu can never be reaped under it by another cpu's pick_next. This
+was a hard prerequisite for any AP dispatch.
+
+Proof: tbl_probe extended — each AP's live LSTAR reads back through
+smp::call and must equal ITS OWN stub address:
+`per-cpu GDT/TSS/LSTAR 3/3 APs (own tables+stubs)`. The shared body
+is exercised millions of times per gate through stub 0; stubs 1-8
+are proven by MSR readback but first EXECUTE with run-557 dispatch.
+
+Gate: `make run` exit 33 x2 (pre/post-clippy-fix), frames
+174413->174413 zero leak, 151 tasks, all SMP proofs intact, 256/256
+fuzz sites clean, clippy 212=212 zero new (fixed: array contains()
+vs iter().any in the reap guard).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Verified: stub offsets are assembler constants in-range
+by construction + compile-time assert; USER_RSP write->read completes
+with IF cleared by SFMASK (no interposition, NMI handlers don't
+touch these); same-cpu write/read invariant on every array; reap
+guard is strictly conservative (aligned-usize reads, worst case
+deferred reap). needs_validation: asm TSC_AUX indexing is UNCLAMPED
+(cpu_slot() clamps in Rust, asm doesn't) — a corrupt-aux cpu would
+hit adjacent statics rather than fault; ring0-only writer makes
+this kernel-bug-class not attack surface. cve-now `syscall entry
+MSR kernel stack` sweep: KVM/ISST driver hits only (CVE-2025-23141,
+CVE-2024-49886, CVE-2024-46830) — N/A; the syscall-entry CVE class
+that matters (CVE-2012-0217/CVE-2014-4699 sysret guard) is
+unchanged and still enforced.
