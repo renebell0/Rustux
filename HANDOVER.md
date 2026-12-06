@@ -15211,3 +15211,21 @@ bound, width-4 elements, degenerate n=0/1/2, and 12-byte elements
 exercising the general (non-power-of-2) lsbit path. 443/443 corpus,
 gate passed, 12/12 digests first build. cve-now: zero hits — pure
 algorithm, no memory surface. Port is fully safe Rust, zero unsafe.
+
+## lib-list-sort — bottom-up mergesort, 441/441, gate passed (immediate parity)
+
+Second unstarted lib/ unit in the scan. Extraction: the pending-list
+bit-counted merge machinery (least-significant-clear-bit walk), the
+merge/merge_final split (singly-linked null-terminated intermediate
+form, prev links rebuilt only in the final merge), and the documented
+stability contract — merge takes 'a' on equal keys. The index-model
+translation of upstream's pointer-to-pointer tail writes uses explicit
+owner tracking (-2 = local head/pending slot, else the node whose
+next/prev field receives the write) — the trickiest encoding in this
+port, verified by corpus parity. Selftest PASS first-try, 5 groups:
+sortedness+count+prev-integrity for all sizes 0..63 across patterns,
+STABILITY with heavy duplicates (slots per key must stay ascending —
+input order), the all-equal strictest stability test across power-of-two
+sizes (deep merge trees), degenerate 0/1-element inputs, and backward
+walk reversing forward walk. 441/441 corpus, gate passed, 12/12 digests
+first build. cve-now: zero hits — pure algorithm. Fully safe Rust.
