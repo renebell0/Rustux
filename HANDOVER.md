@@ -15267,3 +15267,12 @@ v7.4-rc3 reference already carries, so the port models post-fix behavior
 with the race window recorded as a harness caveat. Also: err=0 and
 -err>MAX_ERRNO WARN rejection modeled (CVE-2021-46960 exercises exactly
 that path). 230/230 corpus, gate passed.
+
+## lib-argv-split — in-place whitespace splitter, 231/231, gate passed
+
+Fourth post-scan unit. lib/argv_split.c: count_argc + the split pass,
+verbatim was_space tracking; model uses byte offsets for arg pointers,
+allocator/gfp layer distilled to caller buffer (kstrndup collapse). The
+kernel isspace is only six chars (' ',\t,\n,\v,\f,\r) — selftest verifies
+UTF-8 NBSP does NOT split. 6/6 digests first build. 231/231, gate passed.
+cve-now clean (coincidental argv mentions only). Fully safe Rust.
