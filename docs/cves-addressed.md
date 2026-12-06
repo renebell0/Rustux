@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**753 unique CVEs recorded.**
+**757 unique CVEs recorded.**
 
 ## klib ports
 
@@ -345,6 +345,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-4440 | run-390 | fixed in-tree — `cld` before Rust calls in `dispatch`, `sched_dispatch`, `syscall_entry`, and `int80_entry` (preserving user `DF` in `TrapFrame`/`UCtx`); `MSR_SFMASK` widened to `… |
 | CVE-2021-4440 | syscall reg preservation + boundary selftest | stub now saves/restores the full Windows-volatile set (rdx/rsi/r8-r10) so syscall clobbers only rax/rcx/r11 per Linux ABI; sysret rcx is CPU-saved rip, canonical by construction (… |
 | CVE-2021-4440 | task abstraction + frame reclaim | per-task page tables + kmalloc'd syscall stack, initrd iterates as process table; teardown freeing designed-in: reap walks user PML4 slots 128-255 only, PHYS_MASK strips NX/flags… |
+| CVE-2021-46960 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2021-47040 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-47123 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-47283 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
@@ -810,6 +811,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139274 | run-518 | fixed in-tree — shared sig_dispo_commit across native sigaction + ia32 sigaction_abi + signal(48): mask strip bits 8/18, ignore-shaped flush over all same-tgid tasks; audit also f… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
+| CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
+| CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143196 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-143209 | ports-locking-core | distilled single-threaded interleaving documented: blocking is instantaneous enqueue, harness delivers wakes; 445/445 corpus, gate passed, selftest PASS (13 groups) |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
@@ -823,6 +826,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23127 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
 | CVE-2026-23127 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2026-23127 | shm-anon rung: MAP_SHARED\ | refcount-lifecycle class (double-free in shm_mmap rollback — unmap_page freed mapped frames then s.frames freed again; fixed by single-free-path); ownership-attribution class (ran… |
+| CVE-2026-23211 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-23226 | ports-repin-drift | xas_find shifted-node offset correction + xas_shrink parent-null order verified faithful to master via re-recorded digest corpora (891/891, 819/819, 666/666); maple-tree zero-chan… |
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -1108,6 +1112,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89638 | run-410 | fixed in-tree — `Task` gains `ruid`/`suid` with fork/clone inheritance and exec `suid = euid` snapshot, root `setuid` rewrites r/e/s while non-root may only reach its own r/e/s va… |
 | CVE-2026-89638 | run-515 | fixed in-tree — 17 uid16/gid16 arms via shared 32-bit impls + u16 get/setgroups16 + getres*16 triple-validate; misc reuses on audited impls (fchmodat2-era dispatch); setgroups/set… |
 | CVE-2026-89651 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
+| CVE-2026-89704 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |

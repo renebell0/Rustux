@@ -15251,3 +15251,19 @@ x3 variants x2 padding + RFC anchors + every rejection class (bad char,
 925/925 corpus, gate passed. cve-now: CVE-2026-63886 (9.8) is the iscsi CHAP
 consumer-side overflow — lib/base64.c decode writes to caller-sized dst with
 no bound param upstream too; the port mirrors that contract faithfully.
+
+## lib-errseq — error-sequence counter, 230/230, gate passed
+
+Third post-scan unit. lib/errseq.c extraction verbatim: SEEN bit, errno
+mask, counter-bump-only-when-SEEN discipline; cmpxchg collapsed to direct
+store (single-threaded). 6/6 digests first build. One REAL extraction gap
+the selftest caught: upstream `*since = new` inside check_and_advance
+missed in the first transcription — selftested semantics (since must be
+advanced to the SEEN-marked value), fixed both sides, digests re-verified.
+Audit landed a live one: CVE-2026-143176 (published 2026-12-03, this
+week) is a bug IN the function itself — lost cmpxchg raced *since to a
+never-stored value hiding writeback errors; the fix is the retry loop the
+v7.4-rc3 reference already carries, so the port models post-fix behavior
+with the race window recorded as a harness caveat. Also: err=0 and
+-err>MAX_ERRNO WARN rejection modeled (CVE-2021-46960 exercises exactly
+that path). 230/230 corpus, gate passed.
