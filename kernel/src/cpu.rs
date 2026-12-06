@@ -132,7 +132,7 @@ const GDT_TEMPLATE: [u64; 14] = [
 /// smp::start before any AP runs load_ap_tables; on the BSP (and
 /// any pre-smp call) it reads 0. Out-of-range residue clamps to 0 —
 /// the BSP slot — matching the UP behavior those paths had.
-fn cpu_slot() -> usize {
+pub(crate) fn cpu_slot() -> usize {
     let c = crate::smp::current_cpu() as usize;
     if c < crate::smp::WORK_SLOTS {
         c

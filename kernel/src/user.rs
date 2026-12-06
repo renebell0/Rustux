@@ -2723,7 +2723,7 @@ pub fn fault_signal(
     pf_write: bool,
     ctx: &mut UCtx,
 ) -> (u64, u64, u64) {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
         // userfaultfd route: a registered-missing #PF posts a
@@ -2867,7 +2867,7 @@ pub fn cond_resched() {
     if crate::surgeon::in_irq() {
         return;
     }
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if cur == usize::MAX {
         return;
     }
@@ -2938,14 +2938,14 @@ pub extern "win64" fn kf_post_yield() -> ! {
 /// incoming side ending in the callee-saved restore instead of iret.
 fn kf_resume_into(n: usize) -> ! {
     // Outgoing bookkeeping for the current task — same as switch_to.
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         fxsave(t);
         let (d, e) = cpu::rd_ds_es();
         t.ds_sel = d;
         t.es_sel = e;
     }
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n };
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
@@ -2991,7 +2991,7 @@ fn pick_ready() -> Option<usize> {
 /// A handler redirects the resume image; a default-fatal signal
 /// dies exactly like exit() — this never returns to the dead task.
 pub fn deliver_current(ctx: &mut UCtx) {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if cur == usize::MAX {
         return;
     }
@@ -3518,7 +3518,7 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
         return EINVAL;
     }
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     // No caller slot fails closed rather than handing out the
     // uid-0 identity to a default tuple.
     let Some((my_pgid, my_uid, my_sid, my_tgid, my_pidni)) = tasks
@@ -3835,6 +3835,11 @@ pub struct Task {
     /// kmalloc'd syscall stack; top is the rsp the entry stub loads.
     kstack_base: u64,
     kstack_top: u64,
+    /// SMP cpu affinity: the ONLY cpu this task may run on. v1 is
+    /// a hard pin — 0 (BSP) for every task until run-555's AP
+    /// dispatch loop; pick_next filters on it so no task can leak
+    /// onto the wrong cpu's cursor.
+    cpu: u8,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -6579,7 +6584,7 @@ fn reap_dead_threads() {
         return;
     }
     unsafe { *core::ptr::addr_of_mut!(DEAD_THREADS) = false };
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for (i, s) in tasks.iter_mut().enumerate() {
         if i == cur {
@@ -6605,7 +6610,11 @@ fn reap_dead_threads() {
 
 /// Index of the running task; usize::MAX when the scheduler isn't
 /// running (before launch / after the last exit unwound to main).
-static mut CUR_I: usize = usize::MAX;
+/// Per-cpu since the SMP rung: each cpu's scheduler keeps its own
+/// cursor — a task only ever runs on its affinity cpu, so slot c is
+/// written exclusively by cpu c. AP slots stay usize::MAX until the
+/// AP dispatch loop lands (run-555); cpu_slot() clamps pre-smp.
+static mut CUR_I: [usize; crate::smp::WORK_SLOTS] = [usize::MAX; crate::smp::WORK_SLOTS];
 
 /// Lifetime task creations — /proc/stat's "processes" counter.
 static PROCS_CREATED: core::sync::atomic::AtomicU64 =
@@ -6690,7 +6699,7 @@ static mut MM_BUSY: [(u64, u64); MAX_TASKS] = [(0, 0); MAX_TASKS];
 /// for whatever mm walk it has in flight. 0 when no task context
 /// (end-of-run reap_all) — such marks balance normally anyway.
 fn mm_walker_pid() -> u64 {
-    let ci = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let ci = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     unsafe { &*core::ptr::addr_of!(TASKS) }
         .get(ci)
         .and_then(|s| s.as_ref())
@@ -6823,12 +6832,12 @@ pub fn fs_lookup(name: &[u8]) -> Option<&'static [u8]> {
 
 /// Current task slot index — diagnostics/marker tables key on it.
 pub fn cur_index() -> usize {
-    unsafe { *core::ptr::addr_of!(CUR_I) }
+    unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] }
 }
 
 /// Borrow the running task immutably — fault/log-path accessor.
 pub(crate) fn cur_exe() -> &'static str {
-    let i = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let i = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     unsafe {
         match (*core::ptr::addr_of!(TASKS)).get(i).and_then(|t| t.as_ref()) {
             Some(t) => core::str::from_utf8(&t.exe[..(t.exe_len as usize).min(128)])
@@ -6841,7 +6850,7 @@ pub(crate) fn cur_exe() -> &'static str {
 /// Borrow the running task mutably — syscall-context accessor.
 fn cur_mut() -> Option<&'static mut Task> {
     // SAFETY: single CPU, IF-masked syscall path — sole accessor.
-    let i = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let i = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     unsafe { (*core::ptr::addr_of_mut!(TASKS)).get_mut(i)?.as_mut() }
 }
 
@@ -6851,7 +6860,7 @@ fn cur_mut() -> Option<&'static mut Task> {
 /// pml4 — a ledger copied at create would go stale the moment a
 /// sibling mutates the map, letting a probe pass on freed VA.
 fn mm_owner_i() -> Option<usize> {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     let ct = tasks.get(cur)?.as_ref()?;
     if ct.pers == PERS_NT && ct.tgid != ct.pid {
@@ -11583,6 +11592,7 @@ fn load(img: &[u8]) -> Option<Task> {
         stack_top: 0,
         kstack_base: 0,
         kstack_top: 0,
+        cpu: 0,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -20460,7 +20470,7 @@ pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
         return child;
     }
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
         // The saved ctx already carries the child pid in rax (the
         // clone_vm return path) — the exec/exit waker resumes us.
@@ -20966,7 +20976,7 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
     ctx.rax = 0;
     let Some(t) = cur_mut() else { return 0 };
     t.ctx = *ctx;
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if let Some(n) = pick_ready() {
         if n != cur {
             switch_to(n)
@@ -28117,7 +28127,7 @@ pub fn nt_thread_create(
         return None;
     }
     reap_dead_threads();
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(slot) = tasks.iter().position(Option::is_none) else {
         return None;
@@ -28178,6 +28188,7 @@ pub fn nt_thread_create(
         stack_top: stack + ssz,
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
+        cpu: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -32561,7 +32572,7 @@ fn task_slot_by_pid(pid: u64) -> Option<usize> {
 /// to a live task slot.
 fn proc_pid_slot(comp: &[u8]) -> Option<usize> {
     if comp == b"self" {
-        return Some(unsafe { *core::ptr::addr_of!(CUR_I) });
+        return Some(unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] });
     }
     // Strictly decimal, 1..=20 digits, no sign — anything else is
     // just an odd filename, not a pid.
@@ -32761,7 +32772,7 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
                     && **f != b"ns"
             })
             .map(|f| {
-                ProcEnt::Task(unsafe { *core::ptr::addr_of!(CUR_I) }, *f)
+                ProcEnt::Task(unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] }, *f)
             });
     }
     let Some(i) = rest.iter().position(|&c| c == b'/') else {
@@ -34900,7 +34911,7 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
 fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
     if path == b"proc/self" {
         // The magic link names the CALLER's pid, decimal.
-        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let t = tasks.get(cur)?.as_ref()?;
         let mut s = klib::seqbuf::SeqBuf::new(out);
@@ -34910,7 +34921,7 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
     if path == b"proc/thread-self" {
         // Upstream's link text is the tid dir's absolute path —
         // /proc/<tgid>/task/<tid> in the global pid numbers.
-        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let t = tasks.get(cur)?.as_ref()?;
         let mut s = klib::seqbuf::SeqBuf::new(out);
@@ -36246,7 +36257,7 @@ pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
         if flags & F_TSYNC != 0 && caller_nnp {
             let irq = crate::pio::irq_save();
             let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-            let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+            let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
             let tg = tasks
                 .get(cur)
                 .and_then(|s| s.as_ref())
@@ -36298,7 +36309,7 @@ pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
         // new stack in one critical section.
         let irq = crate::pio::irq_save();
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         let tg = tasks
             .get(cur)
             .and_then(|s| s.as_ref())
@@ -44469,7 +44480,7 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else { return EBADF };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let Some(tgt) = tasks
         .iter_mut()
         .flatten()
@@ -57974,7 +57985,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     // 2. Zap all remaining live sibling threads with `SIGKILL`.
     // 3. Clean up group POSIX timers immediately (`CVE-2026-98260`).
     {
-        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some((my_pid, my_vpid, my_tgid)) = tasks
             .get(cur)
@@ -58413,7 +58424,7 @@ fn spawn_idx(img: &[u8], name: &str, hold: bool) -> Option<usize> {
 /// except the running one (its kstack may be underfoot). Zombies
 /// with a living parent persist until wait4 or the parent's exit.
 fn pick_next() -> Option<usize> {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     // Snapshot living pids — a zombie is reapable only when no living
     // task can still wait4 it. Blocked counts as living.
@@ -58444,7 +58455,9 @@ fn pick_next() -> Option<usize> {
         } else {
             (cur + k) % MAX_TASKS
         };
-        if tasks[i].as_ref().is_some_and(|t| t.state == TaskState::Runnable) {
+        if tasks[i].as_ref().is_some_and(|t| {
+            t.state == TaskState::Runnable && t.cpu as usize == cpu::cpu_slot()
+        }) {
             return Some(i);
         }
     }
@@ -58462,7 +58475,7 @@ pub fn launch() {
         crate::log::drain_task();
         return;
     };
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n };
     cpu::init_syscall(syscall::entry_addr());
     let (ctx, pml4, kst) = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
@@ -58502,7 +58515,7 @@ pub fn launch() {
 fn switch_to(n: usize) -> ! {
     // The outgoing task's FPU state is live in the registers --
     // save it before restoring n's (a dead task's save is harmless).
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         fxsave(t);
         // The outgoing task's ds/es are live in the registers —
@@ -58512,7 +58525,7 @@ fn switch_to(n: usize) -> ! {
         t.ds_sel = d;
         t.es_sel = e;
     }
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n };
     let (ctx, pml4, kst, kf) = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
@@ -58554,7 +58567,7 @@ fn switch_to(n: usize) -> ! {
 /// rax. Then switch to the next Runnable task, or unwind to the
 /// kernel context sched_launch saved when the queue is empty.
 pub fn task_exit(code: u64) -> ! {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         if t.pers == PERS_NT {
             // Record the RAW status before waitstatus-encoding.
@@ -58579,7 +58592,7 @@ pub fn task_exit(code: u64) -> ! {
 /// group forever (the dpkg-deb/liblzma wedge): exit_group was
 /// aliased to plain exit from the pre-threading era.
 pub fn zap_group_threads() {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(me) = tasks.get(cur).and_then(|s| s.as_ref()) else {
         return;
@@ -58628,7 +58641,7 @@ fn nt_sig_ntstatus(signo: u64) -> u64 {
 }
 
 fn die_signal(signo: u64) -> ! {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     crate::log::printk(format_args!(
         "rustux: user: pid {} {} sig-death({signo})",
         getpid(),
@@ -59231,7 +59244,7 @@ fn cld_code(wstatus: u64) -> (i32, i32) {
 }
 
 fn task_exit_inner() -> ! {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     {
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
@@ -59302,13 +59315,13 @@ fn resume_kf_irq(n: usize) -> ! {
     // in-IRQ (unsurvivable) instead of recovering.
     crate::surgeon::irq_exit();
     if let Some(t) = unsafe {
-        (*core::ptr::addr_of_mut!(TASKS))[*core::ptr::addr_of!(CUR_I)].as_mut()
+        (*core::ptr::addr_of_mut!(TASKS))[(*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()]].as_mut()
     } {
         let (d, e) = cpu::rd_ds_es();
         t.ds_sel = d;
         t.es_sel = e;
     }
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n };
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
@@ -59339,13 +59352,13 @@ fn resume_ctx(n: usize) -> *const UCtx {
     // The outgoing task's ds/es are live in the registers — capture
     // them before CUR_I flips, same as switch_to.
     if let Some(t) = unsafe {
-        (*core::ptr::addr_of_mut!(TASKS))[*core::ptr::addr_of!(CUR_I)].as_mut()
+        (*core::ptr::addr_of_mut!(TASKS))[(*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()]].as_mut()
     } {
         let (d, e) = cpu::rd_ds_es();
         t.ds_sel = d;
         t.es_sel = e;
     }
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = n };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n };
     let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
     t.nswitch += 1;
     syscall::set_kstack(t.kstack_top);
@@ -59557,7 +59570,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
             }
         }
     }
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     // Bill the tick: a kernel-CS frame means the task was inside a
     // syscall when the timer hit (stime); a CPL3 frame is user time.
     // Exception: the hlt-idle loop also runs kernel CS — its ticks
@@ -59861,7 +59874,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
     const ENOMEM: u64 = (-12i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     // Fast-fail when the table is full — insertion re-scans (a
     // mid-copy yield can interleave a concurrent fork).
@@ -60028,6 +60041,7 @@ pub fn fork(ctx: &mut UCtx, files: bool, fs: bool, newuts: bool, newipc: bool, n
         stack_top: p.stack_top,
         kstack_base: 0,
         kstack_top: 0,
+        cpu: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -60260,7 +60274,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
     const ENOMEM: u64 = (-12i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     reap_dead_threads(); // reclaim dead-thread slots first
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(slot) = tasks.iter().position(Option::is_none) else {
         return EAGAIN;
@@ -60451,6 +60465,7 @@ fn clone_vm(ctx: &mut UCtx, stack: u64, tls: u64, settls: bool, files: bool, sig
         stack_top: p.stack_top,
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
+        cpu: 0,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
@@ -60786,7 +60801,7 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
     if flags & !(WNOHANG | WUNTRACED | WCONTINUED | 0x20000000 | 0x40000000) != 0 {
         return EINVAL;
     }
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let (mytgid, mypgid, pidni) = unsafe {
         (*core::ptr::addr_of!(TASKS))[cur]
             .as_ref()
@@ -61035,7 +61050,7 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64, comp
         }
         _ => return EINVAL,
     };
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let (mytgid, pml4) = unsafe {
         (*core::ptr::addr_of!(TASKS))[cur]
             .as_ref()
@@ -62954,7 +62969,7 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     let mut tnodes = [0u64; LL_MAX_LAYERS];
     let mut tnll = 0usize;
     {
-        let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         if let Some(ct) = tasks.get(cur).and_then(|s| s.as_ref()) {
             tnll = ct.nll as usize;
             for i in 0..tnll {
@@ -64702,7 +64717,7 @@ pub fn reap_all() {
         }
         *s = None;
     }
-    unsafe { *core::ptr::addr_of_mut!(CUR_I) = usize::MAX };
+    unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = usize::MAX };
 }
 
 /// Ring 0 Surgeon Phase A: is there a live task context a kernel fault
@@ -64710,7 +64725,7 @@ pub fn reap_all() {
 /// current task is already Exited — re-killing a corpse would rerun
 /// exit bookkeeping and corrupt the zombie/wait4 ledger.
 pub(crate) fn surgeon_cur_task_alive() -> bool {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if cur == usize::MAX {
         return false;
     }
@@ -64728,7 +64743,7 @@ pub(crate) fn surgeon_cur_task_alive() -> bool {
 /// default-fatal path; the faulting kernel frame is abandoned on the
 /// dead task's stack, which the reaper frees.
 pub(crate) fn surgeon_kill_task() -> ! {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     {
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
@@ -64739,7 +64754,7 @@ pub(crate) fn surgeon_kill_task() -> ! {
 }
 
 pub(crate) fn surgeon_cur_tgid() -> u64 {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if cur == usize::MAX {
         return 0;
     }
@@ -64756,7 +64771,7 @@ pub(crate) fn surgeon_cur_tgid() -> u64 {
 /// with load-bearing stores elided and corrupt shared structures.
 /// Permanent infinite-deadline console waiters match `run_over`.
 pub(crate) fn surgeon_sole_tenant() -> bool {
-    let cur = unsafe { *core::ptr::addr_of!(CUR_I) };
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     if cur == usize::MAX {
         return false;
     }
