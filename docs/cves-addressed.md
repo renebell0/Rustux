@@ -781,6 +781,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40295 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… |  |
 | CVE-2025-40341 | run-516 | fixed in-tree — signal() BSD install on SigTab (SA_RESETHAND\ |
 | CVE-2025-68146 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
+| CVE-2025-68146 | run-415 | fixed in-tree — `may_open_protected_regular` level-1 semantics in `fd_open` after DAC passes: write-accmode opens of foreign regular files inside tracked sticky+other-write dirs a… |
 | CVE-2025-68219 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-68247 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2025-68263 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
@@ -999,6 +1000,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64398 | run-411 | fixed in-tree — `dac_check` owner/group/other class selection (collapsed-gid group class; uid 0 bypasses r/w but still requires an x bit for exec) wired into `fd_open`/`exec`/`chm… |
 | CVE-2026-64398 | run-412 | fixed in-tree — `path_x_allow` enforces the x class bit on every tracked intermediate VDir prefix inside `canon_path`/`canon_beneath` (EACCES outranks downstream ENOENT exactly li… |
 | CVE-2026-64398 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
+| CVE-2026-64398 | run-415 | fixed in-tree — `may_open_protected_regular` level-1 semantics in `fd_open` after DAC passes: write-accmode opens of foreign regular files inside tracked sticky+other-write dirs a… |
 | CVE-2026-64400 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
 | CVE-2026-64400 | hierarchical VFS: per-task cwd in FsTab, canon_path resolution (. .. rel/abs, root-clampe… | 64400 structurally absent: canon clamps .. AT root with no retry/reconstruct path, and there are no mount/share boundaries to escape through (cwd is the only base). getdents-leak… |
 | CVE-2026-64418 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |

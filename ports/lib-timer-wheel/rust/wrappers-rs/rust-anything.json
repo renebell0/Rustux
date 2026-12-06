@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "/home/zorin/.wt-nvmsix/ports/lib-timer-wheel",
+  "root": "/home/zorin/.wt-slabx/ports/lib-timer-wheel",
   "unit": "wrappers.c",
   "language": "c",
   "kind": "c-abi",

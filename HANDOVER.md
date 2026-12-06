@@ -15415,3 +15415,29 @@ pointer events, KDSETMODE, fb mmap) are tracked as parallel kernel
 work. Combined: Rustux kernel + RustuxOS desktop = the full OS. This
 repo's ports feed that goal — verified klib primitives are the
 substrate the desktop's kernel-side gaps will land against.
+
+## lib-glob — shell-style glob matcher, 260/260, gate passed
+
+Eleventh post-scan unit. lib/glob.c: non-recursive backtracking matcher
+(single-level backtrack state, trailing-star optimization, zero-length
+* via back_str = --str), character classes (! inversion, a-b ranges,
+first span may begin with ']', '-' first/last literal, malformed class
+falls back to matching '[' literally then continuing), backslash
+escapes, glob_match + glob_match_len (length-bounded reads as NUL).
+Harness notes: backtracking can read past the NUL into stale buffer
+bytes — buffers enlarged to pat[128]/str[256] so past-NUL reads stay
+in-bounds and deterministic (zeroed statics mirrored in Rust); ASan+
+UBSan clean. Selftest expectation fixes (verified against the verbatim
+upstream compile): [a-c-e] spans are a-c, literal '-', literal 'e' (d
+does NOT match); "[abc" vs "[" is false (the literal '[' match
+continues with 'abc' literally); "[a-" vs "[" false. 12/12 digests
+first build. 260/260, gate passed, selftest PASS, 7 Rust unit tests.
+AUDIT CATCH (the audit's first real find since errseq): the Rust
+malformed-class path skipped the literal comparison — '[' became an
+always-match wildcard; an exhaustive 627k-pair sweep showed 595/7381
+patterns over-matching, all C=false->Rust=true. Digest parity was
+blind (the PRNG never hit those shapes); the invariant selftests were
+blind too (none covered them). Fixed (goto_literal set in the
+malformed branch) + directed regressions in both selftests. cve-now:
+clean; the wcmatch ReDoS class is structurally covered by the
+preserved quadratic bound.
