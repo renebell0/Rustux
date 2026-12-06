@@ -15026,3 +15026,55 @@ so the proof carries no privilege risk. cve-now sweep (`GDT TSS
 per-cpu SMP descriptor`, `segment register privilege escalation`):
 no relevant entries — two keyword-collision hits were web-app
 RBAC/path-traversal advisories, N/A.
+
+## run-554 — per-cpu CUR_I + task affinity: the scheduler cursor splits (SMP rung 13)
+
+CUR_I — the index of the running task, touched at 46 sites across
+user.rs — is now a per-cpu array indexed by cpu::cpu_slot() (the
+TSC_AUX resolver shared with cpu.rs, widened to pub(crate)). Each
+cpu's cursor is written exclusively by that cpu: APs never execute
+user.rs scheduler paths today (their ticks deliberately skip
+user::tick, ipi_isr/shootdown don't touch it), so every access
+resolved to slot 0 already — the refactor is behaviorally a no-op
+and the full boot suite (151 tasks, exit 33, zero leak) is the
+proof. AP slots stay usize::MAX until the AP dispatch loop lands.
+
+Task gains a hard-pin affinity field (cpu: u8, 0=BSP at all four
+construction sites) and pick_next filters Runnable candidates by
+t.cpu == cpu_slot() — the mechanism that will keep a task on its
+own cpu once run-555 gives APs a dispatch loop. v1 has NO migration
+machinery at all; the pin is immutable.
+
+HYGIENE NOTE (the rung's operational find): the shared working tree
+carries ~5300 lines of unrelated contributor rustfmt churn in
+user.rs. The commit was built by applying the migration to a clean
+HEAD copy and staging THAT (64+/49-, verified zero extraneous
+lines), then restoring the working tree — the churn stays
+uncommitted where it belongs. Same pattern needed for any future
+user.rs rung until the contributor lands or reverts their reformat.
+
+Gate: `make run` exit 33, frames 174413->174413 zero leak, all SMP
+proofs intact (per-cpu GDT/TSS 3/3, workqueue 12/12, kthreads
+5/5+15/15, preemption 4/4), 256/256 fuzz sites clean, clippy
+warning count identical pre/post (212=212 — zero new).
+
+Security posture: scoped self-audit (quick profile), no confirmed
+findings. Indexing in-range by construction (cpu_slot clamps);
+CUR_I[c]-written-only-by-cpu-c invariant verified for the current
+code and documented as the design rule. needs_validation for
+run-555: (1) pick_next's zombie-reap guard `i != cur` compares the
+LOCAL cursor only — once tasks run on APs an Exited-still-switching
+task on cpu 1 could be reaped under cpu 0's feet; the guard must
+scan ALL cpus' cursors before any AP dispatch lands; (2) affinity
+starvation edge — a task pinned to an offline/nonexistent cpu never
+runs (CVE-2025-68780's class); unreachable today since setaffinity
+is the UP stub. cve-now `runqueue migration scheduler` sweep —
+three citable lessons: CVE-2026-98087 (RT push loop on pinned
+task — migration machinery must never advertise pins as movable;
+we have no migration machinery yet), CVE-2025-68780 (offline-cpu
+free_cpus bit starves pushed tasks — validate affinity targets
+against online cpus when setaffinity grows teeth), CVE-2026-89903
+(per-cpu base register restored stale after migration poisons
+this-cpu accesses — the cpu_slot-staleness class; TSC_AUX is
+hardware-pinned so we're immune by construction, but any future
+cached per-cpu identity in task context must re-resolve).
