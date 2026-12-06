@@ -15078,3 +15078,45 @@ against online cpus when setaffinity grows teeth), CVE-2026-89903
 this-cpu accesses — the cpu_slot-staleness class; TSC_AUX is
 hardware-pinned so we're immune by construction, but any future
 cached per-cpu identity in task context must re-resolve).
+
+## lib-rwsem (run: ports wave — rwsem count state machine, 2026-12-06)
+
+Scope: kernel/locking/rwsem.c count bit-layout machine — WRITER_LOCKED/
+WAITERS/HANDOFF bits, reader count<<8, readfail sign bit; the corrected
+reader fastpath (post-increment count vs READ_FAILED_MASK incl. WAITERS —
+readers do NOT fastpath-barge a queued writer; barging happens only via
+the slowpath steal, suppressed when reader-owned-hint && rcnt>1);
+phase-fair mark_wake batching (ALL readers in queue regardless of
+position, writers skipped, MAX_READERS_WAKEUP cap, pre-count-then-wake
+two-pass, HANDOFF cleared when readers woken or queue empties); write
+trylock handoff demand (rt or timeout) and honor (non-first yields);
+up_read post-decrement wake condition; downgrade batch wake.
+
+Results: 444/444 recorded cases; gate passed; selftest PASS (13 groups
+after two corrections); 14/14 digests first build — eighth consecutive
+immediate parity.
+
+Bring-up catches (all documented, all fixed before corpus):
+1. up_read must test the POST-decrement count (add_return), not pre —
+   extraction initially wrong, caught by scenario analysis + upstream
+   re-read before recording.
+2. Harness-spec violation class AGAIN (waitqueue lesson re-proven):
+   fuzz issued lock ops for already-blocked tasks — impossible in
+   reality, they're asleep; the slot reuse corrupted the ring into a
+   segfault. Guard: lock ops on blocked tasks are no-ops.
+3. mark_wake pass-1 unlinking + next_waiter circular termination is
+   subtle under mutation; ring-consistency validator (validate_ring)
+   pinpointed corruption to op granularity in minutes.
+4. stale wake_q state (nwq/wq) across ops needed reset anchoring —
+   scenario-order-dependent digests otherwise.
+
+Test-expectation lesson: reader behind a queued writer correctly does
+NOT batch-wake when readers drain — writer order is preserved; the
+writer acquires first, reader batch wakes at the writer's unlock.
+Initially mislabeled as a bug in the selftest.
+
+cve-now audit: rwsem CVEs all consumer-side — CVE-2026-68150 (7.8 HIGH,
+s_umount double-unlock corrupting rwsem state — the misuse class),
+CVE-2022-50059 (ceph snap_rwsem leak), CVE-2024-35934 + CVE-2026-139678
+(lock-ordering/lifetime consumers). Nothing in rwsem.c count machinery.
+Zero findings in ported core.

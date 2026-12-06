@@ -223,6 +223,7 @@ behavior-verifying selftests, record/diff/gate corpus verification):
 - `lib-sched-eevdf` (kernel/sched/fair.c EEVDF math core) — 446/446
 - `lib-locking-core` (kernel/locking/semaphore.c + completion/swait cores) — 445/445
 - `lib-mutex` (kernel/locking/mutex.c owner-word/handoff protocol) — 447/447
+- `lib-rwsem` (kernel/locking/rwsem.c count machine/phase-fair batching) — 444/444
 
 Extraction lessons encoded: digest parity cannot catch shared-extraction
 bugs (MOD_TIMER_NOTPENDING was wrong in BOTH sides) — behavior-verifying
