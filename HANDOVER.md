@@ -15293,3 +15293,17 @@ wrappers.c FILE lines — btree_core.c inlined into wrappers.c per the
 maple-tree single-file convention. 6/6 digests first build. 232/232,
 gate passed. cve-now clean. Safe Rust (MergeSides struct for 9-arg fn).
 
+## lib-cmdline — kernel cmdline/module-option parsing, 231/231, gate passed
+
+Sixth post-scan unit. lib/cmdline.c: get_option/get_range/get_options
+(incl. the 'defer upper bound by one' range quirk and uncoupled count on
+failed ranges), memparse's fallthrough suffix ladder + shl clamp,
+parse_option_str's whole-segment match, next_arg's in-place quote/equals
+split. Bundled the vsprintf simple_strntoull/simple_strtoull/simple_strtol
+chain (radix fixup + _parse_integer_limit) since cmdline depends on it.
+Pointer positions become byte indices. Record compiles every root .c
+separately — core fns made static to avoid duplicate-symbol collision
+(digestprint.c still owns main). Harness bug caught by digests: mixed
+0xbeef unconditionally instead of the NULL-val 0 branch. 14/14 digests
+first build. 231/231, gate passed. cve-now clean. Fully safe Rust.
+
