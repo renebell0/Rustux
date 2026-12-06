@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**757 unique CVEs recorded.**
+**760 unique CVEs recorded.**
 
 ## klib ports
 
@@ -581,6 +581,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-36881 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-36881 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-36972 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
+| CVE-2024-38306 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |
 | CVE-2024-38596 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
 | CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
@@ -1049,6 +1050,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74441 | run-551 | fixed in-tree — KTHR[c][KTHR_MAX=4], kthr_own_slot rsp-range scan (doubles as wrong-context guard), kthr_poll FCFS lowest-index RUNNABLE, spawn returns slot idx, wake(cpu,slot), c… |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
+| CVE-2026-74513 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |
+| CVE-2026-74568 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |
 | CVE-2026-74576 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2026-74584 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-74631 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |

@@ -15307,3 +15307,16 @@ separately — core fns made static to avoid duplicate-symbol collision
 0xbeef unconditionally instead of the NULL-val 0 branch. 14/14 digests
 first build. 231/231, gate passed. cve-now clean. Fully safe Rust.
 
+## lib-lockutils — dec_and_lock + bucket_locks, 231/231, gate passed
+
+Seventh post-scan unit, bundled two micro-units. lib/dec_and_lock.c:
+atomic_add_unless fastpath / locked dec_and_test slowpath (all 4
+variants; irqsave flags collapse to pass-through in single-threaded
+model). lib/bucket_locks.c: nr_pcpus<=64 clamp, min(n*mult, max_size)
+sizing, mask=size-1, ENOMEM leaves outputs untouched. Corpus catches:
+GCC evaluates C call args right-to-left (xr draw order must match),
+Err(-ENOMEM) not +12, and mask+1 must wrap u32 (size=0 edge). 10/10
+digests first build after two harness-order fixes. 231/231, gate
+passed. cve-now: only consumer-side refcount/UAF CVEs (the class this
+primitive prevents), nothing in the units. Safe Rust.
+
