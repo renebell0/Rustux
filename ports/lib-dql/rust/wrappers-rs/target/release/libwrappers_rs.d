@@ -1,0 +1,1 @@
+/home/zorin/.wt-slabx/ports/lib-dql/rust/wrappers-rs/target/release/libwrappers_rs.rlib: /home/zorin/.wt-slabx/ports/lib-dql/rust/wrappers-rs/src/lib.rs /home/zorin/.wt-slabx/ports/lib-dql/rust/wrappers-rs/src/port.rs
