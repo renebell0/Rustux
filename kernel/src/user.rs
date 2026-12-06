@@ -2922,7 +2922,7 @@ pub extern "win64" fn kf_post_yield() -> ! {
     unsafe {
         *core::ptr::addr_of_mut!(KF_LAST_SWITCH) = core::arch::x86_64::_rdtsc();
     }
-    let n = unsafe { *core::ptr::addr_of!(crate::syscall::KF_NEXT) };
+    let n = unsafe { (*core::ptr::addr_of!(crate::syscall::KF_NEXT))[cpu::cpu_slot()] };
     let kf = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
         t.kf_sp
@@ -58444,7 +58444,12 @@ fn pick_next() -> Option<usize> {
                 && (t.ppid == 0 || !live.contains(&t.ppid))
                 && !mm_busy(t.pml4)
         });
-        if i != cur && reapable {
+        // The reap guard scans EVERY cpu's cursor, not just the local
+        // one: once tasks run on APs an Exited task can still be
+        // unwinding its final switch on another cpu — reaping it here
+        // would free its kernel stack under that cpu's feet.
+        let held = unsafe { (*core::ptr::addr_of!(CUR_I)).contains(&i) };
+        if !held && reapable {
             s.as_mut().unwrap().reap();
             *s = None;
         }

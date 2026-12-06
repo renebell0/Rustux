@@ -249,6 +249,7 @@ fn kthr_preempt() -> bool {
 /// target cpu via call(), read back by the BSP boot proof.
 static mut TBL_GDTR: [u64; WORK_SLOTS] = [0; WORK_SLOTS];
 static mut TBL_TR: [u16; WORK_SLOTS] = [0; WORK_SLOTS];
+static mut TBL_LSTAR: [u64; WORK_SLOTS] = [0; WORK_SLOTS];
 
 /// Read this cpu's live GDTR base and TR selector. Runs on the target
 /// cpu through call(), so cpu_slot()-equivalent indexing uses
@@ -269,6 +270,7 @@ extern "C" fn tbl_probe(_arg: u64) -> u64 {
         core::arch::asm!("str {0:x}", out(reg) sel, options(nostack));
         TBL_GDTR[c] = g.base;
         TBL_TR[c] = sel;
+        TBL_LSTAR[c] = cpu::rdmsr(0xc000_0082); // MSR_LSTAR
     }
     0
 }
@@ -1529,16 +1531,19 @@ pub fn start(con: &mut Console) {
         // SAFETY: tbl_probe completed on cpu c before call() returned;
         // the BSP is the only other reader and c indexes its own slot.
         let (gdtr, tr) = unsafe { (TBL_GDTR[c], TBL_TR[c]) };
+        // SAFETY: same completion ordering as gdtr/tr above.
+        let lstar = unsafe { TBL_LSTAR[c] };
         if gdtr == cpu::gdt_addr(c)
             && tr == 0x18
             && cpu::tss_addr(c) == cpu::tss_slot_addr(c)
+            && lstar == crate::syscall::stub_addr(c)
         {
             tok2 += 1;
         }
     }
     crate::kprintln!(
         *con,
-        "rustux: smp: per-cpu GDT/TSS {}/{} APs (own tables)",
+        "rustux: smp: per-cpu GDT/TSS/LSTAR {}/{} APs (own tables+stubs)",
         tok2,
         n_live
     );

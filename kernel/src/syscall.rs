@@ -14,43 +14,133 @@
 use crate::{elf, log, user};
 use core::arch::global_asm;
 
-/// Kernel stack top for the CURRENT task's syscall entries, set by
-/// user::run before each ring-3 drop. SYSCALL doesn't touch TSS.rsp0,
-/// so the stub loads this explicitly. TSS.rsp0 separately serves
+/// Kernel stack top for the CURRENT task's syscall entries, per cpu.
+/// SYSCALL doesn't touch TSS.rsp0, so the entry stub loads this
+/// explicitly — and since SYSCALL provides no scratch register at
+/// all, the cpu discrimination happens in the LSTAR MSR itself: each
+/// cpu's init_syscall points it at a per-cpu stub that hardcodes its
+/// own slot index (the asm below). Two cpus in syscall entries
+/// concurrently MUST NOT share these statics — that is the whole
+/// point of the AP-dispatch program. TSS.rsp0 separately serves
 /// interrupts arriving while CPL=3.
 #[no_mangle]
-static mut CUR_KSTACK: u64 = 0;
+static mut CUR_KSTACK: [u64; 9] = [0; 9];
 
-/// Where the stub stashes the user rsp for the return leg.
+/// Where the stub stashes the user rsp for the return leg, per cpu.
 #[no_mangle]
-static mut USER_RSP: u64 = 0;
-/// Kernel rsp/cr3 saved by user_enter, restored by user_terminate.
+static mut USER_RSP: [u64; 9] = [0; 9];
+/// Kernel rsp/cr3 saved by user_enter, restored by user_terminate —
+/// per cpu: each cpu's scheduler saves/unwinds its own continuation.
 #[no_mangle]
-static mut KSP: u64 = 0;
+static mut KSP: [u64; 9] = [0; 9];
 #[no_mangle]
-static mut KCR3: u64 = 0;
+static mut KCR3: [u64; 9] = [0; 9];
+
+// The asm indexes these arrays with hardcoded slot constants —
+// the count must match smp's cpu slots exactly.
+const _: () = assert!(crate::smp::WORK_SLOTS == 9);
 
 /// Point the entry stub at `top` — the current task's private kernel
-/// stack. Called by user::run immediately before each ring-3 entry;
-/// the serial run-to-completion model makes the singleton sound.
+/// stack, on THIS cpu. Called by user::run immediately before each
+/// ring-3 entry; the per-cpu array makes concurrent entries on
+/// different cpus sound.
 pub fn set_kstack(top: u64) {
-    // SAFETY: sole writer, main context, before any user code runs.
-    unsafe { *core::ptr::addr_of_mut!(CUR_KSTACK) = top };
+    // SAFETY: written only by the cpu's own scheduler context before
+    // that cpu's ring-3 entries; slot is clamped in-range.
+    unsafe { (*core::ptr::addr_of_mut!(CUR_KSTACK))[crate::cpu::cpu_slot()] = top };
 }
 
 global_asm!(
     "
-    .globl syscall_entry
-syscall_entry:
-    // rcx=user rip, r11=user rflags; rsp is still the USER stack.
-    mov qword ptr [rip + USER_RSP], rsp
-    mov rsp, qword ptr [rip + CUR_KSTACK]
+    // Per-cpu entry stubs: SYSCALL hands control with rsp still on
+    // the user stack and no register free — the ONLY race-free cpu
+    // discrimination available is the entry address itself, so each
+    // cpu's LSTAR points at its own stub (slot hardcoded in the
+    // byte offsets), which stashes user-rsp, loads this cpu's kstack,
+    // and starts the iret frame's ss/rsp pushes before joining the
+    // shared body.
+    .globl syscall_entry_0
+syscall_entry_0:
+    mov qword ptr [rip + USER_RSP + 0], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 0]
     and rsp, -16               // kstack top is 16-aligned; belt&braces
-    // Build a full UCtx on the kstack — every user register plus the
-    // iret frame — so a syscall can copy it (fork) or rewrite it
-    // (exec) with exactly the semantics a task switch resumes.
     push 0x2b                  // ss
-    push qword ptr [rip + USER_RSP]
+    push qword ptr [rip + USER_RSP + 0]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_1
+syscall_entry_1:
+    mov qword ptr [rip + USER_RSP + 8], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 8]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 8]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_2
+syscall_entry_2:
+    mov qword ptr [rip + USER_RSP + 16], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 16]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 16]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_3
+syscall_entry_3:
+    mov qword ptr [rip + USER_RSP + 24], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 24]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 24]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_4
+syscall_entry_4:
+    mov qword ptr [rip + USER_RSP + 32], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 32]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 32]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_5
+syscall_entry_5:
+    mov qword ptr [rip + USER_RSP + 40], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 40]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 40]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_6
+syscall_entry_6:
+    mov qword ptr [rip + USER_RSP + 48], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 48]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 48]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_7
+syscall_entry_7:
+    mov qword ptr [rip + USER_RSP + 56], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 56]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 56]
+    jmp syscall_entry_body
+
+    .globl syscall_entry_8
+syscall_entry_8:
+    mov qword ptr [rip + USER_RSP + 64], rsp
+    mov rsp, qword ptr [rip + CUR_KSTACK + 64]
+    and rsp, -16               // kstack top is 16-aligned; belt&braces
+    push 0x2b                  // ss
+    push qword ptr [rip + USER_RSP + 64]
+    jmp syscall_entry_body
+
+syscall_entry_body:
     push r11                   // rflags
     push 0x33                  // cs
     push rcx                   // rip
@@ -119,7 +209,19 @@ int80_entry:
     // (ia32 code may hold live state in r8-r15 via REX). iretq to
     // return — never sysretq, which cannot load a compat CS.
     push rax                     // save user eax (nr) below the frame
-    mov rax, qword ptr [rip + CUR_KSTACK]
+    // Per-cpu CUR_KSTACK: the cpu switched us onto ITS INTR_STACK
+    // already, so rcx/rdx are saveable here and rdmsr TSC_AUX gives
+    // the slot. The pops restore the exact pre-indexing stack layout,
+    // so every frame offset below matches the UP original.
+    push rcx
+    push rdx
+    mov ecx, 0xc0000103          // IA32_TSC_AUX
+    rdmsr                        // eax = cpu slot (zero-extended)
+    lea rdx, [rip + CUR_KSTACK]
+    mov rdx, [rdx + rax*8]
+    mov rax, rdx
+    pop rdx
+    pop rcx
     and rax, -16                 // kstack top is 16-aligned; belt&braces
     xchg rax, rsp                // rsp=kstack, rax=&saved-eax/frame
     push qword ptr [rax + 40]    // user ss
@@ -176,9 +278,21 @@ sched_launch:
     push r13
     push r14
     push r15
+    // Per-cpu KSP/KCR3: each cpu's scheduler saves its own unwind
+    // continuation. rcx/rdx carry the sched_iret args, so the TSC_AUX
+    // read is bracketed and r8/r9 (caller-saved, dead here) index.
+    push rcx
+    push rdx
+    mov ecx, 0xc0000103          // IA32_TSC_AUX
+    rdmsr                        // eax = cpu slot
+    mov r8, rax
+    pop rdx
+    pop rcx
     mov rax, cr3
-    mov [rip + KCR3], rax
-    mov [rip + KSP], rsp
+    lea r9, [rip + KCR3]
+    mov [r9 + r8*8], rax
+    lea r9, [rip + KSP]
+    mov [r9 + r8*8], rsp
     .globl kframe_yield
 kframe_yield:
     // WINDOWS x64 ABI (uefi target): rcx = &mut cur.kf_sp,
@@ -196,8 +310,15 @@ kframe_yield:
     push r13
     push r14
     push r15
-    mov rax, qword ptr [rip + KF_KFP]
-    mov qword ptr [rax], rsp
+    // Per-cpu KF_KFP: kframe_yield is entered with no live argument
+    // registers (the ABI comment above is aspirational — the transit
+    // statics exist precisely because rcx/rdx carry nothing), so the
+    // TSC_AUX read is free after the callee-saved pushes.
+    mov ecx, 0xc0000103          // IA32_TSC_AUX
+    rdmsr                        // eax = cpu slot
+    lea rdx, [rip + KF_KFP]
+    mov rdx, [rdx + rax*8]       // this cpu's transit pointer
+    mov qword ptr [rdx], rsp
     sub rsp, 8               // 16-align for the call (8 pushes kept parity)
     call kf_post_yield
     // unreachable in both directions (see the Rust side).
@@ -254,9 +375,16 @@ user_terminate:
     // Called from sys_exit while on the syscall stack. Unwind to the
     // frame user_enter saved: kernel page table, kernel stack, the
     // callee-saved set, then return to user::run's caller.
-    mov rax, qword ptr [rip + KCR3]
-    mov cr3, rax
-    mov rsp, qword ptr [rip + KSP]
+    // Per-cpu KSP/KCR3: this path never returns to its caller, so
+    // rcx/rdx are dead and rdmsr indexing is free.
+    mov ecx, 0xc0000103          // IA32_TSC_AUX
+    rdmsr                        // eax = cpu slot
+    lea rdx, [rip + KCR3]
+    mov rcx, [rdx + rax*8]
+    lea rdx, [rip + KSP]
+    mov rdx, [rdx + rax*8]
+    mov cr3, rcx
+    mov rsp, rdx
     pop r15
     pop r14
     pop r13
@@ -271,7 +399,15 @@ user_terminate:
 
 unsafe extern "win64" {
     fn user_terminate() -> !;
-    fn syscall_entry();
+    fn syscall_entry_0();
+    fn syscall_entry_1();
+    fn syscall_entry_2();
+    fn syscall_entry_3();
+    fn syscall_entry_4();
+    fn syscall_entry_5();
+    fn syscall_entry_6();
+    fn syscall_entry_7();
+    fn syscall_entry_8();
     fn kframe_yield();
     fn kframe_restore(sp: u64) -> !;
     fn int80_entry();
@@ -283,9 +419,34 @@ unsafe extern "win64" {
     pub fn sched_launch(ctx: *const user::UCtx, pml4: u64);
 }
 
-/// Address the LSTAR MSR should point at.
+/// Address the LSTAR MSR should point at — the PER-CPU stub for the
+/// calling cpu. SYSCALL gives no scratch register, so the cpu
+/// discrimination must be the entry address itself: stub N hardcodes
+/// slot N's CUR_KSTACK/USER_RSP indexing before joining the shared
+/// body. Callers invoke this on their own cpu (BSP launch, each AP's
+/// ap_entry), so cpu_slot() picks correctly.
 pub fn entry_addr() -> u64 {
-    syscall_entry as *const () as u64
+    entry_tbl()[crate::cpu::cpu_slot()]
+}
+
+/// Boot-proof accessor: the stub address cpu `slot`'s LSTAR should
+/// hold — the per-slot table entry without the cpu_slot() indirection.
+pub fn stub_addr(slot: usize) -> u64 {
+    entry_tbl()[slot]
+}
+
+fn entry_tbl() -> [u64; 9] {
+    [
+        syscall_entry_0 as *const () as u64,
+        syscall_entry_1 as *const () as u64,
+        syscall_entry_2 as *const () as u64,
+        syscall_entry_3 as *const () as u64,
+        syscall_entry_4 as *const () as u64,
+        syscall_entry_5 as *const () as u64,
+        syscall_entry_6 as *const () as u64,
+        syscall_entry_7 as *const () as u64,
+        syscall_entry_8 as *const () as u64,
+    ]
 }
 
 /// Address the IDT's int 0x80 gate should point at.
@@ -535,9 +696,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
     // Args 4-6 ride r10/r8/r9 per the syscall ABI (arg4 is r10,
     // never rcx — that's the CPU-clobbered return address).
     let (a4, a5, a6) = (ctx.r10, ctx.r8, ctx.r9);
-    if let Some(r) = user::seccomp_gate(
-        nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0xc000_003e,
-    ) {
+    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0xc000_003e) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
@@ -548,7 +707,11 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
     // hold time. Blocking syscalls diverge mid-arm (waker
     // completion) and simply never measure — correct, since they
     // are not the CPU-hog population.
-    let t0 = if STRETCH_MEASURE { unsafe { core::arch::x86_64::_rdtsc() } } else { 0 };
+    let t0 = if STRETCH_MEASURE {
+        unsafe { core::arch::x86_64::_rdtsc() }
+    } else {
+        0
+    };
     ctx.rax = match nr {
         // fd_read validates the write-target range itself because only
         // it knows how many bytes the source will actually produce.
@@ -717,9 +880,7 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
         NR_PIDFD_GETFD => user::fd_pidfd_getfd(a1, a2, a3),
         NR_CLONE3 => user::sys_clone3(ctx, a1, a2),
         NR_CLOSE_RANGE => user::fd_close_range(a1, a2, a3),
-        NR_EPOLL_PWAIT2 => {
-            user::fd_epoll_pwait2(ctx, a1, a2, a3, a4, a5, a6, false)
-        }
+        NR_EPOLL_PWAIT2 => user::fd_epoll_pwait2(ctx, a1, a2, a3, a4, a5, a6, false),
         NR_OPENAT2 => sys_openat2(a1, a2, a3, a4),
         NR_PROCESS_MRELEASE => user::fd_process_mrelease(a1, a2),
         NR_FUTEX_WAITV => user::sys_futex_waitv(ctx, a1, a2, a3, a4, a5),
@@ -1004,7 +1165,11 @@ extern "win64" fn handle_syscall(c: *mut user::UCtx) {
             ENOSYS
         }
     };
-    let dt = if STRETCH_MEASURE { unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) } else { 0 };
+    let dt = if STRETCH_MEASURE {
+        unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0)
+    } else {
+        0
+    };
     if STRETCH_MEASURE && (nr as usize) < 512 {
         let st = unsafe { &mut *core::ptr::addr_of_mut!(SYSC_STRETCH) };
         if dt > st[nr as usize] {
@@ -1052,16 +1217,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         ctx.rdi as u32 as u64,
         ctx.rbp as u32 as u64,
     );
-    if let Some(r) = user::seccomp_gate(
-        nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0x4000_0003,
-    ) {
+    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0x4000_0003) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
     }
     user::ptrace_gate_entry(ctx);
     ctx.rax = match nr {
-        1 => sys_exit(a1),                      // exit
+        1 => sys_exit(a1), // exit
         252 => {
             user::zap_group_threads();
             sys_exit(a1)
@@ -1286,12 +1449,12 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         12 => sys_chdir(a1),
         14 => sys_mknodat(u64::MAX, a1, a2, a3),
         16 => sys_chown_path(u64::MAX, a1, a2, a3, true), // lchown
-        36 => 0,                                     // sync
+        36 => 0,                                          // sync
         38 => sys_renameat2(u64::MAX, a1, u64::MAX, a2, 0),
         57 => user::sys_setpgid(a1, a2),
         65 => user::sys_getpgrp(),
         74 => user::sys_sethostname(a1, a2),
-        75 => user::sys_rlimit32(a1, a2, true),  // setrlimit: rlimit{u32,u32}
+        75 => user::sys_rlimit32(a1, a2, true), // setrlimit: rlimit{u32,u32}
         76 => user::sys_rlimit32(a1, a2, false), // getrlimit
         92 => sys_truncate(a1, a2),
         121 => user::sys_setdomainname(a1, a2),
@@ -1311,9 +1474,9 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         184 => user::sys_capget(a1, a2),
         185 => user::sys_capset(a1, a2),
         // Compat-width time/offset shims.
-        13 => user::sys_time32(a1),          // time: u32 time_t
-        35 => user::sys_ftime32(a1),         // ftime: struct timeb
-        43 => user::sys_times32(a1),         // times: tms = 4×i32
+        13 => user::sys_time32(a1),                    // time: u32 time_t
+        35 => user::sys_ftime32(a1),                   // ftime: struct timeb
+        43 => user::sys_times32(a1),                   // times: tms = 4×i32
         140 => user::sys_llseek32(a1, a2, a3, a4, a5), // _llseek
         // i386 anon-fd + readiness family. epoll_wait/pwait take an
         // int-ms timeout on every ABI (only pwait2 has a timespec);
@@ -1481,7 +1644,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // every impl already uses u32::MAX keep-sentinels, so the
         // zero-extended int80 args are exact. setfsuid/setfsgid
         // collapse like x86_64 (fs creds stay 0 -> return 0).
-        95 => user::fd_chown(a1, a2, a3),       // fchown16 (uid16 -> u32 store)
+        95 => user::fd_chown(a1, a2, a3), // fchown16 (uid16 -> u32 store)
         182 => sys_chown_path(u64::MAX, a1, a2, a3, false), // chown16
         198 => sys_chown_path(u64::MAX, a1, a2, a3, true), // lchown32
         199 => user::sys_getuid(),
@@ -1492,7 +1655,7 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         204 => user::sys_setregid(a1, a2),
         205 => user::sys_getgroups(a1, a2), // gid list is u32 both ABIs
         206 => user::sys_setgroups(a1, a2),
-        207 => user::fd_chown(a1, a2, a3),       // fchown32
+        207 => user::fd_chown(a1, a2, a3), // fchown32
         208 => user::sys_setresuid(a1, a2, a3),
         209 => user::sys_getresuid(a1, a2, a3),
         210 => user::sys_setresgid(a1, a2, a3),
@@ -1556,7 +1719,14 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         // msgsz is compat_ssize_t (signed i32) — sign-extend like
         // mtype; Linux's do_msgsnd/do_msgrcv reject (long)<0.
         400 => user::sys_msgsnd(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4),
-        401 => user::sys_msgrcv(ctx, a1, a2, a3 as u32 as i32 as i64 as u64, a4 as u32 as i32 as i64 as u64, a5),
+        401 => user::sys_msgrcv(
+            ctx,
+            a1,
+            a2,
+            a3 as u32 as i32 as i64 as u64,
+            a4 as u32 as i32 as i64 as u64,
+            a5,
+        ),
         402 => user::sys_msgctl(a1, a2, a3, true),
         420 => user::sys_semtimedop(ctx, a1, a2, a3, a4, false),
         // AIO family: aio_context_t is u32 on i386 (io_setup
@@ -1691,7 +1861,13 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         316 => user::sys_vmsplice(a1, a2, a3, a4, true),
         317 => user::sys_move_pages(a1, a2, a3, a4, a5, a6, true),
         312 => user::sys_get_robust_list(a1, a2, a3, true),
-        335 => user::rt_tgsigqueueinfo(a1 as u32 as i32 as i64 as u64, a2 as u32 as i32 as i64, a3, a4, true),
+        335 => user::rt_tgsigqueueinfo(
+            a1 as u32 as i32 as i64 as u64,
+            a2 as u32 as i32 as i64,
+            a3,
+            a4,
+            true,
+        ),
         384 => user::sys_arch_prctl(a1, a2, true),
         354 => user::sys_seccomp(a1, a2, a3, true),
         380 => user::sys_pkey(a1, a2, a3, a4),
@@ -1736,8 +1912,6 @@ extern "win64" fn handle_int80(c: *mut user::UCtx) {
         }
     };
     user::ptrace_gate_exit(ctx);
-
-
 
     user::deliver_current(ctx);
 }
@@ -2201,7 +2375,7 @@ fn sys_execveat(
         let bn = (interp_len - base).min(user::EXEC_STR_CAP - 2);
         args.argv[0][..bn].copy_from_slice(&interp[base..base + bn]);
         args.argv[0][bn] = 0; // shorter name over a longer old arg —
-                            // the tail byte is not NUL by accident
+                              // the tail byte is not NUL by accident
         args.argv_len[0] = bn + 1;
         let sn = script_len.min(user::EXEC_STR_CAP - 2);
         args.argv[1][..sn].copy_from_slice(&script[..sn]);
@@ -2359,9 +2533,7 @@ fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
     }
     // R_OK=4, W_OK=2, X_OK=1 — already rwx-positioned for dac_check.
     let is_dir = m & 0o170000 == 0o040000;
-    if !user::dac_access_path(
-        &rb[..rn], ruid, ouid, ogid, fmode, mode as u16, is_dir,
-    ) {
+    if !user::dac_access_path(&rb[..rn], ruid, ouid, ogid, fmode, mode as u16, is_dir) {
         return EACCES_;
     }
     0
@@ -2544,9 +2716,7 @@ fn sys_umount2(tgt: u64, flags: u64) -> u64 {
 /// add_key(248): type + desc strings, payload is a raw user
 /// buffer (copied under range_ok inside), ring is a KEY_SPEC_
 /// serial constant.
-fn sys_add_key(
-    typ: u64, desc: u64, payload: u64, plen: u64, ring: u64,
-) -> u64 {
+fn sys_add_key(typ: u64, desc: u64, payload: u64, plen: u64, ring: u64) -> u64 {
     let mut tb = [0u8; 257];
     let mut db = [0u8; 257];
     let tn = match copy_user_path(typ, &mut tb) {
@@ -2594,9 +2764,7 @@ fn sys_sysfs(option: u64, a2: u64, a3: u64) -> u64 {
 /// keyctl(250): string args are positional — cmd 1 name is a2,
 /// cmd 10 type/desc are a3/a4. Strings are copied only for the
 /// cmds that carry them; NULL stays None.
-fn sys_keyctl(
-    cmd: u64, a2: u64, a3: u64, a4: u64, a5: u64,
-) -> u64 {
+fn sys_keyctl(cmd: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
     let mut n2 = [0u8; 257];
     let mut n3 = [0u8; 257];
     let mut n4 = [0u8; 257];
@@ -2610,15 +2778,33 @@ fn sys_keyctl(
         }
     };
     let (s2n, s3n, s4n) = match cmd {
-        1 => (match cpy(a2, &mut n2) { Ok(x) => x, Err(e) => return e },
-              None, None),
-        10 => (None,
-               match cpy(a3, &mut n3) { Ok(x) => x, Err(e) => return e },
-               match cpy(a4, &mut n4) { Ok(x) => x, Err(e) => return e }),
+        1 => (
+            match cpy(a2, &mut n2) {
+                Ok(x) => x,
+                Err(e) => return e,
+            },
+            None,
+            None,
+        ),
+        10 => (
+            None,
+            match cpy(a3, &mut n3) {
+                Ok(x) => x,
+                Err(e) => return e,
+            },
+            match cpy(a4, &mut n4) {
+                Ok(x) => x,
+                Err(e) => return e,
+            },
+        ),
         _ => (None, None, None),
     };
     user::sys_keyctl(
-        cmd, a2, a3, a4, a5,
+        cmd,
+        a2,
+        a3,
+        a4,
+        a5,
         s2n.map(|n| &n2[..n]),
         s3n.map(|n| &n3[..n]),
         s4n.map(|n| &n4[..n]),
@@ -2652,9 +2838,7 @@ fn sys_fsopen(name: u64, flags: u64) -> u64 {
 
 /// fsconfig(431): key/value strings — NULL maps to empty (SET_FLAG
 /// passes key only; SET_EMPTY has no value).
-fn sys_fsconfig(
-    fd: u64, cmd: u64, key: u64, value: u64, aux: u64,
-) -> u64 {
+fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: u64) -> u64 {
     let mut kb = [0u8; 257];
     let mut vb = [0u8; 257];
     let kn = if key == 0 {
@@ -2691,9 +2875,7 @@ fn sys_open_tree(dfd: u64, path: u64, flags: u64) -> u64 {
 
 /// open_tree_attr(467): open_tree plus a trailing mount_attr —
 /// path is NULL-tolerant like open_tree's.
-fn sys_open_tree_attr(
-    dfd: u64, path: u64, flags: u64, uattr: u64, usize_: u64,
-) -> u64 {
+fn sys_open_tree_attr(dfd: u64, path: u64, flags: u64, uattr: u64, usize_: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = if path == 0 {
         0
@@ -2709,9 +2891,7 @@ fn sys_open_tree_attr(
 /// file_getattr(468)/file_setattr(469): dfd-relative path lookup
 /// feeding a struct file_attr; the path pointer may be NULL (the
 /// fd's own path answers under AT_EMPTY_PATH).
-fn sys_file_getattr(
-    dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64,
-) -> u64 {
+fn sys_file_getattr(dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = if path == 0 {
         0
@@ -2724,9 +2904,7 @@ fn sys_file_getattr(
     user::sys_file_getattr(dfd, &name[..n], ufattr, usize_, at_flags)
 }
 
-fn sys_file_setattr(
-    dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64,
-) -> u64 {
+fn sys_file_setattr(dfd: u64, path: u64, ufattr: u64, usize_: u64, at_flags: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = if path == 0 {
         0
@@ -2741,9 +2919,7 @@ fn sys_file_setattr(
 
 /// move_mount(429): two dirfd+path pairs, both NULL-tolerant under
 /// their own *_EMPTY_PATH flag, plus the flag word.
-fn sys_move_mount(
-    fdfd: u64, fpath: u64, tdfd: u64, tpath: u64, flags: u64,
-) -> u64 {
+fn sys_move_mount(fdfd: u64, fpath: u64, tdfd: u64, tpath: u64, flags: u64) -> u64 {
     let mut fb = [0u8; 257];
     let mut tb = [0u8; 257];
     let fn_ = if fpath == 0 {
@@ -2779,9 +2955,7 @@ fn sys_fspick(dfd: u64, path: u64, flags: u64) -> u64 {
 }
 
 /// mount_setattr(442): path + mount_attr user ptr + struct size.
-fn sys_mount_setattr(
-    dfd: u64, path: u64, flags: u64, attr: u64, size: u64,
-) -> u64 {
+fn sys_mount_setattr(dfd: u64, path: u64, flags: u64, attr: u64, size: u64) -> u64 {
     let mut name = [0u8; 257];
     if path == 0 {
         return user::sys_mount_setattr(dfd, &name[..0], flags, attr, size);
@@ -2795,9 +2969,7 @@ fn sys_mount_setattr(
 
 /// name_to_handle_at(303): copy the path then delegate — the
 /// handle/mount_id pointers stay userspace-side.
-fn sys_name_to_handle_at(
-    dirfd: u64, path: u64, handle: u64, mount_id: u64, flags: u64,
-) -> u64 {
+fn sys_name_to_handle_at(dirfd: u64, path: u64, handle: u64, mount_id: u64, flags: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -2957,7 +3129,6 @@ fn sys_fchmodat2(dirfd: u64, path: u64, mode: u64, flags: u64) -> u64 {
     user::fs_chmod(&cb[..cn], mode, flags & AT_SYMLINK_NOFOLLOW != 0)
 }
 
-
 /// copy_user_name: an xattr name is a bounded C string, not a path —
 /// >255 bytes ERANGEs like Linux instead of ENAMETOOLONG.
 fn copy_user_name(p: u64, name: &mut [u8; 256]) -> Result<usize, u64> {
@@ -3101,7 +3272,6 @@ fn sys_fremovexattr(fd: u64, name: u64) -> u64 {
     }
 }
 
-
 /// struct xattr_args { u64 value; u32 size; u32 flags } — the
 /// extensible packer setxattrat/getxattrat use for arg 5+6.
 /// copy_struct_from_user discipline: usize below VER0 (16) EINVAL,
@@ -3164,14 +3334,7 @@ fn xattrat_flags_ok(at_flags: u64) -> bool {
     at_flags & !(0x100 | 0x1000) == 0 // NOFOLLOW | EMPTY_PATH only
 }
 
-fn sys_setxattrat(
-    dfd: u64,
-    path: u64,
-    at_flags: u64,
-    name: u64,
-    uargs: u64,
-    usize_: u64,
-) -> u64 {
+fn sys_setxattrat(dfd: u64, path: u64, at_flags: u64, name: u64, uargs: u64, usize_: u64) -> u64 {
     if !xattrat_flags_ok(at_flags) {
         return EINVAL;
     }
@@ -3190,14 +3353,7 @@ fn sys_setxattrat(
     }
 }
 
-fn sys_getxattrat(
-    dfd: u64,
-    path: u64,
-    at_flags: u64,
-    name: u64,
-    uargs: u64,
-    usize_: u64,
-) -> u64 {
+fn sys_getxattrat(dfd: u64, path: u64, at_flags: u64, name: u64, uargs: u64, usize_: u64) -> u64 {
     if !xattrat_flags_ok(at_flags) {
         return EINVAL;
     }
@@ -3312,10 +3468,9 @@ fn sys_utime(path: u64, times: u64, compat: bool) -> u64 {
             )
         } else {
             // SAFETY: [times, times+16) validated readable user memory.
-            (
-                unsafe { (times as *const u64).read_unaligned() },
-                unsafe { (times as *const u64).add(1).read_unaligned() },
-            )
+            (unsafe { (times as *const u64).read_unaligned() }, unsafe {
+                (times as *const u64).add(1).read_unaligned()
+            })
         };
         Some([[a, 0], [m, 0]])
     };
@@ -3350,12 +3505,8 @@ fn sys_utimes_path(dirfd: u64, path: u64, times: u64, compat: bool) -> u64 {
         if compat {
             for (i, e) in t.iter_mut().enumerate() {
                 // SAFETY: [times, times+16) validated readable.
-                let s = unsafe {
-                    (times as *const i32).add(i * 2).read_unaligned()
-                } as i64 as u64;
-                let u = unsafe {
-                    (times as *const i32).add(i * 2 + 1).read_unaligned()
-                } as i64;
+                let s = unsafe { (times as *const i32).add(i * 2).read_unaligned() } as i64 as u64;
+                let u = unsafe { (times as *const i32).add(i * 2 + 1).read_unaligned() } as i64;
                 if !(0..1_000_000).contains(&u) {
                     return EINVAL;
                 }
@@ -3365,8 +3516,7 @@ fn sys_utimes_path(dirfd: u64, path: u64, times: u64, compat: bool) -> u64 {
             for (i, e) in t.iter_mut().enumerate() {
                 // SAFETY: [times, times+32) validated readable.
                 let s = unsafe { (times as *const u64).add(i * 2).read_unaligned() };
-                let u =
-                    unsafe { (times as *const u64).add(i * 2 + 1).read_unaligned() };
+                let u = unsafe { (times as *const u64).add(i * 2 + 1).read_unaligned() };
                 if u >= 1_000_000 {
                     return EINVAL;
                 }
@@ -3396,18 +3546,14 @@ fn utimens_read(times: u64, compat: bool) -> Result<Option<[[u64; 2]; 2]>, u64> 
         if compat {
             // SAFETY: [times, times+16) validated readable.
             *e = [
-                unsafe { (times as *const i32).add(i * 2).read_unaligned() }
-                    as i64 as u64,
-                unsafe { (times as *const i32).add(i * 2 + 1).read_unaligned() }
-                    as i64 as u64,
+                unsafe { (times as *const i32).add(i * 2).read_unaligned() } as i64 as u64,
+                unsafe { (times as *const i32).add(i * 2 + 1).read_unaligned() } as i64 as u64,
             ];
         } else {
             // SAFETY: [times, times+32) validated readable.
             *e = [
                 unsafe { (times as *const u64).add(i * 2).read_unaligned() },
-                unsafe {
-                    (times as *const u64).add(i * 2 + 1).read_unaligned()
-                },
+                unsafe { (times as *const u64).add(i * 2 + 1).read_unaligned() },
             ];
         }
     }
@@ -3625,7 +3771,9 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
     if ftype == 6 && !(crate::elf::USER_VA_LO..crate::elf::USER_VA_HI).contains(&arg) {
         return EINVAL;
     }
-    log::printk(format_args!("rustux: surgeon: injecting kernel fault on behalf of task"));
+    log::printk(format_args!(
+        "rustux: surgeon: injecting kernel fault on behalf of task"
+    ));
     match ftype {
         // type 0: plain store to unmapped memory — SKIP/PATCH eligible.
         0 => unsafe {
@@ -3754,18 +3902,20 @@ pub fn stretch_report() {
     }
 }
 
-/// ABI-proof transit for the yield asm (single-CPU, IF masked —
-/// inherently atomic): avoids every register-convention question.
+/// ABI-proof transit for the yield asm (per-cpu: each cpu writes
+/// only its own slot, IF masked — inherently atomic): avoids every
+/// register-convention question.
 #[no_mangle]
-pub static mut KF_KFP: u64 = 0;
+pub static mut KF_KFP: [u64; 9] = [0; 9];
 #[no_mangle]
-pub static mut KF_NEXT: usize = 0;
+pub static mut KF_NEXT: [usize; 9] = [0; 9];
 
 /// Cond-resched primitives — implemented in the entry asm above.
 pub unsafe fn kf_yield(kfp: *mut u64, next: usize) {
     unsafe {
-        *core::ptr::addr_of_mut!(KF_KFP) = kfp as u64;
-        *core::ptr::addr_of_mut!(KF_NEXT) = next;
+        let c = crate::cpu::cpu_slot();
+        (*core::ptr::addr_of_mut!(KF_KFP))[c] = kfp as u64;
+        (*core::ptr::addr_of_mut!(KF_NEXT))[c] = next;
         kframe_yield();
     }
 }
