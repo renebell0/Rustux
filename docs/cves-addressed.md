@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**780 unique CVEs recorded.**
+**782 unique CVEs recorded.**
 
 ## klib ports
 
@@ -570,6 +570,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-26935 | run-523 | fixed in-tree — PROC_GFILES 8->13 with partitions/diskstats/buddyinfo/interrupts/softirqs backed by real counters: Buddy.order_free per-order tracking, apic IRQ_COUNT per-vector,… |
 | CVE-2024-26935 | run-526 | fixed in-tree — ProcEnt::ThreadSelf + proc_parse thread-self/{leaf} arms resolving to Task(CUR_I); dir_exists/is_file/lstat-S_IFLNK/stat-dir/open-Dir/proc_link_target "/proc/<tgid… |
 | CVE-2024-26935 | run-528 | fixed in-tree — PROC_NFILES{tcp,udp} with upstream-verified seq_show formats (tcp_ipv4.c get_tcp4_sock 22-field, udp.c udp4_format_sock 16-field); src is 0.0.0.0 while wildcard-bo… |
+| CVE-2024-26983 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2024-26998 | run-394 | fixed in-tree — `NEXT_SEQ = info.seq.saturating_add(1)` + `DROPPED += info.seq - want`, `.min(buf.len())` clamp in `drain` & `kmsg_render`, `DESC_BITS = 6` (`64` descriptors over… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
@@ -1179,6 +1180,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-97594 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-97594 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
 | CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
+| CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |

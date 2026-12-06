@@ -15470,3 +15470,34 @@ for every input, so digests were blind — the audit's direct probes
 verified the reserved path). SAFETY contract now documents the
 datalen<=data.len() + action-index caller invariants. 12/12 digests
 first build. 262/262, gate passed, selftest PASS, 7 Rust unit tests.
+
+## lib-bootconfig — XBC extended boot config parser, 262/262, gate passed
+
+Thirteenth post-scan unit. lib/bootconfig.c + header accessors: the
+XBC parser (16-bit-indexed node tree — next/child/parent/data u16
+fields with the VALUE flag packed into data, XBC_NODE_MAX=8192,
+top-level parent sentinel 8192), in-place buffer mutation (NUL-
+terminating tokens), verify_tree (brace/key-length/depth checks),
+find_subkey/find_value/compose_key_after/find_next_leaf/
+snprint_cmdline_filter. The Rust port models the buffer as Vec<u8>
+with index cursors and the tree as Vec<XbcNode>. Bring-up catches
+(all fixed on both sides, verified against the verbatim upstream
+compile): strim must ALSO skip leading spaces (upstream returns
+skip_spaces(s) — my first extraction truncated the tail of the
+function); parse_key must PROPAGATE parse_keys errors (C: if (ret)
+return ret — my first port swallowed them, shifting error positions);
+the ':' operator check must increment q like C's *q++; skip_comment
+must stop at the NUL terminator (C's strchr — my first version scanned
+past embedded NULs); the cmdline renderer walks only the FIRST
+top-level subtree (upstream find_next_leaf's parent walk stops AT the
+root — the kernel renders per-subtree); append (+=) keeps the
+container's first value as the lookup result (upstream semantics).
+Audit (quick, scoped): one confirmed low fix — compose_key_after's
+truncation path now mirrors C's snprintf exactly (write size-1 chars
++ NUL, stop advancing buf; was a latent panic for small buffers,
+unreachable in-tree); 7 valid ":=" shapes verified byte-identical
+C vs Rust under ASan+UBSan; 48 fuzz runs + boundary probes (node cap,
+keylen 255/256, depth 15/16/17, 32767-byte configs) zero panics, full
+parity. 12/12 digests first build. 262/262, gate passed, selftest
+PASS, 8 Rust unit tests. cve-now: no applicable CVE in the ported
+surface (CVE-2026-97906 is initrd-footer code outside the port).
