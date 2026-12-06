@@ -15378,3 +15378,40 @@ build (after the arg-order fix). 262/262, gate passed, selftest PASS,
 9 Rust unit tests. cve-now: 10 kernel-checksum CVEs all consumer-side
 (skbuff/GSO/arch); CVE-2023-53726 class protected by the port's
 early-return + bounds checks.
+
+## lib-errname — errno-name lookup, 262/262, gate passed
+
+Tenth post-scan unit. lib/errname.c: two sparse tables (names_0 for
+errno 1..300, names_512 for kernel-internal 512..550), __errname
+bounds-checked lookup, errname sign handling (abs before lookup,
+positive errs strip the leading '-'). The table was GENERATED from the
+reference errno headers (x86-64 asm-generic) by resolving each upstream
+E() name programmatically — no hand transcription (the bitrev lesson):
+EDEADLOCK deduped per upstream's `#if EDEADLK != EDEADLOCK` (equal on
+asm-generic), EINIT/EPROCLIM/EREMDEV/ERREMOTE excluded (undefined on
+x86), EDQUOT=122 included (the MIPS 1133 branch is dead here). Rust
+arrays are positional — the sparse C initializer had to be expanded to
+full 301/39-slot arrays with "" for unset (upstream NULL). Selftest
+expectation fix: EPROBE_DEFER is 517, not 516. Gate size fix: core
+inlined into wrappers.c (maple-tree/btree single-file convention) since
+the 301-entry table dominates the line count. 12/12 digests first
+build. 262/262, gate passed, selftest PASS, 4 Rust unit tests. Audit
+(quick, scoped): PASS with zero findings — exhaustive 2^32 i32-domain
+sweep in BOTH languages (zero OOB, zero panic), all table entries
+verified exact against the reference headers in all three copies, no
+duplicate values. cve-now: clean.
+
+## Sister project — RustuxOS (/home/zorin/RustuxOS)
+
+The OS now has a second repo: RustuxOS is the vibeOS userland and
+desktop (aarch64 bare-metal upstream) ported onto the Rustux kernel's
+Linux-ABI x86_64 userspace — compositor as pid 1, windows via
+AF_UNIX/SOCK_SEQPACKET channels + private anon mmap window buffers
+read by the compositor through process_vm_readv, GUI apps (widgets
+gallery, calculator, file manager, text editor), and an interactive
+terminal+shell. Pure vibeOS libs reused unchanged as path deps; the
+port boundary is rt/ plus per-program glue. Kernel-side gaps (evdev
+pointer events, KDSETMODE, fb mmap) are tracked as parallel kernel
+work. Combined: Rustux kernel + RustuxOS desktop = the full OS. This
+repo's ports feed that goal — verified klib primitives are the
+substrate the desktop's kernel-side gaps will land against.

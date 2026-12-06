@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**774 unique CVEs recorded.**
+**775 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1049,6 +1049,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-72183 | run-508 | fixed in-tree — VERSION→10, LL_NET_KNOWN widened to bits 0..=4 (BIND_UDP bit2, CONNECT_SEND_UDP bit3); udp connect arm gates CONNECT_SEND_UDP post-parse + BIND_UDP-0 at autobind;… |
 | CVE-2026-72183 | run-509 | fixed in-tree — VERSION→11 (v10 quiet masks + v11 NNP flag both complete); create_ruleset: flags require NULL attr/size, size 8..=4096 (E2BIG >PAGE, EINVAL <8), word-wise zero-tai… |
 | CVE-2026-72183 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
+| CVE-2026-72188 | ports-errname | table GENERATED from the reference errno headers (x86-64 asm-generic) by resolving each upstream E() name — EDEADLOCK deduped per upstream's `#if EDEADLK != EDEADLK`, EINIT/EPROCL… |
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
