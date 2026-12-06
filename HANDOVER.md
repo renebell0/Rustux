@@ -15229,3 +15229,25 @@ input order), the all-equal strictest stability test across power-of-two
 sizes (deep merge trees), degenerate 0/1-element inputs, and backward
 walk reversing forward walk. 441/441 corpus, gate passed, 12/12 digests
 first build. cve-now: zero hits — pure algorithm. Fully safe Rust.
+
+## lib-smallutils — bundled bsearch+base64+bcd+bitrev, 925/925, gate passed
+
+The comm scan showed ~180 unstarted lib/*.c files but most are non-algorithmic
+(asm helpers, decompress, audit, tests). Bundled four pure micro-units in one
+rung (locking-core precedent): bsearch.c/__inline_bsearch (the num>>=1 halving
+variant), bcd.c (the x*103>>10 multiply trick), bitrev.c byte_rev_table +
+generic 8/16/32 compositions (table byte-compared vs upstream 256/256 after a
+row-merge transcription scare — regenerated programmatically and verified
+equal), and base64.c — the only real algorithm, with all three variants
+(STD/URLSAFE/IMAP), the sign-bit error-detection idiom (rev-map -1 propagates
+into val<0), and the low-bit validity masks 0x800003ff/0x80000003 rejecting
+nonzero unused sextet bits. 14/14 digests first build; one corpus catch: Rust
+-n%64 on INT64_MIN panics where C computes -(n%64) — mod-then-negate order
+matters at the i64 floor (the same class of edge-arg bug as rbtree's nops).
+Selftest PASS: bsearch index/NULL semantics all sizes, bcd round-trip on valid
+domain, bitrev involution+bit-math vs table, base64 round-trips len 0..64
+x3 variants x2 padding + RFC anchors + every rejection class (bad char,
+'=' w/o padding flag, len-1 remainder, low-bit-nonzero, wrong-variant char).
+925/925 corpus, gate passed. cve-now: CVE-2026-63886 (9.8) is the iscsi CHAP
+consumer-side overflow — lib/base64.c decode writes to caller-sized dst with
+no bound param upstream too; the port mirrors that contract faithfully.

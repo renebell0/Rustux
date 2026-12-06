@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**752 unique CVEs recorded.**
+**753 unique CVEs recorded.**
 
 ## klib ports
 
@@ -949,6 +949,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-58098 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-58098 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-63833 | real file metadata: chmod/fchmod/fchmodat + chown/lchown/fchown/fchownat + utime/utimensa… |  |
+| CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |
+| CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |
 | CVE-2026-63910 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
 | CVE-2026-63913 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
