@@ -15348,3 +15348,33 @@ PASS, 7 Rust unit tests. cve-now: three consumer-side BQL-reset CVEs
 - THE design problem — deadlock-vs-tick: IRQ context is a trylock-only client so no lock->irq->lock wait-edge can form; BKL-holder IPI-ack waits can only spin on cpus that still service IPIs (spinners hold IF=1). defer+republish NEED_RESCHED follows the rustos deferred_wake pattern (a deferral that published no request could wait indefinitely).
 - Audit: scoped self-audit quick profile — no confirmed findings. needs_validation: (a) holders must never sti-sleep except via block_switch (bounded stall not deadlock); (b) device IRQ handlers (kbd/e1000/nvme/virtio) touch kernel state lock-free — safe on UP by IF-discipline, races a foreign holder cross-cpu — THE run-557 prerequisite: per-handler audit or deferral before AP dispatch; (c) BSP defer is advisory only (periodic tick retries within 10ms). cve-now `kernel spinlock deadlock scheduler race` sweep: CVE-2026-22980 (nfsd upcall-locking UAF) — N/A, its fix IS the release-on-block rule.
 - Gate: `make run` exit 33 x2, `frames 174413 -> 174413` zero leak, 151 tasks, 256/256 surgeon fuzz sites clean, all prior SMP proofs intact; build 9 warnings all pre-existing.
+
+## lib-checksum — IP/TCP/UDP checksumming, 262/262, gate passed
+
+Ninth post-scan unit. lib/checksum.c + net/checksum.h
+csum_from32to16: do_csum's alignment ladder (odd leading byte in the
+HIGH position, u16 alignment step, 4-byte word loop with deferred
+carry — carry compared against the UPDATED result — OR-trick fold,
+odd-start byte swap), ip_fast_csum (~do_csum truncated), csum_partial
+(running-sum add where the carry test is `sum > result` AFTER the
+wrapping add), ip_compute_csum, csum_tcpudp_nofold (pseudo-header,
+(proto+len)<<8 in u32 — top bits lost — then u64 accumulate,
+from64to32 double fold). Little-endian byte loads model the C unaligned
+word reads; alignment carried by an offset param. Bring-up catches:
+GCC right-to-left call-arg evaluation for the 5-arg nofold calls (the
+lockutils lesson, applied pre-emptively this time); selftest
+expectation bugs (host- vs network-order rendering — ip_fast_csum
+returns 0x61B8 for the classic header whose wire checksum is 0xB861;
+csum_partial returns UNFOLDED 32-bit sums so chain equality holds only
+after the final 16-bit fold; a copy-paste bug in my chain test
+checksummed the same offset twice). The selftest's independent oracle
+(do_csum == bswap16(fold of BE words)) held for ALL offsets/lens
+including odd — the byte-order-agnosticism is real at whole-buffer
+granularity. Audit (quick, scoped): PASS — one low fix applied (ihl
+wrapping_mul for the debug-profile overflow panic), one documented
+output-equivalent infidelity (odd-off u16-step repartition), 18,974-case
+overread proof (never reads past [off, off+len)). 12/12 digests first
+build (after the arg-order fix). 262/262, gate passed, selftest PASS,
+9 Rust unit tests. cve-now: 10 kernel-checksum CVEs all consumer-side
+(skbuff/GSO/arch); CVE-2023-53726 class protected by the port's
+early-return + bounds checks.
