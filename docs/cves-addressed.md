@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**793 unique CVEs recorded.**
+**794 unique CVEs recorded.**
 
 ## klib ports
 
@@ -705,6 +705,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-37747 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2025-37747 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
 | CVE-2025-37747 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
+| CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
+| CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2025-37923 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
@@ -1080,6 +1082,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74441 | run-543 | fixed in-tree — stub_irq_ipi gate at 0xf6 + IRQ_IPI dispatch arm + apic::ipi_vec fixed-vector sender; cpu::load_ap_tables() lgdt/data/CS-return/lidt on AP before any IRQ can land… |
 | CVE-2026-74441 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2026-74441 | run-551 | fixed in-tree — KTHR[c][KTHR_MAX=4], kthr_own_slot rsp-range scan (doubles as wrong-context guard), kthr_poll FCFS lowest-index RUNNABLE, spawn returns slot idx, wake(cpu,slot), c… |
+| CVE-2026-74441 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
+| CVE-2026-74441 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74513 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |
