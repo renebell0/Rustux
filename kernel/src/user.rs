@@ -2946,8 +2946,24 @@ pub extern "win64" fn kf_post_yield() -> ! {
     }
     let n = unsafe { (*core::ptr::addr_of!(crate::syscall::KF_NEXT))[cpu::cpu_slot()] };
     let kf = {
-        let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
-        t.kf_sp
+        let t = unsafe { (*core::ptr::addr_of!(TASKS)).get(n).and_then(|s| s.as_ref()) };
+        match t {
+            Some(t) => t.kf_sp,
+            // The transit named a dead slot — under the BKL this
+            // "can't happen"; surface it and pick fresh instead of
+            // panicking the whole run.
+            None => {
+                crate::log::printk(format_args!(
+                    "rustux: kf_post_yield: KF_NEXT[{c}]={n} is an empty slot",
+                    c = cpu::cpu_slot(),
+                ));
+                crate::log::drain_task();
+                match pick_ready() {
+                    Some(m) => return switch_to(m),
+                    None => block_switch(),
+                }
+            }
+        }
     };
     if kf != 0 {
         kf_resume_into(n)
@@ -3850,11 +3866,16 @@ pub struct Task {
     /// kmalloc'd syscall stack; top is the rsp the entry stub loads.
     kstack_base: u64,
     kstack_top: u64,
-    /// SMP cpu affinity: the ONLY cpu this task may run on. v1 is
-    /// a hard pin — 0 (BSP) for every task until run-555's AP
-    /// dispatch loop; pick_next filters on it so no task can leak
-    /// onto the wrong cpu's cursor.
-    cpu: u8,
+    /// SMP cpu affinity (run-558): the SET of cpus this task may run
+    /// on — Linux's cpus_allowed, one bit per cpu slot. Spawn mints
+    /// the online mask (tasks float: any idle masked cpu's pick can
+    /// steal a Runnable task), fork/clone inherit the parent's mask,
+    /// sched_setaffinity rewrites it. pick_next filters on it so no
+    /// task can leak onto a disallowed cpu's cursor. Migration is
+    /// lazy like Linux's non-forced path: a task already running on
+    /// a now-disallowed cpu finishes its run until it blocks/yields;
+    /// the next Runnable->pick transition honors the new mask.
+    cpu_mask: u64,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -6612,6 +6633,22 @@ fn task_held(i: usize) -> bool {
     unsafe {
         (*core::ptr::addr_of!(CUR_I)).contains(&i)
             || (*core::ptr::addr_of!(HELD_PREV)).contains(&i)
+    }
+}
+
+/// Pick guard (run-558): true while slot i is unsafe to re-pick on
+/// THIS cpu — any cpu's switch-window pin (HELD_PREV: the outgoing
+/// task is still physically on that kstack), or ANOTHER cpu's CUR_I
+/// (the task is running there). Our own CUR_I stays eligible: the
+/// just-preempted task must be re-pickable.
+fn pick_held(i: usize) -> bool {
+    let slot = cpu::cpu_slot();
+    unsafe {
+        (*core::ptr::addr_of!(HELD_PREV)).contains(&i)
+            || (*core::ptr::addr_of!(CUR_I))
+                .iter()
+                .enumerate()
+                .any(|(c, &x)| c != slot && x == i)
     }
 }
 
@@ -11574,7 +11611,7 @@ fn load(img: &[u8]) -> Option<Task> {
         stack_top: 0,
         kstack_base: 0,
         kstack_top: 0,
-        cpu: 0,
+        cpu_mask: crate::smp::online_mask(),
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -14837,60 +14874,114 @@ pub fn sys_fadvise64(fd: u64, _off: u64, _len: u64, advice: u64) -> u64 {
     }
 }
 
-/// sched_setaffinity(pid, size, mask): the single-CPU scheduler
-/// accepts exactly one mask — bit 0 must be set; empty masks and
-/// masks naming only foreign CPUs EINVAL like Linux.
-pub fn sys_sched_setaffinity(pid: u64, size: u64, mask: u64) -> u64 {
+/// Resolve the affinity target: pid 0 is the caller (this cpu's
+/// CUR_I), otherwise the caller-namespace vpid maps to a task slot.
+fn affinity_task_slot(pid: u64) -> Option<usize> {
+    if pid == 0 {
+        let c = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        return if c == usize::MAX { None } else { Some(c) };
+    }
+    let g = vpid_in(pid as i64).filter(|g| *g > 0)? as u64;
+    task_slot_by_pid(g)
+}
+
+/// sched_setaffinity(pid, size, mask): cpus_allowed = mask ∩ online —
+/// an empty intersection EINVALs like Linux. Cross-task writes need
+/// caller euid == target ruid or euid (root short-circuits). The
+/// write is lazy like Linux's non-forced path: a task mid-run on a
+/// now-disallowed cpu finishes there until it blocks; the next
+/// Runnable->pick transition honors the new mask, and a Runnable
+/// target's masked APs get kicked so the steal is immediate.
+fn setaffinity_common(pid: u64, m: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    // ESRCH must precede the mask check — Linux resolves the task
+    // first, so setaffinity(dead_pid, empty_mask) answers ESRCH.
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    // u32::MAX when there's no resolvable caller — a syscall always
+    // has one, and failing closed beats a phantom-root bypass.
+    let cuid = unsafe {
+        (*core::ptr::addr_of!(TASKS))
+            .get((*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()])
+            .and_then(|s| s.as_ref())
+            .map(|t| t.uid)
+            .unwrap_or(u32::MAX)
+    };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
+        return ESRCH_;
+    };
+    if cuid != 0 && cuid != t.uid && cuid != t.ruid {
+        return EPERM_;
+    }
+    let m = m & crate::smp::online_mask();
+    if m == 0 {
+        return EINVAL;
+    }
+    t.cpu_mask = m;
+    if t.state == TaskState::Runnable {
+        let mut k = m & !1;
+        while k != 0 {
+            let c = k.trailing_zeros();
+            crate::smp::resched_kick(c);
+            k &= k - 1;
+        }
+    }
+    0
+}
+
+pub fn sys_sched_setaffinity(pid: u64, size: u64, mask: u64) -> u64 {
     if size < 8 {
         return EINVAL;
     }
     if !range_ok(mask, 8) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
     // SAFETY: mask validated readable above.
     let m = unsafe { *(mask as *const u64) };
-    if m & 1 == 0 {
-        return EINVAL;
-    }
-    0
+    setaffinity_common(pid, m)
 }
 
 /// sched_setaffinity(241) for i386: len is bytes of an unsigned-long
-/// mask — 4B per CPU on i386, so a one-CPU mask arrives as 4 bytes.
+/// mask — 4B per CPU on i386, so a mask arrives as a u32.
 pub fn sys_sched_setaffinity32(pid: u64, size: u64, mask: u64) -> u64 {
-    const ESRCH_: u64 = (-3i64) as u64;
     if size < 4 {
         return EINVAL;
     }
     if !range_ok(mask, 4) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
     // SAFETY: mask validated readable above.
-    let m = unsafe { *(mask as *const u32) };
-    if m & 1 == 0 {
-        return EINVAL;
-    }
-    0
+    let m = unsafe { *(mask as *const u32) } as u64;
+    setaffinity_common(pid, m)
 }
 
-/// sched_getaffinity(242) for i386: writes the mask as u32s and
-/// returns the written byte count capped at the 32-bit mask width.
-pub fn sys_sched_getaffinity32(_pid: u64, size: u64, mask: u64) -> u64 {
+/// sched_getaffinity(242) for i386: writes the target's real mask as
+/// u32s and returns the written byte count capped at the 32-bit mask
+/// width.
+pub fn sys_sched_getaffinity32(pid: u64, size: u64, mask: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
     if size == 0 || !range_ok_w(mask, size.min(128)) {
         return EINVAL;
     }
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    let m = unsafe { (*core::ptr::addr_of!(TASKS))[i].as_ref() }
+        .map(|t| t.cpu_mask)
+        .unwrap_or(0);
     let n = size.min(4);
-    // SAFETY: mask validated writable for size bytes.
+    // SAFETY: mask validated writable for size bytes — copy exactly
+    // n bytes of the mask (a u64 store would overrun a 4B buffer).
     unsafe {
         core::ptr::write_bytes(mask as *mut u8, 0, size.min(128) as usize);
-        *(mask as *mut u8) = 1;
+        core::ptr::copy_nonoverlapping(
+            m.to_ne_bytes().as_ptr(),
+            mask as *mut u8,
+            n as usize,
+        );
     }
     n
 }
@@ -26004,17 +26095,29 @@ pub fn ofd_flat_path(fd: u64) -> Result<([u8; 128], usize), u64> {
     Ok((b, n))
 }
 
-/// sched_getaffinity(pid, size, mask): one CPU — the mask is 1,
+/// sched_getaffinity(pid, size, mask): the target's real cpus_allowed,
 /// truncated honestly to the caller's size like Linux.
-pub fn sys_sched_getaffinity(_pid: u64, size: u64, mask: u64) -> u64 {
+pub fn sys_sched_getaffinity(pid: u64, size: u64, mask: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
     if size == 0 || !range_ok_w(mask, size.min(128)) {
         return EINVAL;
     }
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    let m = unsafe { (*core::ptr::addr_of!(TASKS))[i].as_ref() }
+        .map(|t| t.cpu_mask)
+        .unwrap_or(0);
     let n = size.min(8);
-    // SAFETY: mask validated writable for size bytes.
+    // SAFETY: mask validated writable for size bytes — copy exactly
+    // n bytes of the mask (a u64 store would overrun size<8).
     unsafe {
         core::ptr::write_bytes(mask as *mut u8, 0, size.min(128) as usize);
-        *(mask as *mut u8) = 1;
+        core::ptr::copy_nonoverlapping(
+            m.to_ne_bytes().as_ptr(),
+            mask as *mut u8,
+            n as usize,
+        );
     }
     n
 }
@@ -28159,7 +28262,7 @@ pub fn nt_thread_create(
         stack_top: stack + ssz,
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
-        cpu: 0,
+        cpu_mask: p.cpu_mask,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -57900,6 +58003,20 @@ pub fn spawn(img: &[u8], name: &str) -> bool {
 /// could run, exit and be reaped (slot + pml4 frames recycled)
 /// before that wiring lands.
 fn spawn_idx(img: &[u8], name: &str, hold: bool) -> Option<usize> {
+    // SMP (run-558): the boot spawn loop calls us with no lock held
+    // while AP park loops and AP ticks scan/reap TASKS under the
+    // BKL — an unlocked `*s = Some(t)` lets a foreign pick read a
+    // half-written Task (torn pml4/ctx -> entry #PF, zeroed regs),
+    // and unlocked reaps/allocs race the BKL-holding sweeps (kalloc
+    // is only cli-guarded, not cross-cpu). Recursive per cpu, so
+    // syscall callers that already hold it just nest.
+    crate::smp::bkl_lock();
+    let r = spawn_idx_locked(img, name, hold);
+    crate::smp::bkl_unlock();
+    r
+}
+
+fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     let is_pe = img.starts_with(b"MZ");
     let e = elf::parse(img);
     if e.is_none() && !is_pe {
@@ -57989,7 +58106,7 @@ fn spawn_idx(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     // the BSP's pick_next affinity filter never selects it, so only
     // an AP's park-loop dispatch can run it. cpu 0 on UP firmware.
     if name == "cputest" {
-        t.cpu = if crate::smp::cpu_count() > 1 { 1 } else { 0 };
+        t.cpu_mask = if crate::smp::cpu_count() > 1 { 1 << 1 } else { 1 };
     }
     if t.pers == PERS_NT {
         let _ = pe_late_init(&t);
@@ -58001,14 +58118,18 @@ fn spawn_idx(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for (i, s) in tasks.iter_mut().enumerate() {
         if s.is_none() {
-            // Wake a pinned target cpu so its park loop dispatches the
-            // task now instead of at its next tick — cpu 0 needs no
-            // kick (the spawning context's own pick finds it inline).
-            let kick = t.cpu as u32;
+            // Wake every masked AP so one of them steals the task now
+            // instead of at its next tick — cpu 0 needs no kick (the
+            // spawning context's own pick finds it inline), and a
+            // wrong hint costs a parked cpu only one scan.
+            let kicks = t.cpu_mask & !1;
             *s = Some(t);
             PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if kick != 0 {
-                crate::smp::resched_kick(kick);
+            let mut m = kicks;
+            while m != 0 {
+                let c = m.trailing_zeros();
+                crate::smp::resched_kick(c);
+                m &= m - 1;
             }
             return Some(i);
         }
@@ -58058,9 +58179,17 @@ fn pick_next() -> Option<usize> {
         } else {
             (cur + k) % MAX_TASKS
         };
+        // held: a Runnable task still pinned by ANOTHER cpu's cursor
+        // (running there, or mid-switch outgoing on its kstack) must
+        // not be re-picked here — the hard-pin era got this exclusion
+        // for free; masks need it explicit. Our own CUR_I is excluded
+        // from the check: the just-preempted task this cpu stands on
+        // stays legitimately re-pickable.
         if tasks[i].as_ref().is_some_and(|t| {
-            t.state == TaskState::Runnable && t.cpu as usize == cpu::cpu_slot()
-        }) {
+            t.state == TaskState::Runnable
+                && t.cpu_mask & (1u64 << cpu::cpu_slot()) != 0
+        }) && !pick_held(i)
+        {
             return Some(i);
         }
     }
@@ -58071,7 +58200,14 @@ fn pick_next() -> Option<usize> {
 /// Returns only when the run queue is empty — the last task's exit
 /// unwinds to the kernel context sched_launch saved.
 pub fn launch() {
+    // SMP (run-558): pick_ready reaps and scans the shared task
+    // table — AP park loops are already live and doing the same
+    // under the BKL, so the BSP's first pick must hold it too. The
+    // hold ends at the resume boundary below: a user-ctx launch
+    // carries no lock into ring 3 (same rule as switch_to).
+    crate::smp::bkl_lock();
     let Some(n) = pick_ready() else {
+        crate::smp::bkl_unlock();
         crate::log::printk(format_args!("rustux: sched: launch found no runnable task"));
         crate::log::drain_task();
         return;
@@ -58110,6 +58246,9 @@ pub fn launch() {
         (&t.ctx as *const UCtx, t.pml4, t.kstack_top)
     };
     syscall::set_kstack(kst);
+    // Resume-to-user boundary: the BKL hold does not follow the task
+    // into ring 3 (its next syscall entry re-acquires).
+    crate::smp::bkl_release_all();
     unsafe { syscall::sched_launch(ctx, pml4) };
 }
 
@@ -59024,7 +59163,7 @@ pub fn ap_dispatch() {
     let hint = unsafe { &*core::ptr::addr_of!(TASKS) }
         .iter()
         .flatten()
-        .any(|t| t.cpu as usize == c && t.state == TaskState::Runnable);
+        .any(|t| t.cpu_mask & (1u64 << c) != 0 && t.state == TaskState::Runnable);
     if !hint {
         return;
     }
@@ -59187,6 +59326,81 @@ fn resume_ctx(n: usize) -> *const UCtx {
     // on the switched path.
     crate::smp::bkl_release_all();
     &t.ctx
+}
+
+/// stime billing for an AP tick that landed inside a resident
+/// task's kernel slice (cs&3==0). Same Runnable rule as tick(): a
+/// task parked in its own block path is nobody's cpu time.
+pub fn ap_bill_stime() {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    if cur == usize::MAX {
+        return;
+    }
+    if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
+        if t.state == TaskState::Runnable {
+            t.stime += 1;
+        }
+    }
+}
+
+/// AP LAPIC tick on a CPL3 frame (run-558): the per-cpu mirror of
+/// tick()'s preempt path — bill utime, snapshot ctx, deliver pending
+/// signals (a fatal one kills it here), round-robin. Without this,
+/// an AP-resident task that never syscalls is unpreemptible: its
+/// signals never deliver and masked siblings starve (gate-caught:
+/// alarmtest SIGVTALRM + pidfd poll-wake FAILs). Differences from
+/// tick(): no terminate unwind (only the BSP may unwind the
+/// sched_launch frame — run_over kicks cpu 0 instead), and the idle
+/// hlt releases the BKL across each sleep so a parked AP never
+/// starves another cpu's bkl_lock.
+pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    if cur == usize::MAX {
+        return img;
+    }
+    if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
+        t.utime += 1;
+        t.ctx = *img;
+        fxsave(t);
+    }
+    deliver_for(cur);
+    let Some(n) = pick_ready() else {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        match tasks[cur].as_ref() {
+            Some(t) if t.state == TaskState::Runnable => return &t.ctx,
+            _ => loop {
+                if run_over(tasks) {
+                    crate::smp::resched_kick(0);
+                }
+                // Polite idle: release the BKL across the hlt so this
+                // cpu's sleep never wedges a sibling's syscall.
+                crate::smp::bkl_release_all();
+                unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+                crate::smp::work_drain();
+                crate::smp::bkl_lock();
+                if let Some(n) = pick_ready() {
+                    if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+                        .as_ref()
+                        .is_some_and(|t| t.kf_sp != 0)
+                    {
+                        resume_kf_irq(n);
+                    }
+                    return resume_ctx(n);
+                }
+            },
+        }
+    };
+    if n == cur {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        return &tasks[cur].as_ref().unwrap().ctx;
+    }
+    if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+        .as_ref()
+        .is_some_and(|t| t.kf_sp != 0)
+    {
+        resume_kf_irq(n);
+    }
+    resume_ctx(n)
 }
 
 /// Timer IRQ — called from the sched dispatch stub with the full
@@ -59900,7 +60114,7 @@ pub fn fork(
         stack_top: p.stack_top,
         kstack_base: 0,
         kstack_top: 0,
-        cpu: 0,
+        cpu_mask: p.cpu_mask,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -60344,7 +60558,7 @@ fn clone_vm(
         stack_top: p.stack_top,
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
-        cpu: 0,
+        cpu_mask: p.cpu_mask,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
@@ -64613,6 +64827,9 @@ fn perf_release(i: usize) {
 /// End of the scheduling run: reap whatever tasks remain — the last
 /// Exited task and anything left unrunnable by a failed spawn.
 pub fn reap_all() {
+    // SMP (run-558): AP park loops may still be scanning TASKS under
+    // the BKL — serialize the sweep with them.
+    crate::smp::bkl_lock();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
         if let Some(t) = s.as_mut() {
@@ -64621,6 +64838,7 @@ pub fn reap_all() {
         *s = None;
     }
     unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = usize::MAX };
+    crate::smp::bkl_unlock();
 }
 
 /// Ring 0 Surgeon Phase A: is there a live task context a kernel fault

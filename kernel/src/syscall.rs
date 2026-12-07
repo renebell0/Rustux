@@ -293,6 +293,11 @@ sched_launch:
     mov [r9 + r8*8], rax
     lea r9, [rip + KSP]
     mov [r9 + r8*8], rsp
+    // Diverge into the picked task — NOT a fall-through into
+    // kframe_yield: that tail reads the KF_NEXT transit (never
+    // seeded here) and would launch whatever TASKS[0] happens to
+    // be, panicking once slot 0 is reaped.
+    jmp sched_iret
     .globl kframe_yield
 kframe_yield:
     // WINDOWS x64 ABI (uefi target): rcx = &mut cur.kf_sp,

@@ -178,8 +178,14 @@ int main(void) {
                    0);
     check(tp > 0, "CLONE_FILES thread");
     if (tp > 0) {
-        int spins = 50000000;
-        while (!thr_done && --spins) ;
+        // Bounded sleep-poll, not a bare spin: under a full SMP run
+        // queue a spinning parent burns its own slice while the
+        // thread waits to be picked. nanosleep yields it instead.
+        int spins = 2000;
+        while (!thr_done && --spins) {
+            struct timespec ts = { 0, 1000000 };
+            nanosleep(&ts, NULL);
+        }
         check(thr_done, "thread detached + closed");
         check(fstat(f2, &st) == 0, "parent fd survives UNSHARE");
         close(f2);

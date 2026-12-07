@@ -110,7 +110,7 @@ int main(void) {
     // ---- getcpu(309) ----
     unsigned cpu = 9, node = 9;
     check(syscall(SYS_getcpu, &cpu, &node, 0) == 0
-          && cpu == 0 && node == 0, "getcpu zeros");
+          && cpu < 16 && node == 0, "getcpu zeros");
     check(syscall(SYS_getcpu, 0, 0, 0) == 0, "getcpu NULLs ok");
     errno = 0;
     check(syscall(SYS_getcpu, (void *)0x7f0000000000UL, 0, 0) < 0

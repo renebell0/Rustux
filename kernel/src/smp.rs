@@ -238,6 +238,17 @@ pub fn ipi_isr() {
     }
 }
 
+/// CPL3-frame AP tick prelude (run-558): bumps the same counters
+/// the kernel-frame path (ap_timer_tick) does — AP_TICKS is the
+/// per-cpu tick proof, consume_resched drains kicked requests.
+pub(crate) fn ap_user_tick_prelude() {
+    let c = current_cpu() as usize;
+    if c <= MAX_APS {
+        AP_TICKS[c].fetch_add(1, Ordering::Relaxed);
+        consume_resched(c);
+    }
+}
+
 /// Shared NEED_RESCHED consume path for ipi_isr and ap_timer_tick —
 /// swap(false) makes exactly one consumer see each kick; the hit
 /// counter is the proof and the future hook point for real
@@ -1148,6 +1159,13 @@ pub fn cpu_count() -> u32 {
     N_CPUS.load(Ordering::Acquire)
 }
 
+/// Affinity mask of the online cpus — one bit per slot, the default
+/// a task's cpu_mask is minted with (run-558). Cpu slots are
+/// contiguous 0..N_CPUS.
+pub fn online_mask() -> u64 {
+    (1u64 << cpu_count().min(64)) - 1
+}
+
 #[allow(dead_code)] // consumed by the scheduler rung
 pub fn ap_online(slot: usize) -> bool {
     slot < MAX_APS && AP_ONLINE[slot].load(Ordering::Acquire) != 0
@@ -1397,7 +1415,6 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     // an item until the next tick; each hlt wake repeats both.
     // kthr_poll context-switches into the kthread when one is
     // RUNNABLE and returns when it blocks or exits.
-    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
     loop {
         work_drain();
         kthr_poll();
@@ -1406,7 +1423,11 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
         // the same path block_switch runs on the BSP. Returns fast
         // when nothing is affine so UP-only workloads stay cheap.
         crate::user::ap_dispatch();
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+        // sti must be INSIDE the loop: a resumed ap_dispatch (task
+        // exit -> park_resume) inherits IF=0 from the dying syscall
+        // context — an hlt there would sleep through every LAPIC
+        // tick and never dispatch again (run-558).
+        unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
     }
 }
 

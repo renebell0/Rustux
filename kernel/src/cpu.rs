@@ -1009,8 +1009,88 @@ stub!(stub_irq_net, "0xf3");
 stub!(stub_irq_vnet, "0xf4");
 stub!(stub_irq_nvme, "0xf5");
 stub!(stub_irq_ipi, "0xf6");
-stub!(stub_irq_aptimer, "0xf7");
 stub!(stub_irq_spurious, "0xff");
+
+/// AP LAPIC timer — may preempt a resident user task, so it needs
+/// the full-GPR image just like stub_irq_timer: the generic
+/// `dispatch` path only saves caller-saved registers.
+#[unsafe(naked)]
+extern "C" fn stub_irq_aptimer() {
+    core::arch::naked_asm!("jmp {d}", d = sym ap_sched_dispatch);
+}
+
+/// Full-context IRQ tail for the AP timer: identical push/pop shape
+/// to sched_dispatch, tail calls ap_tick_frame.
+#[unsafe(naked)]
+extern "C" fn ap_sched_dispatch() -> ! {
+    core::arch::naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push rbx",
+        "push rbp",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov rcx, rsp",
+        "and rsp, -16",
+        "cld",
+        "call {t}",
+        "mov rsp, rax",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rbp",
+        "pop rbx",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        t = sym ap_tick_frame,
+    );
+}
+
+/// Rust half of the AP timer path (run-558): a kernel-CS frame is
+/// the park loop / work / kthread context — the old gate handler
+/// covers it (kthread preemption, resched consume). A CPL3 frame is
+/// a resident user task: real preemption — billing, signal delivery
+/// and the per-cpu pick — so an AP task that never syscalls still
+/// timeshares and still sees fatal signals.
+extern "win64" fn ap_tick_frame(f: &mut crate::user::UCtx) -> *const crate::user::UCtx {
+    crate::surgeon::irq_enter();
+    if f.cs & 3 != 3 {
+        crate::user::ap_bill_stime();
+        crate::smp::ap_timer_tick();
+        crate::surgeon::irq_exit();
+        return f;
+    }
+    crate::smp::ap_user_tick_prelude();
+    crate::apic::eoi();
+    let r = if crate::smp::bkl_try_lock() {
+        let r = crate::user::ap_tick(f);
+        crate::smp::bkl_release_all();
+        r
+    } else {
+        crate::smp::defer_resched();
+        f
+    };
+    crate::surgeon::irq_exit();
+    r
+}
 
 /// Install our GDT (reload CS via far return, data segments via ax), TSS
 /// (#DF gets a dedicated IST stack), and IDT (all 256 vectors, incl. IRQ

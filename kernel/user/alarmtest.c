@@ -125,7 +125,10 @@ int main(void) {
           "negative tv_sec -> EINVAL");
 
     /* VIRTUAL: set/get roundtrip + a fired signal under pure user
-     * burn. utime bills per tick so 30ms of burn is >=3 ticks. */
+     * burn. utime bills per tick so 30ms of burn is >=3 ticks. Under
+     * a 150-task SMP run queue a ~2ms burn can go a long wall-clock
+     * stretch without a tick landing on it at CPL3 — burn ~20ms per
+     * round so each scheduled round banks a tick. */
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_vtalrm;
     sigaction(SIGVTALRM, &sa, NULL);
@@ -133,8 +136,8 @@ int main(void) {
     it.it_value.tv_sec = 0; it.it_value.tv_usec = 30000;
     check(setitimer(ITIMER_VIRTUAL, &it, NULL) == 0,
           "setitimer VIRTUAL");
-    for (int i = 0; i < 60 && !vtalrm_hits; i++) {
-        for (volatile long j = 0; j < 2000000; j++) { /* user burn */ }
+    for (int i = 0; i < 200 && !vtalrm_hits; i++) {
+        for (volatile long j = 0; j < 20000000; j++) { /* user burn */ }
         msleep(5);
     }
     check(vtalrm_hits >= 1, "SIGVTALRM fired on user burn");
