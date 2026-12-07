@@ -1,0 +1,38 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "/home/zorin/.wt-slabx/ports/lib-genalloc",
+  "unit": "wrappers.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "wrappers-rs",
+  "exports": [
+    {
+      "name": "wrap_genalloc",
+      "file": "wrappers.c",
+      "line": 0,
+      "params": [
+        {
+          "name": "sel",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "spare",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_genalloc(int64_t sel,int64_t spare)"
+    }
+  ]
+}
