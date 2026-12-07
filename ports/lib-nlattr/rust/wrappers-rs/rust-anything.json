@@ -1,0 +1,52 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "/home/zorin/.wt-slabx/ports/lib-nlattr",
+  "unit": "wrappers.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "wrappers-rs",
+  "exports": [
+    {
+      "name": "wrap_nlattr",
+      "file": "wrappers.c",
+      "line": 0,
+      "params": [
+        {
+          "name": "sel",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "a",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "b",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "c",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t wrap_nlattr(int64_t sel,int64_t a,int64_t b,int64_t c)"
+    }
+  ]
+}
