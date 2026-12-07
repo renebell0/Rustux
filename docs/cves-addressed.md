@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**783 unique CVEs recorded.**
+**787 unique CVEs recorded.**
 
 ## klib ports
 
@@ -295,6 +295,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-18710 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2018-19824 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2018-20836 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
+| CVE-2018-25032 | ports-inflate | verbatim state machine + canonical table construction (root/min/drop/sub-table chase, ENOUGH=2048 arena, LENS ENOUGH-MAXD cap, op&64 invalid markers), fixed tables generated from… |
 | CVE-2018-3665 | FPU resume fix: resume_ctx lacked fxrstor | the tick/IRQ resume path set CUR_I/cr3/ctx but never restored the incoming task's fx image -- a timer switch left the PREVIOUS task's live xmm registers in the FPU, so a resuming… |
 | CVE-2018-3665 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2018-3665 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
@@ -388,6 +389,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-1729 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2022-2585 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2022-29582 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
+| CVE-2022-37434 | ports-inflate | verbatim state machine + canonical table construction (root/min/drop/sub-table chase, ENOUGH=2048 arena, LENS ENOUGH-MAXD cap, op&64 invalid markers), fixed tables generated from… |
 | CVE-2022-4378 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2022-48631 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2022-48633 | ports-mutex | distilled single-threaded interleaving documented: blocking instantaneous, harness delivers wake iterations; stripped ww/spin/proxy layers explicit; 447/447 corpus, gate passed, s… |
@@ -880,6 +882,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-34961 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… |  |
 | CVE-2026-35368 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
 | CVE-2026-35368 | run-513 | fixed in-tree — sys_fchroot flags/order/perm chain (EINVAL→EBADF→ENOTDIR→ENOENT/ENAMETOOLONG→EPERM→FsTab root repoint, cwd unmoved); DirPath.trunc flag set on >128B sources, fchro… |
+| CVE-2026-39804 | ports-inflate | verbatim state machine + canonical table construction (root/min/drop/sub-table chase, ENOUGH=2048 arena, LENS ENOUGH-MAXD cap, op&64 invalid markers), fixed tables generated from… |
+| CVE-2026-40988 | ports-inflate | verbatim state machine + canonical table construction (root/min/drop/sub-table chase, ENOUGH=2048 arena, LENS ENOUGH-MAXD cap, op&64 invalid markers), fixed tables generated from… |
 | CVE-2026-43016 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-43029 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2026-43075 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |

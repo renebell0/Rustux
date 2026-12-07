@@ -15537,3 +15537,47 @@ requiring violation of the C-style API contract — no kernel integration
 exists yet to cross that trust boundary. 230/230, gate passed, selftest
 PASS, 6 Rust unit tests. cve-now: no CVE against lib/bch.c (nearest
 adjacent CVE-2025-38398 is a Qualcomm SPI-NAND driver issue).
+
+## lib-inflate — zlib inflate library, 230/230, gate passed
+
+Fifteenth post-scan unit and by far the largest: lib/zlib_inflate/
+(inflate.c + inftrees.c + inffast.c + infutil.c, ~1520 lines C). The
+kernel's live inflate — the legacy lib/inflate.c is dead code on x86.
+Streaming state machine (HEAD/DICTID/DICT/TYPEDO/STORED/COPY/TABLE/
+LENLENS/CODLENS/LEN/LENEXT/DIST/DISTEXT/MATCH/LIT/CHECK/DONE/BAD),
+canonical Huffman builder with sub-table chase (ENOUGH=2048 arena,
+LENS capped at ENOUGH-MAXD, op&64 invalid markers), inflate_fast
+window-copy paths, updatewindow history, Incomp passthrough, adler32,
+inflate_blob one-shot. Model: table refs as base-index + Tab enum
+(FixedLen/FixedDist/Dyn over state.codes), IO as indices into caller
+slices, byte-loop copies output-identical to upstream's u16-pair path.
+KEY DISCOVERY: kernel zlib has NO gzip support — init2 rejects
+windowBits>15 (wrap=(wb>>4)+1, valid 8..15); harness gzip scenarios
+retargeted to the incorrect-header-check paths that actually exist.
+Harness fidelity catch: state->check is NEVER initialized by
+init2/reset — it inherits recycled malloc memory (the previous
+scenario's adler), so zlib_inflateIncomp adlers depended on malloc
+recycling history; calloc'd all five workspace allocs so check=0
+matches Rust's fresh state — 128/128 fresh digests, 230/230 recorded.
+blobdata.rs initially pointed every generated entry at one blob —
+regenerated. Build-system catch: rust-anything record/build compiles
+every root .c with no -I flags and recursively — core sources became
+.inc files #included into the wrappers.c amalgamation (physical 1541 C
+vs 2163 Rust lines, size ratio 1.4x). Bring-up catches: macro label
+hygiene for the 'sm loop, cast-comparison parens, chained-assign
+split, lt_check boundary (< Check == <= Lit), fixedtables.rs rustfmt
+explosion regenerated compact with #[rustfmt::skip]. Audit (quick,
+scoped): PASS, zero confirmed findings — every window/table index
+proven bounded by the same invariants C relies on (dist <=
+maxd_out = o-beg, window src indices <= wsize-1, table slots < ENOUGH
+via the ENOUGH-MAXD lens cap plus canonical-fill coverage), and
+bounds-checked Rust converts any residual C OOB into a loud panic;
+informational: avail_in/out widened u64 vs C uInt (truncation sites
+identical for all in-contract inputs), UnsafeCell statics are
+single-threaded-harness-only and documented. 230/230, gate passed
+(fmt/clippy/9 tests/size 1.4x), selftest PASS. cve-now: "deflate
+inflate" sweep — every hit is a consumer-side decompression-bomb /
+output-cap class (bandit CVE-2026-39804, spring-saml CVE-2026-40988,
+autobahn GHSA); historic zlib CVEs (CVE-2018-25032, CVE-2022-37434)
+target upstream features this subset lacks entirely (gzip header
+processing); no kernel-zlib memory-safety CVE.
