@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**794 unique CVEs recorded.**
+**795 unique CVEs recorded.**
 
 ## klib ports
 
@@ -599,6 +599,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-38596 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
 | CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
+| CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
+| CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2024-38636 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2024-39500 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-39510 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
@@ -1084,6 +1086,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74441 | run-551 | fixed in-tree — KTHR[c][KTHR_MAX=4], kthr_own_slot rsp-range scan (doubles as wrong-context guard), kthr_poll FCFS lowest-index RUNNABLE, spawn returns slot idx, wake(cpu,slot), c… |
 | CVE-2026-74441 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2026-74441 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
+| CVE-2026-74441 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
+| CVE-2026-74441 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74513 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |
@@ -1109,6 +1113,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-78422 | unix credential passing — SO_PEERCRED(17) / SO_PASSCRED(16) / SCM_CREDENTIALS(2). UCred{p… |  |
 | CVE-2026-79918 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-79918 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
+| CVE-2026-80556 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
+| CVE-2026-80556 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2026-80560 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2026-80560 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2026-80560 | busybox real-binary rootfs rung: signal-restorer sigframe (SIGTRAMP user-RX page + [resto… | RUN-TIME BUG CAUGHT BY REAL BINARY: the old [signo][UCtx] frame made a normal-returning C handler ret into signo=17 (SIGCHLD) -> rip=0x11 crash in every busybox pipeline child — g… |
