@@ -15581,3 +15581,65 @@ output-cap class (bandit CVE-2026-39804, spring-saml CVE-2026-40988,
 autobahn GHSA); historic zlib CVEs (CVE-2018-25032, CVE-2022-37434)
 target upstream features this subset lacks entirely (gzip header
 processing); no kernel-zlib memory-safety CVE.
+
+## lib-nlattr — netlink attribute validation/parse core, 230/230, gate passed
+
+Sixteenth post-scan unit: the pure nlattr core extracted from
+lib/nlattr.c (869 lines, ends right before #ifdef CONFIG_NET) —
+__nla_validate_parse/validate_nla policy engine (all 22 NLA types,
+all 8 validation_types: fixed-len table warns, NESTED flag
+enforcement, REJECT messages, NUL_STRING/STRING trailing-NUL strip,
+NESTED recursion via nested_policy, NESTED_ARRAY element streams,
+BITFIELD32 selector/value/mask triple-check, MASK reserved-bit,
+signed+unsigned range incl. s16-packed {min,max} union and
+range/range_signed pointers, SINT/UINT 4-or-8 length rule,
+strict_start_type policy[0] boundary, FUNCTION hook stubbed NULL),
+plus nla_get_* scalar getters (u64/s64 zero-pad via nla_memcpy
+semantics, SINT/UINT len dispatch, raw BE loads with caller-side
+ntohs), nla_find, nla_policy_len, nla_strscpy/nla_strdup/nla_memcpy/
+nla_memcmp/nla_strcmp. Model: C nlattr* -> byte offsets into caller
+slice; policy union -> PolU enum (Scalar u64 packs sst/bitfield/
+mask/{min,max} exactly as the C union lays out; Nested/Range/
+Reject carry typed payloads); extack -> {msg,bad_attr offset,
+(pol typ,vt)} triple matching what the harness mixes; tb[] ->
+[Option<usize>;64] of absolute offsets.
+Harness: 14 scenarios x 128 digest cases — validate sweeps with
+shifted policy windows (safe_shift keeps pointer-payload slots out
+of policy[0] because upstream strict_start_type aliases the union —
+pol0_ptrish mirrors wrappers.c exactly incl. slot 37), parse+tb
+digest, nla_find, string/mem helpers over process-lifetime static
+buffers (stale tbuf/cmpbuf bytes are observable, mirrored with
+UnsafeCell cells), policy_len windows, get_range_*, nested
+recursion, NLA_F_NESTED flag flips, sst variants, maxtype edges
+{0,1,5,19,21,22,35,63,64,127}, len==0/tiny/hand-built streams.
+Bring-up catches: be16/be32 getters are RAW loads (callers apply
+ntohs — selftest caught the swapped expectation), clippy
+collapsible-match on the FUNCTION arm -> match guard, fmt + 7
+SAFETY-comment sites for the UnsafeCell accessors.
+Selftest: 25 invariant groups both sides (getters incl. u64 zero
+pad on short payload, find, policy_len, range ERANGE+extack
+identity, STRICT_ATTRS vs liberal minlen, NUL_STRING NUL scan,
+NESTED flag on/off, REJECT msg, tb[] fill, trailing bytes,
+bitfield32/mask/signed/binary-range/UINT-len, sst boundary,
+string helpers incl. trailing-NUL strip, empty stream, corrupt
+attr leftover warn) — all PASS; 12 Rust unit tests.
+Audit (quick, scoped): PASS, zero confirmed findings — port.rs
+has ZERO unsafe; every index is bounded by the nla_ok invariant
+(pos+field <= head+len, attrlen <= field-4) so C's OOB reads
+become checked panics at worst; recursion capped at upstream's
+MAX_POLICY_RECURSION_DEPTH=10 with identical depth accounting
+(array->parse gets depth+1, nested_array arm passes depth
+through); policy[ntype] indexing trusts caller maxtype<=slice len
+same as C trusts maxtype<policy-array-size (documented contract);
+memcpy count<0 divergence is unreachable (harness cnt>=0) and
+the port's max(0) is strictly safer; nla_memcmp/strcmp i32
+truncation matches C's int<-size_t wrap for all in-contract
+inputs. cve-now: "netlink nlattr attribute validation" sweep —
+the CVE class is CONSUMER-side missing/wrong policy validation
+(CVE-2026-31407 conntrack CTA_* policies -> slab OOB read,
+CVE-2025-68785 OVS push_nsh middle-attr unwrap -> KASAN OOB,
+CVE-2025-71096 RDMA missing DGID attr -> uninit stack read,
+CVE-2025-40254 OVS set(nsh) wrong layout) — exactly the trust
+boundary this validator enforces; no CVE against lib/nlattr.c
+itself in cve.now. 230/230 recorded cases, 128/128 fresh
+digests, gate passed (fmt/clippy/12 tests/size 2.6x).
