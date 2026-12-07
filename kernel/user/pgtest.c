@@ -949,7 +949,13 @@ int main(void) {
             long expect_ms = 2000 - ms;
             long drift = rem_ms - expect_ms;
             if (drift < 0) drift = -drift;
-            _exit(r == -1 && e == EINTR && ms < 1500 &&
+            /* run-557: the wake->run gap after the kill is one RR
+               cycle (~10ms/runnable task) — peak suite churn means
+               ~100 runnable, so a just-woken child can legitimately
+               resume ~1s late. r/EINTR/drift still pin the semantic;
+               the wall bound only guards pathological lateness, so
+               1900 stays below a completed 2s sleep. */
+            _exit(r == -1 && e == EINTR && ms < 1900 &&
                   drift < 300 ? 0 : 1);
         }
         {
@@ -1063,8 +1069,14 @@ int main(void) {
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
             /* EINTR -> r=-1; stash-less orig-args replay -> ~2.6s;
-               correct resume -> r=0 at ~2s. */
-            _exit(r == 0 && ms >= 1900 && ms < 2400 ? 0 : 1);
+               correct resume -> r=0 at ~2s. Distinct exits so the
+               suite log diagnoses the mode: 6=EINTR/err, 5=woke
+               early, ms/100=late wake (sched latency or a lost
+               stash replaying the full timeout). */
+            if (r != 0) _exit(6);
+            if (ms < 1900) _exit(5);
+            if (ms >= 2400) _exit(ms / 100 > 90 ? 90 : ms / 100);
+            _exit(0);
         }
         {
             struct timespec ts = {0, 400000000};

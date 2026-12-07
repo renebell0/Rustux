@@ -152,6 +152,30 @@ pub fn irq_dispatch(vec: u64) {
 /// (its count is TICKS), so slot 0 stays unused.
 pub static IRQ_COUNT: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 
+/// Shared bottom-half body for the device vectors — callable under
+/// the BKL from either irq context (lock was free) or the deferred
+/// ring-0 work item (lock acquired like a process-context client).
+fn device_bh(vec: u64) {
+    match vec {
+        IRQ_KBD => crate::kbd::on_irq(),
+        IRQ_NET => crate::e1000::on_irq(),
+        IRQ_VNET => crate::virtio::net_on_irq(),
+        IRQ_NVME => crate::nvme::on_irq(),
+        _ => {}
+    }
+}
+
+/// Deferred device-IRQ delivery: the BKL was held by a foreign cpu at
+/// IRQ time, so the handler re-runs here in workqueue context on
+/// cpu 0 with a real (spinning) acquire. Handlers are idempotent
+/// drains so a deferred re-run loses no events.
+extern "C" fn deferred_irq(vec: u64) -> u64 {
+    crate::smp::bkl_lock();
+    device_bh(vec);
+    crate::smp::bkl_unlock();
+    0
+}
+
 fn irq_dispatch_inner(vec: u64) {
     let idx = vec.wrapping_sub(IRQ_TIMER) as usize;
     if idx < IRQ_COUNT.len() {
@@ -162,20 +186,20 @@ fn irq_dispatch_inner(vec: u64) {
             PIT_TICKS.fetch_add(1, Ordering::Relaxed);
             eoi();
         }
-        IRQ_KBD => {
-            crate::kbd::on_irq();
-            eoi();
-        }
-        IRQ_NET => {
-            crate::e1000::on_irq();
-            eoi();
-        }
-        IRQ_VNET => {
-            crate::virtio::net_on_irq();
-            eoi();
-        }
-        IRQ_NVME => {
-            crate::nvme::on_irq();
+        // Device vectors touch shared task/pipe/vfs state, which the
+        // BKL serializes against process context on OTHER cpus — a
+        // foreign holder racing an unguarded wake is the cross-cpu
+        // class run-556 left open. IRQ context must never spin: take
+        // the lock if free, else EOI and defer the whole handler to
+        // a ring-0 work item — every handler is an idempotent queue
+        // drain, so re-invocation is safe.
+        vec if matches!(vec, IRQ_KBD | IRQ_NET | IRQ_VNET | IRQ_NVME) => {
+            if crate::smp::bkl_try_lock() {
+                device_bh(vec);
+                crate::smp::bkl_unlock();
+            } else {
+                crate::smp::queue_work_to(0, deferred_irq, vec);
+            }
             eoi();
         }
         IRQ_IPI => {

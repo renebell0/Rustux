@@ -991,6 +991,12 @@ extern "win64" fn sched_tick_frame(f: &mut crate::user::UCtx) -> *const crate::u
         r
     } else {
         crate::smp::defer_resched();
+        // A lost tick also freezes deadline service (Timer/SigTimed/
+        // poll expiry) for as long as the BKL stays contended — on a
+        // kernel-bound cpu that's every tick. Post the service suite
+        // to this cpu's ring: the next BKL release drains it, capping
+        // the stall at ~one syscall. Rate-limited to one outstanding.
+        crate::user::tick_svc_defer();
         f
     };
     crate::surgeon::irq_exit();

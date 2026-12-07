@@ -163,6 +163,15 @@ pub(crate) fn bkl_unlock() {
         *d = 0;
         BKL.store(BKL_FREE, Ordering::Release);
         bkl_maybe_sti();
+        // Deferred-IRQ drain — the local_bh_enable/do_softirq analog:
+        // items posted by contended IRQs run as soon as this cpu's
+        // hold ends, not at the next idle-hlt (a busy BSP could
+        // otherwise starve device_bh wakes past poll deadlines).
+        // Never inside IRQ context: a work fn's own bkl_lock could
+        // spin on a foreign holder and wedge an ack-wait chain.
+        if !crate::surgeon::in_irq() {
+            work_drain();
+        }
     }
 }
 
@@ -178,6 +187,9 @@ pub(crate) fn bkl_release_all() -> usize {
         *d = 0;
         BKL.store(BKL_FREE, Ordering::Release);
         bkl_maybe_sti();
+        if !crate::surgeon::in_irq() {
+            work_drain();
+        }
     }
     saved
 }
@@ -732,6 +744,30 @@ extern "C" fn kctx_switch(out: *mut u64, inp: u64) {
         "popfq",
         "ret",
     );
+}
+
+/// Suspend the caller (the AP park loop) into IDLE_SP and resume the
+/// seeded dispatch context `sp` — the same switch kthr_poll makes
+/// into a kthread. The park context resumes when the dispatched user
+/// task exits and detaches (user::task_exit_inner -> park_resume):
+/// the exit path jumps straight back here, never re-entering the
+/// dead task's stack.
+pub(crate) fn park_switch_to(sp: u64) {
+    let c = current_cpu() as usize;
+    kctx_switch(IDLE_SP[c].as_ptr(), sp);
+}
+
+/// Abandon the current (dead user-task) context and resume this
+/// cpu's suspended park loop — the user-task analog of a dead
+/// kthread's exit switch: the outgoing rsp lands in EXIT_SP so the
+/// abandoned kstack frame can never be re-entered, and the incoming
+/// context runs on the AP's own boot stack. The caller must already
+/// have detached CUR_I, reloaded kernel_pml4 and dropped the BKL —
+/// the park context it lands in holds none of the dead task's state.
+pub(crate) fn park_resume() -> ! {
+    let c = current_cpu() as usize;
+    kctx_switch(EXIT_SP[c].as_ptr(), IDLE_SP[c].load(Ordering::Acquire));
+    unreachable!("park context resumed");
 }
 
 /// Initial kthread stack image: 8 callee-saved slots (zeroed — a
@@ -1365,6 +1401,11 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     loop {
         work_drain();
         kthr_poll();
+        // User-task dispatch (run-557): if a task pinned to this cpu
+        // is Runnable, claim the BKL, pick it and switch to ring-3 —
+        // the same path block_switch runs on the BSP. Returns fast
+        // when nothing is affine so UP-only workloads stay cheap.
+        crate::user::ap_dispatch();
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
     }
 }
@@ -1868,4 +1909,9 @@ pub fn start(con: &mut Console) {
             progressed, nspin
         );
     }
+
+    // Dispatch stacks: kernel-lifetime per-cpu allocations like the
+    // AP park stacks — seed them now so they land before the frame
+    // leak baseline instead of counting as a leak on first dispatch.
+    crate::user::seed_dispatch_stacks();
 }

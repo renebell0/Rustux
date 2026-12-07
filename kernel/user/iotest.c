@@ -224,12 +224,32 @@ int main(void) {
             pid_t kp = fork();
             if (kp == 0) {
                 usleep(200000);
-                char zj = 'z';
-                for (int i = 0; i < 100; i++)
-                    ioctl(0, TIOCSTI, &zj);
-                zj = '\n';
-                ioctl(0, TIOCSTI, &zj);
-                _exit(0);
+                char zj = 'z', nl = '\n';
+                int bad = 0;
+                /* Keep lines landing for most of the poll window —
+                   a concurrent suite stdin reader can legally win
+                   a completed line before the parent's scan (the
+                   "thief" the drain comment below names), which a
+                   one-shot burst could never recover from. 60 x
+                   50ms < the 5s deadline; the parent kills the
+                   injector once it wakes. Exit code = first failing
+                   ioctl errno so a stillborn inject is diagnosable
+                   in the suite log (ENOTTY/EPERM surface there). */
+                for (int i = 0; i < 60; i++) {
+                    /* Four complete lines per burst — a thief's
+                       read(2) retires one canonical line per call,
+                       so one stolen line can't empty the queue
+                       before the parent's scan. */
+                    for (int l = 0; l < 4; l++) {
+                        for (int j = 0; j < 4; j++)
+                            if (ioctl(0, TIOCSTI, &zj) < 0 && !bad)
+                                bad = errno;
+                        if (ioctl(0, TIOCSTI, &nl) < 0 && !bad)
+                            bad = errno;
+                    }
+                    usleep(50000);
+                }
+                _exit(bad);
             }
             if (kp > 0) {
                 struct pollfd pfd;
@@ -244,6 +264,7 @@ int main(void) {
                 }
                 check(pr > 0 && (pfd.revents & POLLIN) != 0,
                       "tty tiocsti wakes poll");
+                kill(kp, SIGKILL);
                 int st;
                 waitpid(kp, &st, 0);
                 /* swallow the whole injected line only after the
