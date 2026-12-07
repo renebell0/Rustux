@@ -2074,6 +2074,7 @@ pub(crate) fn rustux_main(
     // stacks are kernel-lifetime allocations, never freed.
     smp::start(&mut con);
     let before = kalloc::free_frames() + virtio::balloon_held();
+    let objs0 = user::leakprobe_objs();
     let mut queued = 0u32;
     // Capture the fninit FPU image tasks start from — must run
     // before the first spawn copies INIT_FX into its Task.
@@ -2222,6 +2223,14 @@ pub(crate) fn rustux_main(
     let after = kalloc::free_frames() + virtio::balloon_held();
     kprintln!(con, "rustux: tasks: {} ran, frames {} -> {} after reap{} (slab {})", queued, before, after,
         if after == before { " (zero leak)" } else { " (LEAK)" }, kalloc::slab_pages());
+    if after != before {
+        let o1 = user::leakprobe_objs();
+        kprintln!(con, "rustux: leakprobe: mmr={} bal={} shmfr {}->{} pipe {}->{} pf {}->{} vf {}->{} vb {}->{} tcp {}->{} aio {}->{} iop {}->{}",
+            user::mm_refs_live(), virtio::balloon_held(),
+            objs0.0, o1.0, objs0.1, o1.1, objs0.2, o1.2,
+            objs0.3, o1.3, objs0.4, o1.4, objs0.5, o1.5,
+            objs0.6, o1.6, objs0.7, o1.7);
+    }
     syscall::stretch_report();
     crate::log::drain(&mut con);
     kprintln!(

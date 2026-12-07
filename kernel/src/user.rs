@@ -379,6 +379,13 @@ enum TaskState {
     /// never picked, never a zombie — SIGCONT resumes it, SIGKILL
     /// pulls it out to die. wait4 reports it under WUNTRACED.
     Stopped,
+    /// Mid-construction fork child: table-resident so a parent
+    /// killed mid-copy (surgeon KILL_TASK abandons the syscall
+    /// frame) leaves a findable partial mm instead of evaporating
+    /// the whole hierarchy. Never picked, never a zombie — the
+    /// parent flips it Runnable at commit, or the death sweep
+    /// unwinds it in place.
+    Forking,
 }
 
 /// What a Blocked task sleeps on — wait4's child, or a pipe's
@@ -6710,6 +6717,40 @@ fn mm_release(pml4: u64) -> bool {
         }
     }
     true
+}
+
+/// Leak-hunt probe: count live MM_REFS entries — nonzero at the
+/// end-of-run count means a shared-mm refcount is orphaned (the
+/// whole mm then leaks: pml4 + tables + user pages).
+pub fn mm_refs_live() -> u64 {
+    let t = unsafe { &*core::ptr::addr_of!(MM_REFS) };
+    t.iter().filter(|e| e.0 != 0).count() as u64
+}
+
+/// Leak-hunt probe: (shm frames, pipe count, pipe frames, vfile
+/// count, vfile bytes, live tcp, aio, iop) — diffed against the
+/// baseline sample, a positive delta at the end-of-run count names
+/// the leaking global-object class.
+pub fn leakprobe_objs() -> (u64, u64, u64, u64, u64, u64, u64, u64) {
+    let mut pipes = 0u64;
+    let mut pframes = 0u64;
+    for p in unsafe { &*core::ptr::addr_of!(PIPES) }.iter().flatten() {
+        pipes += 1;
+        pframes += (p.cap as u64 + 4095) / 4096;
+    }
+    let mut vfiles = 0u64;
+    let mut vbytes = 0u64;
+    for v in unsafe { &*core::ptr::addr_of!(VFILES) }.iter().flatten() {
+        vfiles += 1;
+        vbytes += v.cap as u64;
+    }
+    let tcps = unsafe { &*core::ptr::addr_of!(TCPSOCKS) }
+        .iter().flatten().count() as u64;
+    let aios = unsafe { &*core::ptr::addr_of!(AIOCTXS) }
+        .iter().flatten().count() as u64;
+    let iops = unsafe { &*core::ptr::addr_of!(IOPS) }
+        .iter().flatten().count() as u64;
+    (shm_live_pages(), pipes, pframes, vfiles, vbytes, tcps, aios, iops)
 }
 
 /// pml4s currently inside `free_user_mappings`' windowed walk.
@@ -32953,6 +32994,9 @@ fn proc_state_char(st: TaskState) -> u8 {
         TaskState::Blocked => b'S',
         TaskState::Stopped => b'T',
         TaskState::Exited => b'Z',
+        // Mid-construction fork child — closest to Linux's
+        // UNINTERRUPTIBLE-forking task copy state.
+        TaskState::Forking => b'D',
     }
 }
 
@@ -58765,6 +58809,10 @@ fn exit_bookkeeping_body(n: usize) {
     // is abandoned — sweep it so the target zombie stays reapable
     // and a reused pml4 frame isn't poisoned (run-466 audit F3).
     mm_busy_sweep_dead(cpid);
+    // If it was mid-fork, the half-built child sits in the table in
+    // Forking state — unwind it or the partial copy's frames and
+    // construction refs evaporate (the run-558 CI frame leak).
+    fork_sweep_dead(cpid);
     if !tasks
         .iter()
         .flatten()
@@ -59750,14 +59798,19 @@ pub fn translate_r(pml4: u64, va: u64) -> Option<u64> {
 /// honest copy is correct and the refcount machinery isn't worth it
 /// at this scale). Kernel slots are shared by reference like every
 /// load. Returns false on allocation failure — caller reaps `c`.
-fn fork_address_space(c: &mut Task, p: &Task) -> bool {
-    let ppml4 = p.pml4;
-    // Window gate — same shape as mmap/munmap: no yielding while the
-    // mm is shared (a sibling could mutate the tables mid-copy), and
-    // a fixed batch counter across the whole walk so a fork of a
-    // large process doesn't pin the core for the copy's duration
-    // (run-441 measured clone at 67ms).
-    let yield_ok = PREEMPT_WINDOWS && !mm_is_shared(ppml4);
+fn fork_address_space(c: &mut Task, ppml4: u64) -> bool {
+    // Windows are DISABLED here: the fork child is table-resident
+    // throughout the copy so a mid-copy fatal kill leaves a reapable
+    // corpse (the fork-leak fix), and a yield inside that window
+    // leaves the half-built child scan-visible across timeslices —
+    // empirically the corruption vector (exit-status confusion +
+    // kernel #DF). The atomic copy pins the core for its duration
+    // (worst observed ~67ms for a large process) — a latency cost
+    // accepted for correctness until construction can be made
+    // scan-invisible. The parent enters only as its raw pml4 root —
+    // the shm VMA table needed for alias decisions was copied into
+    // `c` upfront, so no borrow of the parent is live across the walk.
+    let yield_ok = false;
     let mut since = 0u32;
     macro_rules! forkwin {
         () => {
@@ -59832,7 +59885,7 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
                         continue;
                     }
                     let va = (i << 39) | (j << 30) | (k << 21) | (l << 12);
-                    if shm_owns(p, va, le & PHYS_MASK) {
+                    if shm_owns(c, va, le & PHYS_MASK) {
                         // Shared-anon leaf: alias the SAME frame —
                         // SysV shm must stay shared across fork, same
                         // as the native window branch below.
@@ -59895,11 +59948,11 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
                     if le & PRESENT == 0 {
                         continue;
                     }
-                    let va = ((i as u64) << 39)
+                    let va = (i << 39)
                         | ((j as u64) << 30)
                         | ((k as u64) << 21)
                         | ((l as u64) << 12);
-                    if shm_owns(p, va, le & PHYS_MASK) {
+                    if shm_owns(c, va, le & PHYS_MASK) {
                         // Shared-anon leaf: alias the SAME frame — the
                         // phys check keeps a stale VMA from turning a
                         // private remap into a cross-task alias.
@@ -59925,10 +59978,50 @@ fn fork_address_space(c: &mut Task, p: &Task) -> bool {
     true
 }
 
+/// Undo a never-committed fork child: free the (possibly partial)
+/// user page-table tree + pml4, then drop every table ref the
+/// construction took. NOT reap(): the child's fd slots name OFDs
+/// whose refs were never bumped, so release_fds would corrupt the
+/// count — the table-level releases here are the exact inverse of
+/// the construction sequence.
+fn fork_unwind(c: &mut Task) {
+    c.free_user_mappings();
+    kalloc::free_frame(c.pml4);
+    pidtab_release(c.pidni);
+    pidtab_release(c.pidni); // pidni + pidcni both pin the slot
+    mnttab_release(c.mnti);
+    nettab_release(c.netni);
+    ipctab_release(c.ipci);
+    utstab_release(c.utsi);
+    fstab_release(c.fsi);
+    fdtab_release(c.fdi);
+    sigtab_release(c.sigh);
+    c.release_ll();
+}
+
+/// A task died — unwind any mid-construction fork child it leaves
+/// behind. The child sits in the table in Forking state with no
+/// parent left to commit it; without the sweep its partial mm (the
+/// eager copy's frames already linked into its page tables) and
+/// every construction-time table ref evaporate — the end-of-run
+/// frame leak first caught on run-558's CI.
+fn fork_sweep_dead(wpid: u64) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        if matches!(s.as_ref(), Some(t) if t.state == TaskState::Forking && t.ppid == wpid)
+        {
+            if let Some(mut c) = s.take() {
+                fork_unwind(&mut c);
+            }
+        }
+    }
+}
+
 /// fork(): a new task that is a copy of the running one — deep
 /// address-space copy, copied fd table pointing at the SAME global
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
+#[allow(clippy::too_many_arguments)]
 pub fn fork(
     ctx: &mut UCtx,
     files: bool,
@@ -60155,7 +60248,7 @@ pub fn fork(
             x.rax = 0; // child sees fork()==0
             x
         },
-        state: TaskState::Runnable,
+        state: TaskState::Forking,
         pid: cpid,
         ppid: p.pid,
         exit_status: 0,
@@ -60259,77 +60352,64 @@ pub fn fork(
         cmdline: p.cmdline,
         cmdline_len: p.cmdline_len,
     };
-    // Either failure frees the (possibly partial) user page-table
-    // tree + pml4 — NOT reap(): child's fd slots name OFDs whose refs
-    // were never bumped, so release_fds would corrupt the count.
+    // Insert the half-built child FIRST, in Forking state. The eager
+    // copy below can take a surgeon KILL_TASK mid-frame — a local
+    // child would evaporate with its whole half-copied hierarchy
+    // (the run-558 end-of-run frame leak); table-resident, the
+    // death sweep (fork_sweep_dead) finds and unwinds it. Forking
+    // is never picked and never reaped, so the construction window
+    // is invisible to the scheduler either way.
+    // p borrows the table for the whole construction; the scan,
+    // insertion and copy below re-derive their own access (same
+    // static — the slots are disjoint: cur is live, slot was empty).
+    let t2 = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(slot) = t2.iter().position(Option::is_none) else {
+        fork_unwind(&mut c);
+        return EAGAIN;
+    };
     // Pin the shm segments first: the child aliases their frames
-    // verbatim, and the failure path's shm_drop_all undoes the pins.
+    // verbatim, and the unwind's free_user_mappings undoes the pins.
     shm_pin_all(&c);
-    if !fork_address_space(&mut c, p) {
-        c.free_user_mappings();
-        kalloc::free_frame(c.pml4);
-        pidtab_release(cpidni);
-        pidtab_release(cpidni); // pidni + pidcni both pin the slot
-        mnttab_release(cmnti);
-        nettab_release(cnetni);
-        ipctab_release(cipci);
-        utstab_release(cutsi);
-        fstab_release(cfsi);
-        fdtab_release(cfdi);
-        sigtab_release(csigh);
-        c.release_ll();
+    let cpid = c.pid;
+    let ppml4 = p.pml4;
+    t2[slot] = Some(c);
+    // Copy directly into the table-resident child. The copy is
+    // atomic (windows disabled) and the whole syscall runs under the
+    // BKL, so no concurrent scan can observe the half-built state —
+    // the yield-window visibility that corrupted the first cut of
+    // this fix cannot occur. A surgeon kill landing mid-copy still
+    // abandons the frame, but the child is in the table: reap-safe.
+    let copied = {
+        let c = t2[slot].as_mut().unwrap();
+        fork_address_space(c, ppml4)
+    };
+    if !copied {
+        let mut c = t2[slot].take().unwrap();
+        fork_unwind(&mut c);
         return ENOMEM;
     }
     // The child's vvar page is a private deep-copy — register its
     // frame so vvar_tick keeps it live like the parent's. Compat
     // children have no vvar leaf and skip via the walk's USER gate.
-    if let Some(vp) = vvar_leaf_phys(c.pml4) {
+    if let Some(vp) = vvar_leaf_phys(t2[slot].as_ref().unwrap().pml4) {
         vvar_register(vp);
     }
     let ks = kstack_alloc();
     if ks == 0 {
-        c.free_user_mappings();
-        kalloc::free_frame(c.pml4);
-        pidtab_release(cpidni);
-        pidtab_release(cpidni); // pidni + pidcni both pin the slot
-        mnttab_release(cmnti);
-        nettab_release(cnetni);
-        ipctab_release(cipci);
-        utstab_release(cutsi);
-        fstab_release(cfsi);
-        fdtab_release(cfdi);
-        sigtab_release(csigh);
-        c.release_ll();
+        let mut c = t2[slot].take().unwrap();
+        fork_unwind(&mut c);
         return ENOMEM;
     }
-    c.kstack_base = ks;
-    c.kstack_top = ks + KSTACK_SIZE as u64;
-    c.tgid = c.pid; // a fork child leads its own group
-    let cpid = c.pid;
-    secfilt_share(c.filtmask);
-    iop_inherit(p.tgid, c.tgid);
-    // Re-scan the slot AT INSERTION: fork_address_space can yield
-    // mid-copy (preemption windows), and a concurrent fork may have
-    // claimed the early-scan slot meanwhile — inserting there would
-    // silently clobber its child. Same cleanup shape as the copy
-    // failure above.
-    let Some(slot) = tasks.iter().position(Option::is_none) else {
-        c.free_user_mappings();
-        kalloc::free_frame(c.pml4);
-        pidtab_release(cpidni);
-        pidtab_release(cpidni); // pidni + pidcni both pin the slot
-        mnttab_release(cmnti);
-        nettab_release(cnetni);
-        ipctab_release(cipci);
-        utstab_release(cutsi);
-        fstab_release(cfsi);
-        fdtab_release(cfdi);
-        sigtab_release(csigh);
-        c.release_ll();
-        kstack_kfree(ks);
-        return EAGAIN;
-    };
-    tasks[slot] = Some(c);
+    {
+        let c = t2[slot].as_mut().unwrap();
+        c.kstack_base = ks;
+        c.kstack_top = ks + KSTACK_SIZE as u64;
+        c.tgid = c.pid; // a fork child leads its own group
+        secfilt_share(c.filtmask);
+    }
+    iop_inherit(p.tgid, cpid);
+    // Construction complete — the child is schedulable now.
+    t2[slot].as_mut().unwrap().state = TaskState::Runnable;
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     cpid
 }
