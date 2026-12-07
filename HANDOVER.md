@@ -15643,3 +15643,47 @@ CVE-2025-40254 OVS set(nsh) wrong layout) — exactly the trust
 boundary this validator enforces; no CVE against lib/nlattr.c
 itself in cve.now. 230/230 recorded cases, 128/128 fresh
 digests, gate passed (fmt/clippy/12 tests/size 2.6x).
+
+Seventeenth post-scan unit: the general-purpose pool allocator,
+lib/genalloc.c core (740 lines through gen_pool_best_fit; devm/of
+platform glue excluded) + its bitmap/find_bit dependencies
+(bitmap_find_next_zero_area_off from lib/bitmap.c, _find_first/
+next/next_zero/last_bit + FIND_* macros from lib/find_bit.c and the
+find.h inlines). Chunk lists modeled as Vec with index 0 = list head
+(list_add_rcu prepends — iteration order is digest-observable).
+Chunk "memory" is a real backing buffer (posix_memalign 64 in C,
+Vec<u8> in Rust) so dma_zalloc's memset(vaddr) is legal; digests mix
+addr->chunk-offset, never raw pointers. Algorithms ported verbatim:
+first_fit, first_fit_align (align_mask/align_off from start_addr —
+harness pins 64B alignment both sides since C malloc low bits are
+not reproducible), fixed_alloc (WARN_ON misaligned offset returns
+size — C warns+fails, port returns size silently, same control
+flow), first_fit_order_align (roundup_pow_of_two(nr)-1 mask),
+best_fit (smallest sufficient hole, early-out len==nr). Bit ops:
+set_bits_ll/clear_bits_ll CAS loops collapse to check+op (exact:
+algos only return all-zero regions so CAS never contends
+single-threaded), bitmap_set_ll/clear_ll remain-count semantics,
+FIND_NEXT_BIT first-word-mask-only quirk preserved. avail is i64
+(atomic_long), compared as u64 exactly like C's size_t vs long.
+Selftest: 9 invariant groups both sides (first-fit reuse, order
+unit charging, edge allocs, best-vs-first hole pick, align/fixed/
+zalloc, multi-chunk prepend order + virt_to_phys + has_addr
+no-span, set_algo NULL reset, order_align 128 boundary, dma phys
+out-param) — all PASS; 7 Rust unit tests.
+Audit (quick, scoped): PASS, zero confirmed findings — every bitmap
+index bounded by end_bit <= nbits (bits[] sized BITS_TO_LONGS),
+_find_last_bit subarray math proven in-bounds (absolute bit end-1
+<= nbits-1), alloc retry cannot livelock single-threaded (algo
+postcondition), BUG_ON/BUG/panic paths mirror upstream's
+caller-contract exactly (double-free/out-of-pool free = loud panic
+both sides, same as kernel BUG); cve-now: "genalloc gen_pool"
+sweep — only consumer-side CVEs (CVE-2026-142843 stm32 double-free
+-> BUG_ON, CVE-2021-47130 nvmet p2p free-unallocated -> BUG at
+genalloc.c:518); no CVE against lib/genalloc.c itself, port
+preserves the BUG contract. Bring-up catches: C int-wrap seed
+semantics ((sel+1) computed in int then sign-extended — extreme
+corpus args diverged until mirrored), first_fit_align's
+start_addr-dependent align_off required 64B-aligned chunk bases
+both sides, WARN_ON is a conditional return not just a warning.
+154/154 recorded cases, 128/128 fresh digests, gate passed
+(fmt/clippy/7 tests/size 1.5x).
