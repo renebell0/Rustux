@@ -4322,18 +4322,6 @@ static mut FDTABS: [FdTab; MAX_FDTABS] = [FDT_EMPTY; MAX_FDTABS];
 #[allow(clippy::mut_from_ref)]
 #[track_caller]
 fn fdt(t: &Task) -> &mut FdTab {
-    // DEBUG instrumentation: fdi=FDI_NONE means a live task reached
-    // an fd path after release_fds — print the context before the
-    // index panic so the repro names the culprit path.
-    if t.fdi == FDI_NONE {
-        let loc = core::panic::Location::caller();
-        crate::log::printk(format_args!(
-            "rustux: fdt-FDI_NONE pid={} tgid={} ppid={} state={:?} wait={:?} rax={:#x} rip={:#x} caller={}:{}",
-            t.pid, t.tgid, t.ppid, t.state, t.wait_on, t.ctx.rax, t.ctx.rip,
-            loc.line(), loc.column()
-        ));
-        crate::log::drain_task();
-    }
     unsafe { &mut (*core::ptr::addr_of_mut!(FDTABS))[t.fdi as usize] }
 }
 
@@ -58250,11 +58238,27 @@ pub fn launch() {
     // hold ends at the resume boundary below: a user-ctx launch
     // carries no lock into ring 3 (same rule as switch_to).
     crate::smp::bkl_lock();
-    let Some(n) = pick_ready() else {
+    // "Nothing for THIS cpu" is not "run over": a just-spawned task
+    // can already be claimed (CUR_I-pinned) by a kicked AP's dispatch
+    // and be starting up there — returning here fed it live to
+    // reap_all mid-execution. Idle until a pick lands or run_over
+    // truly holds, exactly the block_switch contract.
+    let n = loop {
+        if let Some(n) = pick_ready() {
+            break n;
+        }
+        {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if run_over(tasks) {
+                crate::smp::bkl_unlock();
+                return;
+            }
+        }
         crate::smp::bkl_unlock();
-        crate::log::printk(format_args!("rustux: sched: launch found no runnable task"));
-        crate::log::drain_task();
-        return;
+        // SAFETY: halts with interrupts enabled, masks again after.
+        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+        crate::smp::work_drain();
+        crate::smp::bkl_lock();
     };
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
@@ -59107,11 +59111,80 @@ fn run_over(tasks: &[Option<Task>]) -> bool {
     tasks.iter().flatten().all(|t| {
         t.state == TaskState::Exited
             || (t.state == TaskState::Blocked
-                && matches!(
-                    t.wait_on,
-                    WaitOn::Stdin | WaitOn::Poll | WaitOn::Pselect | WaitOn::Epoll(_)
-                ))
+                && match t.wait_on {
+                    WaitOn::Stdin => true,
+                    WaitOn::Poll | WaitOn::Pselect | WaitOn::Epoll(_) => {
+                        !wait_revives_externally(t)
+                    }
+                    _ => false,
+                })
     })
+}
+
+/// IRQ/timer-driven readiness: OFD kinds that can turn ready while
+/// EVERY task sleeps — a ticking timerfd, an evdev input event, a
+/// wire packet on a net socket, or a workqueue-completed uring op.
+/// Everything else (pipes, unix sockets, eventfds, files) is fed
+/// only by task code, so a consensus of those waits is a real
+/// end-of-run; console input stays terminal by the scripted-run
+/// contract even though the harness could in principle feed it.
+fn ofd_revives_externally(oi: u16) -> bool {
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    match ofds.get(oi as usize).and_then(|s| s.as_ref()).map(|o| &o.kind) {
+        Some(
+            FdKind::Timerfd(_)
+            | FdKind::Tun(_)
+            | FdKind::Packet(_)
+            | FdKind::Udp(_)
+            | FdKind::Tcp(_)
+            | FdKind::Uring(_),
+        ) => true,
+        Some(FdKind::Dev(i)) => vfile(*i).is_some_and(|v| v.rdev == 0xd40),
+        _ => false,
+    }
+}
+
+/// Can a Blocked task's poll-family wait wake without console input
+/// or another task running? An armed deadline always self-revives;
+/// otherwise scan the wait set for an externally-fed fd. run_over
+/// consults this: a desktop idling in ppoll/epoll on sockets+evdev
+/// is a live session, not a finished suite.
+fn wait_revives_externally(t: &Task) -> bool {
+    if t.wait_deadline != 0 {
+        return true;
+    }
+    let ext_fd = |fd: i32| -> bool {
+        if !(0..MAX_FDS as i32).contains(&fd) {
+            return false;
+        }
+        fdt(t).fds[fd as usize].is_some_and(ofd_revives_externally)
+    };
+    match t.wait_on {
+        WaitOn::Poll => (0..t.wait_len.min(1024)).any(|i| {
+            read_task_u(t.pml4, t.wait_ptr + i * 8, 4)
+                .is_some_and(|f| ext_fd(f as u32 as i32))
+        }),
+        WaitOn::Pselect => {
+            let nw = t.wait_len.min(16);
+            (0..nw).any(|w| {
+                [t.wait_ptr, t.wait_ptr2, t.wait_ptr3].iter().any(|&set| {
+                    let bits = if set != 0 {
+                        read_task_u(t.pml4, set + w * 8, 8).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (0..64u64).any(|b| bits & (1 << b) != 0 && ext_fd((w * 64 + b) as i32))
+                })
+            })
+        }
+        WaitOn::Epoll(ei) => {
+            let eps = unsafe { &*core::ptr::addr_of!(EPOLLS) };
+            eps.get(ei).and_then(|e| e.as_ref()).is_some_and(|e| {
+                e.ents.iter().flatten().any(|ent| ofd_revives_externally(ent.ofd))
+            })
+        }
+        _ => false,
+    }
 }
 
 /// The running task blocked in wait4: its syscall ctx is already
@@ -64912,10 +64985,14 @@ pub fn reap_all() {
     crate::smp::bkl_lock();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
-        if let Some(t) = s.as_mut() {
+        // take() before reap: survivors are still Blocked, and a
+        // mid-reap task whose fds are being released must NOT stay
+        // visible — releasing a unix-socket OFD fires wake_pollers,
+        // which re-scans every Blocked poller's wait set and would
+        // hit the half-reaped task's FDI_NONE table (fdt panic).
+        if let Some(mut t) = s.take() {
             t.reap();
         }
-        *s = None;
     }
     unsafe { (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = usize::MAX };
     crate::smp::bkl_unlock();
