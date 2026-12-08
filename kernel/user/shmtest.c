@@ -73,9 +73,23 @@ int main(void) {
               errno == EINVAL,
           "size 0 -> EINVAL");
     errno = 0;
-    check(shmget(IPC_PRIVATE, 8 << 20, IPC_CREAT | 0600) == -1 &&
+    check(shmget(IPC_PRIVATE, 17 << 20, IPC_CREAT | 0600) == -1 &&
               errno == EINVAL,
-          "size > 2MiB -> EINVAL");
+          "size > 16MiB -> EINVAL");
+
+    // The raised ceiling: a >2MiB segment mints, attaches, and is
+    // coherent past the old SHMMAX boundary.
+    long big = shmget(IPC_PRIVATE, 4 << 20, IPC_CREAT | 0600);
+    check(big >= 0, "4MiB segment mints");
+    char *ba = big >= 0 ? shmat(big, 0, 0) : (void *)-1;
+    check(ba != (void *)-1, "4MiB shmat");
+    if (ba != (void *)-1) {
+        ba[3 << 20] = 0x5a;
+        check(ba[3 << 20] == 0x5a, "write past old 2MiB bound");
+        check(shmdt(ba) == 0, "4MiB shmdt");
+    }
+    if (big >= 0) check(shmctl(big, IPC_RMID, 0) == 0, "4MiB RMID");
+
     long p1 = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     long p2 = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     check(p1 >= 0 && p2 >= 0 && p1 != p2,

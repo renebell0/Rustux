@@ -158,13 +158,14 @@ fn user_window(t: &Task) -> (u64, u64) {
 // Sized for the NT module ledger's own ceiling: NT_MAX_MODS=16
 // images of ~11 mapped sections each + the exe's + system VMAs.
 const MAX_RANGES: usize = 128;
-/// MAP_SHARED|MAP_ANONYMOUS segments: kernel-owned frame sets shared
-/// by inheritance through fork. 16 segments × up to 2 MiB each —
-/// nginx's init slab is 1280 B, real programs' posix shm goes through
-/// files later.
-const MAX_SHM_VMAS: usize = 8;
-const MAX_SHM_SEGS: usize = 16;
-const SHM_MAX_PAGES: usize = 512;
+/// MAP_SHARED|MAP_ANONYMOUS + SysV segments: kernel-owned frame sets
+/// shared by inheritance through fork. 256 segments × up to 16 MiB
+/// each, 64 VMAs per task — sized for desktop window buffers (one
+/// 1280x800x4 surface is ~4 MiB); 256 is the max the u8 slot index in
+/// per-task shm VMAs can name.
+const MAX_SHM_VMAS: usize = 64;
+const MAX_SHM_SEGS: usize = 256;
+const SHM_MAX_PAGES: usize = 4096;
 
 /// One shared-anon segment: the physical frames every mapper aliases.
 /// refs counts VMAs (one per task mapping); frames are owned by the
@@ -185,9 +186,8 @@ struct ShmSeg {
     gen: u16,
 }
 
-static mut SHMSEGS: [Option<ShmSeg>; MAX_SHM_SEGS] = [
-    None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-];
+const SHMSEG_EMPTY: Option<ShmSeg> = None;
+static mut SHMSEGS: [Option<ShmSeg>; MAX_SHM_SEGS] = [SHMSEG_EMPTY; MAX_SHM_SEGS];
 
 /// Per-slot generation stamped into SysV shmids
 /// ((gen << 16) | slot) — a freed-then-reused slot never answers
