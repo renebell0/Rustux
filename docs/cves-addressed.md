@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**928 unique CVEs recorded.**
 
 ## klib ports
 
@@ -337,6 +337,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-13648 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2019-13648 | SA_RESTART syscall-restart semantics (depth rung — flag was stored but never honored): bl… |  |
 | CVE-2019-13648 | signal-delivery regression + installed-boot chain rung: 9c167cc (ia32 pipe2) accidentally… |  |
+| CVE-2019-14866 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2019-20175 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… |  |
 | CVE-2019-3901 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2019-5094 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
@@ -618,6 +619,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-6535 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
+| CVE-2023-7216 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2024-0582 | run-492 | fixed in-tree — 24 arms wired (fadvise64_64 272 already had a pre-existing arm, split from 250: fadvise64 keeps 32-bit off_t a1..a4, _64 variant pos64-packs loff_t offset ecx:edx… |
 | CVE-2024-21626 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2024-21626 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
@@ -763,6 +765,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-53142 | live-payload rung: cpio S_IFLNK following in resolve_links (link: records — every busybox… |  |
 | CVE-2024-53142 | run-376 | fixed in-tree — `pe.rs` checked header offsets + `opt_size >= 112` + `entry_rva < size` + `raw_len` page-span clamp; `elf.rs` upfront `PT_LOAD` (`filesz <= memsz`, checked extents… |
 | CVE-2024-53142 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
+| CVE-2024-53142 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2024-53142 | run-624 | N/A by construction — the diff only changes which permission bits the packager records in the cpio archive; no kernel code, no filename handling, no new mode surface (0644/0755/06… |
 | CVE-2024-53142 | run-624 | N/A by construction — the diff only changes which permission bits the packager records in the cpio archive; no kernel code, no filename handling, no new mode surface (0644/0755/06… |
 | CVE-2024-53151 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
@@ -1320,7 +1323,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-64560 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2026-64560 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… |  |
+| CVE-2026-66484 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2026-66484 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… |  |
+| CVE-2026-66485 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
+| CVE-2026-66486 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2026-68120 | ipv6/ndp/icmpv6 | no direct CVEs; frag-header CVEs reinforce the no-extension-headers/no-fragments design; hop==255 + solicited-dst + target==us enforced; pseudo-header csum validated (neg-zero res… |
 | CVE-2026-68124 | terminal ABI: ioctl(16) dispatch — TCGETS/TCSETS-family on the console pair, TIOCGWINSZ r… | every ioctl arg extent is range_ok(_w)-gated with the exact struct size BEFORE any copy (36/8/4B) — the run-68 translate bound already confines arg to the user window; termios is… |
 | CVE-2026-68124 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
