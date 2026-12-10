@@ -44,13 +44,24 @@ pub fn write16(bus: u8, dev: u8, f: u8, off: u8, v: u16) {
 
 /// Locate a function by vendor/device ID. Returns (bus, dev, fn).
 pub fn find(vendor: u16, device: u16) -> Option<(u8, u8, u8)> {
+    find_nth(vendor, device, 0)
+}
+
+/// The n-th function matching vendor/device ID — multi-function
+/// devices like virtio-input (keyboard AND tablet on one QEMU
+/// command line) enumerate by stepping n until None.
+pub fn find_nth(vendor: u16, device: u16, n: usize) -> Option<(u8, u8, u8)> {
+    let mut hits = 0usize;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let mut f = 0u8;
             loop {
                 let id = read32(bus, dev, f, 0);
                 if id == vendor as u32 | (device as u32) << 16 {
-                    return Some((bus, dev, f));
+                    if hits == n {
+                        return Some((bus, dev, f));
+                    }
+                    hits += 1;
                 }
                 let v = id as u16;
                 if v == 0xffff || v == 0 {

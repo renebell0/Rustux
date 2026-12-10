@@ -506,6 +506,9 @@ enum WaitOn {
     /// input_event buffer — the waker marshals records through the
     /// sleeper's tables like Stdin.
     Evdev,
+    /// Same shape as Evdev for the pointer node (13:65, event1) —
+    /// the variant picks which ring the waker drains.
+    EvdevPtr,
     /// futex(FUTEX_WAIT) on a user word at this VA — the wake also
     /// matches the sleeper's pml4 so same-VA waits in different
     /// address spaces stay distinct.
@@ -1750,7 +1753,7 @@ fn wait_restartable(w: &WaitOn) -> bool {
         WaitOn::Any | WaitOn::Child(_) | WaitOn::Group(_)
         | WaitOn::WaitIdAny | WaitOn::WaitIdChild(_) | WaitOn::WaitIdGroup(_)
         | WaitOn::PipeRead(_) | WaitOn::PipeWrite(_)
-        | WaitOn::Stdin | WaitOn::Evdev | WaitOn::TunRecv(_)
+        | WaitOn::Stdin | WaitOn::Evdev | WaitOn::EvdevPtr | WaitOn::TunRecv(_)
         | WaitOn::Inotify(_) | WaitOn::Fano(_) | WaitOn::UffdRead(_)
         | WaitOn::EventfdR(_) | WaitOn::EventfdW(_) | WaitOn::Timerfd(_)
         | WaitOn::UdpRecv(..) | WaitOn::PktRecv(..) | WaitOn::UnixAccept(_)
@@ -18567,26 +18570,47 @@ fn stdin_wake() {
 
 /// Marshal one evdev record into `dst` — struct input_event on
 /// x86_64 is {u64 tv_sec; u64 tv_usec; u16 type; u16 code; i32
-/// value}, 24 bytes. EV_KEY = 1.
-fn evdev_rec(dst: &mut [u8; 24], sec: u64, nsec: u32, code: u16, val: u8) {
+/// value}, 24 bytes.
+fn evdev_rec(dst: &mut [u8; 24], sec: u64, nsec: u32, ty: u16, code: u16, val: i32) {
     dst[0..8].copy_from_slice(&sec.to_ne_bytes());
     dst[8..16].copy_from_slice(&((nsec / 1000) as u64).to_ne_bytes());
-    dst[16..18].copy_from_slice(&1u16.to_ne_bytes()); // EV_KEY
+    dst[16..18].copy_from_slice(&ty.to_ne_bytes());
     dst[18..20].copy_from_slice(&code.to_ne_bytes());
-    dst[20..24].copy_from_slice(&(val as i32).to_ne_bytes());
+    dst[20..24].copy_from_slice(&val.to_ne_bytes());
+}
+
+/// The queued-record source for an evdev node: event0 (rdev 13:64)
+/// drains the keycode ring as EV_KEY records; event1 (13:65) the
+/// typed pointer ring — EV_ABS/EV_REL values are already i32.
+fn ev_pop_for(rdev: u32) -> Option<(u16, u16, i32)> {
+    if rdev == 0xd40 {
+        crate::kbd::ev_pop().map(|(code, val)| (1u16, code, val as i32))
+    } else {
+        crate::kbd::ptr_ev_pop()
+    }
+}
+
+/// Queue depth for an evdev node — the poll arm and the blocking
+/// read's pre-sleep check both consult this.
+fn ev_len_for(rdev: u32) -> usize {
+    if rdev == 0xd40 {
+        crate::kbd::ev_len()
+    } else {
+        crate::kbd::ptr_ev_len()
+    }
 }
 
 /// evdev read — the direct (awake) path: marshal queued events into
 /// the user buffer. Returns the byte count (multiple of 24).
-fn evdev_fill(buf: u64, len: u64) -> u64 {
+fn evdev_fill(buf: u64, len: u64, rdev: u32) -> u64 {
     let (sec, nsec) = now();
     let mut done = 0usize;
     let mut rec = [0u8; 24];
     while done + 24 <= len as usize {
-        let Some((code, val)) = crate::kbd::ev_pop() else {
+        let Some((ty, code, val)) = ev_pop_for(rdev) else {
             break;
         };
-        evdev_rec(&mut rec, sec, nsec, code, val);
+        evdev_rec(&mut rec, sec, nsec, ty, code, val);
         // SAFETY: caller validated [buf, buf+len) writable user range.
         unsafe { core::ptr::copy_nonoverlapping(rec.as_ptr(), (buf + done as u64) as *mut u8, 24) };
         done += 24;
@@ -18602,23 +18626,28 @@ fn evdev_wake() {
     let (sec, nsec) = now();
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
-        if t.state != TaskState::Blocked || t.wait_on != WaitOn::Evdev {
+        if t.state != TaskState::Blocked {
             continue;
         }
+        let rdev = match t.wait_on {
+            WaitOn::Evdev => 0xd40,
+            WaitOn::EvdevPtr => 0xd41,
+            _ => continue,
+        };
         let mut done = 0usize;
         let mut popped = false;
         let mut fault = false;
         let mut rec = [0u8; 24];
         while done + 24 <= t.wait_len as usize {
             // Peek via len: only pop what fits the buffer.
-            if crate::kbd::ev_len() == 0 {
+            if ev_len_for(rdev) == 0 {
                 break;
             }
-            let Some((code, val)) = crate::kbd::ev_pop() else {
+            let Some((ty, code, val)) = ev_pop_for(rdev) else {
                 break;
             };
             popped = true;
-            evdev_rec(&mut rec, sec, nsec, code, val);
+            evdev_rec(&mut rec, sec, nsec, ty, code, val);
             for j in 0..24u64 {
                 match translate(t.pml4, t.wait_ptr + done as u64 + j) {
                     // SAFETY: present user frame in t's tables.
@@ -19642,11 +19671,15 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             let FdKind::Dev(i) = &o.kind else {
                 return ENOTTY_;
             };
-            if !vfile(*i).is_some_and(|v| v.rdev == 0xd40) {
+            let Some(rd) = vfile(*i).map(|v| v.rdev) else {
                 return ENOTTY_;
-            }
-            let cap = ((req >> 16) & 0x3fff) as u64;
-            let name = b"Rustux PS/2 keyboard\0";
+            };
+            let name: &[u8] = match rd {
+                0xd40 => b"Rustux PS/2 keyboard\0",
+                0xd41 => b"Rustux virtio tablet\0",
+                _ => return ENOTTY_,
+            };
+            let cap = (req >> 16) & 0x3fff;
             let n = (name.len() as u64).min(cap);
             if n == 0 {
                 return EINVAL;
@@ -30232,19 +30265,20 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                     o.pos += w;
                     w as u64
                 }
-                // /dev/input/event0 — evdev struct input_event
-                // stream. Linux EINVALs a buffer that can't hold
-                // one whole record; blocking reads sleep for a
-                // key, O_NONBLOCK is EAGAIN. Records beyond a
-                // whole multiple are ignored like a real evdev.
-                0xd40 => {
+                // /dev/input/event{0,1} — evdev struct input_event
+                // streams (13:64 keyboard, 13:65 pointer). Linux
+                // EINVALs a buffer that can't hold one whole
+                // record; blocking reads sleep for an event,
+                // O_NONBLOCK is EAGAIN. Records beyond a whole
+                // multiple are ignored like a real evdev.
+                rd @ (0xd40 | 0xd41) => {
                     if len < 24 {
                         return EINVAL;
                     }
                     if !range_ok_w(buf, len.min(24)) {
                         return EFAULT;
                     }
-                    let evl = crate::kbd::ev_len() as u64;
+                    let evl = ev_len_for(rd) as u64;
                     if evl > 0 {
                         // Only validate what we'll actually write —
                         // like Linux, a longer buffer doesn't fault
@@ -30253,7 +30287,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                         if cap > 0 && !range_ok_w(buf, cap) {
                             return EFAULT;
                         }
-                        return evdev_fill(buf, len);
+                        return evdev_fill(buf, len, rd);
                     }
                     if o.nonblock {
                         return (-11i64) as u64; // EAGAIN
@@ -30261,7 +30295,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                     if deliverable(t) {
                         return (-4i64) as u64; // -EINTR before sleep
                     }
-                    t.wait_on = WaitOn::Evdev;
+                    t.wait_on = if rd == 0xd40 { WaitOn::Evdev } else { WaitOn::EvdevPtr };
                     t.wait_ptr = buf;
                     t.wait_len = len;
                     t.ctx = *ctx;
@@ -32207,6 +32241,18 @@ pub fn dev_init() {
             vfile_stamp(v, mode, 0);
             v.fmt = 0o20000; // S_IFCHR
             v.rdev = rdev;
+        }
+    }
+    // /dev/input/event1 — the pointer evdev node (13:65). Minted
+    // only when a virtio pointer device probed, same rule as hvc0.
+    if crate::virtio::vinput_ptr_present() {
+        let r = vfile_create(b"dev/input/event1");
+        if (r as i64) >= 0 {
+            if let Some(v) = vfile(r as usize) {
+                vfile_stamp(v, 0o660, 0);
+                v.fmt = 0o20000; // S_IFCHR
+                v.rdev = 0xd41;
+            }
         }
     }
     // /dev/hvc0 — the virtio-console channel (Linux major 229).
@@ -41939,10 +41985,10 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                     r |= POLLIN;
                 }
                 r
-            } else if vfile(*i).is_some_and(|v| v.rdev == 0xd40) {
+            } else if let Some(rd) = vfile(*i).map(|v| v.rdev).filter(|rd| *rd == 0xd40 || *rd == 0xd41) {
                 // evdev: readable when input_event records queue;
                 // writable always (ioctls, not a byte stream).
-                if crate::kbd::ev_len() > 0 {
+                if ev_len_for(rd) > 0 {
                     POLLIN | POLLOUT
                 } else {
                     POLLOUT
@@ -59512,7 +59558,9 @@ fn ofd_revives_externally(oi: u16) -> bool {
             | FdKind::Tcp(_)
             | FdKind::Uring(_),
         ) => true,
-        Some(FdKind::Dev(i)) => vfile(*i).is_some_and(|v| v.rdev == 0xd40),
+        Some(FdKind::Dev(i)) => {
+            vfile(*i).is_some_and(|v| v.rdev == 0xd40 || v.rdev == 0xd41)
+        }
         _ => false,
     }
 }

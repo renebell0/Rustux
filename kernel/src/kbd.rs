@@ -72,6 +72,58 @@ pub fn ev_len() -> usize {
     unsafe { EVR_LEN }
 }
 
+/// Pointer evdev ring: (type, code, value) triples for
+/// /dev/input/event1 — EV_ABS/EV_REL payloads are 32-bit, which
+/// EVR's (keycode, u8) shape can't express. Head/tail ring (not the
+/// shift-down array): pointer motion batches are dense and a memcpy
+/// per pop would not scale. Same producer (vinput drain, consumer
+/// context) / consumer (evdev read, syscall context) discipline as
+/// EVR. Overflow drops the oldest events like Linux's evdev client
+/// buffer (SYN_DROPPED territory — QEMU batches are small enough
+/// that overflow is not expected in practice).
+const PEV_SIZE: usize = 256;
+static mut PEV: [(u16, u16, i32); PEV_SIZE] = [(0, 0, 0); PEV_SIZE];
+static mut PEV_HEAD: usize = 0;
+static mut PEV_TAIL: usize = 0;
+
+/// Push one raw device record onto the pointer ring. Called from
+/// vinput_drain for every virtio-tablet event type.
+pub fn ptr_ev_push(ty: u16, code: u16, val: i32) {
+    unsafe {
+        let next = (*core::ptr::addr_of!(PEV_HEAD) + 1) % PEV_SIZE;
+        if next == *core::ptr::addr_of!(PEV_TAIL) {
+            // Full: drop the oldest like evdev buffer overrun.
+            *core::ptr::addr_of_mut!(PEV_TAIL) =
+                (*core::ptr::addr_of!(PEV_TAIL) + 1) % PEV_SIZE;
+        }
+        let h = *core::ptr::addr_of!(PEV_HEAD);
+        (*core::ptr::addr_of_mut!(PEV))[h] = (ty, code, val);
+        *core::ptr::addr_of_mut!(PEV_HEAD) = next;
+    }
+}
+
+/// Queued pointer records — drains the virtio-input eventq first,
+/// same contract as ev_len.
+pub fn ptr_ev_len() -> usize {
+    crate::virtio::vinput_drain();
+    unsafe {
+        (*core::ptr::addr_of!(PEV_HEAD) + PEV_SIZE - *core::ptr::addr_of!(PEV_TAIL)) % PEV_SIZE
+    }
+}
+
+/// /dev/input/event1 read source — one (type, code, value) or None.
+pub fn ptr_ev_pop() -> Option<(u16, u16, i32)> {
+    unsafe {
+        let t = *core::ptr::addr_of!(PEV_TAIL);
+        if t == *core::ptr::addr_of!(PEV_HEAD) {
+            return None;
+        }
+        let e = (*core::ptr::addr_of!(PEV))[t];
+        *core::ptr::addr_of_mut!(PEV_TAIL) = (t + 1) % PEV_SIZE;
+        Some(e)
+    }
+}
+
 /// /dev/input/event0 read source — one (keycode, value) or None.
 pub fn ev_pop() -> Option<(u16, u8)> {
     unsafe {

@@ -1764,126 +1764,220 @@ pub fn console_init() -> bool {
 }
 
 // -------------------------------------------------------------------
-// virtio-input — QEMU's virtio-keyboard-pci.
+// virtio-input — QEMU's virtio-keyboard-pci and virtio-tablet-pci.
 //
 // Queue 0 is the eventq: the device fills posted buffers with
 // virtio_input_event records {u16 type, u16 code, u32 value}. Queue
 // 1 is the statusq (guest -> device LED/status reports — unused).
-// EV_KEY records fold into the shared kbd evdev ring; EV_SYN and
-// friends carry no payload the ring can express and are dropped.
+// A keyboard's EV_KEY records fold into the shared kbd evdev ring
+// (event0); a pointer device (tablet/mouse) feeds the typed pointer
+// ring behind /dev/input/event1 — EV_ABS ABS_X/ABS_Y are scaled
+// from the device range into framebuffer pixels the way vibeOS did,
+// so the compositor can use the values directly.
 
 /// Transitional virtio-input / modern-only id (QEMU resolves
 /// `virtio-keyboard-pci` to the non-transitional variant on q35 —
 /// 0x1052 has no legacy I/O BAR).
 const DEV_VINPUT: u16 = 0x1012;
 const DEV_VINPUT_MODERN: u16 = 0x1052;
-/// Posted eventq buffers — one 8-byte virtio_input_event each.
+/// Posted eventq buffers per device — one 8-byte
+/// virtio_input_event each.
 const N_VIN: usize = 16;
 const VIN_BUFSZ: usize = 8;
+/// QEMU never ships more than a keyboard plus a pointer, but the
+/// array is bounded so a surprising device list can't overrun it.
+const MAX_VIN: usize = 4;
 const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
+/// evbits has EV_ABS set → the device is a pointer, not a keyboard.
+const VIN_KBD: u8 = 0;
+const VIN_PTR: u8 = 1;
 
-static mut VINQ: Option<Vq> = None;
-static mut VIN_BUFS: u64 = 0;
-static mut VIN_SEEN: u16 = 0;
+/// One probed virtio-input function.
+struct VinDev {
+    q: Vq,
+    kind: u8,
+    /// Buffers page + used-ring cursor for this device's eventq.
+    bufs: u64,
+    seen: u16,
+    /// ABS_INFO {min,max} per ABS_X/ABS_Y — pointer devices only.
+    abs: [(i32, i32); 2],
+}
+
+static mut VIN_DEVS: [Option<VinDev>; MAX_VIN] = [None, None, None, None];
 /// Drained EV_KEY events — the boot proof counts these.
 static VIN_EVENTS: AtomicU32 = AtomicU32::new(0);
+static VIN_PTR_EVENTS: AtomicU32 = AtomicU32::new(0);
 
-/// Drain completed eventq buffers into the kbd evdev ring and
-/// re-post them. Returns EV_KEY events pushed. Same single-context
-/// discipline as con_drain — callers run in syscall/idle context.
-pub fn vinput_drain() -> usize {
-    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(VINQ)).as_mut() }) else {
-        return 0;
-    };
-    let bufs = unsafe { *core::ptr::addr_of!(VIN_BUFS) };
-    let mut got = 0usize;
-    let seen_start = unsafe { *core::ptr::addr_of!(VIN_SEEN) };
-    let used = q.used_idx();
-    let mut guard = 0usize;
-    while unsafe { *core::ptr::addr_of!(VIN_SEEN) } != used && guard < N_VIN {
-        guard += 1;
-        let seen = unsafe { *core::ptr::addr_of!(VIN_SEEN) };
-        let (id, _len) = q.used_entry(seen as usize);
-        unsafe {
-            *core::ptr::addr_of_mut!(VIN_SEEN) = seen.wrapping_add(1)
-        };
-        let id = id as usize;
-        if id >= N_VIN {
-            break; // bogus id — slot lost, never re-posted
-        }
-        // SAFETY: our event page; the record is 8B at id*8.
-        let (ty, code, val) = unsafe {
-            let p = mm::pmap(bufs) + (id * VIN_BUFSZ) as u64;
-            (
-                (p as *const u16).read_volatile(),
-                (p as *const u16).add(1).read_volatile(),
-                (p as *const u32).add(1).read_volatile(),
-            )
-        };
-        if ty == EV_KEY {
-            crate::kbd::ev_push_ext(code, val.min(2) as u8);
-            VIN_EVENTS.fetch_add(1, Ordering::Relaxed);
-            got += 1;
-        }
-        q.put_desc(id, bufs + (id * VIN_BUFSZ) as u64, VIN_BUFSZ as u32, DESC_WRITE, 0);
-        q.avail_push(id as u16);
+/// Read a device-config window: select/subsel pick the field, size
+/// reports the bytes the device placed at data+0 (virtio-input spec
+/// §Device configuration layout).
+fn vin_cfg_modern(dev_va: u64, sel: u8, subsel: u8, out: &mut [u8]) -> usize {
+    cw8(dev_va, sel);
+    cw8(dev_va + 1, subsel);
+    let n = (cr8(dev_va + 2) as usize).min(out.len());
+    for (i, b) in out.iter_mut().enumerate().take(n) {
+        *b = cr8(dev_va + 8 + i as u64);
     }
-    // Re-posted buffers count even when nothing useful arrived.
-    if unsafe { *core::ptr::addr_of!(VIN_SEEN) } != seen_start {
-        q.notify();
+    n
+}
+
+/// Scale a raw ABS value in [min,max] into [0,size) with rounding —
+/// QEMU encodes `pixel * 0x7fff / size`, so this round-trips to
+/// exact screen pixels (vibeOS kernel's scale_abs, verbatim).
+fn scale_abs(v: i32, min: i32, max: i32, size: u32) -> i32 {
+    let range = max as i64 - min as i64;
+    if range <= 0 || size == 0 {
+        return v;
+    }
+    let off = (v as i64 - min as i64).clamp(0, range);
+    ((off * size as i64 + range / 2) / range).min(size as i64 - 1) as i32
+}
+
+/// Drain completed eventq buffers of every probed device into the
+/// matching evdev ring and re-post them. Returns EV_KEY events
+/// pushed to the keyboard ring. Same single-context discipline as
+/// con_drain — callers run in syscall/idle context.
+pub fn vinput_drain() -> usize {
+    let mut got = 0usize;
+    let fb = crate::log::fb_geometry();
+    for slot in unsafe { (*core::ptr::addr_of_mut!(VIN_DEVS)).iter_mut() } {
+        let Some(d) = slot.as_mut() else { continue };
+        let bufs = d.bufs;
+        let used = d.q.used_idx();
+        let mut guard = 0usize;
+        let mut any = false;
+        while d.seen != used && guard < N_VIN {
+            guard += 1;
+            let (id, _len) = d.q.used_entry(d.seen as usize);
+            d.seen = d.seen.wrapping_add(1);
+            let id = id as usize;
+            if id >= N_VIN {
+                break; // bogus id — slot lost, never re-posted
+            }
+            // SAFETY: our event page; the record is 8B at id*8.
+            let (ty, code, val) = unsafe {
+                let p = mm::pmap(bufs) + (id * VIN_BUFSZ) as u64;
+                (
+                    (p as *const u16).read_volatile(),
+                    (p as *const u16).add(1).read_volatile(),
+                    (p as *const u32).add(1).read_volatile(),
+                )
+            };
+            if d.kind == VIN_KBD {
+                if ty == EV_KEY {
+                    crate::kbd::ev_push_ext(code, val.min(2) as u8);
+                    VIN_EVENTS.fetch_add(1, Ordering::Relaxed);
+                    got += 1;
+                }
+            } else {
+                // Pointer device: every record type is meaningful
+                // (EV_SYN boundaries flush the compositor's motion
+                // accumulator); scale abs axes to fb pixels.
+                let v = if ty == EV_ABS && (code == ABS_X || code == ABS_Y) {
+                    let (min, max) = d.abs[code as usize];
+                    let size = fb.map_or(0, |(w, h, _, _)| {
+                        if code == ABS_X { w } else { h }
+                    });
+                    scale_abs(val as i32, min, max, size)
+                } else {
+                    val as i32
+                };
+                crate::kbd::ptr_ev_push(ty, code, v);
+                VIN_PTR_EVENTS.fetch_add(1, Ordering::Relaxed);
+            }
+            d.q.put_desc(id, bufs + (id * VIN_BUFSZ) as u64, VIN_BUFSZ as u32, DESC_WRITE, 0);
+            d.q.avail_push(id as u16);
+            any = true;
+        }
+        if any {
+            d.q.notify();
+        }
     }
     got
 }
 
-/// Live virtio-input channel (drained events counted).
+/// Live virtio-input channel (at least one device probed).
 pub fn vinput_present() -> bool {
-    unsafe { (*core::ptr::addr_of!(VINQ)).is_some() }
+    unsafe { (*core::ptr::addr_of!(VIN_DEVS)).iter().any(|s| s.is_some()) }
 }
 
-/// Probe a virtio-input function — modern transport first (QEMU's
-/// q35 `virtio-keyboard-pci` resolves non-transitional), then the
-/// legacy fallback. Sets up eventq + statusq, posts the event
-/// buffers, logs the device name from the config space
-/// (select VIRTIO_INPUT_CFG_DEV_NAME = 0x08; layout select@0,
-/// subsel@1, size@2, u@8).
-pub fn vinput_init() -> bool {
+/// A pointer-class device probed — gates the event1 dev node.
+pub fn vinput_ptr_present() -> bool {
+    unsafe {
+        (*core::ptr::addr_of!(VIN_DEVS))
+            .iter()
+            .any(|s| s.as_ref().is_some_and(|d| d.kind == VIN_PTR))
+    }
+}
+
+/// Pointer records delivered to event1 — the boot proof counts
+/// these separately from keyboard EV_KEYs.
+pub fn vinput_ptr_events() -> u32 {
+    VIN_PTR_EVENTS.load(Ordering::Relaxed)
+}
+
+/// Probe one virtio-input function — sets up eventq + statusq,
+/// posts the event buffers, and records the device under `slot`.
+/// `name` receives the device config name for classification/logs.
+fn vinput_probe_one(
+    slot: &mut Option<VinDev>,
+    bdf: Option<(u8, u8, u8)>,
+    name: &mut [u8; 32],
+) -> usize {
     const CFG_NAME: u8 = 0x08;
-    let mut name = [0u8; 32];
+    const CFG_EV_BITS: u8 = 0x11;
+    const CFG_ABS_INFO: u8 = 0x12;
     let nsz: usize;
-    let (evq, _stq);
-    if let Some((bus, dev, f)) = pci::find(VENDOR, DEV_VINPUT_MODERN) {
+    let mut abs = [(0i32, 32767i32); 2];
+    let mut is_ptr = false;
+    let evq;
+    if let Some((bus, dev, f)) = bdf {
         pci::command_or(bus, dev, f, pci::CMD_MEM_SPACE | pci::CMD_BUS_MASTER);
         let Some(vc) = virtio_caps(bus, dev, f) else {
             crate::log::printk(format_args!(
                 "rustux: virtio: modern input lacks a full cap set — skipped"
             ));
-            return false;
+            return 0;
         };
         if !handshake_modern(vc.common) || cr16(vc.common + C_NQ) < 2 {
             cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
-            return false;
+            return 0;
         }
-        let (Some(e), Some(s)) = (
+        let (Some(e), Some(_s)) = (
             Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 0),
             Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 1),
         ) else {
             cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
-            return false;
+            return 0;
         };
-        cw8(vc.dev, CFG_NAME);
-        nsz = (cr8(vc.dev + 2) as usize).min(32);
-        for (i, b) in name.iter_mut().enumerate().take(nsz) {
-            *b = cr8(vc.dev + 8 + i as u64);
+        let mut w = [0u8; 128];
+        nsz = vin_cfg_modern(vc.dev, CFG_NAME, 0, &mut w).min(32);
+        name[..nsz].copy_from_slice(&w[..nsz]);
+        // Classify: EV_ABS capability bit set → pointer.
+        let nbits = vin_cfg_modern(vc.dev, CFG_EV_BITS, EV_ABS as u8, &mut w);
+        is_ptr = nbits > 0 && w[..nbits].iter().any(|&b| b != 0);
+        if is_ptr {
+            for axis in [ABS_X, ABS_Y] {
+                let n = vin_cfg_modern(vc.dev, CFG_ABS_INFO, axis as u8, &mut w);
+                if n >= 8 {
+                    let g = |o: usize| {
+                        i32::from_le_bytes([w[o], w[o + 1], w[o + 2], w[o + 3]])
+                    };
+                    abs[axis as usize] = (g(0), g(4));
+                }
+            }
         }
         cw8(vc.common + C_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
         evq = e;
-        _stq = s;
     } else {
         let Some((io, _)) = probe_io(DEV_VINPUT) else {
-            return false;
+            return 0;
         };
         if !handshake(io) {
-            return false;
+            return 0;
         }
         outb(io + R_CFG, CFG_NAME);
         outb(io + R_CFG + 1, 0);
@@ -1891,36 +1985,61 @@ pub fn vinput_init() -> bool {
         for (i, b) in name.iter_mut().enumerate().take(nsz) {
             *b = inb(io + R_CFG + 8 + i as u16);
         }
-        let (Some(e), Some(s)) = (Vq::setup(io, 0), Vq::setup(io, 1)) else {
+        let (Some(e), Some(_s)) = (Vq::setup(io, 0), Vq::setup(io, 1)) else {
             fail(io);
-            return false;
+            return 0;
         };
         outb(io + R_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
         evq = e;
-        _stq = s;
     }
     let Some(bufs) = kalloc::alloc_frames(0) else {
-        return false;
+        return 0;
     };
     let qsz = evq.size;
-    // SAFETY: init runs once, before tasks exist.
-    unsafe {
-        *core::ptr::addr_of_mut!(VIN_BUFS) = bufs;
-        *core::ptr::addr_of_mut!(VIN_SEEN) = 0;
-        *core::ptr::addr_of_mut!(VINQ) = Some(evq);
-    }
+    let d = VinDev {
+        q: evq,
+        kind: if is_ptr { VIN_PTR } else { VIN_KBD },
+        bufs,
+        seen: 0,
+        abs,
+    };
     // Post all event buffers — device fills one record each.
-    let q = unsafe { (*core::ptr::addr_of!(VINQ)).as_ref().unwrap() };
     for i in 0..N_VIN {
-        q.put_desc(i, bufs + (i * VIN_BUFSZ) as u64, VIN_BUFSZ as u32, DESC_WRITE, 0);
-        q.avail_push(i as u16);
+        d.q.put_desc(i, bufs + (i * VIN_BUFSZ) as u64, VIN_BUFSZ as u32, DESC_WRITE, 0);
+        d.q.avail_push(i as u16);
     }
-    q.notify();
+    d.q.notify();
     let nstr = core::str::from_utf8(&name[..nsz]).unwrap_or("?");
     crate::log::printk(format_args!(
-        "rustux: virtio: input '{nstr}' evq={qsz}"
+        "rustux: virtio: input '{nstr}' evq={qsz} kind={}",
+        if is_ptr { "ptr" } else { "kbd" }
     ));
-    true
+    *slot = Some(d);
+    nsz
+}
+
+/// Probe every virtio-input function — modern transport first
+/// (QEMU's q35 `virtio-keyboard-pci`/`virtio-tablet-pci` resolve
+/// non-transitional), with the legacy single-device fallback kept
+/// for a bare `virtio-input-pci`. Keyboard devices merge into the
+/// shared event0 ring; pointer devices feed event1.
+pub fn vinput_init() -> bool {
+    let mut found = false;
+    for (n, slot) in unsafe { (*core::ptr::addr_of_mut!(VIN_DEVS)).iter_mut() }.enumerate() {
+        let Some(bdf) = pci::find_nth(VENDOR, DEV_VINPUT_MODERN, n) else {
+            break;
+        };
+        let mut name = [0u8; 32];
+        vinput_probe_one(slot, Some(bdf), &mut name);
+        found |= slot.is_some();
+    }
+    if !found {
+        // Legacy fallback: one transitional function only.
+        let mut name = [0u8; 32];
+        let slot = unsafe { &mut (*core::ptr::addr_of_mut!(VIN_DEVS))[0] };
+        found = vinput_probe_one(slot, None, &mut name) > 0;
+    }
+    found
 }
 
 /// Post-sti proof: kbdfeed.py injects shift taps via QMP — a
@@ -1938,7 +2057,8 @@ pub fn vinput_selftest() -> bool {
     }
     let n = VIN_EVENTS.load(Ordering::Relaxed);
     crate::log::printk(format_args!(
-        "rustux: virtio: input {n} evdev event(s) through virtio-input"
+        "rustux: virtio: input {n} evdev event(s) through virtio-input, {} ptr record(s)",
+        vinput_ptr_events()
     ));
     n > 0
 }
