@@ -534,7 +534,13 @@ int main(void) {
         int nf = open("/dev/null", O_RDWR);
         check(ioctl(nf, 0x5331) < 0 && errno == ENOTTY,
               "GET_CAPABILITY null ENOTTY");
-        close(nf); close(cd);
+        close(nf);
+        // Eject the tray: the installer (livemenu) relies on this
+        // ioctl to drop the medium before rebooting into the
+        // installed system. Last check in the file — nothing after
+        // it reads the disc.
+        check(ioctl(cd, 0x5309 /* CDROMEJECT */, 0) == 0, "CDROMEJECT");
+        close(cd);
     }
 
     char out[64];
