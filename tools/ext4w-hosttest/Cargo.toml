@@ -1,0 +1,8 @@
+[package]
+name = "ext4w-hosttest"
+version = "0.1.0"
+edition = "2021"
+description = "Host harness for the Rustux ext4 writer: compiles the real kernel/src/ext2.rs + ext4w.rs on std so cargo test can exercise them without QEMU, with Linux e2fsprogs as the oracle."
+publish = false
+
+[workspace]
