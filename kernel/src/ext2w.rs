@@ -465,11 +465,14 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     }
 
     /// Unmount: final sync, then mark the filesystem clean
-    /// (`s_state = 1`, `s_wtime` stamped) on disk. Consumes the fs
-    /// — after this the image opens again. False if the final sync
-    /// or the clean mark failed: the fs stays dirty and the next
+    /// (`s_state = 1`, `s_wtime` stamped) on disk. Takes `&mut`
+    /// (not `self`) so a failed close keeps the fs usable — still
+    /// dirty, still mounted. After a successful close the fs must
+    /// not be used again (its on-disk state is clean but the
+    /// in-memory cache may disagree). False if the final sync or
+    /// the clean mark failed: the fs stays dirty and the next
     /// `open` refuses it until e2fsck.
-    pub fn close(mut self) -> bool {
+    pub fn close(&mut self) -> bool {
         if !self.sync() {
             return false;
         }

@@ -1073,16 +1073,12 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
         NR_SYMLINKAT => sys_symlinkat(a1, a2, a3),
         NR_READLINK => sys_readlink(a1, a2, a3),
         NR_READLINKAT => sys_readlinkat(a1, a2, a3, a4),
-        NR_FSYNC | NR_FDATASYNC => user::fd_fsync(a1),
-        // Writeback hint — dpkg issues one per extracted file. No
-        // writeback exists to schedule; valid flags + valid fd = 0.
-        NR_SYNC_FILE_RANGE => {
-            if a4 & !7 != 0 {
-                EINVAL
-            } else {
-                user::fd_fsync(a1) // validates fd, returns 0
-            }
-        }
+        NR_FSYNC => user::fd_fsync(a1, false),
+        NR_FDATASYNC => user::fd_fsync(a1, true),
+        // sync_file_range(277): offset/nbytes are native i64s;
+        // flags is the fourth slot. Linux order: EBADF first,
+        // then range validation (fd_sync_range does both).
+        NR_SYNC_FILE_RANGE => user::fd_sync_range(a1, a2 as i64, a3 as i64, a4 as u32),
         NR_TRUNCATE => sys_truncate(a1, a2),
         NR_FTRUNCATE => user::fd_ftruncate(a1, a2),
         NR_RENAME => sys_renameat2(u64::MAX, a1, u64::MAX, a2, 0),
@@ -1117,7 +1113,7 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
         NR_VFORK => user::sys_vfork(ctx),
         NR_RSEQ => user::sys_rseq(a1, a2, a3, a4),
         NR_SENDFILE => user::sys_sendfile(a1, a2, a3, a4, false),
-        NR_SYNC => 0,
+        NR_SYNC => user::sys_sync(),
         NR_REBOOT => user::sys_reboot(a1, a2, a3),
         NR_CHDIR => sys_chdir(a1),
         NR_FCHDIR => user::sys_fchdir(a1),
@@ -1275,7 +1271,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         85 => sys_readlink(a1, a2, a3),
         91 => user::sys_munmap(a1, a2),
         93 => user::fd_ftruncate(a1, a2),
-        118 => user::fd_fsync(a1),
+        118 => user::fd_fsync(a1, false),
         122 => user::sys_uname(a1, false),
         // olduname(109)/_uname(59): struct old_utsname — 5 fields,
         // no domainname (325B vs 390B).
@@ -1470,7 +1466,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         12 => sys_chdir(a1),
         14 => sys_mknodat(u64::MAX, a1, a2, a3),
         16 => sys_chown_path(u64::MAX, a1, a2, a3, true), // lchown
-        36 => 0,                                          // sync
+        36 => user::sys_sync(),                           // sync
         38 => sys_renameat2(u64::MAX, a1, u64::MAX, a2, 0),
         57 => user::sys_setpgid(a1, a2),
         65 => user::sys_getpgrp(),
@@ -1637,7 +1633,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         133 => user::sys_fchdir(a1),
         143 => user::sys_flock(ctx, a1, a2),
         147 => user::sys_getsid(a1),
-        148 => user::fd_fsync(a1), // fdatasync: same inert fsync
+        148 => user::fd_fsync(a1, true), // fdatasync
         123 => user::sys_modify_ldt(a1, a2, a3),
         // i386 TLS: user_desc is 16B on both ABIs — set_thread_area
         // was already wired at 243 above.
@@ -1910,14 +1906,12 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         286 => sys_add_key(a1, a2, a3, a4, a5 as u32 as i32 as i64 as u64),
         287 => sys_request_key(a1, a2, a3, a4 as u32 as i32 as i64 as u64),
         // sync_file_range(314): offset/nbytes arrive as split u32
-        // loff_t pairs (a2:a3, a4:a5) — ignored like the native arm;
-        // flags is the sixth slot.
+        // loff_t pairs (a2:a3, a4:a5) — low half first, like every
+        // 32-bit ABI; flags is the sixth slot.
         314 => {
-            if a6 & !7 != 0 {
-                EINVAL
-            } else {
-                user::fd_fsync(a1)
-            }
+            let off = ((a2 as u32 as u64) | ((a3 as u32 as u64) << 32)) as i64;
+            let nby = ((a4 as u32 as u64) | ((a5 as u32 as u64) << 32)) as i64;
+            user::fd_sync_range(a1, off, nby, a6 as u32)
         }
         // process_madvise(440): pidfd + iovec — iovec32 8B stride.
         440 => user::fd_process_madvise(a1, a2, a3, a4, a5, true),
