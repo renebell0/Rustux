@@ -1,0 +1,94 @@
+# RUN-587 notes — rung 91, AHCI/SATA conformity (LOTE 5, Drivers de conformidad)
+
+Worktree: `~/workspace/rustux-team/ahci-conformance`, branch `rung/ahci-conformance`.
+Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d3d5f`).
+
+## Docs read first (Ale's docs-first rule)
+
+- **Serial ATA AHCI 1.3.1 specification** (the reference for the whole rung;
+  `~/linux-ref` did not exist on this machine, so the spec text itself is the
+  reference, plus `HOST_CAP_*`/`PORT_CMD_*` bit positions cross-checked against
+  upstream `drivers/ata/ahci.c`):
+  - §3.1.1 CAP decode — ports/slots/SSS/S64A/NCQ capability bits.
+  - §4.2.2 Register–H2D FIS layout.
+  - §4.2.3.3 PRDT byte-count field (0 = 65536 wrap, `prdt_dbc` is a wrapping
+    `uint32_t`).
+  - GHC.HR HBA reset + BOHC BIOS/OS handoff (OOS, wait BOS clear) must happen
+    before ports are programmed.
+  - CAP.SSS staggered spin-up: each port gets PxCMD.SUD + bounded link-up wait
+    before the DET check.
+  - COMRESET recovery: stop engine, clear SError, PxSCTL DET=1, release, wait
+    DET=3, then re-issue (idempotent per command class).
+- **ATA8-ACS**: IDENTIFY DEVICE — LBA48 sector count in words 100–103 gated
+  by word 83 bit 10, else LBA28 words 60–61; model string byte-swapped per word.
+
+## What the rung changed
+
+- `kernel/src/ahci.rs`: HBA reset, BOHC handoff, CAP decode+log, SSS spin-up,
+  u64 `DISK_SECTORS` + saturating `disk_capacity` (old u32 read every disk
+  >2 TiB as 0 sectors), one COMRESET + retry per failed command, per-disk
+  IDENTIFY page kept.
+- `kernel/src/user.rs`: `HDIO_GET_IDENTITY` (0x030d) on whole-disk AHCI sd
+  nodes (ENOTTY partitions/PIIX/non-block, ENXIO no hardware, EFAULT bad window).
+- `klib/src/ahci_parse.rs`: pure FIS/PRDT builder (`#![forbid(unsafe_code)]`,
+  9 unit tests), used by the kernel driver.
+- `kernel/user/blktest.c`: new `/dev/sda` section (DMA roundtrip, size trio,
+  HDIO model/LBA48 agreement).
+- `ports/ahci/`: independent C reference from the spec + rust-anything port.
+- Deliberately out of scope: NCQ, port multipliers, MSI/MSI-X (single-slot
+  polled DMA by design), TRIM.
+
+## Rebase onto 03994eb (2026-12-12 ~21:45 -03)
+
+- Conflicts only in docs (HANDOVER.md, README.md, docs/cve-matrix.md,
+  docs/cves-addressed.md); code files untouched by main.
+- Resolution: main's rows kept; run-587 section inserted in numeric order
+  (between run-576 and run-590); run-587 cve-matrix row inserted in sorted
+  CVE order; README AHCI milestone row inserted after the run-603 row;
+  ledger regenerated → **843 unique CVEs** (was 842 on main; +CVE-2026-139011).
+- Semantic re-verification post-rebase: HDIO arm intact (`user.rs:19414`),
+  `ahci_parse` registered in `klib/src/lib.rs`, lstest.S floor is `>=105`
+  records (a floor, never `==`, so new initrd entries are safe), blktest
+  still in `USER_ELFS` + mkinitrd pair list. No hard-coded fds touched.
+- New HEAD after rebase: `fad00db8` (3 commits, same content as old
+  `77d894b8` on the new base); docs amended 2026-12-12 ~22:44 -03 to
+  `ec95d0f0` (ledger 843, README 843, third lock attempt recorded,
+  post-rebase gate record in audit.jsonl, these notes committed).
+
+## Gates
+
+- Port gate (post-rebase, 2026-12-12 ~21:47 -03): selftest 0 failures,
+  record 224, diff **224/224 exact**, gate PASSED.
+- Kernel gate: PENDING on the build lock. `acquire ahci-conformance 3600`
+  started ~21:47 -03 (both slots taken: bitmap-alloc, perf-sampling).
+  Attempt 3 TIMED OUT 22:43 -03, rc=1, 0 builds — both slots held by
+  bitmap-alloc + perf-sampling the whole hour; RAM ~5.7 GB available
+  (not a RAM block, pure slot contention). Total across the rung: 3×3600 s
+  acquires, 0 builds. Kernel gate still unrun: klib/clippy/build/make run.
+  QEMU/mtools/OVMF were missing after the VM restart; a sibling lot's
+  `apt-get update` (pid 7645) held the apt lock — waiting for it, then
+  verifying the install instead of fighting it. Coordinator confirmed
+  2026-12-12 ~21:50 -03: qemu-system-x86_64, mformat, OVMF.fd present
+  and verified — do NOT re-run apt-get install unless something is missing.
+- RAM at gate start: ~3.8 GB available.
+
+## Kernel gate plan (once the lock lands)
+
+1. MEMORY-JANITOR pressure cycles immediately before the gate.
+2. `cargo test -p klib` (report actual count), `cargo clippy
+   --target x86_64-unknown-uefi` clean on touched lines, `make build`.
+3. `make run` must print `boot test: PASS (qemu exit 33)`; check per-task
+   `pid N exit(...)` lines; frames X -> X zero leak; blktest exit(0).
+4. Document residual base FAILs as known flakes. Known base stall: nettest
+   `recvfrom` without timeout after failed DNS poll — if `make run` hangs
+   there, it is the base bug (run-603 fixed it in-repo on main, so it should
+   not occur on this base), not this rung's code.
+
+## Docs / push (after a green gate)
+
+- Update the HANDOVER run-587 section's Verification line with the kernel
+  gate numbers; amend the docs commit message (still says "ledger 801").
+- Bundle: `git bundle create ~/workspace/rustux-push/ahci-conformance.bundle
+  03994eb..HEAD` after verifying fork/main == origin/main; `git bundle verify`.
+- PR draft: `~/workspace/rustux-team/ahci-conformance-pr-draft.md`
+  (template: `~/workspace/rustux-team/xhci-pr-draft.md`).
