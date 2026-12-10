@@ -65,6 +65,7 @@ mod sound;
 mod smp;
 mod shash;
 mod surgeon;
+mod swap;
 mod syscall;
 mod tmpfs;
 mod uart;

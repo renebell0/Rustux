@@ -479,6 +479,8 @@ const NR_MUNMAP: u64 = 11;
 const NR_MREMAP: u64 = 25;
 const NR_MADVISE: u64 = 28;
 const NR_MINCORE: u64 = 27;
+const NR_SWAPON: u64 = 167;
+const NR_SWAPOFF: u64 = 168;
 const NR_BRK: u64 = 12;
 const NR_RT_SIGPROCMASK: u64 = 14;
 const NR_LSEEK: u64 = 8;
@@ -744,6 +746,8 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
         NR_MREMAP => user::sys_mremap(a1, a2, a3, a4, a5),
         NR_MADVISE => user::sys_madvise(a1, a2, a3),
         NR_MINCORE => user::sys_mincore(a1, a2, a3),
+        NR_SWAPON => user::sys_swapon(a1, a2),
+        NR_SWAPOFF => user::sys_swapoff(a1),
         NR_BRK => user::sys_brk(a1),
         NR_RT_SIGPROCMASK => user::sys_rt_sigprocmask(a1, a2, a3, a4),
         NR_POLL => user::fd_poll(ctx, a1, a2, a3 as i64),
@@ -1600,6 +1604,9 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         // Memory-management classics: every arg is a VA or flag —
         // compat VAs sit below 4GiB so the shared impls are exact.
         // munlock shares sys_mlock's inert validate like x86_64.
+        // swapon(87)/swapoff(115) are the i386 numbers.
+        87 => user::sys_swapon(a1, a2),
+        115 => user::sys_swapoff(a1),
         144 => user::sys_msync(a1, a2, a3),
         150 | 151 => user::sys_mlock(a1, a2),
         152 => user::sys_mlockall(a1),

@@ -7268,6 +7268,11 @@ impl Task {
                                 if !shm_owns(self, va, le & PHYS_MASK) {
                                     kalloc::free_frame(le & PHYS_MASK);
                                 }
+                            } else if crate::swap::is_swap_entry(le) {
+                                // Swapped-out page: drop the slot
+                                // reference with the address space.
+                                wr64(pt + 8 * l, 0);
+                                crate::swap::slot_free(crate::swap::entry_slot(le));
                             }
                             teardownwin!();
                         }
@@ -7315,6 +7320,13 @@ impl Task {
                             if !shm_owns(self, va, leaf & PHYS_MASK) {
                                 kalloc::free_frame(leaf & PHYS_MASK);
                             }
+                            teardownwin!();
+                        } else if crate::swap::is_swap_entry(leaf) {
+                            // Swapped-out page: the slot reference
+                            // dies with the address space (same
+                            // clear-before-free ordering).
+                            wr64(pt + 8 * l, 0);
+                            crate::swap::slot_free(crate::swap::entry_slot(leaf));
                             teardownwin!();
                         }
                     }
@@ -8222,6 +8234,12 @@ fn map_page(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
         wr64(ent, (e & PHYS_MASK) | flags | PRESENT);
         return Some(e & PHYS_MASK);
     }
+    if crate::swap::is_swap_entry(e) {
+        // Mapping over a swapped-out page (MAP_FIXED replace that
+        // skipped unmap, overlapping exec segment): the slot dies
+        // with the old entry, never leaks.
+        crate::swap::slot_free(crate::swap::entry_slot(e));
+    }
     let f = kalloc::alloc_frame()?;
     wr64(ent, f | flags | PRESENT);
     Some(f)
@@ -8307,6 +8325,11 @@ fn map_page32(t: &mut Task, va: u64, flags: u64) -> Option<u64> {
     if e & PRESENT != 0 && e & IDENT == 0 {
         wr64(ent, (e & PHYS_MASK) | flags | PRESENT);
         return Some(e & PHYS_MASK);
+    }
+    if crate::swap::is_swap_entry(e) {
+        // Same slot discipline as map_page: mapping over a
+        // swapped-out page frees its slot with the old entry.
+        crate::swap::slot_free(crate::swap::entry_slot(e));
     }
     let f = kalloc::alloc_frame()?;
     wr64(ent, f | flags | PRESENT);
@@ -13185,6 +13208,14 @@ fn unmap_page(t: &mut Task, va: u64) {
             kalloc::free_frame(e & PHYS_MASK);
         }
         wr64(ent, 0);
+    } else if crate::swap::is_swap_entry(e) {
+        // Swapped-out page: clear the entry BEFORE dropping the
+        // slot reference (the run-465 clear-before-free order —
+        // a concurrent walker must never follow a live entry into
+        // a freed slot). Fork-shared slots survive until the last
+        // PTE goes.
+        wr64(ent, 0);
+        crate::swap::slot_free(crate::swap::entry_slot(e));
     }
 }
 
@@ -13202,6 +13233,232 @@ fn leaf_ent(t: &Task, va: u64) -> Option<u64> {
     let ent = tab + 8 * ((va >> 12) & 0x1ff);
     let e = rd64(ent);
     (e & PRESENT != 0 && e & IDENT == 0).then_some(ent)
+}
+
+/// PTE address of `va`'s leaf regardless of PRESENT — the swap
+/// paths need to read (and rewrite) non-present swap entries,
+/// which leaf_ent deliberately hides. None on absent table or
+/// huge-page traversal; the caller classifies the value itself
+/// (present leaf, swap entry, or zero).
+fn leaf_ent_any(t: &Task, va: u64) -> Option<u64> {
+    let mut tab = t.pml4;
+    for shift in [39u64, 30, 21] {
+        let e = rd64(tab + 8 * ((va >> shift) & 0x1ff));
+        if e & PRESENT == 0 || e & (1 << 7) != 0 {
+            return None;
+        }
+        tab = e & PHYS_MASK;
+    }
+    Some(tab + 8 * ((va >> 12) & 0x1ff))
+}
+
+/// Range flags of the VMA containing `va` (RNG_R/W/X bits, which
+/// sit in the same positions as Linux PROT_READ/WRITE/EXEC, so
+/// prot_leaf takes them directly). None when no VMA covers `va`.
+fn range_flags_at(t: &Task, va: u64) -> Option<u8> {
+    t.ranges[..t.nranges]
+        .iter()
+        .find(|&&(lo, hi, _)| lo <= va && va < hi)
+        .map(|&(_, _, fl)| fl)
+}
+
+/// PTE ACCESSED bit (bit 5) — the CPU sets it on TLB fill; the
+/// swap clock scan reads it as the reference bit.
+const ACCESSED: u64 = 1 << 5;
+
+/// Invalidate one user VA in this cpu's TLB — the swap-out/in
+/// paths touch a single PTE at a time (munmap/mprotect use the
+/// whole-CR3 flush_tlb instead). Cross-cpu staleness is bounded
+/// the same way as the rest of mm here: user leaves carry no
+/// GLOBAL bit, so a task switch's CR3 reload flushes them on the
+/// cpu the task migrates to.
+fn invlpg(va: u64) {
+    // SAFETY: invlpg on any canonical VA is architecturally legal.
+    unsafe {
+        core::arch::asm!(
+            "invlpg [{}]",
+            in(reg) va,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Swap one present user page out: copy its bytes into a fresh slot,
+/// free the frame, install the swap entry. False when the page is
+/// not an evictable present leaf (absent, swapped already, PROT_NONE
+/// supervisor leaf, IDENT fill, shm-owned) or no slot/frame is
+/// available — the caller leaves the page resident.
+fn swap_out_one(t: &mut Task, va: u64) -> bool {
+    if !crate::swap::active() {
+        return false;
+    }
+    let Some(ent) = leaf_ent(t, va) else {
+        return false;
+    };
+    let e = rd64(ent);
+    if e & PRESENT == 0 || e & USER == 0 || e & IDENT != 0 {
+        return false;
+    }
+    let phys = e & PHYS_MASK;
+    if shm_owns(t, va, phys) {
+        return false;
+    }
+    let Some(slot) = crate::swap::slot_alloc() else {
+        return false;
+    };
+    let dst = crate::swap::slot_frame(slot);
+    if dst == 0 {
+        crate::swap::slot_free(slot);
+        return false;
+    }
+    // SAFETY: both frames are owned, physmap-reachable, 4 KiB each.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            crate::mm::pmap(phys) as *const u8,
+            crate::mm::pmap(dst) as *mut u8,
+            PAGE as usize,
+        )
+    };
+    // Install the entry BEFORE freeing the old frame (clear-before-
+    // free order — the PTE must never name a frame back in the
+    // buddy while it still looks live).
+    wr64(ent, crate::swap::entry_encode(slot));
+    kalloc::free_frame(phys);
+    crate::swap::count_swapout();
+    invlpg(va);
+    true
+}
+
+/// Clock (second-chance) victim scan over [lo, hi): pass 1 evicts
+/// pages whose ACCESSED bit is already clear and clears the bit on
+/// the rest; pass 2 (PAGEOUT only) evicts everything still present.
+/// COLD is pass 1 alone. `[excl_lo, excl_hi)` is never touched —
+/// process_madvise keeps its own iovec block mapped while it
+/// advises a target. Returns pages evicted.
+fn swapout_range(
+    t: &mut Task,
+    lo: u64,
+    hi: u64,
+    pageout: bool,
+    excl: (u64, u64),
+) -> u64 {
+    if !crate::swap::active() {
+        return 0;
+    }
+    let mut evicted = 0u64;
+    let mut v = lo;
+    while v < hi {
+        if v >= excl.0 && v < excl.1 {
+            v += PAGE;
+            continue;
+        }
+        if let Some(ent) = leaf_ent(t, v) {
+            let e = rd64(ent);
+            if e & PRESENT != 0 && e & USER != 0 && e & IDENT == 0 {
+                if e & ACCESSED != 0 {
+                    wr64(ent, e & !ACCESSED);
+                } else if swap_out_one(t, v) {
+                    evicted += 1;
+                }
+            }
+        }
+        v += PAGE;
+    }
+    if !pageout {
+        return evicted;
+    }
+    let mut v = lo;
+    while v < hi {
+        if v >= excl.0 && v < excl.1 {
+            v += PAGE;
+            continue;
+        }
+        if swap_out_one(t, v) {
+            evicted += 1;
+        }
+        v += PAGE;
+    }
+    evicted
+}
+
+/// Discard the swap entries in [lo, hi) for MADV_DONTNEED: each
+/// swapped page becomes a fresh zeroed present frame, so the VMA
+/// stays mapped and a later read sees zeros (Linux's
+/// anon-DONTNEED semantics). The frame is allocated BEFORE the
+/// slot is freed — an OOM keeps the old swapped content instead of
+/// punching a hole in the VMA.
+fn swap_discard_range(t: &mut Task, lo: u64, hi: u64) {
+    let mut v = lo;
+    while v < hi {
+        if let Some(ent) = leaf_ent_any(t, v) {
+            let e = rd64(ent);
+            if crate::swap::is_swap_entry(e) {
+                if let Some(f) = kalloc::alloc_frame() {
+                    let slot = crate::swap::entry_slot(e);
+                    let fl = match range_flags_at(t, v) {
+                        Some(fl) if fl & RNG_RES == 0 => prot_leaf(fl as u64),
+                        _ => PRESENT | USER,
+                    };
+                    // Install the fresh frame BEFORE freeing the
+                    // slot (same clear-before-free order).
+                    wr64(ent, f | fl | PRESENT);
+                    crate::swap::slot_free(slot);
+                    invlpg(v);
+                }
+            }
+        }
+        v += PAGE;
+    }
+}
+
+/// Swap-in on #PF: `va` faulted on a swap entry — copy the slot
+/// back into a fresh frame, install it with the VMA's current
+/// protections, free the slot. True when the fault is resolved and
+/// the instruction may re-execute; false for any other fault (the
+/// caller falls through to the SIGSEGV path). Runs under the BKL
+/// on the fault path, on the kernel stack — the faulting user
+/// stack page itself may be the one being swapped in.
+pub fn try_swap_fault(va: u64, _err: u64) -> bool {
+    if !crate::swap::active() {
+        return false;
+    }
+    let Some(t) = cur_mut() else {
+        return false;
+    };
+    let Some(ent) = leaf_ent_any(t, va) else {
+        return false;
+    };
+    let e = rd64(ent);
+    if !crate::swap::is_swap_entry(e) {
+        return false;
+    }
+    let slot = crate::swap::entry_slot(e);
+    let src = crate::swap::slot_frame(slot);
+    if src == 0 {
+        return false;
+    }
+    // VMA flags first: a stale entry with no VMA must not consume
+    // a frame it can never install.
+    let fl = match range_flags_at(t, va) {
+        Some(fl) if fl & RNG_RES == 0 => prot_leaf(fl as u64),
+        _ => return false,
+    };
+    let Some(f) = kalloc::alloc_frame() else {
+        return false;
+    };
+    // SAFETY: both frames are owned, physmap-reachable, 4 KiB each.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            crate::mm::pmap(src) as *const u8,
+            crate::mm::pmap(f) as *mut u8,
+            PAGE as usize,
+        )
+    };
+    wr64(ent, f | fl | PRESENT);
+    crate::swap::slot_free(slot);
+    crate::swap::count_swapin();
+    invlpg(va);
+    true
 }
 
 /// Append a range entry; false when the table is full — callers
@@ -18496,7 +18753,16 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> u64 {
     while v < hi {
         // A covered range implies a mapped page — an absent leaf
         // here means the invariant broke; fail rather than guess.
+        // A swapped-out page has no leaf to rewrite: the VMA flags
+        // below are the source of truth and swap-in rebuilds the
+        // leaf from them, so it is skipped, not failed.
         let Some(ent) = leaf_ent(t, v) else {
+            if leaf_ent_any(t, v)
+                .is_some_and(|ae| crate::swap::is_swap_entry(rd64(ae)))
+            {
+                v += PAGE;
+                continue;
+            }
             return ENOMEM;
         };
         let e = rd64(ent);
@@ -18632,9 +18898,18 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
         let grown = v >= old_len;
         let e = if grown {
             None
+        } else if let Some(ent) = leaf_ent(t, sv) {
+            Some(rd64(ent))
         } else {
-            let Some(ent) = leaf_ent(t, sv) else {
-                // Committed-but-unmapped — the invariant broke.
+            // Swapped-out source page: copy from the slot frame;
+            // the VMA supplies the flags (the entry carries none).
+            // Pass 2's unmap frees the slot, so ownership transfers
+            // without a refcount bump. Committed-but-unmapped
+            // otherwise — the invariant broke.
+            let se = leaf_ent_any(t, sv)
+                .map(rd64)
+                .filter(|se| crate::swap::is_swap_entry(*se));
+            let Some(se) = se else {
                 let mut r = 0u64;
                 while r < v {
                     unmap_page(t, dst + r);
@@ -18642,7 +18917,20 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
                 }
                 return EFAULT_;
             };
-            Some(rd64(ent))
+            let sf = crate::swap::slot_frame(crate::swap::entry_slot(se));
+            if sf == 0 {
+                let mut r = 0u64;
+                while r < v {
+                    unmap_page(t, dst + r);
+                    r += PAGE;
+                }
+                return EFAULT_;
+            }
+            let fl = match range_flags_at(t, sv) {
+                Some(f) if f & RNG_RES == 0 => prot_leaf(f as u64),
+                _ => PRESENT | USER,
+            };
+            Some(sf | PRESENT | fl)
         };
         let leaf_flags = match e {
             Some(e) => e & !PHYS_MASK & !IDENT,
@@ -18687,13 +18975,108 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
     dst
 }
 
+/// Read a NUL-terminated user path into `buf` — the user.rs twin
+/// of syscall.rs's copy_user_path (same discipline: range_ok per
+/// byte, then a direct deref — the kernel runs on the task's CR3,
+/// so user VAs are addressable; a swapped-out path page faults in
+/// the caller's own context first, like any other user buffer).
+/// Err(EFAULT)/Err(ENAMETOOLONG) on a bad or over-long path.
+fn user_path(path: u64, buf: &mut [u8; 257]) -> Result<usize, u64> {
+    let mut n = 0usize;
+    loop {
+        if n == 256 {
+            return Err((-36i64) as u64); // ENAMETOOLONG
+        }
+        if !range_ok(path.wrapping_add(n as u64), 1) {
+            return Err(EFAULT);
+        }
+        // SAFETY: range_ok proved this byte is inside a mapped range.
+        let b = unsafe { *((path.wrapping_add(n as u64)) as *const u8) };
+        if b == 0 {
+            break;
+        }
+        buf[n] = b;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// swapon(path, flags): activate the swap area at `path` — the file
+/// must exist and carry the SWAPSPACE2 magic in the last 10 bytes
+/// of its first page; its size sets the slot count (pages minus the
+/// header page, capped at MAX_SWAP_SLOTS). Only one device is
+/// supported (MAX_SWAPFILES=1): a second swapon EBUSYs. Flags: low
+/// 15 bits are the priority (honored only with SWAP_FLAG_PREFER
+/// 0x8000), DISCARD bits are accepted and ignored — there is no
+/// block layer to discard against. CAP_SYS_ADMIN (uid 0) required,
+/// like Linux. Errors mirror swapon(2): EPERM, ENOENT, EINVAL (bad
+/// magic / too small / unknown flag bits), EBUSY (device active).
+pub fn sys_swapon(path: u64, flags: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    // SWAP_FLAG_PREFER 0x8000, DISCARD 0x10000, DISCARD_ONCE
+    // 0x20000, DISCARD_PAGES 0x40000; low 15 bits = priority.
+    if flags & !0x7_ffff != 0 {
+        return EINVAL;
+    }
+    let Some(t) = cur_mut() else {
+        return EINVAL;
+    };
+    if t.uid != 0 {
+        return EPERM_;
+    }
+    let mut name = [0u8; 257];
+    let n = match user_path(path, &mut name) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    if n == 0 {
+        return ENOENT;
+    }
+    let Some(data) = fs_lookup(&name[..n]) else {
+        return ENOENT;
+    };
+    let Some(slots) = crate::swap::validate_header(data) else {
+        return EINVAL;
+    };
+    let priority = if flags & 0x8000 != 0 {
+        (flags & 0x7fff) as i32
+    } else {
+        -1
+    };
+    match crate::swap::activate(&name[..n], slots, priority) {
+        Ok(()) => 0,
+        Err(e) => e,
+    }
+}
+
+/// swapoff(path): deactivate the swap device at `path`. EINVAL when
+/// no such device is active; EBUSY while any slot still holds a
+/// page — the caller swaps the pages back in (touch them), unmaps
+/// them, or discards them (MADV_DONTNEED) first, like Linux.
+pub fn sys_swapoff(path: u64) -> u64 {
+    let mut name = [0u8; 257];
+    let n = match user_path(path, &mut name) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    if n == 0 {
+        return ENOENT;
+    }
+    match crate::swap::deactivate(&name[..n]) {
+        Ok(()) => 0,
+        Err(e) => e,
+    }
+}
+
 /// madvise(addr, len, advice): hints we can honor — DONTNEED zeroes
 /// the present pages (anon-DONTNEED semantics: file-private pages
 /// are eager copies, so zeros it is — documented divergence from
-/// Linux's refault-from-file); the rest of the known advice set is
-/// accepted-inert (hints a kernel may legally ignore). Unknown
-/// advice EINVALs; the range must be committed VMA or ENOMEM like
-/// Linux's unmapped-region answer.
+/// Linux's refault-from-file) and discards swapped-out pages to
+/// fresh zeroed frames; COLD(20)/PAGEOUT(21) evict pages to the swap
+/// device (clock scan, second chance on the ACCESSED bit). The rest
+/// of the known advice set is accepted-inert (hints a kernel may
+/// legally ignore). Unknown advice EINVALs; the range must be
+/// committed VMA or ENOMEM like Linux's unmapped-region answer.
 pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     const ENOMEM_: u64 = (-12i64) as u64;
     let Some(t) = cur_mut() else { return ENOMEM_ };
@@ -18703,7 +19086,8 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     // MADV_* set accepted: NORMAL/RANDOM/SEQUENTIAL/WILLNEED/
     // DONTNEED/FREE/DONTDUMP/DODUMP/HUGEPAGE/NOHUGEPAGE/DONTFORK/
     // DOFORK/WIPEONFORK/KEEPONFORK/COLD/PAGEOUT/POPULATE_READ/
-    // POPULATE_WRITE. DONTNEED zeroes, REMOVE unmaps (both act).
+    // POPULATE_WRITE. DONTNEED zeroes, COLD and PAGEOUT act (see below),
+    // REMOVE unmaps; the rest are accepted-inert hints.
     if advice > 23 {
         return EINVAL;
     }
@@ -18729,7 +19113,9 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     }
 
     if advice == 4 {
-        // DONTNEED — zero each present page through its leaf.
+        // DONTNEED — zero each present page through its leaf;
+        // swapped-out pages are discarded to fresh zeroed frames
+        // (the VMA stays mapped, a later read sees zeros).
         let mut v = addr;
         while v < hi {
             if let Some(ent) = leaf_ent(t, v) {
@@ -18739,6 +19125,14 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
             }
             v += PAGE;
         }
+        swap_discard_range(t, addr, hi);
+    } else if advice == 20 || advice == 21 {
+        // COLD(20): one second-chance pass — evict pages whose
+        // ACCESSED bit is already clear. PAGEOUT(21): both passes,
+        // evict every evictable page in the range. No-ops without
+        // an active swap device (Linux agrees: without swap there
+        // is nowhere to write the pages to).
+        swapout_range(t, addr, hi, advice == 21, (0, 0));
     }
     if advice == 9 {
         // REMOVE — unmap each present page; the VMA entry stays
@@ -18763,8 +19157,9 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
 
 /// process_madvise(pidfd, iov, iovcnt, advice, flags): advise on
 /// another task's ranges. The advice set is narrower than madvise
-/// — Linux only allows COLD(20)/PAGEOUT(21)/COLLAPSE(25), all
-/// inert here (no reclaim/THP). ptrace_may_access gating is a
+/// — Linux only allows COLD(20)/PAGEOUT(21)/COLLAPSE(25); COLD and
+/// PAGEOUT run the same swap clock scan as madvise on the target
+/// (COLLAPSE stays inert — no THP). ptrace_may_access gating is a
 /// documented collapse — no creds model (pidfd_getfd is just as
 /// open). Per-iov the VMA walk skips holes and counts only
 /// committed-overlap bytes toward the return, like Linux.
@@ -18856,6 +19251,13 @@ pub fn fd_process_madvise(
             if r.2 & RNG_RES == 0 {
                 advised += r.1.min(end) - r.0.max(base);
             }
+        }
+        // COLD/PAGEOUT act on the target (same clock scan as
+        // madvise); the iovec block itself is excluded so a range
+        // covering it can never evict the syscall's own input.
+        if crate::swap::active() {
+            let excl = (iov, iov.saturating_add(iovcnt.saturating_mul(isz)));
+            swapout_range(tgt, base, end, advice == 21, excl);
         }
     }
     advised
@@ -36709,6 +37111,7 @@ const PROC_GFILES: [&[u8]; 19] = [
     b"softirqs",
     b"slabinfo",
     b"vmstat",
+    b"swaps",
     b"keys",
     b"devices",
     b"iomem",
@@ -37437,16 +37840,43 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             b"meminfo" => {
                 let total = kalloc::total_frames() * 4;
                 let free = kalloc::free_frames() * 4;
+                let (swtot, swused, _, _, _) = crate::swap::stats();
                 s.printf(
                     b"MemTotal:       %u kB\n\
                       MemFree:        %u kB\n\
                       MemAvailable:   %u kB\n\
                       Buffers:               0 kB\n\
                       Cached:                0 kB\n\
-                      SwapTotal:             0 kB\n\
-                      SwapFree:              0 kB\n",
-                    &[Arg::U(total), Arg::U(free), Arg::U(free)],
+                      SwapTotal:             %u kB\n\
+                      SwapFree:              %u kB\n",
+                    &[
+                        Arg::U(total),
+                        Arg::U(free),
+                        Arg::U(free),
+                        Arg::U(swtot * 4),
+                        Arg::U((swtot - swused) * 4),
+                    ],
                 );
+            }
+            b"swaps" => {
+                // /proc/swaps — upstream's swap_info header + one
+                // row per device (at most one here). Size/Used are
+                // KiB, like Linux.
+                s.printf(
+                    b"Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n",
+                    &[],
+                );
+                if let Some((name, nlen, total, used, prio)) = crate::swap::swaps_row() {
+                    s.printf(
+                        b"%s\t\t\t\tfile\t\t%u\t\t%u\t\t%d\n",
+                        &[
+                            Arg::S(&name[..nlen]),
+                            Arg::U(total * 4),
+                            Arg::U(used * 4),
+                            Arg::I(prio as i64),
+                        ],
+                    );
+                }
             }
             b"loadavg" => {
                 // <l1> <l5> <l15> <running>/<total> <lastpid> —
@@ -38180,6 +38610,11 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 v[67] = crate::virtio::balloon_held(); // nr_balloon_pages
                 v[75] = rin * 512 / 4096; // pgpgin
                 v[76] = wout * 512 / 4096; // pgpgout
+                let (_, swused, swpin, swpout, swmaj) = crate::swap::stats();
+                v[58] = swused; // nr_swapcached — every used slot is cached
+                v[77] = swpin; // pswpin
+                v[78] = swpout; // pswpout
+                v[99] = swmaj; // pgmajfault — swap-in faults are major
                 v[81] = pgalloc; // pgalloc_normal
                 v[94] = pgfree;
                 v[98] = unsafe { *core::ptr::addr_of!(VM_PFAULT) };
@@ -69154,6 +69589,16 @@ fn fork_address_space(c: &mut Task, ppml4: u64) -> bool {
                         wr64(cpt + 8 * l, le); // identity fill — verbatim
                         continue;
                     }
+                    if crate::swap::is_swap_entry(le) {
+                        // Swapped-out page: the child shares the
+                        // slot (refcounted, like the shm alias
+                        // below) — copying the bytes would defeat
+                        // the eviction, dropping the entry would
+                        // corrupt the child's VMA.
+                        crate::swap::slot_incref(crate::swap::entry_slot(le));
+                        wr64(cpt + 8 * l, le);
+                        continue;
+                    }
                     if le & PRESENT == 0 {
                         continue;
                     }
@@ -69218,6 +69663,16 @@ fn fork_address_space(c: &mut Task, ppml4: u64) -> bool {
                 let pt = te & PHYS_MASK;
                 for l in 0..512usize {
                     let le = rd64(pt + 8 * l as u64);
+                    if crate::swap::is_swap_entry(le) {
+                        // Swapped-out page: the child shares the
+                        // slot (refcounted, like the shm alias
+                        // below) — copying the bytes would defeat
+                        // the eviction, dropping the entry would
+                        // corrupt the child's VMA.
+                        crate::swap::slot_incref(crate::swap::entry_slot(le));
+                        wr64(cpt + 8 * l as u64, le);
+                        continue;
+                    }
                     if le & PRESENT == 0 {
                         continue;
                     }
