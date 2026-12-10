@@ -1,0 +1,138 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "uart16550.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "uart16550-rs",
+  "exports": [
+    {
+      "name": "uart_divisor",
+      "file": "uart16550.c",
+      "line": 19,
+      "params": [
+        {
+          "name": "baud",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint32_t",
+      "prototype": "uint32_t uart_divisor(uint32_t baud)"
+    },
+    {
+      "name": "uart_baud_from_cflag",
+      "file": "uart16550.c",
+      "line": 31,
+      "params": [
+        {
+          "name": "cflag",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int32_t",
+      "prototype": "int32_t uart_baud_from_cflag(uint32_t cflag)"
+    },
+    {
+      "name": "uart_iir_decode",
+      "file": "uart16550.c",
+      "line": 103,
+      "params": [
+        {
+          "name": "iir",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint8_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint32_t",
+      "prototype": "uint32_t uart_iir_decode(uint8_t iir)"
+    },
+    {
+      "name": "uart_lcr_build",
+      "file": "uart16550.c",
+      "line": 121,
+      "params": [
+        {
+          "name": "data_bits",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        },
+        {
+          "name": "parity",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        },
+        {
+          "name": "stop_bits",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint8_t",
+      "prototype": "uint8_t uart_lcr_build(uint32_t data_bits, uint32_t parity, uint32_t stop_bits)"
+    },
+    {
+      "name": "uart_tiocm_from_regs",
+      "file": "uart16550.c",
+      "line": 151,
+      "params": [
+        {
+          "name": "mcr",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint8_t"
+        },
+        {
+          "name": "msr",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint8_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint32_t",
+      "prototype": "uint32_t uart_tiocm_from_regs(uint8_t mcr, uint8_t msr)"
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}

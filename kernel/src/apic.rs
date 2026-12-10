@@ -33,6 +33,11 @@ pub const IRQ_IPI: u64 = 0xf6;
 /// that vector's stub builds a user UCtx and runs the UP scheduler,
 /// which an AP parked in kernel context must never enter.
 pub const IRQ_APTIMER: u64 = 0xf7;
+/// Device IRQ vector for the 16550 UART — shared by ISA IRQ4 (COM1,
+/// the console) and ISA IRQ3 (COM2, loopback self-test only). The
+/// handler probes both ports; COM2 only asserts while its RX IRQ
+/// is armed inside the self-test.
+pub const IRQ_UART: u64 = 0xf8;
 /// Spurious interrupt vector — hardware requires the low nibble be 0xf.
 pub const IRQ_SPURIOUS: u64 = 0xff;
 
@@ -161,6 +166,7 @@ fn device_bh(vec: u64) {
         IRQ_NET => crate::e1000::on_irq(),
         IRQ_VNET => crate::virtio::net_on_irq(),
         IRQ_NVME => crate::nvme::on_irq(),
+        IRQ_UART => crate::uart::on_irq(),
         _ => {}
     }
 }
@@ -193,7 +199,7 @@ fn irq_dispatch_inner(vec: u64) {
         // the lock if free, else EOI and defer the whole handler to
         // a ring-0 work item — every handler is an idempotent queue
         // drain, so re-invocation is safe.
-        vec if matches!(vec, IRQ_KBD | IRQ_NET | IRQ_VNET | IRQ_NVME) => {
+        vec if matches!(vec, IRQ_KBD | IRQ_NET | IRQ_VNET | IRQ_NVME | IRQ_UART) => {
             if crate::smp::bkl_try_lock() {
                 device_bh(vec);
                 crate::smp::bkl_unlock();

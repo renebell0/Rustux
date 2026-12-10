@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**801 unique CVEs recorded.**
+**803 unique CVEs recorded.**
 
 ## klib ports
 
@@ -543,6 +543,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-54157 | run-466 | fixed in-tree — MM_BUSY[(pml4,walker_pid)] marks the walk; process_vm/madvise/proc-mem/mrelease/move_pages/stat+statm fail closed; reap entries skip busy zombies, wait collectors… |
 | CVE-2023-54166 | `e1000`/IRQ | **design note** — no TX timeout/reset path yet; ordering rules apply when added |
 | CVE-2023-54170 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2023-54220 | rung-95 | N/A by construction — RBR read only when LSR_DR set (no PSLVERR on QEMU 16550); no driver unload, no pm callbacks, no fn pointers in the UART path; RX ring is a never-freed static… |
 | CVE-2023-54226 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-54242 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2023-54242 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -579,6 +580,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-26935 | run-528 | fixed in-tree — PROC_NFILES{tcp,udp} with upstream-verified seq_show formats (tcp_ipv4.c get_tcp4_sock 22-field, udp.c udp4_format_sock 16-field); src is 0.0.0.0 while wildcard-bo… |
 | CVE-2024-26983 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2024-26998 | run-394 | fixed in-tree — `NEXT_SEQ = info.seq.saturating_add(1)` + `DROPPED += info.seq - want`, `.min(buf.len())` clamp in `drain` & `kmsg_render`, `DESC_BITS = 6` (`64` descriptors over… |
+| CVE-2024-26998 | rung-95 | N/A by construction — RBR read only when LSR_DR set (no PSLVERR on QEMU 16550); no driver unload, no pm callbacks, no fn pointers in the UART path; RX ring is a never-freed static… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-31076 | run-523 | fixed in-tree — PROC_GFILES 8->13 with partitions/diskstats/buddyinfo/interrupts/softirqs backed by real counters: Buddy.order_free per-order tracking, apic IRQ_COUNT per-vector,… |
@@ -774,6 +776,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-39684 | NT filesystem/path services round 2: RUX_PATH 0x100 multiplexed service (subs 0-10: GetCu… |  |
 | CVE-2025-39717 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
 | CVE-2025-39717 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
+| CVE-2025-39724 | rung-95 | N/A by construction — RBR read only when LSR_DR set (no PSLVERR on QEMU 16550); no driver unload, no pm callbacks, no fn pointers in the UART path; RX ring is a never-freed static… |
 | CVE-2025-39756 | open-file descriptions (lseek/dup/dup2) | fds index a shared OFD table (kind/pos/refs) — Linux files_struct split; dup shares offset (proven M/O/T byte reads across fd3/fd4/fd9); fixed 16-slot bound kills the 39756 class… |
 | CVE-2025-39813 | real shell + oversized-read clamp: rsh static-pie binary (prompt/parse/fork/execve/waitpi… | CONFIRMED-BY-TEST userspace-visible divergence, not a ref bug: rshtest read(out[0], buf, 8191) crossed the 4096 MAX_COPY gate and got EINVAL -> break -> close(out[0]) -> the out-p… |
 | CVE-2025-39881 | epoll: create(213)/create1(291)/ctl(233)/wait(232)/pwait(281) — interest pins OFD index (… | all n/a by construction: single-threaded kernel so no refcount-under-lock; interests pin OFD indices validated per scan and purged at OFD teardown (no dangling epitem); fixed-slot… |

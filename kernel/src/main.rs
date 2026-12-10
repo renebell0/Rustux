@@ -1545,11 +1545,63 @@ pub(crate) fn rustux_main(
                 } else {
                     kprintln!(con, "rustux: kbd: no usable i8042/IRQ1 route");
                 }
+
+                // 16550 UART: ISA IRQ4 -> GSI (override-aware) -> vec
+                // 0xf8, then arm received-data + line-status IRQs on
+                // COM1. The tick pump keeps polling as a fallback
+                // (a missed IRQ degrades to <=10 ms latency, never to
+                // lost input), mirroring the kbd IRQ1+poll design.
+                let (g4, f4) = m.gsi_for_irq(4);
+                if apic::ioapic_route(m.ioapic_addr, g4, apic::IRQ_UART, f4) {
+                    let u = unsafe { uart::Uart16550::new(uart::COM1) };
+                    u.enable_rx_irq();
+                    kprintln!(
+                        con,
+                        "rustux: uart: COM1 up, IRQ4 -> GSI{} on vec {:#x} (RX IRQ armed)",
+                        g4,
+                        apic::IRQ_UART
+                    );
+                } else {
+                    kprintln!(con, "rustux: uart: no usable IRQ4 route — polling only");
+                }
+
+                // ISA IRQ3 (COM2) shares vector 0xf8 with IRQ4: the
+                // handler probes both ports, and COM2 only ever
+                // asserts while the loopback self-test below has its
+                // RX IRQ armed — the boot-time proof the IRQ path
+                // delivers. A missing route only costs the irq_ok
+                // leg of that self-test, never console input.
+                let (g3, f3) = m.gsi_for_irq(3);
+                if apic::ioapic_route(m.ioapic_addr, g3, apic::IRQ_UART, f3) {
+                    kprintln!(
+                        con,
+                        "rustux: uart: COM2 IRQ3 -> GSI{} on vec {:#x} (self-test only)",
+                        g3,
+                        apic::IRQ_UART
+                    );
+                } else {
+                    kprintln!(con, "rustux: uart: no IRQ3 route — self-test IRQ leg skipped");
+                }
             }
             _ => {
                 kprintln!(con, "rustux: acpi: no usable MADT/IOAPIC -- no device IRQs");
             }
         }
+    }
+
+    // 16550 loopback self-test on COM2 (never the console port):
+    // divisor-latch + scratch readback, FIFO enable, one looped-back
+    // byte, modem-loopback, and one byte delivered through the 0xf8
+    // IRQ path. Runs after the IOAPIC routes above so the IRQ leg
+    // can fire. A missing COM2 reports absent and the boot continues
+    // — the console path never depends on it.
+    {
+        let rep = uart::selftest(uart::COM2);
+        kprintln!(
+            con,
+            "rustux: uart: COM2 loopback selftest present={} divisor={} scratch={} fifo={} loopback={} modem={} irq={} (passed={})",
+            rep.present, rep.divisor_ok, rep.scratch_ok, rep.fifo_ok, rep.loopback_ok, rep.modem_loop_ok, rep.irq_ok, rep.passed()
+        );
     }
 
     // Device discovery step 1: walk the PCI bus firmware configured —
@@ -2226,6 +2278,18 @@ pub(crate) fn rustux_main(
     // ring can drop them in the final exit burst (run-559).
     kdirect!(con, "rustux: tasks: {} ran, frames {} -> {} after reap{} (slab {})", queued, before, after,
         if after == before { " (zero leak)" } else { " (LEAK)" }, kalloc::slab_pages());
+    // UART end-of-run stats: IRQ-delivered RX bytes + drops, LSR
+    // error counters (overrun/parity/framing/break), and bytes still
+    // queued in the IRQ ring — the serial terminal's health line.
+    {
+        let (irq_rx, dropped) = uart::rx_irq_stats();
+        let (oe, pe, fe, bi) = uart::error_counts();
+        kprintln!(
+            con,
+            "rustux: uart: irq_rx={} dropped={} err oe={} pe={} fe={} bi={} ring={}",
+            irq_rx, dropped, oe, pe, fe, bi, uart::rx_ring_len()
+        );
+    }
     if after != before {
         let o1 = user::leakprobe_objs();
         kdirect!(con, "rustux: leakprobe: mmr={} bal={} shmfr {}->{} pipe {}->{} pf {}->{} vf {}->{} vb {}->{} tcp {}->{} aio {}->{} iop {}->{}",

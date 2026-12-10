@@ -1,0 +1,646 @@
+{"fn": "uart_iir_decode", "args": [0]}
+{"fn": "uart_iir_decode", "args": [1]}
+{"fn": "uart_iir_decode", "args": [2]}
+{"fn": "uart_iir_decode", "args": [3]}
+{"fn": "uart_iir_decode", "args": [4]}
+{"fn": "uart_iir_decode", "args": [5]}
+{"fn": "uart_iir_decode", "args": [6]}
+{"fn": "uart_iir_decode", "args": [7]}
+{"fn": "uart_iir_decode", "args": [8]}
+{"fn": "uart_iir_decode", "args": [9]}
+{"fn": "uart_iir_decode", "args": [10]}
+{"fn": "uart_iir_decode", "args": [11]}
+{"fn": "uart_iir_decode", "args": [12]}
+{"fn": "uart_iir_decode", "args": [13]}
+{"fn": "uart_iir_decode", "args": [14]}
+{"fn": "uart_iir_decode", "args": [15]}
+{"fn": "uart_iir_decode", "args": [16]}
+{"fn": "uart_iir_decode", "args": [17]}
+{"fn": "uart_iir_decode", "args": [18]}
+{"fn": "uart_iir_decode", "args": [19]}
+{"fn": "uart_iir_decode", "args": [20]}
+{"fn": "uart_iir_decode", "args": [21]}
+{"fn": "uart_iir_decode", "args": [22]}
+{"fn": "uart_iir_decode", "args": [23]}
+{"fn": "uart_iir_decode", "args": [24]}
+{"fn": "uart_iir_decode", "args": [25]}
+{"fn": "uart_iir_decode", "args": [26]}
+{"fn": "uart_iir_decode", "args": [27]}
+{"fn": "uart_iir_decode", "args": [28]}
+{"fn": "uart_iir_decode", "args": [29]}
+{"fn": "uart_iir_decode", "args": [30]}
+{"fn": "uart_iir_decode", "args": [31]}
+{"fn": "uart_iir_decode", "args": [32]}
+{"fn": "uart_iir_decode", "args": [33]}
+{"fn": "uart_iir_decode", "args": [34]}
+{"fn": "uart_iir_decode", "args": [35]}
+{"fn": "uart_iir_decode", "args": [36]}
+{"fn": "uart_iir_decode", "args": [37]}
+{"fn": "uart_iir_decode", "args": [38]}
+{"fn": "uart_iir_decode", "args": [39]}
+{"fn": "uart_iir_decode", "args": [40]}
+{"fn": "uart_iir_decode", "args": [41]}
+{"fn": "uart_iir_decode", "args": [42]}
+{"fn": "uart_iir_decode", "args": [43]}
+{"fn": "uart_iir_decode", "args": [44]}
+{"fn": "uart_iir_decode", "args": [45]}
+{"fn": "uart_iir_decode", "args": [46]}
+{"fn": "uart_iir_decode", "args": [47]}
+{"fn": "uart_iir_decode", "args": [48]}
+{"fn": "uart_iir_decode", "args": [49]}
+{"fn": "uart_iir_decode", "args": [50]}
+{"fn": "uart_iir_decode", "args": [51]}
+{"fn": "uart_iir_decode", "args": [52]}
+{"fn": "uart_iir_decode", "args": [53]}
+{"fn": "uart_iir_decode", "args": [54]}
+{"fn": "uart_iir_decode", "args": [55]}
+{"fn": "uart_iir_decode", "args": [56]}
+{"fn": "uart_iir_decode", "args": [57]}
+{"fn": "uart_iir_decode", "args": [58]}
+{"fn": "uart_iir_decode", "args": [59]}
+{"fn": "uart_iir_decode", "args": [60]}
+{"fn": "uart_iir_decode", "args": [61]}
+{"fn": "uart_iir_decode", "args": [62]}
+{"fn": "uart_iir_decode", "args": [63]}
+{"fn": "uart_iir_decode", "args": [64]}
+{"fn": "uart_iir_decode", "args": [65]}
+{"fn": "uart_iir_decode", "args": [66]}
+{"fn": "uart_iir_decode", "args": [67]}
+{"fn": "uart_iir_decode", "args": [68]}
+{"fn": "uart_iir_decode", "args": [69]}
+{"fn": "uart_iir_decode", "args": [70]}
+{"fn": "uart_iir_decode", "args": [71]}
+{"fn": "uart_iir_decode", "args": [72]}
+{"fn": "uart_iir_decode", "args": [73]}
+{"fn": "uart_iir_decode", "args": [74]}
+{"fn": "uart_iir_decode", "args": [75]}
+{"fn": "uart_iir_decode", "args": [76]}
+{"fn": "uart_iir_decode", "args": [77]}
+{"fn": "uart_iir_decode", "args": [78]}
+{"fn": "uart_iir_decode", "args": [79]}
+{"fn": "uart_iir_decode", "args": [80]}
+{"fn": "uart_iir_decode", "args": [81]}
+{"fn": "uart_iir_decode", "args": [82]}
+{"fn": "uart_iir_decode", "args": [83]}
+{"fn": "uart_iir_decode", "args": [84]}
+{"fn": "uart_iir_decode", "args": [85]}
+{"fn": "uart_iir_decode", "args": [86]}
+{"fn": "uart_iir_decode", "args": [87]}
+{"fn": "uart_iir_decode", "args": [88]}
+{"fn": "uart_iir_decode", "args": [89]}
+{"fn": "uart_iir_decode", "args": [90]}
+{"fn": "uart_iir_decode", "args": [91]}
+{"fn": "uart_iir_decode", "args": [92]}
+{"fn": "uart_iir_decode", "args": [93]}
+{"fn": "uart_iir_decode", "args": [94]}
+{"fn": "uart_iir_decode", "args": [95]}
+{"fn": "uart_iir_decode", "args": [96]}
+{"fn": "uart_iir_decode", "args": [97]}
+{"fn": "uart_iir_decode", "args": [98]}
+{"fn": "uart_iir_decode", "args": [99]}
+{"fn": "uart_iir_decode", "args": [100]}
+{"fn": "uart_iir_decode", "args": [101]}
+{"fn": "uart_iir_decode", "args": [102]}
+{"fn": "uart_iir_decode", "args": [103]}
+{"fn": "uart_iir_decode", "args": [104]}
+{"fn": "uart_iir_decode", "args": [105]}
+{"fn": "uart_iir_decode", "args": [106]}
+{"fn": "uart_iir_decode", "args": [107]}
+{"fn": "uart_iir_decode", "args": [108]}
+{"fn": "uart_iir_decode", "args": [109]}
+{"fn": "uart_iir_decode", "args": [110]}
+{"fn": "uart_iir_decode", "args": [111]}
+{"fn": "uart_iir_decode", "args": [112]}
+{"fn": "uart_iir_decode", "args": [113]}
+{"fn": "uart_iir_decode", "args": [114]}
+{"fn": "uart_iir_decode", "args": [115]}
+{"fn": "uart_iir_decode", "args": [116]}
+{"fn": "uart_iir_decode", "args": [117]}
+{"fn": "uart_iir_decode", "args": [118]}
+{"fn": "uart_iir_decode", "args": [119]}
+{"fn": "uart_iir_decode", "args": [120]}
+{"fn": "uart_iir_decode", "args": [121]}
+{"fn": "uart_iir_decode", "args": [122]}
+{"fn": "uart_iir_decode", "args": [123]}
+{"fn": "uart_iir_decode", "args": [124]}
+{"fn": "uart_iir_decode", "args": [125]}
+{"fn": "uart_iir_decode", "args": [126]}
+{"fn": "uart_iir_decode", "args": [127]}
+{"fn": "uart_iir_decode", "args": [128]}
+{"fn": "uart_iir_decode", "args": [129]}
+{"fn": "uart_iir_decode", "args": [130]}
+{"fn": "uart_iir_decode", "args": [131]}
+{"fn": "uart_iir_decode", "args": [132]}
+{"fn": "uart_iir_decode", "args": [133]}
+{"fn": "uart_iir_decode", "args": [134]}
+{"fn": "uart_iir_decode", "args": [135]}
+{"fn": "uart_iir_decode", "args": [136]}
+{"fn": "uart_iir_decode", "args": [137]}
+{"fn": "uart_iir_decode", "args": [138]}
+{"fn": "uart_iir_decode", "args": [139]}
+{"fn": "uart_iir_decode", "args": [140]}
+{"fn": "uart_iir_decode", "args": [141]}
+{"fn": "uart_iir_decode", "args": [142]}
+{"fn": "uart_iir_decode", "args": [143]}
+{"fn": "uart_iir_decode", "args": [144]}
+{"fn": "uart_iir_decode", "args": [145]}
+{"fn": "uart_iir_decode", "args": [146]}
+{"fn": "uart_iir_decode", "args": [147]}
+{"fn": "uart_iir_decode", "args": [148]}
+{"fn": "uart_iir_decode", "args": [149]}
+{"fn": "uart_iir_decode", "args": [150]}
+{"fn": "uart_iir_decode", "args": [151]}
+{"fn": "uart_iir_decode", "args": [152]}
+{"fn": "uart_iir_decode", "args": [153]}
+{"fn": "uart_iir_decode", "args": [154]}
+{"fn": "uart_iir_decode", "args": [155]}
+{"fn": "uart_iir_decode", "args": [156]}
+{"fn": "uart_iir_decode", "args": [157]}
+{"fn": "uart_iir_decode", "args": [158]}
+{"fn": "uart_iir_decode", "args": [159]}
+{"fn": "uart_iir_decode", "args": [160]}
+{"fn": "uart_iir_decode", "args": [161]}
+{"fn": "uart_iir_decode", "args": [162]}
+{"fn": "uart_iir_decode", "args": [163]}
+{"fn": "uart_iir_decode", "args": [164]}
+{"fn": "uart_iir_decode", "args": [165]}
+{"fn": "uart_iir_decode", "args": [166]}
+{"fn": "uart_iir_decode", "args": [167]}
+{"fn": "uart_iir_decode", "args": [168]}
+{"fn": "uart_iir_decode", "args": [169]}
+{"fn": "uart_iir_decode", "args": [170]}
+{"fn": "uart_iir_decode", "args": [171]}
+{"fn": "uart_iir_decode", "args": [172]}
+{"fn": "uart_iir_decode", "args": [173]}
+{"fn": "uart_iir_decode", "args": [174]}
+{"fn": "uart_iir_decode", "args": [175]}
+{"fn": "uart_iir_decode", "args": [176]}
+{"fn": "uart_iir_decode", "args": [177]}
+{"fn": "uart_iir_decode", "args": [178]}
+{"fn": "uart_iir_decode", "args": [179]}
+{"fn": "uart_iir_decode", "args": [180]}
+{"fn": "uart_iir_decode", "args": [181]}
+{"fn": "uart_iir_decode", "args": [182]}
+{"fn": "uart_iir_decode", "args": [183]}
+{"fn": "uart_iir_decode", "args": [184]}
+{"fn": "uart_iir_decode", "args": [185]}
+{"fn": "uart_iir_decode", "args": [186]}
+{"fn": "uart_iir_decode", "args": [187]}
+{"fn": "uart_iir_decode", "args": [188]}
+{"fn": "uart_iir_decode", "args": [189]}
+{"fn": "uart_iir_decode", "args": [190]}
+{"fn": "uart_iir_decode", "args": [191]}
+{"fn": "uart_iir_decode", "args": [192]}
+{"fn": "uart_iir_decode", "args": [193]}
+{"fn": "uart_iir_decode", "args": [194]}
+{"fn": "uart_iir_decode", "args": [195]}
+{"fn": "uart_iir_decode", "args": [196]}
+{"fn": "uart_iir_decode", "args": [197]}
+{"fn": "uart_iir_decode", "args": [198]}
+{"fn": "uart_iir_decode", "args": [199]}
+{"fn": "uart_iir_decode", "args": [200]}
+{"fn": "uart_iir_decode", "args": [201]}
+{"fn": "uart_iir_decode", "args": [202]}
+{"fn": "uart_iir_decode", "args": [203]}
+{"fn": "uart_iir_decode", "args": [204]}
+{"fn": "uart_iir_decode", "args": [205]}
+{"fn": "uart_iir_decode", "args": [206]}
+{"fn": "uart_iir_decode", "args": [207]}
+{"fn": "uart_iir_decode", "args": [208]}
+{"fn": "uart_iir_decode", "args": [209]}
+{"fn": "uart_iir_decode", "args": [210]}
+{"fn": "uart_iir_decode", "args": [211]}
+{"fn": "uart_iir_decode", "args": [212]}
+{"fn": "uart_iir_decode", "args": [213]}
+{"fn": "uart_iir_decode", "args": [214]}
+{"fn": "uart_iir_decode", "args": [215]}
+{"fn": "uart_iir_decode", "args": [216]}
+{"fn": "uart_iir_decode", "args": [217]}
+{"fn": "uart_iir_decode", "args": [218]}
+{"fn": "uart_iir_decode", "args": [219]}
+{"fn": "uart_iir_decode", "args": [220]}
+{"fn": "uart_iir_decode", "args": [221]}
+{"fn": "uart_iir_decode", "args": [222]}
+{"fn": "uart_iir_decode", "args": [223]}
+{"fn": "uart_iir_decode", "args": [224]}
+{"fn": "uart_iir_decode", "args": [225]}
+{"fn": "uart_iir_decode", "args": [226]}
+{"fn": "uart_iir_decode", "args": [227]}
+{"fn": "uart_iir_decode", "args": [228]}
+{"fn": "uart_iir_decode", "args": [229]}
+{"fn": "uart_iir_decode", "args": [230]}
+{"fn": "uart_iir_decode", "args": [231]}
+{"fn": "uart_iir_decode", "args": [232]}
+{"fn": "uart_iir_decode", "args": [233]}
+{"fn": "uart_iir_decode", "args": [234]}
+{"fn": "uart_iir_decode", "args": [235]}
+{"fn": "uart_iir_decode", "args": [236]}
+{"fn": "uart_iir_decode", "args": [237]}
+{"fn": "uart_iir_decode", "args": [238]}
+{"fn": "uart_iir_decode", "args": [239]}
+{"fn": "uart_iir_decode", "args": [240]}
+{"fn": "uart_iir_decode", "args": [241]}
+{"fn": "uart_iir_decode", "args": [242]}
+{"fn": "uart_iir_decode", "args": [243]}
+{"fn": "uart_iir_decode", "args": [244]}
+{"fn": "uart_iir_decode", "args": [245]}
+{"fn": "uart_iir_decode", "args": [246]}
+{"fn": "uart_iir_decode", "args": [247]}
+{"fn": "uart_iir_decode", "args": [248]}
+{"fn": "uart_iir_decode", "args": [249]}
+{"fn": "uart_iir_decode", "args": [250]}
+{"fn": "uart_iir_decode", "args": [251]}
+{"fn": "uart_iir_decode", "args": [252]}
+{"fn": "uart_iir_decode", "args": [253]}
+{"fn": "uart_iir_decode", "args": [254]}
+{"fn": "uart_iir_decode", "args": [255]}
+{"fn": "uart_baud_from_cflag", "args": [0]}
+{"fn": "uart_baud_from_cflag", "args": [1024]}
+{"fn": "uart_baud_from_cflag", "args": [1]}
+{"fn": "uart_baud_from_cflag", "args": [1025]}
+{"fn": "uart_baud_from_cflag", "args": [2]}
+{"fn": "uart_baud_from_cflag", "args": [1026]}
+{"fn": "uart_baud_from_cflag", "args": [3]}
+{"fn": "uart_baud_from_cflag", "args": [1027]}
+{"fn": "uart_baud_from_cflag", "args": [4]}
+{"fn": "uart_baud_from_cflag", "args": [1028]}
+{"fn": "uart_baud_from_cflag", "args": [5]}
+{"fn": "uart_baud_from_cflag", "args": [1029]}
+{"fn": "uart_baud_from_cflag", "args": [6]}
+{"fn": "uart_baud_from_cflag", "args": [1030]}
+{"fn": "uart_baud_from_cflag", "args": [7]}
+{"fn": "uart_baud_from_cflag", "args": [1031]}
+{"fn": "uart_baud_from_cflag", "args": [8]}
+{"fn": "uart_baud_from_cflag", "args": [1032]}
+{"fn": "uart_baud_from_cflag", "args": [9]}
+{"fn": "uart_baud_from_cflag", "args": [1033]}
+{"fn": "uart_baud_from_cflag", "args": [10]}
+{"fn": "uart_baud_from_cflag", "args": [1034]}
+{"fn": "uart_baud_from_cflag", "args": [11]}
+{"fn": "uart_baud_from_cflag", "args": [1035]}
+{"fn": "uart_baud_from_cflag", "args": [12]}
+{"fn": "uart_baud_from_cflag", "args": [1036]}
+{"fn": "uart_baud_from_cflag", "args": [13]}
+{"fn": "uart_baud_from_cflag", "args": [1037]}
+{"fn": "uart_baud_from_cflag", "args": [14]}
+{"fn": "uart_baud_from_cflag", "args": [1038]}
+{"fn": "uart_baud_from_cflag", "args": [15]}
+{"fn": "uart_baud_from_cflag", "args": [1039]}
+{"fn": "uart_baud_from_cflag", "args": [4096]}
+{"fn": "uart_baud_from_cflag", "args": [5120]}
+{"fn": "uart_baud_from_cflag", "args": [4097]}
+{"fn": "uart_baud_from_cflag", "args": [5121]}
+{"fn": "uart_baud_from_cflag", "args": [4098]}
+{"fn": "uart_baud_from_cflag", "args": [5122]}
+{"fn": "uart_baud_from_cflag", "args": [4099]}
+{"fn": "uart_baud_from_cflag", "args": [5123]}
+{"fn": "uart_baud_from_cflag", "args": [4100]}
+{"fn": "uart_baud_from_cflag", "args": [5124]}
+{"fn": "uart_baud_from_cflag", "args": [4101]}
+{"fn": "uart_baud_from_cflag", "args": [5125]}
+{"fn": "uart_baud_from_cflag", "args": [4102]}
+{"fn": "uart_baud_from_cflag", "args": [5126]}
+{"fn": "uart_baud_from_cflag", "args": [4103]}
+{"fn": "uart_baud_from_cflag", "args": [5127]}
+{"fn": "uart_baud_from_cflag", "args": [4104]}
+{"fn": "uart_baud_from_cflag", "args": [5128]}
+{"fn": "uart_baud_from_cflag", "args": [4105]}
+{"fn": "uart_baud_from_cflag", "args": [5129]}
+{"fn": "uart_baud_from_cflag", "args": [4106]}
+{"fn": "uart_baud_from_cflag", "args": [5130]}
+{"fn": "uart_baud_from_cflag", "args": [4107]}
+{"fn": "uart_baud_from_cflag", "args": [5131]}
+{"fn": "uart_baud_from_cflag", "args": [4108]}
+{"fn": "uart_baud_from_cflag", "args": [5132]}
+{"fn": "uart_baud_from_cflag", "args": [4109]}
+{"fn": "uart_baud_from_cflag", "args": [5133]}
+{"fn": "uart_baud_from_cflag", "args": [4110]}
+{"fn": "uart_baud_from_cflag", "args": [5134]}
+{"fn": "uart_baud_from_cflag", "args": [4111]}
+{"fn": "uart_baud_from_cflag", "args": [5135]}
+{"fn": "uart_baud_from_cflag", "args": [4159]}
+{"fn": "uart_baud_from_cflag", "args": [5183]}
+{"fn": "uart_baud_from_cflag", "args": [8191]}
+{"fn": "uart_baud_from_cflag", "args": [8191]}
+{"fn": "uart_baud_from_cflag", "args": [65535]}
+{"fn": "uart_baud_from_cflag", "args": [65535]}
+{"fn": "uart_divisor", "args": [0]}
+{"fn": "uart_divisor", "args": [1]}
+{"fn": "uart_divisor", "args": [2]}
+{"fn": "uart_divisor", "args": [50]}
+{"fn": "uart_divisor", "args": [75]}
+{"fn": "uart_divisor", "args": [110]}
+{"fn": "uart_divisor", "args": [134]}
+{"fn": "uart_divisor", "args": [150]}
+{"fn": "uart_divisor", "args": [200]}
+{"fn": "uart_divisor", "args": [300]}
+{"fn": "uart_divisor", "args": [600]}
+{"fn": "uart_divisor", "args": [1200]}
+{"fn": "uart_divisor", "args": [1800]}
+{"fn": "uart_divisor", "args": [2400]}
+{"fn": "uart_divisor", "args": [4800]}
+{"fn": "uart_divisor", "args": [9600]}
+{"fn": "uart_divisor", "args": [19200]}
+{"fn": "uart_divisor", "args": [38400]}
+{"fn": "uart_divisor", "args": [57600]}
+{"fn": "uart_divisor", "args": [115200]}
+{"fn": "uart_divisor", "args": [230400]}
+{"fn": "uart_divisor", "args": [460800]}
+{"fn": "uart_divisor", "args": [500000]}
+{"fn": "uart_divisor", "args": [576000]}
+{"fn": "uart_divisor", "args": [921600]}
+{"fn": "uart_divisor", "args": [1000000]}
+{"fn": "uart_divisor", "args": [1152000]}
+{"fn": "uart_divisor", "args": [1500000]}
+{"fn": "uart_divisor", "args": [2000000]}
+{"fn": "uart_divisor", "args": [2500000]}
+{"fn": "uart_divisor", "args": [3000000]}
+{"fn": "uart_divisor", "args": [3500000]}
+{"fn": "uart_divisor", "args": [4000000]}
+{"fn": "uart_divisor", "args": [4000001]}
+{"fn": "uart_divisor", "args": [115201]}
+{"fn": "uart_divisor", "args": [65535]}
+{"fn": "uart_divisor", "args": [65536]}
+{"fn": "uart_divisor", "args": [100000000]}
+{"fn": "uart_divisor", "args": [2147483648]}
+{"fn": "uart_divisor", "args": [4294967295]}
+{"fn": "uart_lcr_build", "args": [0, 0, 0]}
+{"fn": "uart_lcr_build", "args": [0, 0, 1]}
+{"fn": "uart_lcr_build", "args": [0, 0, 2]}
+{"fn": "uart_lcr_build", "args": [0, 0, 3]}
+{"fn": "uart_lcr_build", "args": [0, 1, 0]}
+{"fn": "uart_lcr_build", "args": [0, 1, 1]}
+{"fn": "uart_lcr_build", "args": [0, 1, 2]}
+{"fn": "uart_lcr_build", "args": [0, 1, 3]}
+{"fn": "uart_lcr_build", "args": [0, 2, 0]}
+{"fn": "uart_lcr_build", "args": [0, 2, 1]}
+{"fn": "uart_lcr_build", "args": [0, 2, 2]}
+{"fn": "uart_lcr_build", "args": [0, 2, 3]}
+{"fn": "uart_lcr_build", "args": [0, 3, 0]}
+{"fn": "uart_lcr_build", "args": [0, 3, 1]}
+{"fn": "uart_lcr_build", "args": [0, 3, 2]}
+{"fn": "uart_lcr_build", "args": [0, 3, 3]}
+{"fn": "uart_lcr_build", "args": [0, 4, 0]}
+{"fn": "uart_lcr_build", "args": [0, 4, 1]}
+{"fn": "uart_lcr_build", "args": [0, 4, 2]}
+{"fn": "uart_lcr_build", "args": [0, 4, 3]}
+{"fn": "uart_lcr_build", "args": [0, 5, 0]}
+{"fn": "uart_lcr_build", "args": [0, 5, 1]}
+{"fn": "uart_lcr_build", "args": [0, 5, 2]}
+{"fn": "uart_lcr_build", "args": [0, 5, 3]}
+{"fn": "uart_lcr_build", "args": [0, 255, 0]}
+{"fn": "uart_lcr_build", "args": [0, 255, 1]}
+{"fn": "uart_lcr_build", "args": [0, 255, 2]}
+{"fn": "uart_lcr_build", "args": [0, 255, 3]}
+{"fn": "uart_lcr_build", "args": [4, 0, 0]}
+{"fn": "uart_lcr_build", "args": [4, 0, 1]}
+{"fn": "uart_lcr_build", "args": [4, 0, 2]}
+{"fn": "uart_lcr_build", "args": [4, 0, 3]}
+{"fn": "uart_lcr_build", "args": [4, 1, 0]}
+{"fn": "uart_lcr_build", "args": [4, 1, 1]}
+{"fn": "uart_lcr_build", "args": [4, 1, 2]}
+{"fn": "uart_lcr_build", "args": [4, 1, 3]}
+{"fn": "uart_lcr_build", "args": [4, 2, 0]}
+{"fn": "uart_lcr_build", "args": [4, 2, 1]}
+{"fn": "uart_lcr_build", "args": [4, 2, 2]}
+{"fn": "uart_lcr_build", "args": [4, 2, 3]}
+{"fn": "uart_lcr_build", "args": [4, 3, 0]}
+{"fn": "uart_lcr_build", "args": [4, 3, 1]}
+{"fn": "uart_lcr_build", "args": [4, 3, 2]}
+{"fn": "uart_lcr_build", "args": [4, 3, 3]}
+{"fn": "uart_lcr_build", "args": [4, 4, 0]}
+{"fn": "uart_lcr_build", "args": [4, 4, 1]}
+{"fn": "uart_lcr_build", "args": [4, 4, 2]}
+{"fn": "uart_lcr_build", "args": [4, 4, 3]}
+{"fn": "uart_lcr_build", "args": [4, 5, 0]}
+{"fn": "uart_lcr_build", "args": [4, 5, 1]}
+{"fn": "uart_lcr_build", "args": [4, 5, 2]}
+{"fn": "uart_lcr_build", "args": [4, 5, 3]}
+{"fn": "uart_lcr_build", "args": [4, 255, 0]}
+{"fn": "uart_lcr_build", "args": [4, 255, 1]}
+{"fn": "uart_lcr_build", "args": [4, 255, 2]}
+{"fn": "uart_lcr_build", "args": [4, 255, 3]}
+{"fn": "uart_lcr_build", "args": [5, 0, 0]}
+{"fn": "uart_lcr_build", "args": [5, 0, 1]}
+{"fn": "uart_lcr_build", "args": [5, 0, 2]}
+{"fn": "uart_lcr_build", "args": [5, 0, 3]}
+{"fn": "uart_lcr_build", "args": [5, 1, 0]}
+{"fn": "uart_lcr_build", "args": [5, 1, 1]}
+{"fn": "uart_lcr_build", "args": [5, 1, 2]}
+{"fn": "uart_lcr_build", "args": [5, 1, 3]}
+{"fn": "uart_lcr_build", "args": [5, 2, 0]}
+{"fn": "uart_lcr_build", "args": [5, 2, 1]}
+{"fn": "uart_lcr_build", "args": [5, 2, 2]}
+{"fn": "uart_lcr_build", "args": [5, 2, 3]}
+{"fn": "uart_lcr_build", "args": [5, 3, 0]}
+{"fn": "uart_lcr_build", "args": [5, 3, 1]}
+{"fn": "uart_lcr_build", "args": [5, 3, 2]}
+{"fn": "uart_lcr_build", "args": [5, 3, 3]}
+{"fn": "uart_lcr_build", "args": [5, 4, 0]}
+{"fn": "uart_lcr_build", "args": [5, 4, 1]}
+{"fn": "uart_lcr_build", "args": [5, 4, 2]}
+{"fn": "uart_lcr_build", "args": [5, 4, 3]}
+{"fn": "uart_lcr_build", "args": [5, 5, 0]}
+{"fn": "uart_lcr_build", "args": [5, 5, 1]}
+{"fn": "uart_lcr_build", "args": [5, 5, 2]}
+{"fn": "uart_lcr_build", "args": [5, 5, 3]}
+{"fn": "uart_lcr_build", "args": [5, 255, 0]}
+{"fn": "uart_lcr_build", "args": [5, 255, 1]}
+{"fn": "uart_lcr_build", "args": [5, 255, 2]}
+{"fn": "uart_lcr_build", "args": [5, 255, 3]}
+{"fn": "uart_lcr_build", "args": [6, 0, 0]}
+{"fn": "uart_lcr_build", "args": [6, 0, 1]}
+{"fn": "uart_lcr_build", "args": [6, 0, 2]}
+{"fn": "uart_lcr_build", "args": [6, 0, 3]}
+{"fn": "uart_lcr_build", "args": [6, 1, 0]}
+{"fn": "uart_lcr_build", "args": [6, 1, 1]}
+{"fn": "uart_lcr_build", "args": [6, 1, 2]}
+{"fn": "uart_lcr_build", "args": [6, 1, 3]}
+{"fn": "uart_lcr_build", "args": [6, 2, 0]}
+{"fn": "uart_lcr_build", "args": [6, 2, 1]}
+{"fn": "uart_lcr_build", "args": [6, 2, 2]}
+{"fn": "uart_lcr_build", "args": [6, 2, 3]}
+{"fn": "uart_lcr_build", "args": [6, 3, 0]}
+{"fn": "uart_lcr_build", "args": [6, 3, 1]}
+{"fn": "uart_lcr_build", "args": [6, 3, 2]}
+{"fn": "uart_lcr_build", "args": [6, 3, 3]}
+{"fn": "uart_lcr_build", "args": [6, 4, 0]}
+{"fn": "uart_lcr_build", "args": [6, 4, 1]}
+{"fn": "uart_lcr_build", "args": [6, 4, 2]}
+{"fn": "uart_lcr_build", "args": [6, 4, 3]}
+{"fn": "uart_lcr_build", "args": [6, 5, 0]}
+{"fn": "uart_lcr_build", "args": [6, 5, 1]}
+{"fn": "uart_lcr_build", "args": [6, 5, 2]}
+{"fn": "uart_lcr_build", "args": [6, 5, 3]}
+{"fn": "uart_lcr_build", "args": [6, 255, 0]}
+{"fn": "uart_lcr_build", "args": [6, 255, 1]}
+{"fn": "uart_lcr_build", "args": [6, 255, 2]}
+{"fn": "uart_lcr_build", "args": [6, 255, 3]}
+{"fn": "uart_lcr_build", "args": [7, 0, 0]}
+{"fn": "uart_lcr_build", "args": [7, 0, 1]}
+{"fn": "uart_lcr_build", "args": [7, 0, 2]}
+{"fn": "uart_lcr_build", "args": [7, 0, 3]}
+{"fn": "uart_lcr_build", "args": [7, 1, 0]}
+{"fn": "uart_lcr_build", "args": [7, 1, 1]}
+{"fn": "uart_lcr_build", "args": [7, 1, 2]}
+{"fn": "uart_lcr_build", "args": [7, 1, 3]}
+{"fn": "uart_lcr_build", "args": [7, 2, 0]}
+{"fn": "uart_lcr_build", "args": [7, 2, 1]}
+{"fn": "uart_lcr_build", "args": [7, 2, 2]}
+{"fn": "uart_lcr_build", "args": [7, 2, 3]}
+{"fn": "uart_lcr_build", "args": [7, 3, 0]}
+{"fn": "uart_lcr_build", "args": [7, 3, 1]}
+{"fn": "uart_lcr_build", "args": [7, 3, 2]}
+{"fn": "uart_lcr_build", "args": [7, 3, 3]}
+{"fn": "uart_lcr_build", "args": [7, 4, 0]}
+{"fn": "uart_lcr_build", "args": [7, 4, 1]}
+{"fn": "uart_lcr_build", "args": [7, 4, 2]}
+{"fn": "uart_lcr_build", "args": [7, 4, 3]}
+{"fn": "uart_lcr_build", "args": [7, 5, 0]}
+{"fn": "uart_lcr_build", "args": [7, 5, 1]}
+{"fn": "uart_lcr_build", "args": [7, 5, 2]}
+{"fn": "uart_lcr_build", "args": [7, 5, 3]}
+{"fn": "uart_lcr_build", "args": [7, 255, 0]}
+{"fn": "uart_lcr_build", "args": [7, 255, 1]}
+{"fn": "uart_lcr_build", "args": [7, 255, 2]}
+{"fn": "uart_lcr_build", "args": [7, 255, 3]}
+{"fn": "uart_lcr_build", "args": [8, 0, 0]}
+{"fn": "uart_lcr_build", "args": [8, 0, 1]}
+{"fn": "uart_lcr_build", "args": [8, 0, 2]}
+{"fn": "uart_lcr_build", "args": [8, 0, 3]}
+{"fn": "uart_lcr_build", "args": [8, 1, 0]}
+{"fn": "uart_lcr_build", "args": [8, 1, 1]}
+{"fn": "uart_lcr_build", "args": [8, 1, 2]}
+{"fn": "uart_lcr_build", "args": [8, 1, 3]}
+{"fn": "uart_lcr_build", "args": [8, 2, 0]}
+{"fn": "uart_lcr_build", "args": [8, 2, 1]}
+{"fn": "uart_lcr_build", "args": [8, 2, 2]}
+{"fn": "uart_lcr_build", "args": [8, 2, 3]}
+{"fn": "uart_lcr_build", "args": [8, 3, 0]}
+{"fn": "uart_lcr_build", "args": [8, 3, 1]}
+{"fn": "uart_lcr_build", "args": [8, 3, 2]}
+{"fn": "uart_lcr_build", "args": [8, 3, 3]}
+{"fn": "uart_lcr_build", "args": [8, 4, 0]}
+{"fn": "uart_lcr_build", "args": [8, 4, 1]}
+{"fn": "uart_lcr_build", "args": [8, 4, 2]}
+{"fn": "uart_lcr_build", "args": [8, 4, 3]}
+{"fn": "uart_lcr_build", "args": [8, 5, 0]}
+{"fn": "uart_lcr_build", "args": [8, 5, 1]}
+{"fn": "uart_lcr_build", "args": [8, 5, 2]}
+{"fn": "uart_lcr_build", "args": [8, 5, 3]}
+{"fn": "uart_lcr_build", "args": [8, 255, 0]}
+{"fn": "uart_lcr_build", "args": [8, 255, 1]}
+{"fn": "uart_lcr_build", "args": [8, 255, 2]}
+{"fn": "uart_lcr_build", "args": [8, 255, 3]}
+{"fn": "uart_lcr_build", "args": [9, 0, 0]}
+{"fn": "uart_lcr_build", "args": [9, 0, 1]}
+{"fn": "uart_lcr_build", "args": [9, 0, 2]}
+{"fn": "uart_lcr_build", "args": [9, 0, 3]}
+{"fn": "uart_lcr_build", "args": [9, 1, 0]}
+{"fn": "uart_lcr_build", "args": [9, 1, 1]}
+{"fn": "uart_lcr_build", "args": [9, 1, 2]}
+{"fn": "uart_lcr_build", "args": [9, 1, 3]}
+{"fn": "uart_lcr_build", "args": [9, 2, 0]}
+{"fn": "uart_lcr_build", "args": [9, 2, 1]}
+{"fn": "uart_lcr_build", "args": [9, 2, 2]}
+{"fn": "uart_lcr_build", "args": [9, 2, 3]}
+{"fn": "uart_lcr_build", "args": [9, 3, 0]}
+{"fn": "uart_lcr_build", "args": [9, 3, 1]}
+{"fn": "uart_lcr_build", "args": [9, 3, 2]}
+{"fn": "uart_lcr_build", "args": [9, 3, 3]}
+{"fn": "uart_lcr_build", "args": [9, 4, 0]}
+{"fn": "uart_lcr_build", "args": [9, 4, 1]}
+{"fn": "uart_lcr_build", "args": [9, 4, 2]}
+{"fn": "uart_lcr_build", "args": [9, 4, 3]}
+{"fn": "uart_lcr_build", "args": [9, 5, 0]}
+{"fn": "uart_lcr_build", "args": [9, 5, 1]}
+{"fn": "uart_lcr_build", "args": [9, 5, 2]}
+{"fn": "uart_lcr_build", "args": [9, 5, 3]}
+{"fn": "uart_lcr_build", "args": [9, 255, 0]}
+{"fn": "uart_lcr_build", "args": [9, 255, 1]}
+{"fn": "uart_lcr_build", "args": [9, 255, 2]}
+{"fn": "uart_lcr_build", "args": [9, 255, 3]}
+{"fn": "uart_lcr_build", "args": [255, 0, 0]}
+{"fn": "uart_lcr_build", "args": [255, 0, 1]}
+{"fn": "uart_lcr_build", "args": [255, 0, 2]}
+{"fn": "uart_lcr_build", "args": [255, 0, 3]}
+{"fn": "uart_lcr_build", "args": [255, 1, 0]}
+{"fn": "uart_lcr_build", "args": [255, 1, 1]}
+{"fn": "uart_lcr_build", "args": [255, 1, 2]}
+{"fn": "uart_lcr_build", "args": [255, 1, 3]}
+{"fn": "uart_lcr_build", "args": [255, 2, 0]}
+{"fn": "uart_lcr_build", "args": [255, 2, 1]}
+{"fn": "uart_lcr_build", "args": [255, 2, 2]}
+{"fn": "uart_lcr_build", "args": [255, 2, 3]}
+{"fn": "uart_lcr_build", "args": [255, 3, 0]}
+{"fn": "uart_lcr_build", "args": [255, 3, 1]}
+{"fn": "uart_lcr_build", "args": [255, 3, 2]}
+{"fn": "uart_lcr_build", "args": [255, 3, 3]}
+{"fn": "uart_lcr_build", "args": [255, 4, 0]}
+{"fn": "uart_lcr_build", "args": [255, 4, 1]}
+{"fn": "uart_lcr_build", "args": [255, 4, 2]}
+{"fn": "uart_lcr_build", "args": [255, 4, 3]}
+{"fn": "uart_lcr_build", "args": [255, 5, 0]}
+{"fn": "uart_lcr_build", "args": [255, 5, 1]}
+{"fn": "uart_lcr_build", "args": [255, 5, 2]}
+{"fn": "uart_lcr_build", "args": [255, 5, 3]}
+{"fn": "uart_lcr_build", "args": [255, 255, 0]}
+{"fn": "uart_lcr_build", "args": [255, 255, 1]}
+{"fn": "uart_lcr_build", "args": [255, 255, 2]}
+{"fn": "uart_lcr_build", "args": [255, 255, 3]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [0, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [1, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [2, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [3, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [11, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [27, 255]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 0]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 16]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 32]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 64]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 128]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 176]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 240]}
+{"fn": "uart_tiocm_from_regs", "args": [255, 255]}
