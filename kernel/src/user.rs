@@ -18962,23 +18962,27 @@ fn stdin_wake() {
 
 /// Marshal one evdev record into `dst` — struct input_event on
 /// x86_64 is {u64 tv_sec; u64 tv_usec; u16 type; u16 code; i32
-/// value}, 24 bytes.
-fn evdev_rec(dst: &mut [u8; 24], sec: u64, nsec: u32, ty: u16, code: u16, val: i32) {
+/// value}, 24 bytes. The stamp is the record's queue time (kept in
+/// the ring), and the type rides along — Linux readers get EV_KEY
+/// packets terminated by EV_SYN/SYN_REPORT, not bare keys.
+fn evdev_rec(dst: &mut [u8; 24], sec: u64, usec: u64, ty: u16, code: u16, val: i32) {
     dst[0..8].copy_from_slice(&sec.to_ne_bytes());
-    dst[8..16].copy_from_slice(&((nsec / 1000) as u64).to_ne_bytes());
+    dst[8..16].copy_from_slice(&usec.to_ne_bytes());
     dst[16..18].copy_from_slice(&ty.to_ne_bytes());
     dst[18..20].copy_from_slice(&code.to_ne_bytes());
     dst[20..24].copy_from_slice(&val.to_ne_bytes());
 }
 
 /// The queued-record source for an evdev node: event0 (rdev 13:64)
-/// drains the keycode ring as EV_KEY records; event1 (13:65) the
-/// typed pointer ring — EV_ABS/EV_REL values are already i32.
-fn ev_pop_for(rdev: u32) -> Option<(u16, u16, i32)> {
+/// drains the stamped keycode ring as EV_KEY records; event1 (13:65)
+/// the typed pointer ring — EV_ABS/EV_REL values are already i32,
+/// stamped at pop time (the pointer ring carries no stamp).
+fn ev_pop_for(rdev: u32) -> Option<(u64, u64, u16, u16, i32)> {
     if rdev == 0xd40 {
-        crate::kbd::ev_pop().map(|(code, val)| (1u16, code, val as i32))
+        crate::kbd::ev_pop()
     } else {
-        crate::kbd::ptr_ev_pop()
+        let (sec, nsec) = now();
+        crate::kbd::ptr_ev_pop().map(|(ty, code, val)| (sec, (nsec / 1000) as u64, ty, code, val))
     }
 }
 
@@ -18990,19 +18994,52 @@ fn ev_len_for(rdev: u32) -> usize {
     } else {
         crate::kbd::ptr_ev_len()
     }
+/// EVIOCGRAB owner (task pid, 0 = free). A grab is per-device, not
+/// per-fd: while held, only the owner's reads see events. The owner
+/// is reaped lazily when it no longer exists (a grabbed device must
+/// not stay grabbed after its owner dies — Linux releases the grab
+/// on the client's close/exit).
+static mut EV_GRAB: u32 = 0;
+
+/// Drop a stale grab whose owner task is gone. Returns the live
+/// owner pid, or 0.
+fn ev_grab_owner() -> u32 {
+    let owner = unsafe { EV_GRAB };
+    if owner == 0 {
+        return 0;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let alive = tasks
+        .iter()
+        .flatten()
+        .any(|t| t.pid == owner && t.state != TaskState::Exited);
+    if !alive {
+        unsafe {
+            EV_GRAB = 0;
+        }
+        return 0;
+    }
+    owner
+}
+
+/// May this task's reads see queued events (grab-free, or the
+/// grabber itself)? Non-grabbers block/EAGAIN like a device whose
+/// queue is empty for them.
+fn ev_visible_to(pid: u32) -> bool {
+    let owner = ev_grab_owner();
+    owner == 0 || owner == pid
 }
 
 /// evdev read — the direct (awake) path: marshal queued events into
 /// the user buffer. Returns the byte count (multiple of 24).
 fn evdev_fill(buf: u64, len: u64, rdev: u32) -> u64 {
-    let (sec, nsec) = now();
     let mut done = 0usize;
     let mut rec = [0u8; 24];
     while done + 24 <= len as usize {
-        let Some((ty, code, val)) = ev_pop_for(rdev) else {
+        let Some((sec, usec, ty, code, val)) = ev_pop_for(rdev) else {
             break;
         };
-        evdev_rec(&mut rec, sec, nsec, ty, code, val);
+        evdev_rec(&mut rec, sec, usec, ty, code, val);
         // SAFETY: caller validated [buf, buf+len) writable user range.
         unsafe { core::ptr::copy_nonoverlapping(rec.as_ptr(), (buf + done as u64) as *mut u8, 24) };
         done += 24;
@@ -19014,8 +19051,9 @@ fn evdev_fill(buf: u64, len: u64, rdev: u32) -> u64 {
 /// copied through ITS page tables, count in rax — same discipline
 /// as stdin_wake.
 fn evdev_wake() {
+    // Owner computed once, before the mutable TASKS borrow below.
+    let grab_owner = ev_grab_owner();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let (sec, nsec) = now();
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
         if t.state != TaskState::Blocked {
@@ -19026,6 +19064,11 @@ fn evdev_wake() {
             WaitOn::EvdevPtr => 0xd41,
             _ => continue,
         };
+        // A grab on event0 hides the queue from non-owners; event1
+        // has no grab ioctl, so its readers are unaffected.
+        if rdev == 0xd40 && grab_owner != 0 && grab_owner != t.pid {
+            continue; // grabbed by another task — not our events
+        }
         let mut done = 0usize;
         let mut popped = false;
         let mut fault = false;
@@ -19035,11 +19078,11 @@ fn evdev_wake() {
             if ev_len_for(rdev) == 0 {
                 break;
             }
-            let Some((ty, code, val)) = ev_pop_for(rdev) else {
+            let Some((sec, usec, ty, code, val)) = ev_pop_for(rdev) else {
                 break;
             };
             popped = true;
-            evdev_rec(&mut rec, sec, nsec, ty, code, val);
+            evdev_rec(&mut rec, sec, usec, ty, code, val);
             for j in 0..24u64 {
                 match translate(t.pml4, t.wait_ptr + done as u64 + j) {
                     // SAFETY: present user frame in t's tables.
@@ -19149,6 +19192,27 @@ pub fn stdin_pump() {
     }
     // Service blocked evdev readers every pump — same reason.
     evdev_wake();
+}
+
+/// True when this OFD is the evdev node (rdev 0xd40).
+fn ofd_is_evdev(o: &OpenFile) -> bool {
+    matches!(&o.kind, FdKind::Dev(i) if vfile(*i).is_some_and(|v| v.rdev == 0xd40))
+}
+
+/// Copy `bits[..n]` to the user buffer for an EVIOCG*/EVIOCGBIT
+/// read ioctl; returns bytes copied, -EFAULT on a bad window.
+/// `cap` is the _IOC_SIZE the caller asked for.
+fn ev_copy_bits(arg: u64, cap: u64, bits: &[u8]) -> u64 {
+    let n = (bits.len() as u64).min(cap);
+    if n == 0 {
+        return 0;
+    }
+    if !range_ok_w(arg, n) {
+        return (-14i64) as u64; // EFAULT
+    }
+    // SAFETY: validated user window.
+    unsafe { core::ptr::copy_nonoverlapping(bits.as_ptr(), arg as *mut u8, n as usize) };
+    n
 }
 
 /// ioctl(fd, req, arg): the console pair is our one tty — Stdin and
@@ -20069,13 +20133,20 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             let Some(rd) = vfile(*i).map(|v| v.rdev) else {
                 return ENOTTY_;
             };
-            let name: &[u8] = match rd {
-                0xd40 => b"Rustux PS/2 keyboard\0",
-                0xd41 => b"Rustux virtio tablet\0",
+            // Per-node name: event0 answers the device-reported
+            // name (virtio config, PS/2 fallback when the device
+            // reports none); event1 the hardcoded tablet name.
+            let (nameb, namelen): ([u8; 64], usize) = match rd {
+                0xd40 => crate::kbd::ev_name(),
+                0xd41 => {
+                    let mut n = [0u8; 64];
+                    n[..20].copy_from_slice(b"Rustux virtio tablet");
+                    (n, 20)
+                }
                 _ => return ENOTTY_,
             };
-            let cap = (req >> 16) & 0x3fff;
-            let n = (name.len() as u64).min(cap);
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            let n = ((namelen + 1) as u64).min(cap); // incl. NUL
             if n == 0 {
                 return EINVAL;
             }
@@ -20083,8 +20154,276 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 return EFAULT;
             }
             // SAFETY: validated user window under cur cr3.
-            unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), arg as *mut u8, n as usize) };
-            (name.len() - 1) as u64 // Linux returns the strlen
+            unsafe {
+                core::ptr::copy_nonoverlapping(nameb.as_ptr(), arg as *mut u8, (n as usize).min(namelen));
+                if n > namelen as u64 {
+                    (arg as *mut u8).add(namelen).write(0);
+                }
+            }
+            namelen as u64 // Linux returns the strlen
+        }
+        // evdev ioctls (drivers/input/evdev.c, uapi/linux/input.h).
+        // Bit/state ioctls return the bytes copied; an event type
+        // past EV_MAX (0x1f) is EINVAL; unknown types answer
+        // zeroed bits. Return-value note: upstream's exact return
+        // for EVIOCGBIT/EVIOCGKEY with an oversized buffer is
+        // needs_validation (see ports/evdev/README.md) — callers in
+        // practice pass exact-size buffers, where both agree.
+        0x80044501 => {
+            // EVIOCGVERSION — driver version 1.0.0.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: validated 4-byte user window.
+            unsafe { (arg as *mut u32).write_unaligned(0x010000) };
+            0
+        }
+        0x80084502 => {
+            // EVIOCGID — struct input_id {bustype, vendor, product,
+            // version} from the virtio config (or PS/2 fallback).
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 8) {
+                return EFAULT;
+            }
+            let (bus, ven, prod, ver) = crate::kbd::ev_id();
+            // SAFETY: validated 8-byte user window.
+            unsafe {
+                (arg as *mut u16).write_unaligned(bus);
+                ((arg + 2) as *mut u16).write_unaligned(ven);
+                ((arg + 4) as *mut u16).write_unaligned(prod);
+                ((arg + 6) as *mut u16).write_unaligned(ver);
+            }
+            0
+        }
+        0x80084503 => {
+            // EVIOCGREP — unsigned int[2] {delay, period} ms.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 8) {
+                return EFAULT;
+            }
+            let rep = crate::kbd::ev_rep();
+            // SAFETY: validated 8-byte user window.
+            unsafe {
+                (arg as *mut u32).write_unaligned(rep[0]);
+                ((arg + 4) as *mut u32).write_unaligned(rep[1]);
+            }
+            0
+        }
+        0x40084503 => {
+            // EVIOCSREP — store the pair as given (upstream
+            // accepts any u32s here; repeat itself is not driven).
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok(arg, 8) {
+                return EFAULT;
+            }
+            // SAFETY: validated 8-byte user window.
+            let (d, p) = unsafe {
+                (
+                    (arg as *const u32).read_unaligned(),
+                    ((arg + 4) as *const u32).read_unaligned(),
+                )
+            };
+            crate::kbd::ev_set_rep(d, p);
+            0
+        }
+        0x80084504 => {
+            // EVIOCGKEYCODE — unsigned int[2] {scancode, keycode}:
+            // scancode bit 8 marks E0. Unmapped scancode is EINVAL.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 8) {
+                return EFAULT;
+            }
+            // SAFETY: validated 8-byte user window.
+            let sc = unsafe { (arg as *const u32).read_unaligned() };
+            let Some(kc) = crate::kbd::ev_keycode(sc) else {
+                return EINVAL;
+            };
+            unsafe { ((arg + 4) as *mut u32).write_unaligned(kc as u32) };
+            0
+        }
+        0x40084504 => {
+            // EVIOCSKEYCODE — the keymap is fixed in this driver.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            EINVAL
+        }
+        r if r & 0x8000ffff == 0x80004518 => {
+            // EVIOCGKEY(len) — live key state, 96 bytes for KEY_MAX.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            let st = crate::kbd::ev_key_state();
+            let mut bytes = [0u8; 96];
+            for (i, w) in st.iter().enumerate() {
+                bytes[i * 8..i * 8 + 8].copy_from_slice(&w.to_ne_bytes());
+            }
+            ev_copy_bits(arg, cap, &bytes)
+        }
+        r if r & 0x8000ffff == 0x80004519 => {
+            // EVIOCGLED(len) — live LED state (16 bits, LED_MAX).
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            let led = crate::kbd::ev_led();
+            ev_copy_bits(arg, cap, &[led, 0])
+        }
+        r if r & 0x8000ffff == 0x8000451b => {
+            // EVIOCGSW(len) — no switches on a keyboard: zeros.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            if cap == 0 {
+                return 0;
+            }
+            if !range_ok_w(arg, cap) {
+                return EFAULT;
+            }
+            // SAFETY: validated user window.
+            unsafe { core::ptr::write_bytes(arg as *mut u8, 0, cap as usize) };
+            cap
+        }
+        r if r & 0x8000ffff == 0x80004509 => {
+            // EVIOCGPROP(len) — no INPUT_PROP_* bits on this device.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            if cap == 0 {
+                return 0;
+            }
+            if !range_ok_w(arg, cap) {
+                return EFAULT;
+            }
+            // SAFETY: validated user window.
+            unsafe { core::ptr::write_bytes(arg as *mut u8, 0, cap as usize) };
+            cap
+        }
+        r if r & 0x8000ffff == 0x8000450a => {
+            // EVIOCGMTSLOTS(len) — no multitouch slots: EINVAL.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            EINVAL
+        }
+        r if (r & 0xff00) == 0x4500 && (r >> 30) == 2 && (r & 0xff) >= 0x20 && (r & 0xff) <= 0x3f => {
+            // EVIOCGBIT(ev, len) — nr 0x20+ev. Supported types
+            // answer their device bitmap; the rest answer zeros.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            let ev = (r & 0xff) - 0x20;
+            let cap = ((req >> 16) & 0x3fff) as u64;
+            match ev {
+                0 => {
+                    let b = crate::kbd::ev_evbits();
+                    ev_copy_bits(arg, cap, &b)
+                }
+                1 => {
+                    let b = crate::kbd::ev_keybits();
+                    ev_copy_bits(arg, cap, &b)
+                }
+                0x11 => {
+                    let b = crate::kbd::ev_ledbits();
+                    ev_copy_bits(arg, cap, &b)
+                }
+                0x14 => ev_copy_bits(arg, cap, &[0x03, 0, 0, 0]), // REP_DELAY|REP_PERIOD
+                _ => {
+                    if cap == 0 {
+                        return 0;
+                    }
+                    if !range_ok_w(arg, cap) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated user window.
+                    unsafe { core::ptr::write_bytes(arg as *mut u8, 0, cap as usize) };
+                    cap
+                }
+            }
+        }
+        r if (r & 0xff00) == 0x4500 && (r >> 30) == 2 && (r & 0xff) >= 0x40 && (r & 0xff) <= 0x5f => {
+            // EVIOCGABS(abs) — no absolute axes: EINVAL.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            EINVAL
+        }
+        r if (r & 0xff00) == 0x4500 && (r >> 30) == 1 && (r & 0xff) >= 0xc0 && (r & 0xff) <= 0xdf => {
+            // EVIOCSABS(abs) — no absolute axes: EINVAL.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            EINVAL
+        }
+        0x40044580 | 0x40044581 | 0x80044584 => {
+            // EVIOCSFF / EVIOCRMFF / EVIOCGEFFECTS — no force
+            // feedback device: ENOSYS (needs_validation).
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            (-38i64) as u64
+        }
+        0x40044590 => {
+            // EVIOCGRAB — arg 1 grabs, 0 releases. A second
+            // grabber gets EBUSY; an ungrab by a non-owner EINVAL.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: validated 4-byte user window.
+            let grab = unsafe { (arg as *const u32).read_unaligned() };
+            match grab {
+                1 => {
+                    let owner = ev_grab_owner();
+                    if owner != 0 && owner != t.pid {
+                        return (-16i64) as u64; // EBUSY
+                    }
+                    unsafe { EV_GRAB = t.pid };
+                    0
+                }
+                0 => {
+                    let owner = ev_grab_owner();
+                    if owner != 0 && owner != t.pid {
+                        return EINVAL;
+                    }
+                    unsafe { EV_GRAB = 0 };
+                    0
+                }
+                _ => EINVAL,
+            }
+        }
+        0x400445a0 => {
+            // EVIOCSCLOCKID — only CLOCK_MONOTONIC (1): the ring
+            // stamps from the tick clock, which is monotonic.
+            if !ofd_is_evdev(o) {
+                return ENOTTY_;
+            }
+            if !range_ok(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: validated 4-byte user window.
+            let clk = unsafe { (arg as *const u32).read_unaligned() };
+            if clk == 1 {
+                0
+            } else {
+                EINVAL
+            }
         }
         TIOCGWINSZ => {
             if !tty {
@@ -20293,6 +20632,14 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                             .unwrap_or(0)
                     } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5 || v.rdev == 0x440) {
                         (unsafe { RD_LEN }) as u64
+                    } else if vfile(*i).is_some_and(|v| v.rdev == 0xd40) {
+                        // evdev: queued input_event bytes — visible
+                        // only to the grabber (or anyone if ungrabbed).
+                        if ev_visible_to(t.pid) {
+                            (crate::kbd::ev_len() as u64) * 24
+                        } else {
+                            0
+                        }
                     } else {
                         0
                     }
@@ -30811,7 +31158,15 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                     if !range_ok_w(buf, len.min(24)) {
                         return EFAULT;
                     }
-                    let evl = ev_len_for(rd) as u64;
+                    // A grab by another task hides the queue from
+                    // this reader entirely (Linux delivers grabbed
+                    // events only to the grabber); event1 has no
+                    // grab, so only event0 consults it.
+                    let evl = if rd == 0xd40 && !ev_visible_to(t.pid) {
+                        0
+                    } else {
+                        ev_len_for(rd) as u64
+                    };
                     if evl > 0 {
                         // Only validate what we'll actually write —
                         // like Linux, a longer buffer doesn't fault
@@ -31263,6 +31618,54 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 let src = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
                 let mut u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
                 u.write_bytes(src) as u64
+            // /dev/input/event0 — write() injects input_event
+            // records (Linux evdev_write -> input_inject_event):
+            // whole records only (else EINVAL), EV_KEY 0..2 and
+            // EV_LED 0..1 validated, EV_SYN/EV_MSC pass through,
+            // anything else EINVAL. Injected events wake blocked
+            // readers and pollers like device events.
+            0xd40 => {
+                if len % 24 != 0 {
+                    return (-22i64) as u64; // EINVAL
+                }
+                let mut off = 0usize;
+                while off < len as usize {
+                    // SAFETY: [buf, buf+len) validated above.
+                    let p = unsafe { (buf + off as u64) as *const u8 };
+                    let (ty, code, val) = unsafe {
+                        (
+                            (p.add(16) as *const u16).read_unaligned(),
+                            (p.add(18) as *const u16).read_unaligned(),
+                            (p.add(20) as *const i32).read_unaligned(),
+                        )
+                    };
+                    match ty {
+                        0 => {
+                            if code > 2 {
+                                return (-22i64) as u64;
+                            }
+                            crate::kbd::ev_push_ext(0, code, 0);
+                        }
+                        1 => {
+                            if code > 0x2ff || !(0..=2).contains(&val) {
+                                return (-22i64) as u64;
+                            }
+                            crate::kbd::ev_push_ext(1, code, val);
+                        }
+                        0x11 => {
+                            if code > 0x0f || !(0..=1).contains(&val) {
+                                return (-22i64) as u64;
+                            }
+                            crate::kbd::ev_push_ext(0x11, code, val);
+                        }
+                        4 => crate::kbd::ev_push_ext(4, code, val),
+                        _ => return (-22i64) as u64,
+                    }
+                    off += 24;
+                }
+                evdev_wake();
+                wake_pollers();
+                len
             }
             // /dev/snd/* — neither the ctl nor the pcm file ops has
             // a write() upstream; the VFS answer is EINVAL, not a
@@ -42832,9 +43235,11 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 }
                 r
             } else if let Some(rd) = vfile(*i).map(|v| v.rdev).filter(|rd| *rd == 0xd40 || *rd == 0xd41) {
-                // evdev: readable when input_event records queue;
-                // writable always (ioctls, not a byte stream).
-                if ev_len_for(rd) > 0 {
+                // evdev: readable when input_event records queue
+                // for this task (a grab on event0 by another task
+                // hides them); writable always (ioctls, not a byte
+                // stream).
+                if (rd != 0xd40 || ev_visible_to(t.pid)) && ev_len_for(rd) > 0 {
                     POLLIN | POLLOUT
                 } else {
                     POLLOUT
