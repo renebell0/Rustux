@@ -1,0 +1,17 @@
+/sys/class/net/lo/address=00:00:00:00:00:00
+/sys/class/net/lo/mtu=65536
+/sys/class/net/lo/type=772
+/sys/class/net/lo/flags=0x9
+/sys/class/net/lo/ifindex=1
+/sys/class/net/lo/operstate=unknown
+/sys/devices/system/cpu/online=0-3
+/sys/devices/system/cpu/possible=0-3
+/sys/block/loop0/dev=7:0
+/sys/block/loop0/size=2097152
+/sys/block/loop0/removable=0
+/sys/block/loop0/ro=0
+/sys/kernel/ostype=MISSING (container view hides /sys/kernel)
+/sys/kernel/osrelease=MISSING (container view hides /sys/kernel)
+/sys/kernel/version=MISSING (container view hides /sys/kernel)
+/sys/kernel/uevent_seqnum=2758
+host nproc=4

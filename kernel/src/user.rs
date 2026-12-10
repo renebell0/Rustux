@@ -24776,7 +24776,7 @@ struct Mount {
 
 const MAX_MOUNTS: usize = 64;
 static mut MOUNTS: [Option<Mount>; MAX_MOUNTS] = [const { None }; MAX_MOUNTS];
-static mut MOUNT_ID: u32 = 4;
+static mut MOUNT_ID: u32 = 5;
 static mut MOUNTS_INIT: bool = false;
 
 fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
@@ -24818,6 +24818,8 @@ fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
         // proc reports RO|NOSUID|NODEV|NOEXEC — statfs agrees.
         seed(1, b"proc", b"proc", b"proc", 0xf);
         seed(2, b"dev", b"devtmpfs", b"devtmpfs", 0);
+        // sysfs reports the same RO flags as proc.
+        seed(3, b"sys", b"sysfs", b"sysfs", 0xf);
         unsafe { *core::ptr::addr_of_mut!(MOUNTS_INIT) = true };
     }
     ms
@@ -25031,7 +25033,7 @@ fn tmpfs_stamp_root(mount_path: &[u8], mode: u32, uid: u32, gid: u32) -> Option<
     Some(prev)
 }
 
-/// mount(source, target, fstype, flags, data): tmpfs + ramfs —
+/// mount(source, target, fstype, flags, data): tmpfs + ramfs + sysfs —
 /// the flat namespace already serves every dir, so a mount records
 /// ownership + MS_* flags (MS_RDONLY enforced on writes) and the
 /// parsed tmpfs ceilings (size=/nr_blocks=/nr_inodes=, mode=,
@@ -25158,13 +25160,15 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
         return EBUSY_;
     }
     let is_ramfs = fstype == b"ramfs";
-    if fstype != b"tmpfs" && !is_ramfs {
+    if fstype != b"tmpfs" && !is_ramfs && fstype != b"sysfs" {
         return ENODEV_; // unknown fstype to the mounter
     }
     // Parse the option string before minting anything: a bad
     // tmpfs option fails the mount (EINVAL), like Linux.
     let pages = crate::kalloc::total_frames();
-    let opts = match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
+    // sysfs takes ramfs-style options: no size/inode ceilings,
+    // root mode 0755 (Linux sysfs root), option keys ignored.
+    let opts = match crate::tmpfs::parse_opts(data, pages, is_ramfs || fstype == b"sysfs") {
         Ok(o) => o,
         Err(e) => return e as u64,
     };
@@ -25414,6 +25418,7 @@ pub fn sys_statmount(req: u64, buf: u64, bufsize: u64, flags: u64) -> u64 {
         let magic: u64 = match &m.fstype[..m.fnlen as usize] {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
+            b"sysfs" => 0x6265_6572, // SYSFS_MAGIC
             _ => 0x8584_58f6,
         };
         w64(24, magic);
@@ -26575,7 +26580,7 @@ static mut FSCS: [Option<FsCtx>; MAX_FSCS] = [const { None }; 8];
 
 /// fsopen(430): CAP_SYS_ADMIN (an fs_context can create mounts);
 /// flags = FSOPEN_CLOEXEC only; fstype must be one the mounter
-/// knows (tmpfs/ramfs — same ENODEV rule as mount(2)).
+/// knows (tmpfs/ramfs/sysfs — same ENODEV rule as mount(2)).
 pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENODEV_: u64 = (-19i64) as u64;
@@ -26590,7 +26595,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
-    if name != b"tmpfs" && name != b"ramfs" {
+    if name != b"tmpfs" && name != b"ramfs" && name != b"sysfs" {
         return ENODEV_;
     }
     let fscs = unsafe { &mut *core::ptr::addr_of_mut!(FSCS) };
@@ -28854,6 +28859,7 @@ fn fill_statfs(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,     // PROC_SUPER_MAGIC
             b"tmpfs" => 0x1021994, // TMPFS_MAGIC
             b"ramfs" => 0x8584_58f6, // RAMFS_MAGIC
+            b"sysfs" => 0x6265_6572, // SYSFS_MAGIC
             _ => 0x8584_58f6,      // RAMFS_MAGIC (rustux, devtmpfs)
         };
         // ST_* = MS_* for the low bits; RELATIME reports via opts,
@@ -28863,8 +28869,8 @@ fn fill_statfs(buf: u64, mi: usize) {
         w(1, 4096);
         w(8, 255);
         w(10, st);
-        if magic == 0x9fa0 {
-            return; // procfs has no storage accounting
+        if magic == 0x9fa0 || magic == 0x6265_6572 {
+            return; // procfs/sysfs have no storage accounting
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
         w(2, blocks);
@@ -28892,6 +28898,7 @@ fn fill_statfs32(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
             b"ramfs" => 0x8584_58f6,
+            b"sysfs" => 0x6265_6572, // SYSFS_MAGIC
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -28900,7 +28907,7 @@ fn fill_statfs32(buf: u64, mi: usize) {
         w(9, 255); // namelen@36
         w(10, 4096); // frsize@40
         w(11, st); // flags@44
-        if magic == 0x9fa0 {
+        if magic == 0x9fa0 || magic == 0x6265_6572 {
             return;
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
@@ -28930,6 +28937,7 @@ fn fill_statfs64(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
             b"ramfs" => 0x8584_58f6,
+            b"sysfs" => 0x6265_6572, // SYSFS_MAGIC
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -28938,7 +28946,7 @@ fn fill_statfs64(buf: u64, mi: usize) {
         w32(14, 255); // namelen@56
         w32(15, 4096); // frsize@60
         w32(16, st); // flags@64
-        if magic == 0x9fa0 {
+        if magic == 0x9fa0 || magic == 0x6265_6572 {
             return;
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
@@ -32610,6 +32618,12 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc/sys");
     dir_add(dpath, &mut names, &mut n, b"proc/sys/kernel");
     dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
+    dir_add(dpath, &mut names, &mut n, b"sys");
+    dir_add(dpath, &mut names, &mut n, b"sys/kernel");
+    dir_add(dpath, &mut names, &mut n, b"sys/block");
+    dir_add(dpath, &mut names, &mut n, b"sys/class");
+    dir_add(dpath, &mut names, &mut n, b"sys/devices");
+    dir_add(dpath, &mut names, &mut n, b"sys/bus");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
             dir_add(dpath, &mut names, &mut n, name);
@@ -35261,6 +35275,11 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
                 0o100444
             };
         }
+    } else if sys_parse(path).is_some() {
+        // Generated /sys files share the proc 0444/size-0 shape
+        // (directories were already handled by the dir arm above).
+        st[2] = 1;
+        st[3] = 0o100444; // S_IFREG | 0444 — sysfs files are ro
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
             return Err(ENOENT);
@@ -36559,6 +36578,11 @@ fn is_file(p: &[u8]) -> bool {
     if vfile_find(p).is_some() || fs_lookup(p).is_some() {
         return true;
     }
+    // Every sys ent is openable except the directories — the same
+    // shape as /proc below.
+    if let Some(se) = sys_parse(p) {
+        return !matches!(se, SysEnt::Dir);
+    }
     // Every proc ent is openable except the synthetic subdirs —
     // fd links stat/open their target, so they count as files.
     !matches!(
@@ -36605,6 +36629,14 @@ fn dir_exists(p: &[u8]) -> bool {
         || p == b"proc/asound"
     {
         return true;
+    }
+    // "sys" and every parsed /sys directory — the virtual tree's
+    // dirs, like proc's above.
+    if p == b"sys" {
+        return true;
+    }
+    if p.starts_with(b"sys/") {
+        return matches!(sys_parse(p), Some(SysEnt::Dir));
     }
     // "proc/<pid>" is a dir while the task lives (zombies included,
     // like Linux's pre-reap /proc entries); fd/fdinfo subdirs too.
@@ -40406,6 +40438,746 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
     s.used()
 }
 
+/// ---- /sys -------------------------------------------------------------
+/// The virtual device/driver view, generated like /proc: file contents
+/// render at open() into a kernel frame the OFD owns (the seq_file
+/// snapshot model), so a reader sees one consistent image. Everything
+/// served is live kernel state — the UTS strings, the block
+/// enumeration /proc/partitions walks, the lo/eth0 pair netlink
+/// reports, PCI config space re-read live, and the smp cpu count.
+/// No attribute is invented: where Linux has state this kernel does
+/// not model (power states, firmware tables, per-fs tunables), the
+/// node simply does not exist.
+/// Two deliberate layout divergences from upstream:
+/// - /sys/bus/pci/devices/<bdf> and /sys/class/block/<dev> are real
+///   directories with the same leaves as their /sys/devices and
+///   /sys/block twins — upstream serves them as symlinks, and this
+///   kernel mints no symlinks outside the ramfs namespace.
+/// - Every live PCI function lists flat under
+///   /sys/devices/pci0000:00/ by its BDF name, whatever bus it is on
+///   — upstream nests secondary-bus devices under their bridge.
+///   The BDF name itself carries the bus, so nothing is lost.
+/// - /sys/kernel has no `hostname` (upstream keeps it in /proc/sys).
+/// Values render through crate::sysfmt — the ported formatters
+/// `ports/sysfs` gates — never through ad-hoc formatting here.
+
+/// What a canonical "sys/..." path names — a directory, or a
+/// generated leaf file carrying its identity.
+enum SysEnt {
+    /// Any /sys directory — the path itself is the identity; the
+    /// parse validated that it exists.
+    Dir,
+    /// /sys/kernel/<leaf>.
+    Kernel(&'static [u8]),
+    /// /sys/block/<dev>/<leaf> — (major, minor, drive).
+    BlockFile(u32, u32, u8, &'static [u8]),
+    /// /sys/block/<dev>/<part>/<leaf> — (major, drive, part).
+    PartFile(u32, u8, u8, &'static [u8]),
+    /// /sys/class/net/<iface>/<leaf> — ifindex 1 (lo) | 2 (eth0).
+    NetFile(u8, &'static [u8]),
+    /// /sys/class/net/<iface>/statistics/<leaf>.
+    NetStatFile(u8, &'static [u8]),
+    /// /sys/devices/pci0000:00/<bdf>/<leaf> (and the bus alias) —
+    /// slot encodes bus<<16|dev<<8|func.
+    PciFile(u32, &'static [u8]),
+    /// /sys/devices/system/cpu/{online,possible}.
+    CpuTop(&'static [u8]),
+    /// /sys/devices/system/cpu/cpu<N>/online.
+    CpuFile(u32),
+}
+
+/// Leaf names under /sys/kernel, /sys/block/<dev> (+ partitions),
+/// /sys/class/net/<iface> (+ statistics), and a PCI device dir.
+const SYS_KFILES: [&[u8]; 4] = [b"ostype", b"osrelease", b"version", b"uevent_seqnum"];
+const SYS_BFILES: [&[u8]; 4] = [b"dev", b"size", b"removable", b"ro"];
+const SYS_NFILES: [&[u8]; 6] = [b"address", b"mtu", b"operstate", b"type", b"flags", b"ifindex"];
+const SYS_SFILES: [&[u8]; 4] = [b"rx_bytes", b"rx_packets", b"tx_bytes", b"tx_packets"];
+const SYS_PFILES: [&[u8]; 8] = [
+    b"vendor",
+    b"device",
+    b"class",
+    b"revision",
+    b"subsystem_vendor",
+    b"subsystem_device",
+    b"irq",
+    b"enable",
+];
+
+/// One live block device, in /proc/partitions order: the sd family
+/// (ATA when present, else AHCI), virtio-scsi, virtio-blk, NVMe,
+/// then bound loop devices. `name` is the /dev name.
+struct SysBlock {
+    major: u32,
+    minor: u32,
+    drv: u8,
+    name: [u8; 8],
+    nlen: u8,
+}
+
+fn sys_block_mk(major: u32, minor: u32, drv: u8, name: &[u8]) -> SysBlock {
+    let mut nb = [0u8; 8];
+    nb[..name.len()].copy_from_slice(name);
+    SysBlock {
+        major,
+        minor,
+        drv,
+        name: nb,
+        nlen: name.len() as u8,
+    }
+}
+
+/// The idx-th live block device, or None — the same gating as the
+/// /proc/partitions walk (ATA/AHCI capacity, scsi/virtio/nvme
+/// presence, loop bound).
+fn sys_block_dev(mut idx: usize) -> Option<SysBlock> {
+    // sd family — major 8: PIIX ATA channels when present (drv =
+    // channel 0/1), else AHCI ports — the same gating the /dev
+    // mint uses.
+    if crate::ata::sectors() > 0 {
+        for drv in 0..2usize {
+            if crate::ata::capacity_d(drv) == 0 {
+                continue;
+            }
+            if idx == 0 {
+                let mut nm = [0u8; 8];
+                let n = crate::sysfmt::fmt_sdname(&mut nm, drv as u32);
+                return Some(sys_block_mk(8, drv as u32 * 16, drv as u8, &nm[..n as usize]));
+            }
+            idx -= 1;
+        }
+    } else {
+        for i in 0..(crate::ahci::disks() as usize).min(4) {
+            if crate::ahci::disk_sectors(i) == 0 {
+                continue;
+            }
+            if idx == 0 {
+                let mut nm = [0u8; 8];
+                let n = crate::sysfmt::fmt_sdname(&mut nm, i as u32);
+                return Some(sys_block_mk(8, i as u32 * 16, i as u8, &nm[..n as usize]));
+            }
+            idx -= 1;
+        }
+    }
+    // virtio-scsi — major 65, the sd letter continues past the
+    // major-8 nodes exactly like the /dev mint.
+    let sdbase = if crate::ata::sectors() > 0 {
+        2usize
+    } else {
+        crate::ahci::disks() as usize
+    };
+    for i in 0..(crate::virtio::scsi_disks() as usize).min(4) {
+        if idx == 0 {
+            let mut nm = [0u8; 8];
+            let n = crate::sysfmt::fmt_sdname(&mut nm, (sdbase + i) as u32);
+            return Some(sys_block_mk(65, i as u32 * 16, i as u8, &nm[..n as usize]));
+        }
+        idx -= 1;
+    }
+    // virtio-blk — major 254, vd family.
+    for i in 0..crate::virtio::disks() as usize {
+        if idx == 0 {
+            let mut nm = [0u8; 8];
+            let _ = crate::sysfmt::fmt_sdname(&mut nm, i as u32);
+            // vd names share the sd letter: "vd" + the same letter.
+            let mut vnm = [0u8; 8];
+            vnm[0] = b'v';
+            vnm[1] = b'd';
+            vnm[2] = nm[2];
+            return Some(sys_block_mk(254, i as u32 * 16, i as u8, &vnm[..3]));
+        }
+        idx -= 1;
+    }
+    // NVMe namespaces — major 259.
+    for i in 0..crate::nvme::disks() as usize {
+        if idx == 0 {
+            let mut nm = [0u8; 8];
+            let n = crate::sysfmt::fmt_nvme(&mut nm, i as u32);
+            // fmt_nvme fails (-1) past ~99 namespaces; hide the
+            // device rather than slicing with a negative count.
+            if n < 0 {
+                return None;
+            }
+            return Some(sys_block_mk(259, i as u32 * 16, i as u8, &nm[..n as usize]));
+        }
+        idx -= 1;
+    }
+    // Loop devices — major 7, only bound ones (upstream registers
+    // the gendisk at first SET_FD).
+    for i in 0..8usize {
+        let bound = unsafe { (*core::ptr::addr_of!(LOOPS))[i].is_some() };
+        if !bound {
+            continue;
+        }
+        if idx == 0 {
+            let mut nm = [0u8; 8];
+            let n = crate::sysfmt::fmt_loop(&mut nm, i as u32);
+            return Some(sys_block_mk(7, i as u32, i as u8, &nm[..n as usize]));
+        }
+        idx -= 1;
+    }
+    None
+}
+
+/// A live block device by its /dev name.
+fn sys_block_by_name(name: &[u8]) -> Option<SysBlock> {
+    let mut i = 0usize;
+    loop {
+        let d = sys_block_dev(i)?;
+        if &d.name[..d.nlen as usize] == name {
+            return Some(d);
+        }
+        i += 1;
+    }
+}
+
+/// A live block device by (major, drive) — the partition lookup's
+/// anchor.
+fn sys_block_by(major: u32, drv: u8) -> Option<SysBlock> {
+    let mut i = 0usize;
+    loop {
+        let d = sys_block_dev(i)?;
+        if d.major == major && d.drv == drv {
+            return Some(d);
+        }
+        i += 1;
+    }
+}
+
+/// The partition name for a disk: base name + 'p' on NVMe + the
+/// decimal part number — the same rendering /proc/partitions uses.
+fn sys_part_name(disk: &[u8], pfx: u8, part: u8, out: &mut [u8; 12]) -> usize {
+    let mut n = disk.len();
+    out[..n].copy_from_slice(disk);
+    if pfx != 0 {
+        out[n] = pfx;
+        n += 1;
+    }
+    if part >= 10 {
+        out[n] = b'0' + part / 10;
+        n += 1;
+    }
+    out[n] = b'0' + part % 10;
+    n + 1
+}
+
+/// A scanned partition of (major, drive) by its name.
+fn sys_part_by_name(major: u32, drv: u8, name: &[u8]) -> Option<u8> {
+    let disk = sys_block_by(major, drv)?;
+    let pfx = if major == 259 { b'p' } else { 0 };
+    let parts = unsafe { &*core::ptr::addr_of!(DEV_PARTS) };
+    for want in 1..=15u8 {
+        let Some(p) = parts
+            .iter()
+            .flatten()
+            .find(|p| p.major == major && p.drv == drv && p.part == want)
+        else {
+            continue;
+        };
+        let mut cnm = [0u8; 12];
+        let n = sys_part_name(&disk.name[..disk.nlen as usize], pfx, p.part, &mut cnm);
+        if &cnm[..n] == name {
+            return Some(p.part);
+        }
+    }
+    None
+}
+
+/// All live PCI functions, in pci::scan's traversal order (bus 0
+/// plus bridge secondaries, depth <= 4). Encoded bus<<16|dev<<8|func.
+fn sys_pci_walk(out: &mut [u32; 64]) -> usize {
+    fn walk(bus: u8, depth: u8, seen: &mut [u64; 4], out: &mut [u32; 64], n: &mut usize) {
+        if depth > 4 {
+            return;
+        }
+        let bit = 1u64 << (bus & 63);
+        let word = (bus >> 6) as usize;
+        if seen[word] & bit != 0 {
+            return;
+        }
+        seen[word] |= bit;
+        for dev in 0..32u8 {
+            let mut f = 0u8;
+            loop {
+                let id = crate::pci::read32(bus, dev, f, 0);
+                let vendor = id as u16;
+                if vendor == 0xffff || vendor == 0 {
+                    break;
+                }
+                if *n < out.len() {
+                    out[*n] = ((bus as u32) << 16) | ((dev as u32) << 8) | f as u32;
+                    *n += 1;
+                }
+                let hdr = crate::pci::read8(bus, dev, f, 0x0e);
+                if hdr & 0x7f == 1 {
+                    let sec = crate::pci::read8(bus, dev, f, 0x19);
+                    if sec != 0 && sec != bus {
+                        walk(sec, depth + 1, seen, out, n);
+                    }
+                }
+                if (f == 0 && hdr & 0x80 == 0) || f == 7 {
+                    break;
+                }
+                f += 1;
+            }
+        }
+    }
+    let mut seen = [0u64; 4];
+    let mut n = 0usize;
+    walk(0, 0, &mut seen, out, &mut n);
+    n
+}
+
+/// The BDF name of a slot ("0000:00:02.0"), rendered into `out`.
+fn sys_bdf_name(slot: u32, out: &mut [u8; 12]) -> usize {
+    crate::sysfmt::fmt_bdf(out, (slot >> 16) & 0xff, (slot >> 8) & 0xff, slot & 0xff) as usize
+}
+
+/// A live PCI function by its BDF name.
+fn sys_pci_by_name(name: &[u8]) -> Option<u32> {
+    if name.len() != 12 {
+        return None;
+    }
+    let mut slots = [0u32; 64];
+    let n = sys_pci_walk(&mut slots);
+    for s in slots[..n].iter() {
+        let mut bdf = [0u8; 12];
+        let m = sys_bdf_name(*s, &mut bdf);
+        if &bdf[..m] == name {
+            return Some(*s);
+        }
+    }
+    None
+}
+
+/// ifindex for the two-netdev table (lo=1, eth0=2).
+fn sys_iface(name: &[u8]) -> Option<u8> {
+    match name {
+        b"lo" => Some(1),
+        b"eth0" => Some(2),
+        _ => None,
+    }
+}
+
+/// "cpu<N>" with N < the online cpu count.
+fn sys_cpu_n(name: &[u8]) -> Option<u32> {
+    let d = name.strip_prefix(b"cpu")?;
+    if d.is_empty() || !d.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut n = 0u32;
+    for &c in d {
+        n = n.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+    }
+    if n < crate::smp::cpu_count().max(1) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn sys_parse(p: &[u8]) -> Option<SysEnt> {
+    let rest = p.strip_prefix(b"sys/")?;
+    // Components after "sys/": at most 5
+    // (class/net/<iface>/statistics/<leaf> and
+    // bus/pci/devices/<bdf>/<leaf> are the deepest).
+    let mut comps: [&[u8]; 5] = [b""; 5];
+    let mut depth = 0usize;
+    for comp in rest.split(|&c| c == b'/') {
+        if depth == 5 || comp.is_empty() {
+            return None;
+        }
+        comps[depth] = comp;
+        depth += 1;
+    }
+    let c0 = comps[0];
+    match (depth, c0) {
+        (1, b"kernel") | (1, b"block") | (1, b"class") | (1, b"devices") | (1, b"bus") => {
+            Some(SysEnt::Dir)
+        }
+        (2, b"kernel") => SYS_KFILES
+            .iter()
+            .find(|f| **f == comps[1])
+            .map(|f| SysEnt::Kernel(*f)),
+        (2, b"block") => sys_block_by_name(comps[1]).map(|_| SysEnt::Dir),
+        (3, b"block") => {
+            let d = sys_block_by_name(comps[1])?;
+            if let Some(leaf) = SYS_BFILES.iter().find(|f| **f == comps[2]) {
+                Some(SysEnt::BlockFile(d.major, d.minor, d.drv, *leaf))
+            } else {
+                // A partition dir: <dev><part>.
+                sys_part_by_name(d.major, d.drv, comps[2]).map(|_| SysEnt::Dir)
+            }
+        }
+        (4, b"block") => {
+            let d = sys_block_by_name(comps[1])?;
+            let part = sys_part_by_name(d.major, d.drv, comps[2])?;
+            SYS_BFILES
+                .iter()
+                .find(|f| **f == comps[3])
+                .map(|f| SysEnt::PartFile(d.major, d.drv, part, *f))
+        }
+        (2, b"class") => match comps[1] {
+            b"net" | b"block" => Some(SysEnt::Dir),
+            _ => None,
+        },
+        (3, b"class") => match comps[1] {
+            b"net" => sys_iface(comps[2]).map(|_| SysEnt::Dir),
+            b"block" => sys_block_by_name(comps[2]).map(|_| SysEnt::Dir),
+            _ => None,
+        },
+        (4, b"class") => match comps[1] {
+            b"net" => {
+                let idx = sys_iface(comps[2])?;
+                if comps[3] == b"statistics" {
+                    Some(SysEnt::Dir)
+                } else {
+                    SYS_NFILES
+                        .iter()
+                        .find(|f| **f == comps[3])
+                        .map(|f| SysEnt::NetFile(idx, *f))
+                }
+            }
+            b"block" => {
+                let d = sys_block_by_name(comps[2])?;
+                SYS_BFILES
+                    .iter()
+                    .find(|f| **f == comps[3])
+                    .map(|f| SysEnt::BlockFile(d.major, d.minor, d.drv, *f))
+            }
+            _ => None,
+        },
+        (5, b"class") => match comps[1] {
+            b"net" => {
+                if comps[3] != b"statistics" {
+                    return None;
+                }
+                let idx = sys_iface(comps[2])?;
+                SYS_SFILES
+                    .iter()
+                    .find(|f| **f == comps[4])
+                    .map(|f| SysEnt::NetStatFile(idx, *f))
+            }
+            // class/block/<dev>/<part>/<leaf> — the same PartFile
+            // the /sys/block twin serves (getdents already lists
+            // the partition dirs here).
+            b"block" => {
+                let d = sys_block_by_name(comps[2])?;
+                let part = sys_part_by_name(d.major, d.drv, comps[3])?;
+                SYS_BFILES
+                    .iter()
+                    .find(|f| **f == comps[4])
+                    .map(|f| SysEnt::PartFile(d.major, d.drv, part, *f))
+            }
+            _ => None,
+        },
+        (2, b"devices") => match comps[1] {
+            b"pci0000:00" | b"system" => Some(SysEnt::Dir),
+            _ => None,
+        },
+        (3, b"devices") => match comps[1] {
+            b"pci0000:00" => sys_pci_by_name(comps[2]).map(|_| SysEnt::Dir),
+            b"system" => match comps[2] {
+                b"cpu" => Some(SysEnt::Dir),
+                _ => None,
+            },
+            _ => None,
+        },
+        (4, b"devices") => match comps[1] {
+            b"pci0000:00" => {
+                let slot = sys_pci_by_name(comps[2])?;
+                SYS_PFILES
+                    .iter()
+                    .find(|f| **f == comps[3])
+                    .map(|f| SysEnt::PciFile(slot, *f))
+            }
+            b"system" => {
+                if comps[2] != b"cpu" {
+                    return None;
+                }
+                match comps[3] {
+                    b"online" | b"possible" => {
+                        let leaf: &'static [u8] =
+                            if comps[3] == b"online" { b"online" } else { b"possible" };
+                        Some(SysEnt::CpuTop(leaf))
+                    }
+                    _ => sys_cpu_n(comps[3]).map(|_| SysEnt::Dir),
+                }
+            }
+            _ => None,
+        },
+        (5, b"devices") => {
+            if comps[1] != b"system" || comps[2] != b"cpu" || comps[4] != b"online" {
+                return None;
+            }
+            sys_cpu_n(comps[3]).map(SysEnt::CpuFile)
+        }
+        (2, b"bus") => match comps[1] {
+            b"pci" => Some(SysEnt::Dir),
+            _ => None,
+        },
+        (3, b"bus") => {
+            if comps[1] == b"pci" && comps[2] == b"devices" {
+                Some(SysEnt::Dir)
+            } else {
+                None
+            }
+        }
+        (4, b"bus") => {
+            if comps[1] != b"pci" || comps[2] != b"devices" {
+                return None;
+            }
+            sys_pci_by_name(comps[3]).map(|_| SysEnt::Dir)
+        }
+        (5, b"bus") => {
+            if comps[1] != b"pci" || comps[2] != b"devices" {
+                return None;
+            }
+            let slot = sys_pci_by_name(comps[3])?;
+            SYS_PFILES
+                .iter()
+                .find(|f| **f == comps[4])
+                .map(|f| SysEnt::PciFile(slot, *f))
+        }
+        _ => None,
+    }
+}
+
+/// Render one sysfmt value into the SeqBuf: the formatter writes
+/// into a 32-byte stack buffer, the used prefix is appended.
+fn sys_put(s: &mut klib::seqbuf::SeqBuf, buf: &[u8; 32], n: i64) {
+    if n > 0 {
+        s.putmem(&buf[..n as usize]);
+    }
+}
+
+fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
+    let mut buf = [0u8; 32];
+    match *ent {
+        SysEnt::Dir => {}
+        SysEnt::Kernel(leaf) => match leaf {
+            // The uname fields: sysname "Rustux", release "0.1.0",
+            // version "rustux kernel" — one source of truth, in
+            // sys_uname's `fields` table.
+            b"ostype" => s.puts(b"Rustux\n"),
+            b"osrelease" => s.puts(b"0.1.0\n"),
+            b"version" => s.puts(b"rustux kernel\n"),
+            // No uevents are ever generated, so the counter sits at
+            // its start value — honest, not a placeholder.
+            b"uevent_seqnum" => s.puts(b"0\n"),
+            _ => {}
+        },
+        SysEnt::BlockFile(major, minor, drv, leaf) => {
+            let rdev = (major << 8) | minor;
+            match leaf {
+                b"dev" => {
+                    let n = crate::sysfmt::fmt_devnum(&mut buf, major, minor);
+                    sys_put(s, &buf, n);
+                }
+                // 512-byte sectors, like upstream's size.
+                b"size" => {
+                    let n = crate::sysfmt::fmt_u64(&mut buf, blk_capacity(rdev) / 512);
+                    sys_put(s, &buf, n);
+                }
+                b"removable" => s.puts(b"0\n"),
+                b"ro" => {
+                    // Only loop devices can be read-only here (the
+                    // LO_FLAGS_READ_ONLY bind); every transport
+                    // disk is writable.
+                    let ro = if major == 7 {
+                        unsafe { (*core::ptr::addr_of!(LOOPS))[drv as usize] }
+                            .as_ref()
+                            .map_or(0, |lp| (lp.flags & 1) as u64)
+                    } else {
+                        0
+                    };
+                    let n = crate::sysfmt::fmt_u64(&mut buf, ro);
+                    sys_put(s, &buf, n);
+                }
+                _ => {}
+            }
+        }
+        SysEnt::PartFile(major, drv, part, leaf) => {
+            // (major, minor): the minor's low nibble is the part,
+            // except loop (no partition nibble — partitions never
+            // parse there, so this arm is unreachable for major 7).
+            let minor = (drv as u32) * 16 + part as u32;
+            match leaf {
+                b"dev" => {
+                    let n = crate::sysfmt::fmt_devnum(&mut buf, major, minor);
+                    sys_put(s, &buf, n);
+                }
+                b"size" => {
+                    let sectors = unsafe { &*core::ptr::addr_of!(DEV_PARTS) }
+                        .iter()
+                        .flatten()
+                        .find(|p| p.major == major && p.drv == drv && p.part == part)
+                        .map_or(0, |p| p.sectors as u64);
+                    let n = crate::sysfmt::fmt_u64(&mut buf, sectors);
+                    sys_put(s, &buf, n);
+                }
+                b"removable" => s.puts(b"0\n"),
+                b"ro" => s.puts(b"0\n"),
+                _ => {}
+            }
+        }
+        SysEnt::NetFile(idx, leaf) => {
+            // The netlink model's own numbers: lo flags
+            // UP|LOOPBACK|RUNNING|LOWER_UP, eth0
+            // UP|BROADCAST|RUNNING|MULTICAST|LOWER_UP — the same
+            // words nl_put_link reports.
+            let (mtu, typ, flags): (u64, u64, u64) = if idx == 1 {
+                (65536, 772, 0x10049)
+            } else {
+                (1500, 1, 0x11043)
+            };
+            match leaf {
+                b"address" => {
+                    let mac = if idx == 1 {
+                        [0u8; 6]
+                    } else {
+                        crate::e1000::our_mac()
+                    };
+                    let n = crate::sysfmt::fmt_mac(&mut buf, &mac);
+                    sys_put(s, &buf, n);
+                }
+                b"mtu" => {
+                    let n = crate::sysfmt::fmt_u64(&mut buf, mtu);
+                    sys_put(s, &buf, n);
+                }
+                // Netlink reports OPERSTATE=UP for both ifaces.
+                b"operstate" => s.puts(b"up\n"),
+                b"type" => {
+                    let n = crate::sysfmt::fmt_u64(&mut buf, typ);
+                    sys_put(s, &buf, n);
+                }
+                b"flags" => {
+                    let n = crate::sysfmt::fmt_hex(&mut buf, flags);
+                    sys_put(s, &buf, n);
+                }
+                b"ifindex" => {
+                    let n = crate::sysfmt::fmt_u64(&mut buf, idx as u64);
+                    sys_put(s, &buf, n);
+                }
+                _ => {}
+            }
+        }
+        SysEnt::NetStatFile(idx, leaf) => {
+            // (rx_packets, rx_bytes, tx_packets, tx_bytes) — the
+            // same counters /proc/net/dev prints.
+            let (rp, rb, tp, tb) = crate::e1000::dev_stats(idx);
+            let v = match leaf {
+                b"rx_bytes" => rb,
+                b"rx_packets" => rp,
+                b"tx_bytes" => tb,
+                b"tx_packets" => tp,
+                _ => 0,
+            };
+            let n = crate::sysfmt::fmt_u64(&mut buf, v);
+            sys_put(s, &buf, n);
+        }
+        SysEnt::PciFile(slot, leaf) => {
+            let bus = (slot >> 16) as u8;
+            let dev = ((slot >> 8) & 0xff) as u8;
+            let f = (slot & 0xff) as u8;
+            match leaf {
+                b"vendor" => {
+                    let n = crate::sysfmt::fmt_hexw(
+                        &mut buf,
+                        crate::pci::read16(bus, dev, f, 0x00) as u64,
+                        4,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                b"device" => {
+                    let n = crate::sysfmt::fmt_hexw(
+                        &mut buf,
+                        crate::pci::read16(bus, dev, f, 0x02) as u64,
+                        4,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                b"class" => {
+                    let class = ((crate::pci::read8(bus, dev, f, 0x0b) as u64) << 16)
+                        | ((crate::pci::read8(bus, dev, f, 0x0a) as u64) << 8)
+                        | crate::pci::read8(bus, dev, f, 0x09) as u64;
+                    let n = crate::sysfmt::fmt_hexw(&mut buf, class, 6);
+                    sys_put(s, &buf, n);
+                }
+                b"revision" => {
+                    let n = crate::sysfmt::fmt_hexw(
+                        &mut buf,
+                        crate::pci::read8(bus, dev, f, 0x08) as u64,
+                        2,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                b"subsystem_vendor" => {
+                    let n = crate::sysfmt::fmt_hexw(
+                        &mut buf,
+                        crate::pci::read16(bus, dev, f, 0x2c) as u64,
+                        4,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                b"subsystem_device" => {
+                    let n = crate::sysfmt::fmt_hexw(
+                        &mut buf,
+                        crate::pci::read16(bus, dev, f, 0x2e) as u64,
+                        4,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                b"irq" => {
+                    let n = crate::sysfmt::fmt_u64(
+                        &mut buf,
+                        crate::pci::read8(bus, dev, f, 0x3c) as u64,
+                    );
+                    sys_put(s, &buf, n);
+                }
+                // Enabled when the driver set the IO or MEM command
+                // bit (command_or) — the only enablement this
+                // kernel records.
+                b"enable" => {
+                    let cmd = crate::pci::read16(bus, dev, f, 0x04);
+                    let n = crate::sysfmt::fmt_u64(&mut buf, (cmd & 0x3 != 0) as u64);
+                    sys_put(s, &buf, n);
+                }
+                _ => {}
+            }
+        }
+        SysEnt::CpuTop(_) => {
+            let n = crate::sysfmt::fmt_cpu_range(&mut buf, crate::smp::cpu_count().max(1));
+            sys_put(s, &buf, n);
+        }
+        SysEnt::CpuFile(_) => s.puts(b"1\n"),
+    }
+}
+
+fn sys_open(path: &[u8]) -> Option<FdKind> {
+    let ent = sys_parse(path)?;
+    if matches!(ent, SysEnt::Dir) {
+        return None;
+    }
+    let buf = kalloc::alloc_frame()?;
+    let len = {
+        // SAFETY: buf is a fresh 4096-byte frame, physmap-reachable.
+        let dst = unsafe { core::slice::from_raw_parts_mut(crate::mm::pmap(buf) as *mut u8, 4096) };
+        let mut s = klib::seqbuf::SeqBuf::new(dst);
+        sys_fill(&ent, &mut s);
+        s.used()
+    };
+    // The fd's fstat reports the sysfs inode's own mode — every
+    // leaf is 0444 like /proc's generated files. The kind is the
+    // shared snapshot kind: /proc/self/fd/N for a sysfs OFD reads
+    // "anon_inode:[proc]" like it does for a /proc OFD today
+    // (pre-existing divergence, same class).
+    Some(FdKind::Proc {
+        buf,
+        len,
+        mode: 0o100444,
+    })
+}
+
 /// The canonical path a Dir OFD names — for dirfd resolution.
 pub fn fd_dir_path(fd: u64) -> Option<([u8; 128], usize)> {
     let t = cur_mut()?;
@@ -41896,6 +42668,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             // answers EACCES on Linux, not EOPNOTSUPP.
             return (-13i64) as u64; // EACCES
         }
+        if path == b"sys" || path.starts_with(b"sys/") {
+            // sysfs dirs aren't writable either — same EACCES.
+            return (-13i64) as u64; // EACCES
+        }
         if mount_ro(path) {
             return EROFS;
         }
@@ -42387,6 +43163,29 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             return (-12i64) as u64; // ENOMEM — the frame alloc failed
         };
         kind
+    } else if let Some(se) = sys_parse(path) {
+        // Generated /sys files are read-only like /proc's —
+        // checked BEFORE the snapshot frame is rendered so an
+        // EROFS/EEXIST miss never owns one. Directories parse as
+        // SysEnt::Dir and mint a Dir OFD here, like the dir arm
+        // below (this arm runs first, so it owns both shapes).
+        if matches!(se, SysEnt::Dir) {
+            if writing || flags & O_CREAT != 0 {
+                return EISDIR;
+            }
+            FdKind::Dir(DirPath::of(path))
+        } else {
+            if writing {
+                return EROFS;
+            }
+            if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+                return EEXIST;
+            }
+            let Some(kind) = sys_open(path) else {
+                return (-12i64) as u64; // ENOMEM — the frame alloc failed
+            };
+            kind
+        }
     } else if dir_exists(path) {
         // Cross-uid /proc DAC: /proc/<pid>/{fd,fdinfo} are the
         // owner-only enumeration class — Linux carries them 0500,
@@ -42410,9 +43209,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         }
         FdKind::Dir(DirPath::of(path))
     } else if flags & O_CREAT != 0 {
-        // procfs is fully synthetic — nothing may be created under
-        // it even though its pid dirs read as directories.
-        if path.starts_with(b"proc/") {
+        // procfs/sysfs are fully synthetic — nothing may be created
+        // under them even though their dirs read as directories.
+        if path.starts_with(b"proc/") || path.starts_with(b"sys/") {
             return EROFS;
         }
         // The parent must be a real directory; a file in a path
@@ -66310,6 +67109,224 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                 }
             }
         }
+    } else if dpath == b"sys" {
+        // /sys — the five top dirs.
+        for f in [b"kernel".as_slice(), b"block", b"class", b"devices", b"bus"] {
+            if n < names.len() {
+                names[n] = Some(f);
+                n += 1;
+            }
+        }
+    } else if let Some(rest) = dpath.strip_prefix(b"sys/") {
+        // /sys subtree — dynamic-name staging first, publish after
+        // (the sndbuf pattern: names[] borrows must outlive the
+        // fill loops). PCI names live in a static buffer: 64
+        // functions x 12 bytes is too much for this stack.
+        static mut SYS_PCIBUF: [[u8; 12]; 64] = [[0; 12]; 64];
+        let pcibuf = unsafe { &mut *core::ptr::addr_of_mut!(SYS_PCIBUF) };
+        let mut blkbuf = [[0u8; 8]; 24];
+        let mut blklen = [0usize; 24];
+        let mut partbuf = [[0u8; 12]; 16];
+        let mut partlen = [0usize; 16];
+        let mut cpubuf = [[0u8; 6]; 9];
+        if rest == b"kernel" {
+            for f in SYS_KFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"block" || rest == b"class/block" {
+            // One dir per live block device.
+            let mut bi = 0usize;
+            while bi < blkbuf.len() {
+                let Some(d) = sys_block_dev(bi) else {
+                    break;
+                };
+                blkbuf[bi][..d.nlen as usize].copy_from_slice(&d.name[..d.nlen as usize]);
+                blklen[bi] = d.nlen as usize;
+                bi += 1;
+            }
+            for i in 0..bi {
+                if n < names.len() {
+                    names[n] = Some(&blkbuf[i][..blklen[i]]);
+                    n += 1;
+                }
+            }
+        } else if let Some(dev) = rest
+            .strip_prefix(b"block/")
+            .or_else(|| rest.strip_prefix(b"class/block/"))
+        {
+            // /sys/block/<dev> — leaves + partition dirs; deeper is
+            // a partition dir's own leaves.
+            if !dev.contains(&b'/') {
+                for f in SYS_BFILES {
+                    if n < names.len() {
+                        names[n] = Some(f);
+                        n += 1;
+                    }
+                }
+                if let Some(d) = sys_block_by_name(dev) {
+                    let pfx = if d.major == 259 { b'p' } else { 0 };
+                    let parts = unsafe { &*core::ptr::addr_of!(DEV_PARTS) };
+                    let mut pi = 0usize;
+                    for want in 1..=15u8 {
+                        let Some(p) = parts.iter().flatten().find(|p| {
+                            p.major == d.major && p.drv == d.drv && p.part == want
+                        }) else {
+                            continue;
+                        };
+                        if pi >= partbuf.len() {
+                            break;
+                        }
+                        partlen[pi] = sys_part_name(
+                            &d.name[..d.nlen as usize],
+                            pfx,
+                            p.part,
+                            &mut partbuf[pi],
+                        );
+                        pi += 1;
+                    }
+                    for i in 0..pi {
+                        if n < names.len() {
+                            names[n] = Some(&partbuf[i][..partlen[i]]);
+                            n += 1;
+                        }
+                    }
+                }
+            } else {
+                let j = dev.iter().position(|&c| c == b'/').unwrap();
+                if dev[j + 1..].is_empty() || dev[j + 1..].contains(&b'/') {
+                    // A leaf path is not a directory — nothing to list.
+                } else {
+                    for f in SYS_BFILES {
+                        if n < names.len() {
+                            names[n] = Some(f);
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        } else if rest == b"class" {
+            for f in [b"net".as_slice(), b"block"] {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"class/net" {
+            for f in [b"lo".as_slice(), b"eth0"] {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if let Some(iface) = rest.strip_prefix(b"class/net/") {
+            if !iface.contains(&b'/') {
+                for f in SYS_NFILES {
+                    if n < names.len() {
+                        names[n] = Some(f);
+                        n += 1;
+                    }
+                }
+                if n < names.len() {
+                    names[n] = Some(b"statistics");
+                    n += 1;
+                }
+            } else if iface.strip_prefix(b"lo/").is_some_and(|r| r == b"statistics")
+                || iface.strip_prefix(b"eth0/").is_some_and(|r| r == b"statistics")
+            {
+                for f in SYS_SFILES {
+                    if n < names.len() {
+                        names[n] = Some(f);
+                        n += 1;
+                    }
+                }
+            }
+        } else if rest == b"devices" {
+            for f in [b"pci0000:00".as_slice(), b"system"] {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"devices/pci0000:00" || rest == b"bus/pci/devices" {
+            // One dir per live PCI function, by BDF name.
+            let mut slots = [0u32; 64];
+            let ns = sys_pci_walk(&mut slots);
+            for (i, s) in slots[..ns].iter().enumerate() {
+                sys_bdf_name(*s, &mut pcibuf[i]);
+            }
+            for i in 0..ns {
+                if n < names.len() {
+                    names[n] = Some(&pcibuf[i]);
+                    n += 1;
+                }
+            }
+        } else if let Some(bdf) = rest
+            .strip_prefix(b"devices/pci0000:00/")
+            .or_else(|| rest.strip_prefix(b"bus/pci/devices/"))
+        {
+            if !bdf.contains(&b'/') {
+                for f in SYS_PFILES {
+                    if n < names.len() {
+                        names[n] = Some(f);
+                        n += 1;
+                    }
+                }
+            }
+        } else if rest == b"devices/system" {
+            if n < names.len() {
+                names[n] = Some(b"cpu");
+                n += 1;
+            }
+        } else if rest == b"devices/system/cpu" {
+            for f in [b"online".as_slice(), b"possible"] {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+            let ncpu = crate::smp::cpu_count().max(1) as usize;
+            let mut cpulen = [0usize; 9];
+            for i in 0..ncpu.min(9) {
+                let cb = &mut cpubuf[i];
+                cb[..3].copy_from_slice(b"cpu");
+                // Decimal index, 1-2 digits (ncpu is capped at 8
+                // entries here; the parse accepts any N < ncpu).
+                if i < 10 {
+                    cb[3] = b'0' + i as u8;
+                    cpulen[i] = 4;
+                } else {
+                    cb[3] = b'0' + (i / 10) as u8;
+                    cb[4] = b'0' + (i % 10) as u8;
+                    cpulen[i] = 5;
+                }
+            }
+            for i in 0..ncpu.min(9) {
+                if n < names.len() {
+                    names[n] = Some(&cpubuf[i][..cpulen[i]]);
+                    n += 1;
+                }
+            }
+        } else if let Some(cpu) = rest.strip_prefix(b"devices/system/cpu/") {
+            if !cpu.contains(&b'/') {
+                if n < names.len() {
+                    names[n] = Some(b"online");
+                    n += 1;
+                }
+            }
+        } else if rest == b"bus" {
+            if n < names.len() {
+                names[n] = Some(b"pci");
+                n += 1;
+            }
+        } else if rest == b"bus/pci" {
+            if n < names.len() {
+                names[n] = Some(b"devices");
+                n += 1;
+            }
+        }
     }
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _data) in crate::cpio::entries(arc) {
@@ -71115,8 +72132,17 @@ fn ttou_gate() -> u64 {
 /// name to its index, 2 copies index's name to user buf, 3 is the
 /// count. The registry is the fstypes this kernel can serve:
 /// the seeded ramfs namespace, tmpfs, ramfs (both mountable),
-/// proc, devtmpfs, and ext2 (the disk adapter parses it).
-const SYSFS_FS: [&[u8]; 6] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs"];
+/// proc, devtmpfs, ext2 (the disk adapter parses it), and sysfs
+/// (mountable; the /sys virtual tree).
+const SYSFS_FS: [&[u8]; 7] = [
+    b"rustux",
+    b"tmpfs",
+    b"proc",
+    b"devtmpfs",
+    b"ext2",
+    b"ramfs",
+    b"sysfs",
+];
 
 pub fn sys_sysfs(option: u64, a2: u64, a3: u64, name: Option<&[u8]>) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
