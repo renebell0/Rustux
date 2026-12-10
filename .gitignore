@@ -24,3 +24,5 @@ kernel/src/ext2_test.img
 kernel/user/gsp-test.bin
 kernel/user/gsp-big.bin
 tools/jbd2-hosttest/target/
+
+tools/ext2w-hosttest/target/
