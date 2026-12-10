@@ -504,6 +504,9 @@ pub fn build_echo6(
 // ---- UDP over IPv4 ----
 
 pub const NH_UDP: u8 = 17;
+/// IPv4 next-header for ICMP (RFC 792) — error delivery to UDP
+/// sockets (run-616) keys on it in ip_demux.
+pub const NH_ICMP: u8 = 1;
 
 /// A validated UDP datagram. `cksum_field` is the wire value —
 /// in IPv4 a zero field legally means "no checksum"; when nonzero

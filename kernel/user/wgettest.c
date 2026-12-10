@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,6 +46,59 @@ static int nic_up(void) {
     return r >= 0;
 }
 
+/* Connected-UDP DNS probe (run-616): a valid A query for
+   deb.debian.org to slirp's resolver. Returns 1 if DNS answers,
+   0 if the environment reports DNS unreachable via ICMP (slirp
+   cannot forward: the cell sandbox refuses its unconnected UDP
+   with EPERM), -1 if the query just times out — ambiguous, so the
+   caller does NOT skip then; wget fails honestly instead, which
+   keeps a real RX breakage visible. Only a connected socket ever
+   sees the ICMP error (Linux udp_err). */
+static int dns_probe(void) {
+    static const uint8_t q[] = {
+        0x61, 0x61, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        3, 'd', 'e', 'b', 6, 'd', 'e', 'b', 'i', 'a', 'n',
+        3, 'o', 'r', 'g', 0, 0, 1, 0, 1,
+    };
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    if (u < 0) return -1;
+    struct sockaddr_in dns = {
+        .sin_family = AF_INET,
+        .sin_port = htons(53),
+        .sin_addr.s_addr = htonl(0x0a000203), /* 10.0.2.3 */
+    };
+    if (connect(u, (struct sockaddr *)&dns, sizeof(dns)) < 0) {
+        close(u);
+        return -1;
+    }
+    if (send(u, q, sizeof(q), 0) != (ssize_t)sizeof(q)) {
+        /* A send failing with an ICMP errno means the environment
+           already reported DNS unreachable -- a stale ICMP from the
+           nic_up() probe (same recycled ephemeral port) can latch
+           before this send (run-616 race). That is a skip, not a
+           timeout: the error IS the answer. */
+        int e = errno;
+        close(u);
+        if (e == ENETUNREACH || e == EHOSTUNREACH || e == ECONNREFUSED)
+            return 0;
+        return -1;
+    }
+    struct pollfd p = { u, POLLIN, 0 };
+    int pr = poll(&p, 1, 3000);
+    if (pr <= 0) {
+        close(u);
+        return -1;
+    }
+    uint8_t r[512];
+    ssize_t rl = recv(u, r, sizeof(r), 0);
+    close(u);
+    if (rl < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH ||
+                   errno == ECONNREFUSED))
+        return 0;
+    return rl > 12 ? 1 : -1;
+}
+
 /* Run busybox with the given argv; wait up to `secs` for exit.
    busybox's -T only covers the TCP/HTTP phase — its resolver polls
    with no backstop, so one dropped slirp DNS datagram wedges the
@@ -74,6 +128,11 @@ int main(void) {
 
     if (!nic_up()) {
         say("wgettest: no nic — skip (run-net attaches e1000e)\n");
+        return 0;
+    }
+
+    if (dns_probe() == 0) {
+        say("wgettest: slirp DNS unreachable (ICMP) — skip\n");
         return 0;
     }
 

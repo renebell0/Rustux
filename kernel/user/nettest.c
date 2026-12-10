@@ -271,17 +271,48 @@ int main(void) {
         .sin_port = htons(53),
         .sin_addr.s_addr = htonl(0x0a000203), /* 10.0.2.3 */
     };
-    ssize_t s = sendto(u, q, qlen, 0,
-                       (struct sockaddr *)&dns, sizeof(dns));
+    /* Connected UDP (Linux udp_err): slirp answers a DNS query it
+       cannot forward with ICMP destination-unreachable, and only a
+       connected socket ever sees that error -- an unconnected sendto
+       just times out in poll, which looks exactly like a broken RX
+       path. run-616: this cell's sandbox refuses slirp's unconnected
+       UDP forward with EPERM, so slirp reports net-unreachable for
+       every query; that is environmental, not a kernel bug, and the
+       test skips with the reason instead of failing. A timeout with
+       NO icmp error stays FAIL -- that is still a real RX breakage. */
+    int dcr = connect(u, (struct sockaddr *)&dns, sizeof(dns));
+    if (dcr < 0 && errno == EHOSTUNREACH) {
+        say("nettest: no nic — skip (run-net attaches e1000e)\n");
+        return 0;
+    }
+    check(dcr == 0, "dns connect");
+    ssize_t s = send(u, q, qlen, 0);
     if (s < 0 && errno == EHOSTUNREACH) {
         say("nettest: no nic — skip (run-net attaches e1000e)\n");
         return 0;
     }
-    check(s == qlen, "dns query sendto");
+    if (s < 0 && (errno == ENETUNREACH || errno == ECONNREFUSED)) {
+        /* Send failing with an ICMP errno: a stale ICMP for
+           this recycled ephemeral port already reported DNS
+           unreachable (run-616 race, same as wgettest's
+           probe). Skip, do not fail. */
+        say("nettest: slirp DNS unreachable (ICMP) -- skip\n");
+        close(u);
+        return 0;
+    }
+    check(s == qlen, "dns query send");
 
     uint8_t r[512];
     check(wait_fd(u, POLLIN, 5000) > 0, "dns reply poll");
     ssize_t rl = recvfrom(u, r, sizeof(r), 0, NULL, NULL);
+    if (rl < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH ||
+                   errno == ECONNREFUSED)) {
+        /* ICMP dest-unreachable from slirp: the environment cannot
+           forward DNS (run-616: sandbox EPERM on slirp's UDP). Skip. */
+        say("nettest: slirp DNS unreachable (ICMP) -- skip\n");
+        close(u);
+        return 0;
+    }
     check(rl > 12, "dns reply recvfrom");
     if (rl <= 12) { say("nettest: done\n"); return fails; }
 
