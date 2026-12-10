@@ -335,10 +335,11 @@ pub fn pcm_open(cn: usize, dev: u8, dir: usize) -> bool {
     }
     let slot = rt_slot(cn, dev, dir);
     let rts = unsafe { &mut *core::ptr::addr_of_mut!(PCM_RTS) };
-    if rts[slot].is_some() {
+    let Some(slot_rt) = rts.get_mut(slot) else { return false };
+    if slot_rt.is_some() {
         return false;
     }
-    rts[slot] = Some(PcmRt::new(dir, p.stream_id[dir]));
+    *slot_rt = Some(PcmRt::new(dir, p.stream_id[dir]));
     true
 }
 
@@ -346,9 +347,13 @@ pub fn pcm_open(cn: usize, dev: u8, dir: usize) -> bool {
 /// the stream (only when SET_PARAMS succeeded) and free the ring
 /// and staging pages.
 pub fn pcm_close(cn: usize, dev: u8, dir: usize) {
-    let slot = rt_slot(cn, dev, dir);
     let rts = unsafe { &mut *core::ptr::addr_of_mut!(PCM_RTS) };
-    let Some(rt) = rts[slot].take() else { return };
+    let Some(rt) = rts
+        .get_mut(rt_slot(cn, dev, dir))
+        .and_then(|s| s.take())
+    else {
+        return;
+    };
     if rt.dev_configured {
         crate::virtio::snd_pcm_cmd(crate::virtio::SND_R_PCM_RELEASE, rt.stream_id);
     }
@@ -527,7 +532,24 @@ pub fn pcm_hw_params(cn: usize, dev: u8, dir: usize, b: &[u8; 608]) -> Result<[u
     let Some(rt) = pcm_rt(cn, dev, dir) else { return Err(sp::EBADFD) };
     let Some(p) = pcm(cn, dev) else { return Err(sp::EBADFD) };
     let req = sp::HwReq::parse(b);
+    let was_configured = rt.dev_configured;
     let c = rt.rt.hw_params(&p.caps[dir], &req)?;
+    if was_configured {
+        // Repeat HW_PARAMS without HW_FREE (legal in ALSA — the
+        // core frees first): release the device stream and drop
+        // the old ring/staging before allocating the new ones,
+        // or the old pages leak (audit run-588).
+        crate::virtio::snd_pcm_cmd(crate::virtio::SND_R_PCM_RELEASE, rt.stream_id);
+        rt.dev_configured = false;
+        free_alloc(rt.ring, rt.ring_order);
+        free_alloc(rt.tx_page, rt.tx_order);
+        free_alloc(rt.rx_page, rt.rx_order);
+        rt.ring = 0;
+        rt.tx_page = 0;
+        rt.rx_page = 0;
+        rt.submitted = 0;
+        rt.rx_outstanding = 0;
+    }
     // Allocate the ring + TX staging before talking to the device.
     let ring_order = order_for(c.buffer_bytes);
     let Some(ring) = crate::kalloc::alloc_frames(ring_order as usize) else {

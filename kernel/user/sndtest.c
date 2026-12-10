@@ -288,6 +288,11 @@ int main(void) {
 
                 check(xioctl(pcm, PCM_HW_PARAMS, &hp) == 0,
                       "HW_PARAMS refined");
+                // Repeat HW_PARAMS without HW_FREE (legal in ALSA —
+                // the core frees first): must succeed and must not
+                // leak the old ring (audit run-588).
+                check(xioctl(pcm, PCM_HW_PARAMS, &hp) == 0,
+                      "HW_PARAMS repeat no leak");
                 // While open, the ctl PCM_INFO reports 0 available.
                 memset(&pi, 0, sizeof(pi));
                 pi.device = (unsigned)pb_dev;
