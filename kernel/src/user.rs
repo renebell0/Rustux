@@ -32538,9 +32538,6 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
-/// write(fd, buf, len) for non-console fds — pipes only; everything
-/// else (initrd files are read-only, dirs, stdin, read-end) is EBADF.
-/// Blocks when the ring can't take the write atomically.
 /// Apply one proc_dostring write to a writable /proc/sys/kernel
 /// OFD (hostname/domainname): validate the user range, apply to
 /// the caller's UTS namespace, refresh the snapshot frame so a
@@ -32599,6 +32596,9 @@ fn proc_sys_apply(
     r as u64
 }
 
+/// write(fd, buf, len) for non-console fds — pipes only; everything
+/// else (initrd files are read-only, dirs, stdin, read-end) is EBADF.
+/// Blocks when the ring can't take the write atomically.
 pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
