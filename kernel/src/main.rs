@@ -31,6 +31,7 @@ mod nvme;
 mod amlparse;
 mod nvdriver;
 mod virtio;
+mod virtio_mmio;
 mod elf;
 mod net;
 mod nt;
@@ -1429,13 +1430,24 @@ pub(crate) fn rustux_main(
     // Oracle for qemu (from the offline-validated prototype): 43 devices,
     // 72 methods, 7 opregions, 8 fields, 121 names, 15 scopes, 21 calls —
     // compared in the gate log, never hardcoded (real hardware differs).
+    // virtio-mmio platform windows (LNRO0005 devices), collected by
+    // the same AML walk for the mmio init below. Empty on q35.
+    let mut mmio_windows = amlparse::VirtioMmioCrs {
+        windows: [amlparse::MmioWindow {
+            base: 0,
+            len: 0,
+            irq: 0,
+        }; 8],
+        n_windows: 0,
+    };
     let aml_ok = match acpi::dsdt() {
         Some((phys, len)) => {
             let bytes = unsafe {
                 core::slice::from_raw_parts(crate::mm::pmap(phys) as *const u8, len as usize)
             };
             match amlparse::parse_aml_hb(&bytes[36..]) {
-                Ok((inv, hb)) => {
+                Ok((inv, hb, mmio)) => {
+                    mmio_windows = mmio;
                     kprintln!(
                         con,
                         "rustux: acpi: AML byte-exact dev={} meth={} opr={} fld={} nam={} scp={} cal={}",
@@ -1818,6 +1830,14 @@ pub(crate) fn rustux_main(
     if n_virtio > 0 {
         kprintln!(con, "rustux: virtio: {n_virtio} disk(s)");
     }
+    // virtio-mmio: the MMIO transport (spec 4.2) — ACPI-discovered
+    // LNRO0005 devices (none on q35) plus the loopback model disk
+    // the conformance selftest binds. Runs its own selftest first.
+    let (n_mmio, model_ok) = virtio_mmio::mmio_init(&mmio_windows, &bar_is_mmio);
+    if n_mmio > 0 {
+        kprintln!(con, "rustux: virtio-mmio: {n_mmio} real disk(s)");
+    }
+    kprintln!(con, "rustux: virtio-mmio: model disk {model_ok}");
     // NVMe: PCI MMIO storage (-device nvme). The driver logs its own
     // probe line; only the count matters here.
     let n_nvme = nvme::init(bar_is_mmio);
