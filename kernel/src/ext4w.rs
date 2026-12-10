@@ -679,6 +679,15 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         self.bitmap_free(grp.inode_bitmap, idx)?;
         self.patch_group_free(g, 0, 1, 0)?;
         self.patch_sb_free(0, 1)?;
+        // A dead inode must carry i_links_count 0: e2fsck treats
+        // any inode with links > 0 as in use, so a freed inode
+        // left at 1 (unlink's last link, or a create/mkdir
+        // rollback that never linked it) shows up as unattached
+        // + inode bitmap differences even though its bitmap bit
+        // is clear. Enforced here so every free path is covered.
+        let mut raw = self.read_inode_raw(ino)?;
+        wr16(&mut raw, 26, 0);
+        self.write_inode_raw(ino, &raw)?;
         Some(())
     }
 
@@ -711,9 +720,9 @@ impl<I: BlockIoMut> Ext4Fs<I> {
     pub fn write_inode_raw(&mut self, ino: u32, raw: &[u8]) -> Option<()> {
         let (blk, off) = self.inode_loc(ino)?;
         let s = self.slot_for(blk)?;
+        let n = (self.sb.inode_size as usize).min(raw.len());
         {
             let b = self.blk_mut(s)?;
-            let n = (self.sb.inode_size as usize).min(raw.len());
             b.get_mut(off..off + n)?.copy_from_slice(&raw[..n]);
         }
         self.mark_dirty(s);
@@ -831,10 +840,18 @@ fn ext_write(b: &mut [u8], i: usize, e: &ExtEnt) -> Option<()> {
     } else {
         e.len
     };
-    wr32(b, at, e.blk)?;
-    wr16(b, at + 4, raw_len as u16)?;
-    wr16(b, at + 6, (e.phys >> 32) as u16)?;
-    wr32(b, at + 8, e.phys as u32)?;
+    if !wr32(b, at, e.blk) {
+        return None;
+    }
+    if !wr16(b, at + 4, raw_len as u16) {
+        return None;
+    }
+    if !wr16(b, at + 6, (e.phys >> 32) as u16) {
+        return None;
+    }
+    if !wr32(b, at + 8, e.phys as u32) {
+        return None;
+    }
     Some(())
 }
 
@@ -848,10 +865,18 @@ fn idx_read(b: &[u8], i: usize) -> Option<(u32, u64)> {
 
 fn idx_write(b: &mut [u8], i: usize, blk: u32, leaf: u64) -> Option<()> {
     let at = 12 + i.checked_mul(12)?;
-    wr32(b, at, blk)?;
-    wr32(b, at + 4, leaf as u32)?;
-    wr16(b, at + 8, (leaf >> 32) as u16)?;
-    wr16(b, at + 10, 0)?;
+    if !wr32(b, at, blk) {
+        return None;
+    }
+    if !wr32(b, at + 4, leaf as u32) {
+        return None;
+    }
+    if !wr16(b, at + 8, (leaf >> 32) as u16) {
+        return None;
+    }
+    if !wr16(b, at + 10, 0) {
+        return None;
+    }
     Some(())
 }
 
@@ -1044,12 +1069,57 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 });
             }
         }
+        // No later extent in this leaf: the next one, if any,
+        // lives in a later leaf — a hole's `start` must be
+        // tree-wide, not leaf-local. (free_map's walk skipped to
+        // u32::MAX and stopped early on multi-leaf files, leaking
+        // every extent past the first leaf boundary.)
+        let start = self.next_extent_start(ino, &path, plen).unwrap_or(u32::MAX);
         Some(ExtHit {
             phys: 0,
-            start: u32::MAX,
+            start,
             len: 0,
             unwritten: false,
         })
+    }
+
+    /// First logical block of the next extent after the leaf
+    /// reached by `path[..plen]`, or `None` when there is none.
+    /// Walks up to the nearest ancestor with a following child,
+    /// then descends following child 0 to the next leaf.
+    fn next_extent_start(&mut self, ino: u32, path: &[PathEnt; 6], mut plen: usize) -> Option<u32> {
+        let mut buf = [0u8; MAX_BLOCK];
+        while plen > 0 {
+            let parent = path[plen - 1];
+            let len = self.read_node(ino, parent.loc, &mut buf)?;
+            let entries = eh_entries(&buf[..len])? as usize;
+            if parent.idx + 1 < entries {
+                let (_, mut child) = idx_read(&buf[..len], parent.idx + 1)?;
+                if child == 0 {
+                    return None;
+                }
+                let mut buf2 = [0u8; MAX_BLOCK];
+                for _ in 0..6 {
+                    let len2 = self.read_node(ino, NodeLoc::Block(child), &mut buf2)?;
+                    let depth = eh_depth(&buf2[..len2])?;
+                    let n = eh_entries(&buf2[..len2])? as usize;
+                    if n == 0 {
+                        return None;
+                    }
+                    if depth == 0 {
+                        return Some(ext_read(&buf2[..len2], 0)?.blk);
+                    }
+                    let (_, next) = idx_read(&buf2[..len2], 0)?;
+                    if next == 0 {
+                        return None;
+                    }
+                    child = next;
+                }
+                return None;
+            }
+            plen -= 1;
+        }
+        None
     }
 
     /// Logical -> physical block through the extent tree. 0 means a
@@ -2552,7 +2622,13 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             wr32(&mut raw, 12, self.now);
             self.write_inode_raw(ino, &raw)?;
         } else {
+            // Last link: the link count must go to 0 with dtime.
+            // Leaving i_links_count at 1 makes e2fsck treat the
+            // freed inode as in use (unattached inode + inode
+            // bitmap differences), even though its bitmap bit is
+            // clear — Linux drops i_nlink to 0 on the last unlink.
             wr32(&mut raw, 20, self.now); // dtime
+            wr16(&mut raw, 26, 0); // i_links_count
             self.write_inode_raw(ino, &raw)?;
             self.free_map(ino)?;
             self.free_inode(ino)?;
@@ -2707,7 +2783,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ext2::{MemIo, Super};
+    use crate::ext2::MemIo;
 
     /// A minimal hand-built ext4 image, 1 KiB blocks, 128 blocks,
     /// 128 inodes, 1 group: sb=1, gdt=2, block bitmap=3, inode
@@ -3300,13 +3376,17 @@ mod tests {
         }
         assert_eq!(fs.tree_depth(ino), Some(1));
         assert!(fs.sync(), "flush before measuring");
-        let (fb_mid, _) = free_counts(&img);
+        // free_counts(&img) cannot borrow img while fs holds it:
+        // the cached counter agrees with disk after sync.
+        let fb_mid = fs.free_blocks_count().expect("free mid");
         fs.unlink(2, b"deep.bin").expect("unlink deep");
         assert!(fs.sync());
         drop(fs);
         let (fb1, _) = free_counts(&img);
-        // The deep file held 8 data blocks + 1 leaf block; all return.
-        assert_eq!(fb1, fb_mid + 9, "data + leaf blocks freed");
+        // The deep file held 8 data blocks + 2 leaf blocks (8
+        // extents overflow the 4-entry root, so the split leaves
+        // two leaves); all return.
+        assert_eq!(fb1, fb_mid + 10, "data + leaf blocks freed");
         assert!(fb1 < fb0, "fragment files still hold blocks");
     }
 }
