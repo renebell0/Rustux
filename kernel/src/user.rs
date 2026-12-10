@@ -760,6 +760,38 @@ enum FdKind {
     /// A POSIX message queue descriptor — queue state lives in
     /// MQUEUES[id]; the descriptor only carries accmode/nonblock.
     MQueue(usize),
+/// What a /proc/<pid>/{uid_map,gid_map,setgroups} fd writes to —
+/// captured at open (the opener's creds, per upstream's
+/// file_ns_capable on the opener, R4/R17). `leaf`: 0 = uid_map,
+/// 1 = gid_map, 2 = setgroups; u8::MAX = not a map file. `ns` is
+/// the TARGET userns slot FROZEN at open (upstream's seq_file
+/// binds the ns at open, not the task): a task that unshares
+/// after opening still writes at its OLD ns — opening
+/// /proc/self/uid_map before unshare names the init ns, whose
+/// write EPERMs (no parent). The slot is pinned at open
+/// (usertab_share) and released at OFD teardown so a reaped
+/// target can't free it under a live fd.
+#[derive(Clone, Copy)]
+struct ProcMap {
+    leaf: u8,
+    /// Target userns slot, frozen at open.
+    ns: u8,
+    /// Opener's userns slot, kuid, kgid, and effective-cap bool —
+    /// file_ns_capable walks from the TARGET ns up to this ns.
+    opener_ns: u8,
+    opener_euid: u32,
+    opener_egid: u32,
+    opener_cap_eff: bool,
+}
+const PROC_MAP_NONE: ProcMap = ProcMap {
+    leaf: u8::MAX,
+    ns: 0,
+    opener_ns: 0,
+    opener_euid: 0,
+    opener_egid: 0,
+    opener_cap_eff: false,
+};
+
     /// A generated /proc file — contents are rendered into a
     /// kernel frame at open (Linux's seq_file snapshot model), so
     /// reads and stats see one consistent image even if the task
@@ -776,6 +808,12 @@ enum FdKind {
         /// init-userns identity map is fixed and no user namespace
         /// exists to write a map into.
         werr: u64,
+        /// Map-write target for /proc/<pid>/{uid_map,gid_map,
+        /// setgroups} fds (run-608, U1) — captured at open: the
+        /// target task slot and the OPENER's creds (ns, kuid, kgid,
+        /// cap_eff), which file_ns_capable (R4/R17) judges. Other
+        /// proc files carry PROC_MAP_NONE and keep werr semantics.
+        map: ProcMap,
     },
     /// /proc/<pid>/mem — a live seekable window into the target
     /// task's address space, NOT a snapshot: reads/writes translate
@@ -4149,6 +4187,12 @@ pub struct Task {
     /// task's own pidni; setns into a pid ns moves this, never
     /// pidni — the caller's own pid visibility is unchanged.
     pidcni: u8,
+    /// User namespace slot (run-608, U1) — index into USERTABS.
+    /// Slot 0 is the pinned init userns (identity map). The task's
+    /// kuids/kgids live in `uid`/`egid` (global ids); getuid and
+    /// friends translate them through this slot's maps, and
+    /// capable() walks the slot's parent chain.
+    userni: u8,
     /// ns-local pid in the task's own pid namespace (== pid in
     /// the root namespace); vppid is the parent's ns-local pid or
     /// 0 for the namespace init.
@@ -4223,6 +4267,19 @@ pub struct Task {
     ruid: u32,
     /// Saved uid — fork copies, exec snapshots the effective uid.
     suid: u32,
+    /// Capability sets in the collapsed model (run-608, U1): the
+    /// host oracle (R8/R16) shows capget and exercisable caps
+    /// follow the INHERITED creds, not the cred's full sets —
+    /// a nobody-parent's child reads eff=prm=0 even as euid 0 in
+    /// its ns, a root-parent's child reads full. /proc status
+    /// still shows FULL (the cred's sets), so these two bools are
+    /// what capget reports and capable() enforces. Fork/clone
+    /// copy them; a fresh userns child copies the creator's;
+    /// unshare/setns keep the caller's; setuid-family recomputes
+    /// cap_eff from cap_prm and the new euid-in-own-ns; exec
+    /// recomputes both from euid-in-own-ns (0 -> full, else empty).
+    cap_prm: bool,
+    cap_eff: bool,
     /// Effective gid — the gid family mirrors the uid triple
     /// (rgid/sgid below); spawn mints 0, the setgid family rewrites.
     egid: u32,
@@ -4804,6 +4861,11 @@ struct UtsTab {
     dlen: u8,
     node: [u8; 64],
     domain: [u8; 64],
+    /// Owning user-namespace slot (run-608, U1) — the userns of
+    /// the task that created this uts ns. sethostname's
+    /// CAP_SYS_ADMIN check and NS_GET_USERNS both read it; the
+    /// boot slot is owned by the init userns (0).
+    owner: u8,
 }
 const UTS_EMPTY: UtsTab = UtsTab {
     users: 0,
@@ -4811,6 +4873,7 @@ const UTS_EMPTY: UtsTab = UtsTab {
     dlen: 0,
     node: [0; 64],
     domain: [0; 64],
+    owner: 0,
 };
 const MAX_UTSTABS: usize = MAX_TASKS;
 const UTSI_NONE: u8 = u8::MAX;
@@ -4848,11 +4911,14 @@ fn utstab_alloc() -> Option<u8> {
 }
 
 /// unshare/CLONE_NEWUTS: copy src's names into a fresh slot.
-fn utstab_dup(src: u8) -> Option<u8> {
+/// The new ns is owned by the creator's userns, not src's owner
+/// (a task in a child userns unsharing UTS owns the new uts ns).
+fn utstab_dup(src: u8, owner: u8) -> Option<u8> {
     let i = utstab_alloc()?;
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
     ts[i as usize] = UtsTab {
         users: 1,
+        owner,
         ..ts[src as usize]
     };
     Some(i)
@@ -4880,8 +4946,11 @@ fn utstab_release(i: u8) {
 /// discipline as UTS; slot 0 is the pinned boot namespace.
 struct IpcTab {
     users: u8,
+    /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
+    /// reads it; boot slot owned by the init userns (0).
+    owner: u8,
 }
-const IPC_EMPTY: IpcTab = IpcTab { users: 0 };
+const IPC_EMPTY: IpcTab = IpcTab { users: 0, owner: 0 };
 const MAX_IPCTABS: usize = MAX_TASKS;
 const IPCI_NONE: u8 = u8::MAX;
 static mut IPCTABS: [IpcTab; MAX_IPCTABS] = [IPC_EMPTY; MAX_IPCTABS];
@@ -4905,9 +4974,12 @@ fn ipctab_alloc() -> Option<u8> {
     })
 }
 
-/// unshare/CLONE_NEWIPC: a fresh empty identity slot.
-fn ipctab_dup(_src: u8) -> Option<u8> {
-    ipctab_alloc()
+/// unshare/CLONE_NEWIPC: a fresh empty identity slot, owned by
+/// the creator's userns.
+fn ipctab_dup(_src: u8, owner: u8) -> Option<u8> {
+    let i = ipctab_alloc()?;
+    unsafe { (*core::ptr::addr_of_mut!(IPCTABS))[i as usize].owner = owner };
+    Some(i)
 }
 
 fn ipctab_share(i: u8) {
@@ -4923,8 +4995,11 @@ fn ipctab_share(i: u8) {
 /// down loopback, no routes) is no wire access at all.
 struct NetTab {
     users: u8,
+    /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
+    /// reads it; boot slot owned by the init userns (0).
+    owner: u8,
 }
-const NET_EMPTY: NetTab = NetTab { users: 0 };
+const NET_EMPTY: NetTab = NetTab { users: 0, owner: 0 };
 const MAX_NETTABS: usize = MAX_TASKS;
 const NETI_NONE: u8 = u8::MAX;
 static mut NETTABS: [NetTab; MAX_NETTABS] = [NET_EMPTY; MAX_NETTABS];
@@ -4948,9 +5023,12 @@ fn nettab_alloc() -> Option<u8> {
     })
 }
 
-/// unshare/CLONE_NEWNET: a fresh empty identity slot.
-fn nettab_dup(_src: u8) -> Option<u8> {
-    nettab_alloc()
+/// unshare/CLONE_NEWNET: a fresh empty identity slot, owned by
+/// the creator's userns.
+fn nettab_dup(_src: u8, owner: u8) -> Option<u8> {
+    let i = nettab_alloc()?;
+    unsafe { (*core::ptr::addr_of_mut!(NETTABS))[i as usize].owner = owner };
+    Some(i)
 }
 
 fn nettab_share(i: u8) {
@@ -5078,8 +5156,11 @@ fn ipc_cur() -> u8 {
 /// users-counted discipline; slot 0 pinned boot namespace.
 struct MntTab {
     users: u8,
+    /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
+    /// reads it; boot slot owned by the init userns (0).
+    owner: u8,
 }
-const MNT_EMPTY: MntTab = MntTab { users: 0 };
+const MNT_EMPTY: MntTab = MntTab { users: 0, owner: 0 };
 const MAX_MNTTABS: usize = MAX_TASKS;
 const MNTI_NONE: u8 = u8::MAX;
 static mut MNTTABS: [MntTab; MAX_MNTTABS] = [MNT_EMPTY; MAX_MNTTABS];
@@ -5104,8 +5185,11 @@ fn mnttab_alloc() -> Option<u8> {
 
 /// unshare/CLONE_NEWNS: a fresh identity; the tree copy happens
 /// in sys_unshare/clone paths where the mount table is in scope.
-fn mnttab_dup(_src: u8) -> Option<u8> {
-    mnttab_alloc()
+/// Owned by the creator's userns.
+fn mnttab_dup(_src: u8, owner: u8) -> Option<u8> {
+    let i = mnttab_alloc()?;
+    unsafe { (*core::ptr::addr_of_mut!(MNTTABS))[i as usize].owner = owner };
+    Some(i)
 }
 
 fn mnttab_share(i: u8) {
@@ -5154,10 +5238,14 @@ struct PidTab {
     users: u8,
     /// Next ns-local pid to mint — 1 is the namespace init.
     next_vpid: u64,
+    /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
+    /// reads it; boot slot owned by the init userns (0).
+    owner: u8,
 }
 const PIDT_EMPTY: PidTab = PidTab {
     users: 0,
     next_vpid: 1,
+    owner: 0,
 };
 const MAX_PIDTABS: usize = MAX_TASKS;
 const PIDNI_NONE: u8 = u8::MAX;
@@ -5171,12 +5259,13 @@ fn pidns_root() -> u8 {
     0
 }
 
-fn pidtab_alloc() -> Option<u8> {
+fn pidtab_alloc(owner: u8) -> Option<u8> {
     pidns_root();
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
     ts.iter().position(|x| x.users == 0).map(|i| {
         ts[i] = PIDT_EMPTY;
         ts[i].users = 1;
+        ts[i].owner = owner;
         i as u8
     })
 }
@@ -5197,6 +5286,294 @@ fn pidtab_release(i: u8) {
     }
 }
 
+/// One uid_gid_map extent — (first, lower_first, count) in
+/// upstream's terms. Stored `lower` is the KERNEL id (kuid/kgid):
+/// map_write translates the parent-ns id through the parent map
+/// before installing, so map/unmap compare against kuids directly.
+#[derive(Clone, Copy)]
+struct UserExtent {
+    first: u32,
+    lower: u32,
+    count: u32,
+}
+const USER_EXT_EMPTY: UserExtent = UserExtent {
+    first: 0,
+    lower: 0,
+    count: 0,
+};
+
+/// User namespace table (run-608, U1) — CLONE_NEWUSER. Same
+/// users-counted discipline as the other tables; slot 0 is the
+/// pinned init userns with the identity map ("0 0 4294967295")
+/// and USERNS_SETGROUPS_ALLOWED set. A fresh ns starts with
+/// EMPTY maps (reads 0 bytes, ids overflow to 65534) and inherits
+/// the setgroups flag from its parent; the parent writes the maps
+/// via /proc/<pid>/{uid_map,gid_map}. Bounded at 8 extents per
+/// map (upstream allows 340 — documented divergence, matching the
+/// rust-anything port's MAX_EXTENTS).
+const USER_MAX_EXTENTS: usize = 8;
+const USERNI_NONE: u8 = u8::MAX;
+struct UserTab {
+    users: u8,
+    /// Parent userns slot (u8::MAX = none, init ns only).
+    parent: u8,
+    /// Creator's kuid/kgid at creation (ns->owner/group).
+    owner: u32,
+    owner_gid: u32,
+    uid_ext: [UserExtent; USER_MAX_EXTENTS],
+    gid_ext: [UserExtent; USER_MAX_EXTENTS],
+    n_uid: u8,
+    n_gid: u8,
+    /// USERNS_SETGROUPS_ALLOWED — inherited at creation; "deny"
+    /// clears it one-way; "allow" after deny is EPERM; "deny"
+    /// after gid_map is EPERM. userns_may_setgroups() is
+    /// (n_gid != 0 && setgroups_allowed).
+    setgroups_allowed: bool,
+}
+const USER_EMPTY: UserTab = UserTab {
+    users: 0,
+    parent: u8::MAX,
+    owner: 0,
+    owner_gid: 0,
+    uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+    gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+    n_uid: 0,
+    n_gid: 0,
+    setgroups_allowed: false,
+};
+const MAX_USERTABS: usize = MAX_TASKS;
+static mut USERTABS: [UserTab; MAX_USERTABS] = [USER_EMPTY; MAX_USERTABS];
+
+/// Boot namespace handle: lazily seeds slot 0 with the identity
+/// maps and pins it with a permanent user count of 1, so release
+/// on the last real task never frees the root.
+fn user_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+    if ts[0].users == 0 {
+        ts[0] = UserTab {
+            users: 1,
+            parent: u8::MAX,
+            owner: 0,
+            owner_gid: 0,
+            uid_ext: {
+                let mut e = [USER_EXT_EMPTY; USER_MAX_EXTENTS];
+                e[0] = UserExtent {
+                    first: 0,
+                    lower: 0,
+                    count: u32::MAX,
+                };
+                e
+            },
+            gid_ext: {
+                let mut e = [USER_EXT_EMPTY; USER_MAX_EXTENTS];
+                e[0] = UserExtent {
+                    first: 0,
+                    lower: 0,
+                    count: u32::MAX,
+                };
+                e
+            },
+            n_uid: 1,
+            n_gid: 1,
+            setgroups_allowed: true,
+        };
+    }
+    0
+}
+
+fn usertab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(USERTABS))[i as usize].users += 1 };
+}
+
+fn usertab_release(i: u8) {
+    if i == USERNI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = USER_EMPTY;
+    }
+}
+
+/// Allocate a fresh user namespace: parent slot, creator kuid/kgid,
+/// flag inherited from the parent. Maps start empty (R2).
+fn usertab_alloc_new(parent: u8, owner: u32, owner_gid: u32) -> Option<u8> {
+    user_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+    let parent_flag = ts[parent as usize].setgroups_allowed;
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = UserTab {
+            users: 1,
+            parent,
+            owner,
+            owner_gid,
+            uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+            gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+            n_uid: 0,
+            n_gid: 0,
+            setgroups_allowed: parent_flag,
+        };
+        i as u8
+    })
+}
+
+/// Single-extent lookup: `forward` maps inner->outer (first->lower,
+/// map_id_down), else outer->inner (lower->first, map_id_up).
+/// None when the id has no mapping (overflow upstream).
+fn user_map_one(slot: u8, id: u32, forward: bool) -> Option<u32> {
+    let ts = unsafe { &*core::ptr::addr_of!(USERTABS) };
+    let tb = &ts[slot as usize];
+    for e in tb.uid_ext[..tb.n_uid as usize].iter() {
+        let (a, b) = if forward { (e.first, e.lower) } else { (e.lower, e.first) };
+        if id >= a && (id as u64) < a as u64 + e.count as u64 {
+            return Some(b + (id - a));
+        }
+    }
+    None
+}
+
+/// gid twin of user_map_one (the maps are separate tables).
+fn user_map_one_gid(slot: u8, id: u32, forward: bool) -> Option<u32> {
+    let ts = unsafe { &*core::ptr::addr_of!(USERTABS) };
+    let tb = &ts[slot as usize];
+    for e in tb.gid_ext[..tb.n_gid as usize].iter() {
+        let (a, b) = if forward { (e.first, e.lower) } else { (e.lower, e.first) };
+        if id >= a && (id as u64) < a as u64 + e.count as u64 {
+            return Some(b + (id - a));
+        }
+    }
+    None
+}
+
+/// from_kuid_munged: outer->inner, overflow 65534 when unmapped.
+/// Slot 0 is the identity map, so this is the identity there.
+fn user_unmap_uid(slot: u8, kuid: u32) -> u32 {
+    user_map_one(slot, kuid, false).unwrap_or(65534)
+}
+
+/// from_kgid_munged twin.
+fn user_unmap_gid(slot: u8, kgid: u32) -> u32 {
+    user_map_one_gid(slot, kgid, false).unwrap_or(65534)
+}
+
+/// kuid_has_mapping (R12): does this kuid have an id in the ns?
+fn user_kuid_mapped(slot: u8, kuid: u32) -> bool {
+    user_map_one(slot, kuid, false).is_some()
+}
+
+/// kgid_has_mapping twin (R12).
+fn user_kgid_mapped(slot: u8, kgid: u32) -> bool {
+    user_map_one_gid(slot, kgid, false).is_some()
+}
+
+/// from_kuid for map readback (R18): outer->inner, but unmapped
+/// prints (uid_t)-1 = 4294967295 — NOT the 65534 overflow that
+/// from_kuid_munged (getuid/status) uses.
+fn user_from_kuid(slot: u8, kuid: u32) -> u32 {
+    user_map_one(slot, kuid, false).unwrap_or(u32::MAX)
+}
+
+/// from_kgid twin.
+fn user_from_kgid(slot: u8, kgid: u32) -> u32 {
+    user_map_one_gid(slot, kgid, false).unwrap_or(u32::MAX)
+}
+
+/// make_kuid / make_kgid (R20): an id in the caller's userns ->
+/// kernel id. None when unmapped — the host answers EINVAL.
+fn user_map_uid(slot: u8, id: u32) -> Option<u32> {
+    user_map_one(slot, id, true)
+}
+
+/// make_kgid twin.
+fn user_map_gid(slot: u8, id: u32) -> Option<u32> {
+    user_map_one_gid(slot, id, true)
+}
+
+/// Recompute the effective caps after a successful euid change
+/// (R20): effective = permitted AND euid-is-0-in-own-ns. A
+/// nobody-parent's child (cap_prm false) stays capped-out even
+/// as euid 0 in its ns; a root-parent's child keeps full caps.
+fn caps_recompute_eff(t: &mut Task) {
+    t.cap_eff = t.cap_prm && user_unmap_uid(t.userni, t.uid) == 0;
+}
+
+/// Exec's cap recompute (R20, collapsed file-caps model): both
+/// sets follow euid-in-own-ns — 0 -> full, anything else empty.
+fn caps_exec_reset(t: &mut Task) {
+    let full = user_unmap_uid(t.userni, t.uid) == 0;
+    t.cap_prm = full;
+    t.cap_eff = full;
+}
+
+/// map_id_range_down for ONE extent: the whole [lower, lower+count)
+/// range must sit inside a single parent-map extent (upstream's
+/// map_id_range_down breaks on the first containing extent; union
+/// coverage across extents does NOT count). Returns the translated
+/// kernel-first id, or None.
+fn user_lower_translate(slot: u8, lower: u32, count: u32, is_gid: bool) -> Option<u32> {
+    let ts = unsafe { &*core::ptr::addr_of!(USERTABS) };
+    let tb = &ts[slot as usize];
+    let exts = if is_gid {
+        &tb.gid_ext[..tb.n_gid as usize]
+    } else {
+        &tb.uid_ext[..tb.n_uid as usize]
+    };
+    let end = lower as u64 + count as u64 - 1;
+    for e in exts {
+        let first = e.first as u64;
+        let last = first + e.count as u64 - 1;
+        if (lower as u64) >= first && end <= last {
+            return Some(e.lower + (lower - e.first));
+        }
+    }
+    None
+}
+
+/// userns_may_setgroups (R15): a gid map must exist AND the
+/// USERNS_SETGROUPS_ALLOWED flag must still be set.
+fn userns_may_setgroups(slot: u8) -> bool {
+    let ts = unsafe { &*core::ptr::addr_of!(USERTABS) };
+    let tb = &ts[slot as usize];
+    tb.n_gid != 0 && tb.setgroups_allowed
+}
+
+/// capable(): walk `target` up its parent chain to the caller's
+/// own userns; if reached, the caller's effective caps decide
+/// (collapsed model: one bool, cap_eff); hitting the init ns
+/// without reaching the caller's ns denies. This reproduces the
+/// host rules: caps never flow UP to an ancestor ns (sethostname
+/// from a child ns EPERMs even for a root-child), and a task's
+/// caps in its OWN ns are its inherited creds (R8/R16).
+fn task_capable(t: &Task, target: u8) -> bool {
+    let mut ns = target;
+    loop {
+        if ns == t.userni {
+            return t.cap_eff;
+        }
+        let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[ns as usize].parent };
+        if parent == u8::MAX {
+            return false;
+        }
+        ns = parent;
+    }
+}
+
+/// The owning user-namespace slot of an nsfs kind/slot — what
+/// NS_GET_USERNS reports. For USER it is the slot itself (a user
+/// ns owns itself; NS_GET_PARENT is the way to its parent).
+fn ns_owner(k: u8, i: u8) -> u8 {
+    match k {
+        NSK_UTS => unsafe { (*core::ptr::addr_of!(UTSTABS))[i as usize].owner },
+        NSK_IPC => unsafe { (*core::ptr::addr_of!(IPCTABS))[i as usize].owner },
+        NSK_NET => unsafe { (*core::ptr::addr_of!(NETTABS))[i as usize].owner },
+        NSK_MNT => unsafe { (*core::ptr::addr_of!(MNTTABS))[i as usize].owner },
+        NSK_PID => unsafe { (*core::ptr::addr_of!(PIDTABS))[i as usize].owner },
+        _ => i,
+    }
+}
+
 /// Namespace kinds for nsfs/setns — indexes into the per-type
 /// tables above, in /proc/<pid>/ns/ listing order is irrelevant;
 /// these are just our internal tags.
@@ -5205,7 +5582,8 @@ const NSK_IPC: u8 = 1;
 const NSK_NET: u8 = 2;
 const NSK_MNT: u8 = 3;
 const NSK_PID: u8 = 4;
-const NSK_COUNT: usize = 5;
+const NSK_USER: u8 = 5;
+const NSK_COUNT: usize = 6;
 
 /// The CLONE_NEW* flag each kind answers to — setns's nstype arg,
 /// the Landlock NAMESPACE_USE bitmask, and unshare's checks all
@@ -5216,10 +5594,11 @@ const NS_FLAG: [u64; NSK_COUNT] = [
     0x4000_0000, // NET
     0x0002_0000, // MNT
     0x2000_0000, // PID
+    0x1000_0000, // USER
 ];
 
 /// /proc/<pid>/ns/ leaf names, indexed by NSK_*.
-const NS_NAMES: [&[u8]; NSK_COUNT] = [b"uts", b"ipc", b"net", b"mnt", b"pid"];
+const NS_NAMES: [&[u8]; NSK_COUNT] = [b"uts", b"ipc", b"net", b"mnt", b"pid", b"user"];
 
 /// Pin a namespace-table slot for an nsfd — the fd's own ref.
 /// u8::MAX is every table's released-slot sentinel (a zombie
@@ -5235,6 +5614,7 @@ fn nsfd_share(k: u8, i: u8) {
         NSK_IPC => ipctab_share(i),
         NSK_NET => nettab_share(i),
         NSK_MNT => mnttab_share(i),
+        NSK_USER => usertab_share(i),
         _ => pidtab_share(i),
     }
 }
@@ -5249,6 +5629,7 @@ fn nsfd_release(k: u8, i: u8) {
         NSK_IPC => ipctab_release(i),
         NSK_NET => nettab_release(i),
         NSK_MNT => mnttab_release(i),
+        NSK_USER => usertab_release(i),
         _ => pidtab_release(i),
     }
 }
@@ -5264,6 +5645,7 @@ fn task_ns_slot(t: &Task, k: u8) -> u8 {
         NSK_IPC => t.ipci,
         NSK_NET => t.netni,
         NSK_MNT => t.mnti,
+        NSK_USER => t.userni,
         _ => t.pidcni,
     }
 }
@@ -5302,6 +5684,15 @@ fn ns_install(t: &mut Task, k: u8, i: u8) {
                 fs.cwdlen = 0;
                 fs.rootlen = 0;
             }
+        }
+        NSK_USER => {
+            // Unlike PID, the caller DOES migrate into a user ns —
+            // userns_install moves current's creds onto the target.
+            // Caps are kept, not granted: the caller needed
+            // CAP_SYS_ADMIN in the target to get here, and its
+            // inherited cap bools are already what capget reports.
+            let old = core::mem::replace(&mut t.userni, i);
+            usertab_release(old);
         }
         _ => {
             let old = core::mem::replace(&mut t.pidcni, i);
@@ -5380,12 +5771,12 @@ fn pidtab_next_vpid(i: u8) -> u64 {
 /// Decide the child's pidns slot (already refcounted): share the
 /// parent's, or mint a fresh one — refused (None) inside a non-root
 /// namespace, flat-only slice-1 rule.
-fn pidns_slot_for(pidni: u8, new_ns: bool) -> Option<u8> {
+fn pidns_slot_for(pidni: u8, new_ns: bool, owner: u8) -> Option<u8> {
     if new_ns {
         if pidni != 0 {
             return None;
         }
-        pidtab_alloc()
+        pidtab_alloc(owner)
     } else {
         pidtab_share(pidni);
         Some(pidni)
@@ -6827,6 +7218,12 @@ impl Task {
         pidtab_release(c);
     }
 
+    fn release_user(&mut self) {
+        let i = self.userni;
+        self.userni = USERNI_NONE;
+        usertab_release(i);
+    }
+
     fn release_secfilt(&mut self) {
         let m = self.filtmask;
         self.filtmask = 0;
@@ -6875,6 +7272,7 @@ impl Task {
         self.release_ipc();
         self.release_mnt();
         self.release_pidns();
+        self.release_user();
         aio_release_tgid(self.tgid);
         iop_release_tgid(self.tgid);
         ptrace_release_tracer(self.pid);
@@ -12276,6 +12674,8 @@ fn load(img: &[u8]) -> Option<Task> {
     pidtab_share(pidni);
     let pidcni = pidni;
     pidtab_share(pidcni);
+    let userni = user_root();
+    usertab_share(userni);
     let spawn_mask = crate::smp::online_mask();
     // Spawn placement (run-561): home the newborn on the
     // least-loaded allowed CPU so a spawn burst spreads at birth;
@@ -12299,6 +12699,7 @@ fn load(img: &[u8]) -> Option<Task> {
         mnti,
         pidni,
         pidcni,
+        userni,
         vpid: 0, // spawn() backfills pid/vpid/vppid once the pid exists
         vppid: 0,
         pidns_pending: false,
@@ -12340,6 +12741,8 @@ fn load(img: &[u8]) -> Option<Task> {
         uid: 0,
         ruid: 0,
         suid: 0,
+        cap_prm: true,
+        cap_eff: true,
         egid: 0,
         rgid: 0,
         sgid: 0,
@@ -16031,7 +16434,7 @@ pub fn sys_syncfs(fd: u64) -> u64 {
 /// Raw fork(2) syscall entry: fork() returns the global pid for
 /// internal consumers; the user-visible report is parent-ns.
 pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
-    let g = fork(ctx, false, false, false, false, false, false, false);
+    let g = fork(ctx, false, false, false, false, false, false, false, false);
     if (g as i64) < 0 {
         return g;
     }
@@ -16075,9 +16478,13 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_NEWNET: u64 = 0x4000_0000;
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
-    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000 | 0x0200_0000 | 0x1000_0000;
+    const CLONE_NEWUSER: u64 = 0x1000_0000;
+    // CGROUP 0x0200_0000 and TIME 0x0000_0080 are EINVAL here —
+    // USER is NOT in this mask: unshare(CLONE_NEWUSER) is
+    // implemented (run-608, U1) and unprivileged.
+    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000 | 0x0200_0000;
     const CLONE_NS_MASK: u64 =
-        CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID;
+        CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUSER;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
         | CLONE_SIGHAND
@@ -16098,8 +16505,20 @@ pub fn sys_unshare(flags: u64) -> u64 {
     if flags & CLONE_NEWPID != 0 && t.pidcni != 0 {
         return EINVAL;
     }
-    // Non-user namespaces require CAP_SYS_ADMIN (uid 0).
-    if flags & CLONE_NS_MASK != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN)) {
+    // Non-user namespaces require CAP_SYS_ADMIN (uid 0) —
+    // CLONE_NEWUSER is the exception: unprivileged creation is
+    // the point (R1), gated instead by R12 below (the creator's
+    // euid AND egid must be mapped in its current userns).
+    if flags & (CLONE_NS_MASK & !CLONE_NEWUSER) != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN)) {
+        return EPERM_;
+    }
+    // R12: creating a nested userns needs kuid_has_mapping AND
+    // kgid_has_mapping in the parent ns (host-verified: a task
+    // with no map, or with uid_map but no gid_map, gets EPERM).
+    if flags & CLONE_NEWUSER != 0
+        && (!user_kuid_mapped(t.userni, t.uid) || !user_kgid_mapped(t.userni, t.egid))
+    {
+
         return EPERM_;
     }
     // Landlock NAMESPACE_USE (ABI v12): each requested CLONE_NEW*
@@ -16111,6 +16530,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         CLONE_NEWNET,
         CLONE_NEWNS,
         CLONE_NEWPID,
+        CLONE_NEWUSER,
     ] {
         if flags & f != 0 && !ll_ns_allow(t, f) {
             return EPERM_;
@@ -16264,6 +16684,39 @@ pub fn sys_unshare(flags: u64) -> u64 {
     } else {
         None
     };
+    let nuserni = if flags & CLONE_NEWUSER != 0 {
+        // The new ns inherits the setgroups flag from the parent
+        // and starts with empty maps (R2); the creator's caps are
+        // KEPT — unshare grants nothing (R8). R12 already gated
+        // creation above.
+        let Some(n) = usertab_alloc_new(t.userni, t.uid, t.egid) else {
+            if let Some(x) = nmnti {
+                mnttab_release(x);
+            }
+            if let Some(x) = nnetni {
+                nettab_release(x);
+            }
+            if let Some(x) = nipci {
+                ipctab_release(x);
+            }
+            if let Some(x) = nutsi {
+                utstab_release(x);
+            }
+            if let Some(x) = nsigh {
+                sigtab_release(x);
+            }
+            if let Some(x) = nfsi {
+                fstab_release(x);
+            }
+            if let Some(x) = nfdi {
+                fdtab_release(x);
+            }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
     if let Some(n) = nfdi {
         let old = core::mem::replace(&mut t.fdi, n);
         fdtab_release(old);
@@ -16292,6 +16745,12 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let old = core::mem::replace(&mut t.mnti, n);
         mnttab_release(old);
     }
+    if let Some(n) = nuserni {
+        // unshare migrates the caller into the fresh ns; caps are
+        // unchanged (the caller keeps its inherited bools).
+        let old = core::mem::replace(&mut t.userni, n);
+        usertab_release(old);
+    }
     if flags & CLONE_NEWPID != 0 {
         t.pidns_pending = true;
     }
@@ -16311,7 +16770,7 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     const ESRCH: u64 = (-3i64) as u64;
-    const KNOWN: u64 = NS_FLAG[0] | NS_FLAG[1] | NS_FLAG[2] | NS_FLAG[3] | NS_FLAG[4];
+    const KNOWN: u64 = NS_FLAG[0] | NS_FLAG[1] | NS_FLAG[2] | NS_FLAG[3] | NS_FLAG[4] | NS_FLAG[5];
     let Some(t) = cur_mut() else { return EINVAL };
     // Resolve the descriptor's payload — EBADF for a dead fd,
     // EINVAL for a live fd that isn't an ns handle (upstream's
@@ -16352,8 +16811,8 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
                     return ESRCH;
                 };
                 // Snapshot the target's CURRENT slots in upstream's
-                // validate order: mnt, uts, ipc, pid, net.
-                for &k in &[NSK_MNT, NSK_UTS, NSK_IPC, NSK_PID, NSK_NET] {
+                // validate order: mnt, uts, ipc, pid, net, user.
+                for &k in &[NSK_MNT, NSK_UTS, NSK_IPC, NSK_PID, NSK_NET, NSK_USER] {
                     if flags & NS_FLAG[k as usize] == 0 {
                         continue;
                     }
@@ -16379,13 +16838,33 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
     // validate_nsset: per kind in order — Landlock
     // namespace_install (EPERM upstream), then the CAP_SYS_ADMIN
     // install check (uid 0 here), then mntns_install's
-    // single-threaded rule.
+    // single-threaded rule. USER differs: userns_install needs
+    // CAP_SYS_ADMIN in the DESTINATION userns (walk-up from the
+    // target to the caller's ns — task_capable), EINVAL when the
+    // target is the caller's own ns, and EINVAL when the caller
+    // is threaded or shares its fs — upstream's current->mm and
+    // fs_struct sharing rules.
     for &(k, i) in &plan[..np] {
         if !ll_ns_allow(t, NS_FLAG[k as usize]) {
             for &(k2, i2) in &plan[..np] {
                 nsfd_release(k2, i2);
             }
             return EPERM_;
+        }
+        if k == NSK_USER {
+            if i == t.userni || task_group_busy(t) || fs_users(t) != 1 {
+                for &(k2, i2) in &plan[..np] {
+                    nsfd_release(k2, i2);
+                }
+                return EINVAL;
+            }
+            if !task_capable(t, i) {
+                for &(k2, i2) in &plan[..np] {
+                    nsfd_release(k2, i2);
+                }
+                return EPERM_;
+            }
+            continue;
         }
         // CAP_SYS_ADMIN for every non-user namespace install (all
         // five kinds here are non-user upstream), plus CAP_SYS_CHROOT
@@ -18953,11 +19432,16 @@ fn uts_set(dst: &mut [u8; 64], dstlen: &mut usize, name: u64, len: u64) -> u64 {
 }
 
 /// sethostname(name, len): writes utsname's nodename slot.
+/// CAP_SYS_ADMIN in the userns that OWNS this uts ns (run-608,
+/// U1): a root-child inside a child userns has no caps over the
+/// host uts ns, so sethostname EPERMs there (host-verified).
 pub fn sys_sethostname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
-        return EPERM_; // CAP_SYS_ADMIN
+    let owner = unsafe { (*core::ptr::addr_of!(UTSTABS))[t.utsi as usize].owner };
+    if !task_capable(t, owner) || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN in the owning userns
+
     }
     let tb = utst(t);
     let UtsTab { nlen, node, .. } = tb;
@@ -18968,11 +19452,14 @@ pub fn sys_sethostname(name: u64, len: u64) -> u64 {
 }
 
 /// setdomainname(name, len): writes utsname's domainname slot.
+/// Same owning-userns CAP_SYS_ADMIN rule as sethostname.
 pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
-        return EPERM_; // CAP_SYS_ADMIN
+    let owner = unsafe { (*core::ptr::addr_of!(UTSTABS))[t.utsi as usize].owner };
+    if !task_capable(t, owner) || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN in the owning userns
+
     }
     let tb = utst(t);
     let UtsTab { dlen, domain, .. } = tb;
@@ -21472,10 +21959,55 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             };
             perf_ioctl(pidx, req, arg)
         }
-        // nsfs ioctls — NS_GET_NSTYPE (_IO(NSIO,1)) reports the
-        // namespace's CLONE_NEW* type; gated on NsFd like Linux's
-        // file-ops check (ENOTTY on every other kind).
+        // nsfs ioctls (run-608, U1) — the numbers are upstream's
+        // nsfs.h, NOT the old 0xb701-as-NSTYPE mapping (0xb701 is
+        // NS_GET_USERNS upstream; nstest.c asserted the wrong
+        // number and is fixed with this): 0xb701 NS_GET_USERNS
+        // (fd of the owning userns), 0xb702 NS_GET_PARENT (fd of
+        // the parent userns — USER fds only, init has none ->
+        // EINVAL), 0xb703 NS_GET_NSTYPE (the CLONE_NEW* flag),
+        // 0xb704 NS_GET_OWNER_UID (the creator's uid, translated
+        // into the caller's ns — USER fds only, else EINVAL).
+        // All gated on NsFd like Linux's file-ops check (ENOTTY
+        // on every other kind). The returned fds are real NsFd
+        // pins (anon_fd), so close() releases the userns.
         0xb701 => {
+            let FdKind::NsFd { k, i } = &o.kind else {
+                return ENOTTY_;
+            };
+            let (k, i) = (*k, *i);
+            let oi = if k == NSK_USER {
+                i
+            } else {
+                ns_owner(k, i)
+            };
+            let fd = anon_fd(FdKind::NsFd { k: NSK_USER, i: oi }, false);
+            if (fd as i64) < 0 {
+                fd
+            } else {
+                fd as u64
+            }
+        }
+        0xb702 => {
+            let FdKind::NsFd { k, i } = &o.kind else {
+                return ENOTTY_;
+            };
+            let (k, i) = (*k, *i);
+            if k != NSK_USER {
+                return EINVAL;
+            }
+            let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[i as usize].parent };
+            if parent == u8::MAX {
+                return EINVAL;
+            }
+            let fd = anon_fd(FdKind::NsFd { k: NSK_USER, i: parent }, false);
+            if (fd as i64) < 0 {
+                fd
+            } else {
+                fd as u64
+            }
+        }
+        0xb703 => {
             let FdKind::NsFd { k, .. } = &o.kind else {
                 return ENOTTY_;
             };
@@ -21484,6 +22016,25 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             // SAFETY: arg validated writable for 4 bytes.
             unsafe { (arg as *mut u32).write_unaligned(NS_FLAG[*k as usize] as u32) };
+            0
+        }
+        0xb704 => {
+            let FdKind::NsFd { k, i } = &o.kind else {
+                return ENOTTY_;
+            };
+            let (k, i) = (*k, *i);
+            if k != NSK_USER {
+                return EINVAL;
+            }
+            if !range_ok_w(arg, 4) {
+                return EFAULT;
+            }
+            let owner = unsafe { (*core::ptr::addr_of!(USERTABS))[i as usize].owner };
+            let cns = cur_mut().map(|c| c.userni).unwrap_or(0);
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe {
+                (arg as *mut u32).write_unaligned(user_unmap_uid(cns, owner));
+            }
             0
         }
         // ALSA — 'U'(0x55) control requests and 'A'(0x41) PCM
@@ -21922,6 +22473,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
     const CLONE_NEWNET: u64 = 0x4000_0000;
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
+    const CLONE_NEWUSER: u64 = 0x1000_0000;
     const KNOWN: u64 = SIGMASK
         | CLONE_FILES
         | CLONE_SIGHAND
@@ -21935,6 +22487,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
         | CLONE_NEWNET
         | CLONE_NEWNS
         | CLONE_NEWPID
+        | CLONE_NEWUSER
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID;
@@ -21983,15 +22536,26 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             return EINVAL;
         }
     }
+    // CLONE_NEWUSER is the exception to the CAP_SYS_ADMIN gate:
+    // unprivileged creation is the point (R1), gated instead by
+    // R12 (euid AND egid mapped in the caller's userns).
     if flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID) != 0
         && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_ADMIN))
     {
         return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
     }
+    if flags & CLONE_NEWUSER != 0
+        && cur_mut().is_some_and(|t| {
+            !user_kuid_mapped(t.userni, t.uid) || !user_kgid_mapped(t.userni, t.egid)
+        })
+    {
+        return (-1i64) as u64; // EPERM — R12: ids unmapped in parent ns
+    }
     // Landlock NAMESPACE_USE (ABI v12) — same per-type check as
     // sys_unshare; clone3 funnels through here too.
-    let ns_flags =
-        flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID);
+    let ns_flags = flags
+        & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID
+            | CLONE_NEWUSER);
     if ns_flags != 0
         && cur_mut().is_some_and(|t| {
             [
@@ -22000,6 +22564,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
                 CLONE_NEWNET,
                 CLONE_NEWNS,
                 CLONE_NEWPID,
+                CLONE_NEWUSER,
             ]
             .iter()
             .any(|f| ns_flags & f != 0 && !ll_ns_allow(t, *f))
@@ -22026,6 +22591,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             flags & CLONE_NEWNET != 0,
             flags & CLONE_NEWNS != 0,
             flags & CLONE_NEWPID != 0,
+            flags & CLONE_NEWUSER != 0,
         )
     } else {
         fork(
@@ -22037,6 +22603,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             flags & CLONE_NEWNET != 0,
             flags & CLONE_NEWNS != 0,
             flags & CLONE_NEWPID != 0,
+            flags & CLONE_NEWUSER != 0,
         )
     };
     if (child as i64) < 0 {
@@ -22138,6 +22705,7 @@ pub fn sys_clone(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, t
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
     let child = clone_vm(
         ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false, false, false,
+        false,
     );
     if (child as i64) < 0 {
         return child;
@@ -22209,6 +22777,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x4000_0000 // CLONE_NEWNET
         | 0x0002_0000 // CLONE_NEWNS
         | 0x2000_0000 // CLONE_NEWPID
+        | 0x1000_0000 // CLONE_NEWUSER
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
@@ -24649,6 +25218,7 @@ fn ns_slot_live(k: u8, i: usize) -> bool {
         NSK_IPC => unsafe { (*core::ptr::addr_of!(IPCTABS))[i].users != 0 },
         NSK_NET => unsafe { (*core::ptr::addr_of!(NETTABS))[i].users != 0 },
         NSK_MNT => unsafe { (*core::ptr::addr_of!(MNTTABS))[i].users != 0 },
+        NSK_USER => unsafe { (*core::ptr::addr_of!(USERTABS))[i].users != 0 },
         _ => unsafe { (*core::ptr::addr_of!(PIDTABS))[i].users != 0 },
     }
 }
@@ -24685,18 +25255,29 @@ pub fn sys_listns(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
         return EINVAL_;
     }
     // (kind, enum ns_type bit) — MNT 1<<17, UTS 1<<26, IPC 1<<27,
-    // PID 1<<29, NET 1<<30. USER/CGROUP/TIME can't exist here.
+    // PID 1<<29, NET 1<<30, USER 1<<25. CGROUP/TIME can't exist here.
     const KINDS: [(u8, u32); NSK_COUNT] = [
         (NSK_UTS, 1 << 26),
         (NSK_IPC, 1 << 27),
         (NSK_NET, 1 << 30),
         (NSK_MNT, 1 << 17),
         (NSK_PID, 1 << 29),
+        (NSK_USER, 1 << 25),
     ];
     // user_ns_id: 0 lists everything, LISTNS_CURRENT_USER(-1) the
-    // caller's userns — init here, which owns every slot. Any
-    // other value names a userns that cannot exist: no ids.
-    let user_ok = userns_id == 0 || userns_id == u64::MAX;
+    // caller's userns — init here, which owns every slot. Any other
+    // value must name a user namespace by its ns_id (kind<<32|slot
+    // with kind USER); anything else names a userns that cannot
+    // exist: no ids. A named userns filters to the slots it owns
+    // (ns_owner); a user ns is owned by itself for this purpose.
+    let user_filter: Option<u8> = if userns_id == 0 || userns_id == u64::MAX {
+        None
+    } else if userns_id >> 32 == NSK_USER as u64 && (userns_id as u8) < MAX_TASKS as u8 {
+        Some(userns_id as u8)
+    } else {
+        Some(u8::MAX)
+    };
+    let user_ok = user_filter.is_none() || user_filter != Some(u8::MAX);
     if nr > 0 && !range_ok_w(ids, nr.saturating_mul(8)) {
         return EFAULT_;
     }
@@ -24711,6 +25292,11 @@ pub fn sys_listns(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
         for i in 0..MAX_TASKS {
             if !ns_slot_live(k, i) {
                 continue;
+            }
+            if let Some(uf) = user_filter {
+                if ns_owner(k, i as u8) != uf {
+                    continue;
+                }
             }
             let id = (k as u64) << 32 | i as u64;
             if id <= last {
@@ -27696,46 +28282,57 @@ pub fn sys_getgroups(n: u64, list: u64) -> u64 {
             return EFAULT_;
         }
         for i in 0..cnt {
-            let g = t.groups[i as usize];
+            // from_kgid_munged: groups read back in the caller's ns.
+            let g = user_unmap_gid(t.userni, t.groups[i as usize]);
             write_task_u32(t.pml4, list + i * 4, g);
         }
     }
     cnt
 }
 
-/// getuid(102)/geteuid(107): the task's uid — spawn mints 0
-/// (root), the setuid family stores a new one. Single-slot
-/// model: real/effective/saved collapse to t.uid, so both
-/// callers read the same value.
+/// getuid(102)/geteuid(107): the task's uid IN THE CALLER'S
+/// userns (from_kuid_munged — unmapped reads 65534). Slot 0 is
+/// the identity map, so init-ns callers see the raw kuid.
 pub fn sys_getuid() -> u64 {
-    cur_mut().map(|t| t.uid as u64).unwrap_or(0)
+    cur_mut()
+        .map(|t| user_unmap_uid(t.userni, t.uid) as u64)
+        .unwrap_or(0)
 }
 /// geteuid(107): effective uid — the same slot as the real one.
 pub fn sys_geteuid() -> u64 {
     sys_getuid()
 }
-/// getgid(104)/getegid(108): no gid field exists — the single-
-/// user model runs as group 0, like a never-switched root.
+/// getgid(104)/getegid(108): the gid triple, translated into the
+/// caller's userns the same way (overflow 65534 when unmapped).
 pub fn sys_getgid() -> u64 {
-    cur_mut().map(|t| t.rgid as u64).unwrap_or(0)
+    cur_mut()
+        .map(|t| user_unmap_gid(t.userni, t.rgid) as u64)
+        .unwrap_or(0)
 }
 /// getegid(108): effective gid.
 pub fn sys_getegid() -> u64 {
-    cur_mut().map(|t| t.egid as u64).unwrap_or(0)
+    cur_mut()
+        .map(|t| user_unmap_gid(t.userni, t.egid) as u64)
+        .unwrap_or(0)
 }
 
-/// setuid(105): every task runs with CAP_SETUID (the uid-0
-/// model), so any uid is permitted and stored — getuid then
-/// reports it. Linux uid_valid rejects (uid_t)-1.
+/// setuid(105): the argument is an id IN THE CALLER'S userns —
+/// make_kuid translates it (unmapped -> EINVAL, R20); the
+/// permission matrix then runs on kuids. Privilege is CAP_SETUID
+/// (cap_eff), not euid 0 — a nobody-parent's child is euid 0 in
+/// its ns yet capped-out (R8). A successful change recomputes
+/// cap_eff from the new euid-in-own-ns.
 pub fn sys_setuid(uid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     if uid >= u32::MAX as u64 {
         return EINVAL_;
     }
-    let new = uid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid == 0 {
+    let Some(new) = user_map_uid(t.userni, uid as u32) else {
+        return EINVAL_;
+    };
+    if t.cap_eff {
         // CAP_SETUID: root's setuid rewrites all three slots — but
         // only when the new uid is outside the caller's own triple
         // (upstream capable() is what lets root reach a foreign uid;
@@ -27743,35 +28340,43 @@ pub fn sys_setuid(uid: u64) -> u64 {
         if new != t.ruid && new != t.uid && new != t.suid && !ll_cap_allow(t, CAP_SETUID) {
             return EPERM_;
         }
+
         t.uid = new;
         t.ruid = new;
         t.suid = new;
+        caps_recompute_eff(t);
         return 0;
     }
     if new == t.ruid || new == t.uid || new == t.suid {
         t.uid = new;
+        caps_recompute_eff(t);
         return 0;
     }
     EPERM_ // unprivileged: only ruid/euid/suid are reachable
 }
 /// setgid(106): mirrors the setuid permission matrix on the gid
-/// triple — root rewrites all three slots; unprivileged callers may
-/// only reach their own rgid/egid/sgid values, into egid.
+/// triple — CAP_SETGID (cap_eff) rewrites all three slots;
+/// unprivileged callers may only reach their own rgid/egid/sgid
+/// values, into egid. The argument is an id in the caller's
+/// userns (unmapped -> EINVAL).
 pub fn sys_setgid(gid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     if gid >= u32::MAX as u64 {
         return EINVAL_;
     }
-    let new = gid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid == 0 {
+    let Some(new) = user_map_gid(t.userni, gid as u32) else {
+        return EINVAL_;
+    };
+    if t.cap_eff {
         // CAP_SETGID: root's setgid rewrites all three slots — but
         // only when the new gid is outside the caller's own triple
         // (upstream capable() is what lets root reach a foreign gid).
         if new != t.rgid && new != t.egid && new != t.sgid && !ll_cap_allow(t, CAP_SETGID) {
             return EPERM_;
         }
+
         t.egid = new;
         t.rgid = new;
         t.sgid = new;
@@ -27786,7 +28391,10 @@ pub fn sys_setgid(gid: u64) -> u64 {
 
 /// setreuid(113): -1 keeps a slot; the effective uid becomes the
 /// last specified of (ruid, euid) — Linux applies ruid then
-/// euid, so euid wins the collapse.
+/// euid, so euid wins the collapse. Arguments are ids in the
+/// caller's userns (unmapped -> EINVAL); the matrix runs on
+/// kuids and privilege is CAP_SETUID (cap_eff). A successful
+/// change recomputes cap_eff from the new euid-in-own-ns.
 pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
@@ -27798,9 +28406,21 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     let ke = e32 == u32::MAX;
     let Some(t) = cur_mut() else { return EINVAL_ };
     let (or, oe, os) = (t.ruid, t.uid, t.suid);
-    let nr = if kr { or } else { r32 };
-    let ne = if ke { oe } else { e32 };
-    if oe != 0 {
+    let Some(nr) = (if kr {
+        Some(or)
+    } else {
+        user_map_uid(t.userni, r32)
+    }) else {
+        return EINVAL_;
+    };
+    let Some(ne) = (if ke {
+        Some(oe)
+    } else {
+        user_map_uid(t.userni, e32)
+    }) else {
+        return EINVAL_;
+    };
+    if !t.cap_eff {
         // Unprivileged: every rewritten slot must already hold one
         // of the process's own ruid/euid/suid values.
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
@@ -27820,11 +28440,13 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     if !kr || (!ke && ne != or) {
         t.suid = ne;
     }
+    caps_recompute_eff(t);
     0
 }
 /// setregid(114): mirrors setreuid on the gid slots — -1 keeps;
 /// unprivileged rewrites must stay within the caller's own triple;
-/// sgid follows like Linux.
+/// sgid follows like Linux. Arguments are ids in the caller's
+/// userns (unmapped -> EINVAL); privilege is CAP_SETGID.
 pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let r32 = rgid as u32;
@@ -27833,9 +28455,21 @@ pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
     let ke = e32 == u32::MAX;
     let Some(t) = cur_mut() else { return EINVAL };
     let (or, oe, os) = (t.rgid, t.egid, t.sgid);
-    let nr = if kr { or } else { r32 };
-    let ne = if ke { oe } else { e32 };
-    if t.uid != 0 {
+    let Some(nr) = (if kr {
+        Some(or)
+    } else {
+        user_map_gid(t.userni, r32)
+    }) else {
+        return EINVAL;
+    };
+    let Some(ne) = (if ke {
+        Some(oe)
+    } else {
+        user_map_gid(t.userni, e32)
+    }) else {
+        return EINVAL;
+    };
+    if !t.cap_eff {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
@@ -27856,16 +28490,37 @@ pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
 
 /// setresuid(117): three -1-means-keep slots; the effective
 /// result collapses like setreuid (euid, then ruid, then suid).
+/// Arguments are ids in the caller's userns (unmapped -> EINVAL);
+/// the matrix runs on kuids and privilege is CAP_SETUID. A
+/// successful change recomputes cap_eff from the new euid.
 pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     let (r32, e32, s32) = (ruid as u32, euid as u32, suid as u32);
     let Some(t) = cur_mut() else { return EINVAL_ };
     let (or, oe, os) = (t.ruid, t.uid, t.suid);
-    let nr = if r32 == u32::MAX { or } else { r32 };
-    let ne = if e32 == u32::MAX { oe } else { e32 };
-    let ns = if s32 == u32::MAX { os } else { s32 };
-    if oe != 0 {
+    let Some(nr) = (if r32 == u32::MAX {
+        Some(or)
+    } else {
+        user_map_uid(t.userni, r32)
+    }) else {
+        return EINVAL_;
+    };
+    let Some(ne) = (if e32 == u32::MAX {
+        Some(oe)
+    } else {
+        user_map_uid(t.userni, e32)
+    }) else {
+        return EINVAL_;
+    };
+    let Some(ns) = (if s32 == u32::MAX {
+        Some(os)
+    } else {
+        user_map_uid(t.userni, s32)
+    }) else {
+        return EINVAL_;
+    };
+    if !t.cap_eff {
         for v in [nr, ne, ns] {
             if v != or && v != oe && v != os {
                 return EPERM_;
@@ -27882,22 +28537,43 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     t.ruid = nr;
     t.uid = ne;
     t.suid = ns;
+    caps_recompute_eff(t);
     0
 }
 /// setresgid(119): mirrors setresuid on the gid triple — -1 keeps a
 /// slot; unprivileged callers may only shuffle values already held
-/// in their own rgid/egid/sgid.
+/// in their own rgid/egid/sgid. Arguments are ids in the caller's
+/// userns (unmapped -> EINVAL); privilege is CAP_SETGID.
 pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let (r32, e32, s32) = (rgid as u32, egid as u32, sgid as u32);
     let Some(t) = cur_mut() else { return EINVAL };
     let (or, oe, os) = (t.rgid, t.egid, t.sgid);
-    let nr = if r32 == u32::MAX { or } else { r32 };
-    let ne = if e32 == u32::MAX { oe } else { e32 };
-    let ns = if s32 == u32::MAX { os } else { s32 };
-    // CAP_SETGID is uid-0 in the collapsed capability model — unlike
-    // the uid matrix, an egid of 0 is NOT itself the privilege.
-    if t.uid != 0 {
+    let Some(nr) = (if r32 == u32::MAX {
+        Some(or)
+    } else {
+        user_map_gid(t.userni, r32)
+    }) else {
+        return EINVAL;
+    };
+    let Some(ne) = (if e32 == u32::MAX {
+        Some(oe)
+    } else {
+        user_map_gid(t.userni, e32)
+    }) else {
+        return EINVAL;
+    };
+    let Some(ns) = (if s32 == u32::MAX {
+        Some(os)
+    } else {
+        user_map_gid(t.userni, s32)
+    }) else {
+        return EINVAL;
+    };
+    // CAP_SETGID is cap_eff in the collapsed capability model —
+    // unlike the uid matrix, an egid of 0 is NOT itself the
+    // privilege.
+    if !t.cap_eff {
         for v in [nr, ne, ns] {
             if v != or && v != oe && v != os {
                 return EPERM_;
@@ -27920,7 +28596,8 @@ pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
 /// getresuid(118)/getresgid(120): write the r/e/s triple to
 /// three user u32s — EFAULT on ANY bad pointer (Linux validates
 /// all three before storing, so a partial write never lands).
-/// uid reports t.uid thrice; gid reports the group-0 triple.
+/// Each slot is translated into the caller's userns (unmapped
+/// reads 65534).
 pub fn sys_getresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const ESRCH_: u64 = (-3i64) as u64;
@@ -27928,12 +28605,12 @@ pub fn sys_getresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    write_task_u32(t.pml4, ruid, t.ruid);
-    write_task_u32(t.pml4, euid, t.uid);
-    write_task_u32(t.pml4, suid, t.suid);
+    write_task_u32(t.pml4, ruid, user_unmap_uid(t.userni, t.ruid));
+    write_task_u32(t.pml4, euid, user_unmap_uid(t.userni, t.uid));
+    write_task_u32(t.pml4, suid, user_unmap_uid(t.userni, t.suid));
     0
 }
-/// getresgid(120): the group-0 triple.
+/// getresgid(120): the group triple, translated the same way.
 pub fn sys_getresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const ESRCH_: u64 = (-3i64) as u64;
@@ -27941,18 +28618,22 @@ pub fn sys_getresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    write_task_u32(t.pml4, rgid, t.rgid);
-    write_task_u32(t.pml4, egid, t.egid);
-    write_task_u32(t.pml4, sgid, t.sgid);
+    write_task_u32(t.pml4, rgid, user_unmap_gid(t.userni, t.rgid));
+    write_task_u32(t.pml4, egid, user_unmap_gid(t.userni, t.egid));
+    write_task_u32(t.pml4, sgid, user_unmap_gid(t.userni, t.sgid));
     0
 }
 
-/// setgroups(116): root (CAP_SETGID) stores the supplementary list;
-/// fork inherits it, exec preserves it, and setuid drops do NOT
-/// clear it — matching Linux, where the list is credential-state
-/// independent of the uid slots. The table is bounded at 32 — a
-/// smaller NGROUPS_MAX than Linux's 65536, documented divergence:
-/// a larger list EINVALs rather than truncating silently.
+/// setgroups(116): CAP_SETGID (cap_eff) stores the supplementary
+/// list; fork inherits it, exec preserves it, and setuid drops do
+/// NOT clear it — matching Linux, where the list is
+/// credential-state independent of the uid slots. Each gid is an
+/// id in the caller's userns (unmapped -> EINVAL), and
+/// userns_may_setgroups gates the call (R15: a gid map must exist
+/// and the setgroups flag must still be set). The table is bounded
+/// at 32 — a smaller NGROUPS_MAX than Linux's 65536, documented
+/// divergence: a larger list EINVALs rather than truncating
+/// silently.
 pub fn sys_setgroups(size: u64, list: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
@@ -27961,8 +28642,12 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
         return EINVAL_; // the bounded NGROUPS_MAX
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
+    if !t.cap_eff || !ll_cap_allow(t, CAP_SETGID) {
+
         return EPERM_; // CAP_SETGID — even the empty list
+    }
+    if !userns_may_setgroups(t.userni) {
+        return EPERM_; // R15: no gid map, or setgroups denied
     }
     // upstream groups_from_user: the whole-list copy precedes the
     // per-element gid_valid check, so a bad pointer EFAULTs first.
@@ -27975,7 +28660,11 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
         if v == u32::MAX {
             return EINVAL_; // (gid_t)-1 fails gid_valid upstream
         }
-        *g = v;
+        // make_kgid: every gid must map in the caller's ns.
+        let Some(k) = user_map_gid(t.userni, v) else {
+            return EINVAL_;
+        };
+        *g = k;
     }
     t.groups = gs;
     t.ngroups = size as u16;
@@ -28009,16 +28698,22 @@ fn gid16_out(v: u32) -> u64 {
 }
 
 pub fn sys_getuid16() -> u64 {
-    cur_mut().map(|t| uid16_out(t.uid)).unwrap_or(0)
+    cur_mut()
+        .map(|t| uid16_out(user_unmap_uid(t.userni, t.uid)))
+        .unwrap_or(0)
 }
 pub fn sys_geteuid16() -> u64 {
     sys_getuid16()
 }
 pub fn sys_getgid16() -> u64 {
-    cur_mut().map(|t| gid16_out(t.rgid)).unwrap_or(0)
+    cur_mut()
+        .map(|t| gid16_out(user_unmap_gid(t.userni, t.rgid)))
+        .unwrap_or(0)
 }
 pub fn sys_getegid16() -> u64 {
-    cur_mut().map(|t| gid16_out(t.egid)).unwrap_or(0)
+    cur_mut()
+        .map(|t| gid16_out(user_unmap_gid(t.userni, t.egid)))
+        .unwrap_or(0)
 }
 pub fn sys_setuid16(uid: u64) -> u64 {
     sys_setuid(uid16_in(uid))
@@ -28047,9 +28742,9 @@ pub fn sys_getresuid16(ruid: u64, euid: u64, suid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    write_task_u16(t.pml4, ruid, uid16_out(t.ruid) as u16);
-    write_task_u16(t.pml4, euid, uid16_out(t.uid) as u16);
-    write_task_u16(t.pml4, suid, uid16_out(t.suid) as u16);
+    write_task_u16(t.pml4, ruid, uid16_out(user_unmap_uid(t.userni, t.ruid)) as u16);
+    write_task_u16(t.pml4, euid, uid16_out(user_unmap_uid(t.userni, t.uid)) as u16);
+    write_task_u16(t.pml4, suid, uid16_out(user_unmap_uid(t.userni, t.suid)) as u16);
     0
 }
 pub fn sys_getresgid16(rgid: u64, egid: u64, sgid: u64) -> u64 {
@@ -28059,9 +28754,9 @@ pub fn sys_getresgid16(rgid: u64, egid: u64, sgid: u64) -> u64 {
         return EFAULT_;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
-    write_task_u16(t.pml4, rgid, gid16_out(t.rgid) as u16);
-    write_task_u16(t.pml4, egid, gid16_out(t.egid) as u16);
-    write_task_u16(t.pml4, sgid, gid16_out(t.sgid) as u16);
+    write_task_u16(t.pml4, rgid, gid16_out(user_unmap_gid(t.userni, t.rgid)) as u16);
+    write_task_u16(t.pml4, egid, gid16_out(user_unmap_gid(t.userni, t.egid)) as u16);
+    write_task_u16(t.pml4, sgid, gid16_out(user_unmap_gid(t.userni, t.sgid)) as u16);
     0
 }
 /// getgroups16/setgroups16: same count/permission rules as the
@@ -28082,7 +28777,7 @@ pub fn sys_getgroups16(n: u64, list: u64) -> u64 {
             return EFAULT_;
         }
         for i in 0..cnt {
-            let g = t.groups[i as usize];
+            let g = user_unmap_gid(t.userni, t.groups[i as usize]);
             write_task_u16(t.pml4, list + i * 2, gid16_out(g) as u16);
         }
     }
@@ -28096,8 +28791,12 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
+    if !t.cap_eff || !ll_cap_allow(t, CAP_SETGID) {
+
         return EPERM_; // CAP_SETGID — even the empty list
+    }
+    if !userns_may_setgroups(t.userni) {
+        return EPERM_; // R15: no gid map, or setgroups denied
     }
     // upstream ordering: size -> capable -> copy -> per-element
     // low2highgid + make_kgid (0xffff -> (gid_t)-1 -> EINVAL).
@@ -28110,7 +28809,11 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
         if raw == 0xffff {
             return EINVAL_;
         }
-        *g = raw as u32;
+        // make_kgid: every gid must map in the caller's ns.
+        let Some(k) = user_map_gid(t.userni, raw as u32) else {
+            return EINVAL_;
+        };
+        *g = k;
     }
     t.groups = gs;
     t.ngroups = size as u16;
@@ -28124,11 +28827,14 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
 /// per-task effective/permitted/inheritable/bounding/ambient sets.
 const CAP_FULL_MASK: u64 = 0x1ff_ffff_ffff;
 
-/// capget(125)/capset(126): every task runs with the full root
-/// capability set — get reports effective/permitted =
-/// CAP_LAST_CAP's full mask (bits 0..40 -> {0xffffffff,0x1ff})
-/// and inheritable = 0; set accepts inertly. The header is
-/// versioned: 0x19980330 fills one u32s, 0x20071026/0x20080522
+/// capget(125)/capset(126): the collapsed capability model —
+/// each task reports its OWN inherited sets (run-608, U1): eff =
+/// prm = the full mask when the task's cap bool is set, 0 when
+/// clear; inheritable = 0. A nobody-parent's child reads 0 even
+/// as euid 0 in its ns (R8); a root-parent's child reads full.
+/// /proc/<pid>/status still shows the cred's FULL sets (the host
+/// quirk: status and capget disagree for that child). The header
+/// is versioned: 0x19980330 fills one u32s, 0x20071026/0x20080522
 /// fill two; an unknown version EINVALs AND writes the
 /// preferred version back, like Linux.
 pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
@@ -28149,15 +28855,39 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
     if pid < 0 || (pid != 0 && vpid_resolve(pid as u64).is_none()) {
         return ESRCH_;
     }
+    // The target's own sets — pid 0 is the caller. A peer task's
+    // sets are visible through the same vpid resolution; the
+    // cred's full sets (status) are deliberately NOT what this
+    // reports (R8).
+    let (eff, prm) = if pid == 0 {
+        (t.cap_eff, t.cap_prm)
+    } else {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        match vpid_resolve(pid as u64)
+            .and_then(|g| tasks.iter().flatten().find(|x| x.pid == g))
+        {
+            Some(tt) => (tt.cap_eff, tt.cap_prm),
+            None => return ESRCH_,
+        }
+    };
     if datap != 0 {
         let words = if ver == 0x19980330 { 1u64 } else { 2 };
         if !range_ok_w(datap, words * 12) {
             return EFAULT_;
         }
         for i in 0..words {
-            let e = if i == 0 { 0xffff_ffff } else { 0x1ff };
+            let e = if eff {
+                if i == 0 { 0xffff_ffff } else { 0x1ff }
+            } else {
+                0
+            };
+            let p = if prm {
+                if i == 0 { 0xffff_ffff } else { 0x1ff }
+            } else {
+                0
+            };
             write_task_u32(t.pml4, datap + i * 12, e);
-            write_task_u32(t.pml4, datap + i * 12 + 4, e);
+            write_task_u32(t.pml4, datap + i * 12 + 4, p);
             write_task_u32(t.pml4, datap + i * 12 + 8, 0);
         }
     }
@@ -30460,6 +31190,10 @@ pub fn nt_thread_create(
             pidtab_share(p.pidcni);
             p.pidcni
         },
+        userni: {
+            usertab_share(p.userni);
+            p.userni
+        },
         vpid: if p.pidni == 0 {
             0
         } else {
@@ -30511,6 +31245,8 @@ pub fn nt_thread_create(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        cap_prm: p.cap_prm,
+        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
@@ -32472,14 +33208,37 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         o.pos = pos;
         return r;
     }
-    if let FdKind::Proc { werr, .. } = &o.kind {
+    if let FdKind::Proc { werr, map, .. } = &o.kind {
         // Snapshot proc files are read-only — except the three
         // identity-map files, whose write handler is EPERM (the
         // init-userns map is fixed; there is no user namespace to
-        // write into). O_RDONLY still answers EBADF first, like
-        // every other write arm.
+        // write into) or the real map-write handler when the
+        // target lives in a child userns. O_RDONLY still answers
+        // EBADF first, like every other write arm.
         if o.accmode == 0 {
             return EBADF; // O_RDONLY
+        }
+        if map.leaf != u8::MAX {
+            // Map/setgroups write: copy at most a page from the
+            // caller's buffer; the handler re-checks the count
+            // against the real length (R16 order).
+            let mut kb = [0u8; 4095];
+            let take = (len as usize).min(kb.len());
+            if take > 0 && !range_ok(buf, take as u64) {
+                return EFAULT;
+            }
+            if take > 0 && !read_task_bytes(t.pml4, buf, &mut kb[..take]) {
+                return EFAULT;
+            }
+            let r = match map.leaf {
+                0 => proc_map_write(map, &kb[..take], len, o.pos, false),
+                1 => proc_map_write(map, &kb[..take], len, o.pos, true),
+                _ => proc_setgroups_write(map, &kb[..take], len, o.pos),
+            };
+            if (r as i64) >= 0 {
+                o.pos += r;
+            }
+            return r;
         }
         if *werr != 0 {
             return *werr;
@@ -35186,7 +35945,7 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .map(|f| ProcEnt::Task(tslot, *f));
     }
     // /proc/<pid>/ns/<type> — named children, not numbered: the
-    // five namespace kinds we implement, nothing deeper.
+    // six namespace kinds we implement, nothing deeper.
     if sub == b"ns" {
         let name = &leaf[j + 1..];
         if name.contains(&b'/') {
@@ -37353,14 +38112,17 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     );
                 }
                 b"status" => {
-                    // Uid/Gid are the task's REAL triples (fsuid =
-                    // euid, fsgid = egid — no setfsuid/setfsgid
-                    // exists to diverge them). Cap* reports the
-                    // collapsed capability model: every task runs
-                    // with the full set (capget's answer), so
-                    // Inh/Amb are 0 and Prm/Eff/Bnd are the full
-                    // bits-0..40 mask. A future real-capability
-                    // rung reads these from the task instead.
+                    // Uid/Gid are the target's triples translated
+                    // into the READER's userns (from_kuid_munged —
+                    // unmapped reads 65534); fsuid = euid, fsgid =
+                    // egid — no setfsuid/setfsgid exists to
+                    // diverge them. Cap* reports the collapsed
+                    // capability model: the FULL mask, always —
+                    // the host quirk (R8): status shows the cred's
+                    // full sets even for a task whose capget reads
+                    // 0. A future real-capability rung reads these
+                    // from the task instead.
+                    let rns = cur_mut().map(|c| c.userni).unwrap_or(0);
                     s.printf(
                         b"Name:\t%s\nState:\t%c\nTgid:\t%d\nPid:\t%d\n\
                           PPid:\t%d\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n\
@@ -37372,14 +38134,14 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                             Arg::I(t.tgid as i64),
                             Arg::I(t.pid as i64),
                             Arg::I(t.ppid as i64),
-                            Arg::U(t.ruid as u64),
-                            Arg::U(t.uid as u64),
-                            Arg::U(t.suid as u64),
-                            Arg::U(t.uid as u64),
-                            Arg::U(t.rgid as u64),
-                            Arg::U(t.egid as u64),
-                            Arg::U(t.sgid as u64),
-                            Arg::U(t.egid as u64),
+                            Arg::U(user_unmap_uid(rns, t.ruid) as u64),
+                            Arg::U(user_unmap_uid(rns, t.uid) as u64),
+                            Arg::U(user_unmap_uid(rns, t.suid) as u64),
+                            Arg::U(user_unmap_uid(rns, t.uid) as u64),
+                            Arg::U(user_unmap_gid(rns, t.rgid) as u64),
+                            Arg::U(user_unmap_gid(rns, t.egid) as u64),
+                            Arg::U(user_unmap_gid(rns, t.sgid) as u64),
+                            Arg::U(user_unmap_gid(rns, t.egid) as u64),
                             Arg::U(0),
                             Arg::U(CAP_FULL_MASK),
                             Arg::U(CAP_FULL_MASK),
@@ -37389,22 +38151,51 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     );
                 }
                 b"uid_map" | b"gid_map" => {
-                    // Init-userns identity map — upstream provides
-                    // these as dummy files for the initial namespace
-                    // (user_namespaces(7)): "0 0 4294967295" in the
-                    // kernel's %10u field layout. No user namespace
-                    // exists yet, so the map is fixed; writes EPERM
-                    // (see the Proc werr arm in fd_write).
-                    s.printf(
-                        b"%10u %10u %10u\n",
-                        &[Arg::U(0), Arg::U(0), Arg::U(4294967295)],
-                    );
+                    // The target task's map, one extent per line in
+                    // the kernel's %10u layout (R18): the `lower`
+                    // column is the kernel id translated into the
+                    // PARENT ns's coordinates when the reader is in
+                    // the target ns itself, else into the reader's
+                    // ns coordinates; unmapped prints 4294967295.
+                    // An empty map reads 0 bytes (R2).
+                    let is_gid = leaf == b"gid_map";
+                    let rns = cur_mut().map(|c| c.userni).unwrap_or(0);
+                    let tns = t.userni;
+                    let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[tns as usize].parent };
+                    let lower_ns = if rns == tns {
+                        if parent == u8::MAX { tns } else { parent }
+                    } else {
+                        rns
+                    };
+                    let tabs = unsafe { &*core::ptr::addr_of!(USERTABS) };
+                    let tb = &tabs[tns as usize];
+                    let (exts, n) = if is_gid {
+                        (&tb.gid_ext[..], tb.n_gid as usize)
+                    } else {
+                        (&tb.uid_ext[..], tb.n_uid as usize)
+                    };
+                    for e in exts.iter().take(n) {
+                        let lower = if is_gid {
+                            user_from_kgid(lower_ns, e.lower)
+                        } else {
+                            user_from_kuid(lower_ns, e.lower)
+                        };
+                        s.printf(
+                            b"%10u %10u %10u\n",
+                            &[Arg::U(e.first as u64), Arg::U(lower as u64), Arg::U(e.count as u64)],
+                        );
+                    }
                 }
                 b"setgroups" => {
-                    // No user namespace exists, so setgroups(2) is
-                    // never gated by a gid_map write — upstream's
-                    // initial-namespace read value is "allow".
-                    s.puts(b"allow\n");
+                    // The target ns's USERNS_SETGROUPS_ALLOWED flag
+                    // (R15): "allow" while set, "deny" after a deny
+                    // write. The init ns reads "allow".
+                    let tabs = unsafe { &*core::ptr::addr_of!(USERTABS) };
+                    if tabs[t.userni as usize].setgroups_allowed {
+                        s.puts(b"allow\n");
+                    } else {
+                        s.puts(b"deny\n");
+                    }
                 }
                 b"comm" => {
                     s.printf(b"%s\n", &[Arg::S(name)]);
@@ -37595,6 +38386,312 @@ fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
     proc_pid_slot(&rest[..i])
 }
 
+/// file_ns_capable (R17): the OPENER's creds must have
+/// CAP_SYS_ADMIN in the given ns — walk the target ns up to the
+/// opener's ns (must reach it), then walk the opener's ns up to
+/// the WRITER's ns (must reach it), and the opener's effective
+/// caps must hold. Used ONLY inside new_idmap_permitted's
+/// privileged branch, judged against the PARENT ns — never as a
+/// standalone gate on the target ns (a nobody parent's
+/// single-extent own-euid write succeeds on the host, R5, and a
+/// target-ns cap gate would EPERM it). The fd-passing case
+/// (writer != opener) is covered by the second walk; its exact
+/// upstream matrix is needs_validation, but every probed cell
+/// matches this form.
+fn file_ns_capable(opener_ns: u8, opener_cap_eff: bool, writer_ns: u8, target_ns: u8) -> bool {
+    if !opener_cap_eff {
+        return false;
+    }
+    let mut ns = target_ns;
+    loop {
+        if ns == opener_ns {
+            break;
+        }
+        let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[ns as usize].parent };
+        if parent == u8::MAX {
+            return false;
+        }
+        ns = parent;
+    }
+    let mut ns = opener_ns;
+    loop {
+        if ns == writer_ns {
+            return true;
+        }
+        let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[ns as usize].parent };
+        if parent == u8::MAX {
+            return false;
+        }
+        ns = parent;
+    }
+}
+
+/// Parse one uid_map/gid_map buffer (the port's parse_map logic,
+/// upstream-exact): lines of "first lower count", at most 8
+/// extents. Returns (status, n): status 0 = ok, EINVAL on any
+/// parse failure (empty input, blank line, junk after the third
+/// field, count 0, a field > u32, first/lower == (u32)-1, u32
+/// wrap of first+count or lower+count, overlap in the first or
+/// the lower space). A failed parse installs nothing.
+fn user_map_parse(buf: &[u8], out: &mut [UserExtent; USER_MAX_EXTENTS]) -> (u64, usize) {
+    const EINVAL_: u64 = (-22i64) as u64;
+    if buf.is_empty() {
+        return (EINVAL_, 0);
+    }
+    let mut n = 0usize;
+    let mut start = 0usize;
+    // Split on '\n'; a trailing newline leaves no phantom line
+    // (i == buf.len() after consuming it ends the loop).
+    let mut i = 0usize;
+    while i < buf.len() {
+        let end = match buf[i..].iter().position(|&c| c == b'\n') {
+            Some(p) => i + p,
+            None => buf.len(),
+        };
+        let line = &buf[start..end];
+        if line.is_empty() {
+            return (EINVAL_, 0);
+        }
+        // Exactly three whitespace-separated decimal fields.
+        let mut fields = [0u32; 3];
+        let mut nf = 0usize;
+        let mut j = 0usize;
+        while j < line.len() {
+            while j < line.len() && (line[j] == b' ' || line[j] == b'\t') {
+                j += 1;
+            }
+            if j >= line.len() {
+                break;
+            }
+            if nf >= 3 {
+                return (EINVAL_, 0);
+            }
+            let fs = j;
+            while j < line.len() && line[j] != b' ' && line[j] != b'\t' {
+                j += 1;
+            }
+            let mut v: u64 = 0;
+            for &c in &line[fs..j] {
+                if !c.is_ascii_digit() {
+                    return (EINVAL_, 0);
+                }
+                v = v * 10 + (c - b'0') as u64;
+                if v > u32::MAX as u64 {
+                    return (EINVAL_, 0);
+                }
+            }
+            fields[nf] = v as u32;
+            nf += 1;
+        }
+        if nf != 3 {
+            return (EINVAL_, 0);
+        }
+        let (first, lower, count) = (fields[0], fields[1], fields[2]);
+        if first == u32::MAX || lower == u32::MAX {
+            return (EINVAL_, 0);
+        }
+        if first.wrapping_add(count) <= first || lower.wrapping_add(count) <= lower {
+            return (EINVAL_, 0);
+        }
+        if n >= USER_MAX_EXTENTS {
+            return (EINVAL_, 0);
+        }
+        // Overlap against the extents already parsed, in both
+        // the first and the lower space (duplicates included).
+        for e in out.iter().take(n) {
+            let f1 = first as u64;
+            let f2 = f1 + count as u64;
+            let e1 = e.first as u64;
+            let e2 = e1 + e.count as u64;
+            if f1 < e2 && e1 < f2 {
+                return (EINVAL_, 0);
+            }
+            let l1 = lower as u64;
+            let l2 = l1 + count as u64;
+            let m1 = e.lower as u64;
+            let m2 = m1 + e.count as u64;
+            if l1 < m2 && m1 < l2 {
+                return (EINVAL_, 0);
+            }
+        }
+        out[n] = UserExtent { first, lower, count };
+        n += 1;
+        if end == buf.len() {
+            break;
+        }
+        i = end + 1;
+        start = i;
+    }
+    (0, n)
+}
+
+/// new_idmap_permitted: the writer may install `exts` into `ns`
+/// when either (a) it is a single extent of count 1 mapping the
+/// opener's own euid/egid (gid only when the setgroups flag is
+/// already cleared — the "deny first" flow), or (b) the writer
+/// is privileged in the parent ns AND the opener's creds are
+/// privileged for the parent ns (file_ns_capable on parent).
+fn new_idmap_permitted(
+    m: &ProcMap,
+    writer_ns: u8,
+    writer_cap_eff: bool,
+    target_ns: u8,
+    is_gid: bool,
+    exts: &[UserExtent],
+) -> bool {
+    let tabs = unsafe { &*core::ptr::addr_of!(USERTABS) };
+    let parent = tabs[target_ns as usize].parent;
+    if parent == u8::MAX {
+        return false;
+    }
+    if exts.len() == 1 && exts[0].count == 1 {
+        let own = if is_gid { m.opener_egid } else { m.opener_euid };
+        if exts[0].lower == own {
+            if !is_gid {
+                return true;
+            }
+            if !tabs[target_ns as usize].setgroups_allowed {
+                return true;
+            }
+        }
+    }
+    // Privileged path: CAP_SETUID/CAP_SETGID in the parent ns
+    // (writer's caps walked up to the parent) AND the opener's
+    // creds privileged for the parent ns.
+    let mut writer_ok = false;
+    let mut ns = parent;
+    loop {
+        if ns == writer_ns {
+            writer_ok = writer_cap_eff;
+            break;
+        }
+        let p = tabs[ns as usize].parent;
+        if p == u8::MAX {
+            break;
+        }
+        ns = p;
+    }
+    writer_ok && file_ns_capable(m.opener_ns, m.opener_cap_eff, writer_ns, parent)
+}
+
+/// /proc/<pid>/{uid_map,gid_map} write (R16 order): no-parent
+/// EPERM -> seq_ns EPERM -> single-write EPERM -> count/ppos
+/// EINVAL -> parse EINVAL -> new_idmap_permitted EPERM -> lower
+/// translation EPERM (each range must sit inside ONE parent-map
+/// extent) -> install. There is NO standalone file_ns_capable
+/// gate on the target ns: the host oracle (R5) shows a nobody
+/// parent writing its child's single-extent own-euid map
+/// SUCCEEDS, and a cap gate here would EPERM it. file_ns_capable
+/// lives only inside new_idmap_permitted's privileged branch,
+/// judged against the PARENT ns. Returns the byte count on
+/// success, or a negative errno. `data` holds the first total_len
+/// bytes when total_len < 4096 (the caller copies at most a
+/// page); the count check uses total_len so an over-long write
+/// still answers EINVAL after the EPERM gates. `pos` is the OFD
+/// position (must be 0).
+fn proc_map_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64, is_gid: bool) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    let Some(writer) = cur_mut() else { return EINVAL_ };
+    let writer_ns = writer.userni;
+    let writer_cap_eff = writer.cap_eff;
+    // The target ns is frozen in the fd at open (R4): the target
+    // task may have unshared since, but the file still names the
+    // ns it was opened on. The slot is pinned for the fd's life.
+    let target_ns = m.ns;
+    let tabs = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+    let tb = &mut tabs[target_ns as usize];
+    let (n_cur, parent) = if is_gid {
+        (tb.n_gid, tb.parent)
+    } else {
+        (tb.n_uid, tb.parent)
+    };
+    // Single-write: a map that already holds extents is locked.
+    if n_cur != 0 {
+        return EPERM_;
+    }
+    // No parent (init ns) has nothing to map into.
+    if parent == u8::MAX {
+        return EPERM_;
+    }
+    // seq_ns: the opener must be in the target ns or its parent.
+    if m.opener_ns != target_ns && m.opener_ns != parent {
+        return EPERM_;
+    }
+    if total_len >= 4096 || pos != 0 {
+        return EINVAL_;
+    }
+    let mut exts = [USER_EXT_EMPTY; USER_MAX_EXTENTS];
+    let (st, n) = user_map_parse(data, &mut exts);
+    if st != 0 {
+        return st;
+    }
+    if n == 0 {
+        return EINVAL_;
+    }
+    if !new_idmap_permitted(m, writer_ns, writer_cap_eff, target_ns, is_gid, &exts[..n]) {
+        return EPERM_;
+    }
+    // Translate each written lower (parent-ns coordinates) to a
+    // kuid via single-extent containment in the parent map.
+    let mut installed = [USER_EXT_EMPTY; USER_MAX_EXTENTS];
+    for (i, e) in exts.iter().take(n).enumerate() {
+        let Some(k) = user_lower_translate(parent, e.lower, e.count, is_gid) else {
+            return EPERM_;
+        };
+        installed[i] = UserExtent {
+            first: e.first,
+            lower: k,
+            count: e.count,
+        };
+    }
+    let tb = &mut tabs[target_ns as usize];
+    if is_gid {
+        tb.gid_ext[..n].copy_from_slice(&installed[..n]);
+        tb.n_gid = n as u8;
+    } else {
+        tb.uid_ext[..n].copy_from_slice(&installed[..n]);
+        tb.n_uid = n as u8;
+    }
+    total_len
+}
+
+/// /proc/<pid>/setgroups write: "allow"/"deny" (one trailing
+/// newline tolerated), no cap or ns checks. allow-after-deny and
+/// deny-after-gid_map are EPERM; anything else is EINVAL.
+/// `total_len` is the caller's byte count (the count check uses
+/// it); `data` holds the bytes when total_len <= 6.
+fn proc_setgroups_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    if pos != 0 || total_len == 0 || total_len > 6 {
+        return EINVAL_;
+    }
+    let body = if data[data.len() - 1] == b'\n' {
+        &data[..data.len() - 1]
+    } else {
+        data
+    };
+    // The target ns is frozen in the fd at open (same rule as the
+    // map writes); the slot is pinned for the fd's life.
+    let tabs = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+    let tb = &mut tabs[m.ns as usize];
+    if body == b"deny" {
+        if tb.n_gid != 0 {
+            return EPERM_;
+        }
+        tb.setgroups_allowed = false;
+        total_len
+    } else if body == b"allow" {
+        if !tb.setgroups_allowed {
+            return EPERM_;
+        }
+        total_len
+    } else {
+        EINVAL_
+    }
+}
+
 fn proc_open(path: &[u8]) -> Option<FdKind> {
     let ent = proc_parse(path)?;
     if let ProcEnt::Ns(slot, k) = ent {
@@ -37654,7 +38751,48 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
         }
         _ => (0o100444, 0),
     };
-    Some(FdKind::Proc { buf, len, mode, werr })
+    // Map-write target: the opener's creds are captured NOW —
+    // file_ns_capable judges the opener, not the later writer
+    // (R4) — and the TARGET userns slot is frozen NOW too: the
+    // file names the ns it was opened on, so opening
+    // /proc/self/uid_map before unshare still targets the init
+    // ns (write EPERM). The slot is pinned for the fd's life
+    // (released at OFD teardown).
+    let map = match ent {
+        ProcEnt::Task(slot, leaf)
+            if leaf == b"uid_map" || leaf == b"gid_map" || leaf == b"setgroups" =>
+        {
+            let leaf_id = if leaf == b"uid_map" {
+                0u8
+            } else if leaf == b"gid_map" {
+                1u8
+            } else {
+                2u8
+            };
+            match cur_mut() {
+                Some(o) => {
+                    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                    let tns = tasks
+                        .get(slot)
+                        .and_then(|s| s.as_ref())
+                        .map(|t| t.userni)
+                        .unwrap_or(0);
+                    usertab_share(tns);
+                    ProcMap {
+                        leaf: leaf_id,
+                        ns: tns,
+                        opener_ns: o.userni,
+                        opener_euid: o.uid,
+                        opener_egid: o.egid,
+                        opener_cap_eff: o.cap_eff,
+                    }
+                }
+                None => PROC_MAP_NONE,
+            }
+        }
+        _ => PROC_MAP_NONE,
+    };
+    Some(FdKind::Proc { buf, len, mode, werr, map })
 }
 
 /// The name a proc link resolves to — exe's "/"+image, cwd/root's
@@ -39883,8 +41021,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         return ENOENT;
     };
     if flags & O_DIRECTORY != 0 && !matches!(kind, FdKind::Dir(_)) {
-        if let FdKind::Proc { buf, .. } = kind {
+        if let FdKind::Proc { buf, map, .. } = kind {
             kalloc::free_frame(buf);
+            // A map fd pinned its target userns at open — release
+            // it with the OFD (plain snapshots carry PROC_MAP_NONE).
+            if map.leaf != u8::MAX {
+                usertab_release(map.ns);
+            }
         }
         if let FdKind::Tun(ti) = kind {
             unsafe { (*core::ptr::addr_of_mut!(TUNS))[ti] = None };
@@ -39899,8 +41042,11 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     }
     let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
     let Some(oi) = ofds.iter().position(Option::is_none) else {
-        if let FdKind::Proc { buf, .. } = kind {
+        if let FdKind::Proc { buf, map, .. } = kind {
             kalloc::free_frame(buf);
+            if map.leaf != u8::MAX {
+                usertab_release(map.ns);
+            }
         }
         if let FdKind::Tun(ti) = kind {
             unsafe { (*core::ptr::addr_of_mut!(TUNS))[ti] = None };
@@ -39914,8 +41060,11 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         return EMFILE;
     };
     let Some(fi) = fdt(t).fds.iter().position(Option::is_none) else {
-        if let FdKind::Proc { buf, .. } = kind {
+        if let FdKind::Proc { buf, map, .. } = kind {
             kalloc::free_frame(buf);
+            if map.leaf != u8::MAX {
+                usertab_release(map.ns);
+            }
         }
         if let FdKind::Tun(ti) = kind {
             unsafe { (*core::ptr::addr_of_mut!(TUNS))[ti] = None };
@@ -42210,10 +43359,26 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     }
     match &o.kind {
         FdKind::File(_) => EBADF,
-        FdKind::Proc { werr, .. } => {
+        FdKind::Proc { werr, map, .. } => {
             // Same write handler as write(2): the identity-map
             // files EPERM, every other snapshot file ESPIPEs like
-            // the catch-all below.
+            // the catch-all below. Map writes honor the pwrite
+            // position (must be 0 — the handler EINVALs otherwise).
+            if map.leaf != u8::MAX {
+                let mut kb = [0u8; 4095];
+                let take = (len as usize).min(kb.len());
+                if take > 0 && !range_ok(buf, take as u64) {
+                    return EFAULT;
+                }
+                if take > 0 && !read_task_bytes(t.pml4, buf, &mut kb[..take]) {
+                    return EFAULT;
+                }
+                return match map.leaf {
+                    0 => proc_map_write(map, &kb[..take], len, pos as u64, false),
+                    1 => proc_map_write(map, &kb[..take], len, pos as u64, true),
+                    _ => proc_setgroups_write(map, &kb[..take], len, pos as u64),
+                };
+            }
             if *werr != 0 {
                 *werr
             } else {
@@ -43642,9 +44807,14 @@ fn ofd_release(oi: usize) {
     if let FdKind::Tcp(i) = kind {
         tcp_sock_close(i);
     }
-    if let FdKind::Proc { buf, .. } = kind {
+    if let FdKind::Proc { buf, map, .. } = kind {
         // The rendered snapshot frame — OFD-owned, freed with it.
         kalloc::free_frame(buf);
+        // A map fd pinned its target userns at open — release it
+        // with the OFD (plain snapshots carry PROC_MAP_NONE).
+        if map.leaf != u8::MAX {
+            usertab_release(map.ns);
+        }
     }
     let ram_i = match kind {
         FdKind::Ram(i) | FdKind::Dev(i) => Some(i),
@@ -63669,6 +64839,12 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.wait_tv32 = false;
     t.suid = t.uid; // exec snapshots the effective uid into the saved slot
     t.sgid = t.egid; // the gid half of the same snapshot
+    // Exec recomputes both cap sets from euid-in-own-ns (R20,
+    // collapsed file-caps model): euid 0 in the task's own ns
+    // keeps full caps, anything else drops both to empty. A
+    // nobody-parent's child that execs as in-ns root stays
+    // capped-out (its cap_prm was already false).
+    caps_exec_reset(t);
     t.did_exec = true; // pgid/sid persist; parent setpgid now EACCES
     if let Some(p) = &pe_img {
         if !pe_load_inner(t, p, img) {
@@ -66147,6 +67323,7 @@ fn fork_unwind(c: &mut Task) {
     kalloc::free_frame(c.pml4);
     pidtab_release(c.pidni);
     pidtab_release(c.pidni); // pidni + pidcni both pin the slot
+    usertab_release(c.userni);
     mnttab_release(c.mnti);
     nettab_release(c.netni);
     ipctab_release(c.ipci);
@@ -66189,6 +67366,7 @@ pub fn fork(
     newnet: bool,
     newns: bool,
     newpid: bool,
+    newuser: bool,
 ) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
@@ -66236,7 +67414,7 @@ pub fn fork(
         }
     };
     let cutsi = if newuts {
-        match utstab_dup(p.utsi) {
+        match utstab_dup(p.utsi, p.userni) {
             Some(i) => i,
             None => {
                 fstab_release(cfsi);
@@ -66250,7 +67428,7 @@ pub fn fork(
         p.utsi
     };
     let cipci = if newipc {
-        match ipctab_dup(p.ipci) {
+        match ipctab_dup(p.ipci, p.userni) {
             Some(i) => i,
             None => {
                 utstab_release(cutsi);
@@ -66265,7 +67443,7 @@ pub fn fork(
         p.ipci
     };
     let cnetni = if newnet {
-        match nettab_dup(p.netni) {
+        match nettab_dup(p.netni, p.userni) {
             Some(i) => i,
             None => {
                 ipctab_release(cipci);
@@ -66281,7 +67459,7 @@ pub fn fork(
         p.netni
     };
     let cmnti = if newns {
-        match mnttab_dup(p.mnti) {
+        match mnttab_dup(p.mnti, p.userni) {
             Some(i) => i,
             None => {
                 nettab_release(cnetni);
@@ -66313,7 +67491,7 @@ pub fn fork(
     let newpid_eff = newpid || p.pidns_pending;
     // Children join the pid-ns-for-children (pidcni) — setns into
     // a pid ns moves that, never the caller's own pidni.
-    let Some(cpidni) = pidns_slot_for(p.pidcni, newpid_eff) else {
+    let Some(cpidni) = pidns_slot_for(p.pidcni, newpid_eff, p.userni) else {
         // The armed pending is consumed either way — leaving it set
         // would make EVERY later fork hit this same refusal.
         p.pidns_pending = false;
@@ -66329,6 +67507,29 @@ pub fn fork(
     if newpid_eff {
         p.pidns_pending = false;
     }
+    // CLONE_NEWUSER: a fresh ns owned by the forker, empty maps
+    // (R2) — the child is NOT a userns-0 member until the parent
+    // writes its maps. The child's caps copy the creator's (R8);
+    // without a map the child still runs as overflow 65534.
+    let cuserni = if newuser {
+        match usertab_alloc_new(p.userni, p.uid, p.egid) {
+            Some(i) => i,
+            None => {
+                pidtab_release(cpidni);
+                mnttab_release(cmnti);
+                nettab_release(cnetni);
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        usertab_share(p.userni);
+        p.userni
+    };
     let cpid = next_pid();
     let cvpid = if cpidni == 0 {
         cpid
@@ -66350,6 +67551,7 @@ pub fn fork(
             None => {
                 // Only the pidns_slot_for ref exists here — the
                 // pidcni field's second share never evaluated.
+                usertab_release(cuserni);
                 pidtab_release(cpidni);
                 mnttab_release(cmnti);
                 nettab_release(cnetni);
@@ -66399,6 +67601,7 @@ pub fn fork(
             pidtab_share(cpidni);
             cpidni
         },
+        userni: cuserni,
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,
@@ -66425,6 +67628,8 @@ pub fn fork(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        cap_prm: p.cap_prm,
+        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
@@ -66618,6 +67823,7 @@ fn clone_vm(
     newnet: bool,
     newns: bool,
     newpid: bool,
+    newuser: bool,
 ) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
@@ -66686,7 +67892,7 @@ fn clone_vm(
         }
     };
     let cutsi = if newuts {
-        match utstab_dup(p.utsi) {
+        match utstab_dup(p.utsi, p.userni) {
             Some(i) => i,
             None => {
                 fstab_release(cfsi);
@@ -66702,7 +67908,7 @@ fn clone_vm(
         p.utsi
     };
     let cipci = if newipc {
-        match ipctab_dup(p.ipci) {
+        match ipctab_dup(p.ipci, p.userni) {
             Some(i) => i,
             None => {
                 utstab_release(cutsi);
@@ -66719,7 +67925,7 @@ fn clone_vm(
         p.ipci
     };
     let cnetni = if newnet {
-        match nettab_dup(p.netni) {
+        match nettab_dup(p.netni, p.userni) {
             Some(i) => i,
             None => {
                 ipctab_release(cipci);
@@ -66737,7 +67943,7 @@ fn clone_vm(
         p.netni
     };
     let cmnti = if newns {
-        match mnttab_dup(p.mnti) {
+        match mnttab_dup(p.mnti, p.userni) {
             Some(i) => i,
             None => {
                 nettab_release(cnetni);
@@ -66777,7 +67983,7 @@ fn clone_vm(
         pidtab_share(p.pidcni);
         (p.pidni, p.pidcni)
     } else {
-        let Some(c) = pidns_slot_for(p.pidcni, newpid_eff) else {
+        let Some(c) = pidns_slot_for(p.pidcni, newpid_eff, p.userni) else {
             // Consume the armed pending — same DoS guard as fork().
             p.pidns_pending = false;
             mnttab_release(cmnti);
@@ -66797,6 +68003,32 @@ fn clone_vm(
     if newpid_eff {
         p.pidns_pending = false;
     }
+    // CLONE_NEWUSER: same fresh-ns rule as fork — except a
+    // CLONE_THREAD member shares the parent's nsproxy upstream,
+    // so a threaded clone never mints a userns and keeps the
+    // parent's slot (the child still inherits the creator's caps).
+    let cuserni = if newuser && !thread {
+        match usertab_alloc_new(p.userni, p.uid, p.egid) {
+            Some(i) => i,
+            None => {
+                pidtab_release(cpidni);
+                pidtab_release(cpidcni);
+                mnttab_release(cmnti);
+                nettab_release(cnetni);
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                kstack_kfree(ks);
+                return ENOMEM;
+            }
+        }
+    } else {
+        usertab_share(p.userni);
+        p.userni
+    };
     let cpid = next_pid();
     let cvpid = if cpidni == 0 {
         cpid
@@ -66856,6 +68088,7 @@ fn clone_vm(
         mnti: cmnti,
         pidni: cpidni,
         pidcni: cpidcni,
+        userni: cuserni,
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,
@@ -66886,6 +68119,8 @@ fn clone_vm(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
+        cap_prm: p.cap_prm,
+        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
