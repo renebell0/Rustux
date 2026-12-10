@@ -31,6 +31,10 @@ static mut ROOT_EXE: Option<(*const u8, usize)> = None;
 /// Scratch image for the jbd2 boot self-test (12-block journal +
 /// home blocks). BSS, only touched by that test.
 static mut JBD2_TEST_IMG: [u8; 16384] = [0; 16384];
+/// Scratch image for the ext2 write-path boot self-test (16 KiB:
+/// a minimal 16-block ext2). Static, not stack: the boot stack
+/// already carries an 8 KiB fixture in the same function.
+static mut EXT2W_IMG: [u8; 16384] = [0; 16384];
 mod apic;
 mod ata;
 mod cpu;
@@ -38,6 +42,7 @@ mod cpio;
 mod e1000;
 mod ext2;
 mod jbd2;
+mod ext2w;
 mod nvme;
 mod amlparse;
 mod nvdriver;
@@ -1919,6 +1924,92 @@ pub(crate) fn rustux_main(
         let ext_adv = ext2::hostile_selftest(e4);
         kprintln!(con, "rustux: ext4: hostile-image bounds selftest {ext_adv}");
         assert!(ext_adv);
+        // ext2 WRITE path (ext2w): a minimal 16-block ext2 built by
+        // hand in EXT2W_IMG — sb=1, gdt=2, bitmaps=3/4, itable=5..6,
+        // root dir=7 — then create + write a file, sync, and read it
+        // back through the read-only driver.
+        let (w_open, w_ino, w_wrote, w_sync, w_read) = {
+            // SAFETY: single-threaded boot self-test; nothing else
+            // touches EXT2W_IMG.
+            let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
+            img.fill(0);
+            fn w32(img: &mut [u8], o: usize, v: u32) {
+                img[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            fn w16(img: &mut [u8], o: usize, v: u16) {
+                img[o..o + 2].copy_from_slice(&v.to_le_bytes());
+            }
+            let sb = 1024;
+            w32(img, sb, 16);
+            w32(img, sb + 4, 16);
+            w32(img, sb + 12, 8); // free blocks
+            w32(img, sb + 16, 5); // free inodes (11 reserved)
+            w32(img, sb + 20, 1); // first_data_block
+            w32(img, sb + 32, 16); // bpg
+            w32(img, sb + 40, 16); // ipg
+            w16(img, sb + 56, ext2::MAGIC);
+            w16(img, sb + 58, 1); // state clean
+            w32(img, sb + 76, 1); // rev
+            w32(img, sb + 84, 11); // first_ino
+            w16(img, sb + 88, 128); // inode_size
+            w32(img, sb + 96, 0x2); // incompat FILETYPE
+            let g = 2048;
+            w32(img, g, 3);
+            w32(img, g + 4, 4);
+            w32(img, g + 8, 5);
+            w16(img, g + 12, 8);
+            w16(img, g + 14, 5);
+            w16(img, g + 16, 1);
+            img[3 * 1024] = 0x7f; // blocks 1..7 used
+            img[4 * 1024] = 0xff; // inodes 1..8 used
+            img[4 * 1024 + 1] = 0x07; // inodes 9..11 used
+            let i2 = 5 * 1024 + 128;
+            w16(img, i2, 0x41ed);
+            w32(img, i2 + 4, 1024);
+            w16(img, i2 + 26, 2);
+            w32(img, i2 + 28, 2);
+            w32(img, i2 + 40, 7);
+            let d = 7 * 1024;
+            w32(img, d, 2);
+            w16(img, d + 4, 12);
+            img[d + 6] = 1;
+            img[d + 7] = 2;
+            img[d + 8] = b'.';
+            w32(img, d + 12, 2);
+            w16(img, d + 16, 1012);
+            img[d + 18] = 2;
+            img[d + 19] = 2;
+            img[d + 20] = b'.';
+            img[d + 21] = b'.';
+            let mut opened = false;
+            let mut created = 0u32;
+            let mut wrote = 0usize;
+            let mut synced = false;
+            if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+                opened = true;
+                fs.set_time(1_700_000_000);
+                if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
+                    created = ino;
+                    wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
+                    synced = fs.sync();
+                }
+            }
+            // Read it back through the read-only driver.
+            let mut read_ok = false;
+            {
+                let mio = ext2::MemIo { data: &img[..] };
+                if let Some(sb2) = ext2::parse_super(&mio) {
+                    if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
+                        let mut body = [0u8; 32];
+                        let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
+                        read_ok = n == 18 && &body[..18] == b"rustux writes ext2";
+                    }
+                }
+            }
+            (opened, created, wrote, synced, read_ok)
+        };
+        kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read}");
+        assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read);
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only
