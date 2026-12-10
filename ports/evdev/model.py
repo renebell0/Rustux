@@ -265,6 +265,8 @@ def main():
         "READ 48 7 blk", "KEYSTATE",
         "WRITE 2", "REC 17 1 1", "REC 0 0 0", "LED",
         "WRITE 2", "REC 17 1 0", "REC 0 0 0", "LED",
+        "WRITE 2", "REC 17 15 1", "REC 0 0 0", "LED",
+        "WRITE 2", "REC 17 15 0", "REC 0 0 0", "LED",
     ]
     # Ring overflow: 70 PS/2 keys = 140 records > 128 cap.
     for i in range(70):

@@ -20279,7 +20279,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             let cap = ((req >> 16) & 0x3fff) as u64;
             let led = crate::kbd::ev_led();
-            ev_copy_bits(arg, cap, &[led, 0])
+            ev_copy_bits(arg, cap, &led.to_ne_bytes())
         }
         r if r & 0x8000ffff == 0x8000451b => {
             // EVIOCGSW(len) — no switches on a keyboard: zeros.

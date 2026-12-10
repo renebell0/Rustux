@@ -61,8 +61,10 @@ static mut EVR_LEN: usize = 0;
 /// on release — the same state input_dev->key[] carries upstream.
 static mut KEY_STATE: [u64; 12] = [0; 12];
 /// Live LED state, EVIOCGLED layout: bit per LED_* (NUM 0, CAPS 1,
-/// SCROLL 2). Written by EV_LED injection and by the virtio device.
-static mut LED_STATE: u8 = 0;
+/// SCROLL 2, … up to LED_MAX 0x0f — hence u16, not u8: a u8 shift
+/// by a code above 7 would panic in debug builds). Written by
+/// EV_LED injection and by the virtio device.
+static mut LED_STATE: u16 = 0;
 /// Autorepeat delay/period (ms), EVIOCGREP/EVIOCSREP. Defaults are
 /// upstream's (250, 33); the driver never repeats on its own — these
 /// are reported state only, like atkbd's.
@@ -151,7 +153,7 @@ pub fn ev_keybits() -> [u8; 96] {
 pub fn ev_ledbits() -> [u8; 2] {
     unsafe { CAP_LED }
 }
-pub fn ev_led() -> u8 {
+pub fn ev_led() -> u16 {
     unsafe { LED_STATE }
 }
 pub fn ev_rep() -> [u32; 2] {
@@ -238,9 +240,9 @@ pub fn ev_push_ext(ty: u16, code: u16, val: i32) {
             }
             unsafe {
                 if val != 0 {
-                    LED_STATE |= 1 << code;
+                    LED_STATE |= 1u16 << code;
                 } else {
-                    LED_STATE &= !(1 << code);
+                    LED_STATE &= !(1u16 << code);
                 }
             }
             ev_push_rec(EV_LED, code, val);

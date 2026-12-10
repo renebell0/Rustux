@@ -260,6 +260,14 @@ int main(void) {
         memset(bits, 0, sizeof(bits));
         check(ioctl(fd, EVIOCGLED(2), bits) == 2 && !bit_is_set(bits, LED_CAPSL),
               "EVIOCGLED CAPS off");
+        /* LED 8 lives in the high byte: the state is 16 bits, not 8. */
+        write_rec(fd2, EV_LED, 8, 1);
+        write_rec(fd2, EV_SYN, 0, 0);
+        memset(bits, 0, sizeof(bits));
+        check(ioctl(fd, EVIOCGLED(2), bits) == 2 && bits[1] == 0x01,
+              "EVIOCGLED LED8 high byte");
+        write_rec(fd2, EV_LED, 8, 0);
+        write_rec(fd2, EV_SYN, 0, 0);
         drain(fd3);
         /* Bad writes: short buffer, bad value, bad type. */
         check(write(fd2, ev, 8) == -1 && errno == EINVAL,
