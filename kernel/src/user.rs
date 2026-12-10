@@ -13746,16 +13746,19 @@ fn shm_highest_live() -> u64 {
         .unwrap_or(0)
 }
 
-/// shmctl IPC_INFO (3): kernel uapi struct shminfo (32B native:
-/// shmmax u64@0, shmmin u64@8, shmmni i32@16, shmseg i32@20,
-/// shmall u64@24; i386 halves the longs, 20B) with this
-/// namespace's limits; return the highest live segment index.
+/// shmctl IPC_INFO (3): kernel uapi struct shminfo — FIVE longs,
+/// not the int-pair shape the old headers suggest: shmmax u64@0,
+/// shmmin u64@8, shmmni u64@16, shmseg u64@24, shmall u64@32
+/// (40B native; verified byte-for-byte on host Linux — the
+/// kernel writes 0x1000 at both @16 and @24, i.e. shmmni/shmseg
+/// are full longs; i386 halves them, 20B) with this namespace's
+/// limits; return the highest live segment index.
 /// shmall is "no cap" here: Rustux has no SHMALL-style
 /// total-page ceiling (rung 76 owns the cap; run-560 audit) —
 /// ULONG_MAX is the honest statement, not a limit.
 fn shm_info_ret(buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = EFAULT;
-    let sz = if compat { 20u64 } else { 32u64 };
+    let sz = if compat { 20u64 } else { 40u64 };
     if !range_ok_w(buf, sz) {
         return EFAULT_;
     }
@@ -13770,9 +13773,9 @@ fn shm_info_ret(buf: u64, compat: bool) -> u64 {
     } else {
         write_task_u64(t.pml4, buf, shmmax);
         write_task_u64(t.pml4, buf + 8, 1);
-        write_task_u32(t.pml4, buf + 16, MAX_SHM_SEGS as u32);
-        write_task_u32(t.pml4, buf + 20, MAX_SHM_SEGS as u32);
-        write_task_u64(t.pml4, buf + 24, u64::MAX);
+        write_task_u64(t.pml4, buf + 16, MAX_SHM_SEGS as u64);
+        write_task_u64(t.pml4, buf + 24, MAX_SHM_SEGS as u64);
+        write_task_u64(t.pml4, buf + 32, u64::MAX);
     }
     shm_highest_live()
 }
