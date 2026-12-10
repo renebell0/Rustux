@@ -2980,8 +2980,8 @@ pub fn snd_set_params(stream_id: u32, c: &klib::snd_pcm::Chosen) -> bool {
         ((va + 12) as *mut u32).write_volatile(c.period_bytes);
         ((va + 16) as *mut u32).write_volatile(0); // features: none
         ((va + 20) as *mut u8).write_volatile(c.channels as u8);
-        ((va + 21) as *mut u8).write_volatile(klib::snd_pcm::virtio_format(c.fmt));
-        ((va + 22) as *mut u8).write_volatile(klib::snd_pcm::virtio_rate(c.rate));
+        ((va + 21) as *mut u8).write_volatile(c.virtio_format);
+        ((va + 22) as *mut u8).write_volatile(c.virtio_rate);
         ((va + 23) as *mut u8).write_volatile(0);
         ((va + 2048) as *mut u64).write_volatile(0);
     }

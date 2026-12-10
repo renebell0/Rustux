@@ -216,7 +216,10 @@ impl Default for Caps {
 
 impl Caps {
     /// Parse a `virtio_snd_pcm_info` record (32 bytes, LE).
-    pub fn from_info(rec: &[u8; 32]) -> Caps {
+    pub fn from_info(rec: &[u8]) -> Caps {
+        if rec.len() < 32 {
+            return Caps::default();
+        }
         Caps {
             formats: u64::from_le_bytes(rec[8..16].try_into().unwrap()),
             rates: u64::from_le_bytes(rec[16..24].try_into().unwrap()),
@@ -1499,5 +1502,50 @@ pub fn virtio_rate(hz: u32) -> u8 {
         192000 => 12,
         384000 => 13,
         _ => 7,
+    }
+}
+
+/// ALSA format id -> short name (for /proc/asound leaves).
+pub fn fmt_name(id: u32) -> &'static str {
+    match id {
+        0 => "S8",
+        1 => "U8",
+        2 => "S16_LE",
+        4 => "U16_LE",
+        6 => "S24_LE",
+        8 => "U24_LE",
+        10 => "S32_LE",
+        12 => "U32_LE",
+        14 => "FLOAT_LE",
+        16 => "FLOAT64_LE",
+        18 => "IEC958_SUBFRAME_LE",
+        25 => "S20_LE",
+        27 => "U20_LE",
+        32 => "S24_3LE",
+        34 => "U24_3LE",
+        36 => "S20_3LE",
+        38 => "U20_3LE",
+        40 => "S18_3LE",
+        42 => "U18_3LE",
+        48 => "DSD_U8",
+        49 => "DSD_U16_LE",
+        50 => "DSD_U32_LE",
+        _ => "UNKNOWN",
+    }
+}
+
+/// PCM state number -> upstream state name.
+pub fn state_name(s: u8) -> &'static str {
+    match s {
+        ST_OPEN => "OPEN",
+        ST_SETUP => "SETUP",
+        ST_PREPARED => "PREPARED",
+        ST_RUNNING => "RUNNING",
+        ST_XRUN => "XRUN",
+        ST_DRAINING => "DRAINING",
+        ST_PAUSED => "PAUSED",
+        ST_SUSPENDED => "SUSPENDED",
+        ST_DISCONNECTED => "DISCONNECTED",
+        _ => "UNKNOWN",
     }
 }

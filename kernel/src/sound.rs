@@ -828,13 +828,42 @@ pub fn pcm_status(cn: usize, dev: u8, dir: usize) -> Option<[u8; 152]> {
     Some(rt.rt.status_bytes(sec, nsec as u32))
 }
 
-pub fn pcm_sync_ptr(cn: usize, dev: u8, dir: usize, flags: u32) -> Option<[u8; 136]> {
-    let rt = pcm_rt_ref(cn, dev, dir)?;
+/// SYNC_PTR: apply the mmap control (appl_ptr / avail_min) when
+/// the flags ask, then pack the status+control back. The appl
+/// residue reconstructs the absolute pointer against the boundary,
+/// like upstream's snd_pcm_sync_ptr.
+pub fn pcm_sync_ptr(
+    cn: usize,
+    dev: u8,
+    dir: usize,
+    flags: u32,
+    appl_ptr: u64,
+    avail_min: u32,
+) -> Option<[u8; 136]> {
+    let rt = pcm_rt(cn, dev, dir)?;
     if rt.rt.chosen.is_none() {
         return None;
     }
+    if flags & 2 != 0 {
+        // SNDRV_PCM_SYNC_PTR_APPL
+        let boundary = rt.rt.sw().boundary.max(1);
+        let base = rt.rt.appl / boundary * boundary;
+        rt.rt.appl = base + (appl_ptr % boundary);
+    }
+    if flags & 4 != 0 {
+        // SNDRV_PCM_SYNC_PTR_AVAIL_MIN
+        if let Some(sw) = rt.rt.sw.as_mut() {
+            sw.avail_min = avail_min;
+        }
+    }
     let (sec, nsec) = crate::rtc::wall_now();
     Some(rt.rt.sync_ptr_bytes(flags, sec, nsec as u32))
+}
+
+/// Frame size of the configured stream, for WRITEI/READI sizing.
+pub fn pcm_frame_bytes(cn: usize, dev: u8, dir: usize) -> Option<u32> {
+    let rt = pcm_rt_ref(cn, dev, dir)?;
+    rt.rt.chosen.map(|c| c.frame_bytes)
 }
 
 pub fn pcm_delay(cn: usize, dev: u8, dir: usize) -> Option<i64> {
@@ -866,4 +895,54 @@ pub fn pcm_poll(cn: usize, dev: u8, dir: usize) -> u16 {
     } else {
         0
     }
+}
+
+/// TSTAMP / TTSTAMP / USER_PVERSION setters — all need a
+/// configured substream (EBADFD before HW_PARAMS, like upstream).
+pub fn pcm_tstamp(cn: usize, dev: u8, dir: usize, v: u32) -> Result<(), i32> {
+    let Some(rt) = pcm_rt(cn, dev, dir) else { return Err(sp::EBADFD) };
+    if rt.rt.chosen.is_none() {
+        return Err(sp::EBADFD);
+    }
+    rt.rt.tstamp_type = v;
+    Ok(())
+}
+
+pub fn pcm_ttstamp(cn: usize, dev: u8, dir: usize, v: u32) -> Result<(), i32> {
+    let Some(rt) = pcm_rt(cn, dev, dir) else { return Err(sp::EBADFD) };
+    if rt.rt.chosen.is_none() {
+        return Err(sp::EBADFD);
+    }
+    rt.rt.trigger_tstamp_type = v;
+    Ok(())
+}
+
+pub fn pcm_user_pversion(cn: usize, dev: u8, dir: usize, v: u32) -> Result<(), i32> {
+    let Some(rt) = pcm_rt(cn, dev, dir) else { return Err(sp::EBADFD) };
+    if v > PCM_VERSION {
+        return Err(sp::EINVAL);
+    }
+    rt.rt.user_pversion = v;
+    Ok(())
+}
+
+/// HW_REFINE: refine the request against the device caps without
+/// committing — the refined hw_params struct is written back.
+/// Legal only in OPEN/SETUP, like upstream.
+pub fn pcm_hw_refine(cn: usize, dev: u8, dir: usize, b: &[u8; 608]) -> Result<[u8; 608], i32> {
+    let Some(rt) = pcm_rt(cn, dev, dir) else { return Err(sp::EBADFD) };
+    let Some(p) = pcm(cn, dev) else { return Err(sp::EBADFD) };
+    if rt.rt.state != sp::ST_OPEN && rt.rt.state != sp::ST_SETUP {
+        return Err(sp::EBADFD);
+    }
+    let req = sp::HwReq::parse(b);
+    let c = sp::refine(&p.caps[dir], &req)?;
+    Ok(sp::hw_params_bytes(&c, req.rmask))
+}
+
+/// Applied sw_params packed back for the SW_PARAMS echo.
+pub fn pcm_sw_bytes(cn: usize, dev: u8, dir: usize) -> Option<[u8; 136]> {
+    let rt = pcm_rt_ref(cn, dev, dir)?;
+    rt.rt.chosen?;
+    Some(sp::sw_params_bytes(&rt.rt.sw()))
 }
