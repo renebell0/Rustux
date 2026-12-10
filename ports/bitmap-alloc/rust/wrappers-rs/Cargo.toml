@@ -24,3 +24,7 @@ all = { level = "warn", priority = -1 }
 [lints.rust]
 unused_lifetimes = "warn"
 trivial_numeric_casts = "warn"
+
+# Standalone crate: keep it out of the parent workspace (same as
+# ports/lib-bitmap/rust/wrappers-rs/Cargo.toml).
+[workspace]

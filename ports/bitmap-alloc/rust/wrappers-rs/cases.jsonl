@@ -1,0 +1,1679 @@
+{"fn": "wrap_bitmap_alloc", "args": [255, 100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [100, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [2, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, 42], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [100, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, 2147483647], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-1, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [42, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, -2147483648], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [100, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [1, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, -2147483648], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [1, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, -100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [42, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [1, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [100, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [100, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [0, 255], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [42, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-100, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [255, -2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, -100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, -100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [7, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, -100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [0, 1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [2, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [100, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [1, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [1, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, 7], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [7, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, -2147483648], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [2, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [1, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [100, 7], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [2, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, 0], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, -100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [255, 1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [100, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [7, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, 2147483647], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [7, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [2, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [0, -1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [42, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [42, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [255, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 7], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [42, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [100, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, -2147483648], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [42, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, 0], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [100, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [255, 9223372036854775807], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [0, 7], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [0, 2], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [7, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [100, 100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [1, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [0, 100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [7, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, 9223372036854775807], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [1, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [9223372036854775807, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483648, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [2, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [0, 42], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-100, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-100, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [2147483647, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [1, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [100, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [255, 2], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [-1, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [1, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [-100, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc", "args": [255, 255], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [-7, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc", "args": [2147483648, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [-2147483649, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [9007199254740993, 100], "ok": 8589934603}
+{"fn": "wrap_bitmap_alloc", "args": [-9223372036854775808, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc", "args": [255, -7], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [255, 2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [255, -2147483649], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [255, 9007199254740993], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc", "args": [255, -9223372036854775808], "ok": 8589934601}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 2147483647], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [100, -1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, -2147483648], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [42, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [1, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 2], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 2147483647], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [255, -1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 7], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 2], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [255, -100], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 100], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 2], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 9223372036854775807], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 9223372036854775807], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 42], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [1, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 7], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 7], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 255], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 255], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 2], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 2147483647], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [100, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 255], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [-1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 2], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 1], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [255, -2147483648], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 42], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 2147483647], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [0, -100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [0, -1], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 2], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 255], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [100, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 0], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483647, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, 2147483647], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [9223372036854775807, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [0, 100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 7], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 2], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-100, -1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483648, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [2, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [42, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [100, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc", "args": [255, 1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc", "args": [-7, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [2147483648, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [-2147483649, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [9007199254740993, 1], "ok": 25769803787}
+{"fn": "wrap_bitmap_zalloc", "args": [-9223372036854775808, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -2147483649], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, 9007199254740993], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc", "args": [7, -9223372036854775808], "ok": 25769803779}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 255, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 1, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 42, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 255, 100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, -2147483648, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 7, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 100, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 2147483647, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 42, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -1, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 2147483647, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, -100, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 2, -100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 42, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 42, -1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 42, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2147483647, 1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 7, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 9223372036854775807, 7], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, -1, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 0, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 1, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 0, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 42, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 2, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 42, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 0, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 42, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 1, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 2, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, 7], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 42, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -2147483648, 1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2, -2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 255, 7], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 255, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, -1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 255, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 1, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 0, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, -100, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 7, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 255, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 42, 7], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 100, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, -100, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2147483647, 0], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -1, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 0, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, -1, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 255, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 2, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 42, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 0, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 100, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, -100, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, -2147483648, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 0, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, -2147483648, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 0, 1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -2147483648, -2147483648], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 2147483647, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, -2147483648, 42], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 2147483647, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 9223372036854775807, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 0, 2147483647], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 9223372036854775807, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 0, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, -100, -100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 1, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 0, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 7, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 7, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 42, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 2147483647, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 1, -2147483648], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 1, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 9223372036854775807, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, -1, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 42, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 7, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 1, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 9223372036854775807, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 100, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2, 100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 7, 100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 2147483647, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 9223372036854775807, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 2147483647, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 2, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 255, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 7, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 255, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 255, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 0, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, -2147483648, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 100, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, -2147483648, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 2147483647, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, -100, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 2147483647, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, -100, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2147483647, -2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, -1, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 9223372036854775807, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 42, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 42, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 42, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 255, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 2147483647, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -1, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 100, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 255, -100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 42, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 7, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, -2147483648, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 255, 1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, -100, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 255, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 0, 255], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 42, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2147483647, 2147483647], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 1, 0], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 2, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 7, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 2147483647, 255], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 42, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 42, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 2, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, -1, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 9223372036854775807, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 100, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 7, 42], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 2147483647, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 7, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 1, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 1, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 0, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 100, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 255, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, -2147483648, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 0, 9223372036854775807], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 1, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 42, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, -1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 100, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 2147483647, 9223372036854775807], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 7, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 9223372036854775807, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 2, 1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 1, 1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, -1, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, -1, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 9223372036854775807, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, -2147483648, 7], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 2, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 42, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, -100, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, -1, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 0, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 100, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, -2147483648, -2147483648], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 2, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 255, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 7, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 0, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 2, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 0, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 1, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 42, 100], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 100, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, 2147483647, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, 9223372036854775807, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 2147483647, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 0, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [1, -2147483648, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, -2147483648, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, -100, 255], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 0, 2], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [100, 1, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, 1, 2147483647], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 255, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483648, -1, 9223372036854775807], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-100, 7, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 2, 42], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 100, 7], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 9223372036854775807, -100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [42, -1, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483647, 42, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [2, 42, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [7, 1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-7, 255, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [-1, 255, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_node", "args": [0, 255, -1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_node", "args": [2147483648, 255, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-2147483649, 255, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [9007199254740993, 255, -1], "ok": 8589934603}
+{"fn": "wrap_bitmap_alloc_node", "args": [9223372036854775807, 255, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [-9223372036854775808, 255, -1], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, -7, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, -1, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 0, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 2147483648, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, -2147483649, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 9007199254740993, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 9223372036854775807, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, -9223372036854775808, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, -7], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, 0], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, 2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, -2147483649], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, 9007199254740993], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, 9223372036854775807], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_node", "args": [255, 255, -9223372036854775808], "ok": 8589934601}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 0, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, -2147483648, 100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 42, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 2, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 255, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 9223372036854775807, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 9223372036854775807, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 42, -1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, -2147483648, -1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 7, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 1, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 9223372036854775807, -1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 2147483647, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, -2147483648, 2], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 7, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 255, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 42, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 2147483647, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, -100, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 2, -100], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 2147483647, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 2147483647, 7], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 0, 2], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 42, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 42, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -2147483648, 2147483647], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 100, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 9223372036854775807, -2147483648], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 2, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, -2147483648, 1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 2147483647, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 255, 255], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -2147483648, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 0, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 42, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 100, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 42, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 255, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -1, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 7, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 2, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 0, 2], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 7, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 7, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 2147483647, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 42, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 255, 9223372036854775807], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 2, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 255, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 1, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 42, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, -2147483648, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 1, 255], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 7, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 2147483647, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 1, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, -100, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -2147483648, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, -100, -2147483648], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 2, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 2147483647, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -1, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 1, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 100, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 9223372036854775807, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 7, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, -2147483648, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, -1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 9223372036854775807, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 42, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 2147483647, 1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 7, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 2, 7], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -2147483648, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, -100, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 9223372036854775807, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, -2147483648, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -100, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 9223372036854775807, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 2, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 0, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 42, 2], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 9223372036854775807, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -1, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, -1, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 0, 255], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 42, 7], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 9223372036854775807, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 7, 0], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, -1, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 100, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 2147483647, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 1, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, -100, 2], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -1, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 2, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 2147483647, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 2, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 42, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 9223372036854775807, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, -2147483648, 42], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 255, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 2147483647, 2], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, -100, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -2147483648, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 255, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, -2147483648, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 255, 9223372036854775807], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 0, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 255, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -100, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 100, 255], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 9223372036854775807, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -100, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 42, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -1, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 9223372036854775807, 2], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 100, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, -1, 42], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 42, 1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, -2147483648, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 1, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 0, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 0, 1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 42, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -100, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 9223372036854775807, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 255, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 42, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, -2147483648, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 9223372036854775807, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 255, -100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -1, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 2, 255], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 1, 100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 0, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 7, 2], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 0, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 1, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 7, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 9223372036854775807, 2147483647], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, -1, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 1, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, -100, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 7, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 0, -2147483648], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 100, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, -100, 9223372036854775807], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 9223372036854775807, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 0, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 1, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, -2147483648, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -1, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 7, -100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 1, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, 42, 2147483647], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 255, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 1, 7], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 2147483647, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 255, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 7, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, -100, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, -1, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, 2, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 42, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 2, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 2, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 9223372036854775807, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 100, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, 2, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [42, -2147483648, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-100, 0, 255], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 0, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 9223372036854775807, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 42, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 100, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2, -2147483648, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 2147483647, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 2, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 2147483647, 2], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 42, 255], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [100, 1, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 0, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [255, -100, 7], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_node", "args": [7, 1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 255, 7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483648, 1, 100], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, -1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [1, 42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 42, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-7, 255, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-1, 255, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_node", "args": [0, 255, -2147483648], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483648, 255, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-2147483649, 255, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9007199254740993, 255, -2147483648], "ok": 25769803787}
+{"fn": "wrap_bitmap_zalloc_node", "args": [9223372036854775807, 255, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [-9223372036854775808, 255, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -7, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -1, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 0, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 2147483648, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -2147483649, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 9007199254740993, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 9223372036854775807, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, -9223372036854775808, -2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, -7], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, -1], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, 2147483648], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, -2147483649], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, 9007199254740993], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_node", "args": [2147483647, 255, -9223372036854775808], "ok": 25769803793}
+{"fn": "wrap_bitmap_free_null", "args": [-100], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [-2147483648], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [255], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [2147483647], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [2], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [1], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [100], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [0], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [42], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [9223372036854775807], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [-1], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [7], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [-7], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [2147483648], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [-2147483649], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [9007199254740993], "ok": 1}
+{"fn": "wrap_bitmap_free_null", "args": [-9223372036854775808], "ok": 1}
+{"fn": "wrap_bitmap_free_seq", "args": [7], "ok": 529}
+{"fn": "wrap_bitmap_free_seq", "args": [-100], "ok": 523}
+{"fn": "wrap_bitmap_free_seq", "args": [255], "ok": 529}
+{"fn": "wrap_bitmap_free_seq", "args": [100], "ok": 523}
+{"fn": "wrap_bitmap_free_seq", "args": [42], "ok": 519}
+{"fn": "wrap_bitmap_free_seq", "args": [-1], "ok": 517}
+{"fn": "wrap_bitmap_free_seq", "args": [0], "ok": 515}
+{"fn": "wrap_bitmap_free_seq", "args": [2], "ok": 519}
+{"fn": "wrap_bitmap_free_seq", "args": [2147483647], "ok": 529}
+{"fn": "wrap_bitmap_free_seq", "args": [1], "ok": 517}
+{"fn": "wrap_bitmap_free_seq", "args": [-2147483648], "ok": 515}
+{"fn": "wrap_bitmap_free_seq", "args": [9223372036854775807], "ok": 529}
+{"fn": "wrap_bitmap_free_seq", "args": [-7], "ok": 529}
+{"fn": "wrap_bitmap_free_seq", "args": [2147483648], "ok": 515}
+{"fn": "wrap_bitmap_free_seq", "args": [-2147483649], "ok": 517}
+{"fn": "wrap_bitmap_free_seq", "args": [9007199254740993], "ok": 517}
+{"fn": "wrap_bitmap_free_seq", "args": [-9223372036854775808], "ok": 515}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 2147483647], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 7], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 100], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 42], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 0], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, -1], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 2147483647], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 1], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 255], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, -2147483648], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 1], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 2], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 2], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 255], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, -2147483648], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 2], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 2147483647], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 255], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 0], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 42], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 2147483647], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 7], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, -100], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 7], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 2147483647], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 9223372036854775807], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 0], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, -2147483648], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, -2147483648], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, -2147483648], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, -100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 7], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 255], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 255], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 0], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, -1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 7], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, -100], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, -100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 42], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 2], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, -1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, -100], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, -1], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 42], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 2], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 2147483647], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 7], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, -2147483648], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 2], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, -2147483648], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, -1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 2], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 2], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 255], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 255], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, -1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 9223372036854775807], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 42], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 2147483647], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 2147483647], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, -1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 7], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, -1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 100], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, -100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 2147483647], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -2147483648], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 255], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 2], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, -100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 42], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 42], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 42], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, -100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 9223372036854775807], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 7], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 2], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, -1], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 2], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, -100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 1], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, -1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 2147483647], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 100], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 42], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 255], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, -100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, -1], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 2], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [100, 42], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 100], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-100, 7], "ok": 25769803781}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 1], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 100], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [42, 1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9223372036854775807, 7], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 255], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 1], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-1, 255], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, -100], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, 7], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [7, 7], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483647, 255], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [255, 100], "ok": 25769803785}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 42], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [0, 1], "ok": 25769803777}
+{"fn": "wrap_devm_bitmap_alloc", "args": [1, 42], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2, -2147483648], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-7, 0], "ok": 25769803779}
+{"fn": "wrap_devm_bitmap_alloc", "args": [2147483648, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483649, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [9007199254740993, 0], "ok": 25769803787}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-9223372036854775808, 0], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -7], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 2147483648], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -2147483649], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, 9007199254740993], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_alloc", "args": [-2147483648, -9223372036854775808], "ok": 25769803793}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 42], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 9223372036854775807], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 255], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, -2147483648], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, -100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 9223372036854775807], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, -2147483648], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, -100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 0], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 2147483647], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, -2147483648], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 255], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 0], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -1], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 2147483647], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 2147483647], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 7], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 2], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 42], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, -2147483648], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 2147483647], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 0], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 2147483647], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, -100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, -2147483648], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 7], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, -2147483648], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 255], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 255], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, -2147483648], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, -1], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 7], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 100], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 1], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 2147483647], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 0], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 9223372036854775807], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, -100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, -100], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, -2147483648], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, -100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 7], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 1], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 2], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 7], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 1], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 2], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 255], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 100], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, -1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, -100], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 255], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 255], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 9223372036854775807], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 9223372036854775807], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 2], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 7], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 9223372036854775807], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 42], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 7], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 0], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, -1], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 7], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 9223372036854775807], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 2147483647], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 0], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -2147483648], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, -2147483648], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 0], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 2147483647], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, -100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, -1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 42], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 7], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 2], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 2147483647], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, -1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, -1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 9223372036854775807], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 2147483647], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, -1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 7], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 2], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, 2], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 255], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 255], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 7], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, -1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 2], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, -1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 0], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 100], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 255], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, -2147483648], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [7, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, -100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, -1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 7], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 0], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, -100], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 9223372036854775807], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 100], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 255], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483647, 0], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 100], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, -100], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 0], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, -2147483648], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9223372036854775807, 2], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [100, -1], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 2], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [255, 255], "ok": 60129542153}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 9223372036854775807], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 0], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -100], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2, 2147483647], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [0, 1], "ok": 60129542145}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 9223372036854775807], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 2], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [42, 1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 9223372036854775807], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483648, 1], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-1, 1], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 2147483647], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [1, 2], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-7, 42], "ok": 60129542147}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [2147483648, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-2147483649, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [9007199254740993, 42], "ok": 60129542155}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-9223372036854775808, 42], "ok": 60129542161}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -7], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 2147483648], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -2147483649], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, 9007199254740993], "ok": 60129542149}
+{"fn": "wrap_devm_bitmap_zalloc", "args": [-100, -9223372036854775808], "ok": 60129542149}
+{"fn": "wrap_devm_overflow", "args": [42, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [0, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [1, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483647, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 2], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9223372036854775807, 255], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483648, 9223372036854775807], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [7, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2, 42], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, 100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, -100], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-1, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, -2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [100, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [255, 2147483647], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 0], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-100, -1], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-7, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [2147483648, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-2147483649, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [9007199254740993, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [-9223372036854775808, 7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -7], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 2147483648], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -2147483649], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, 9007199254740993], "ok": 15}
+{"fn": "wrap_devm_overflow", "args": [42, -9223372036854775808], "ok": 15}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 2], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 9223372036854775807], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, -100], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, -1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, -1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, -2147483648], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, -100], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, -100], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, -100], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 2], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 2147483647], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, -2147483648], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 1], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 7], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 255], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 1], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 9223372036854775807], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 9223372036854775807], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 100], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 2147483647], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 2], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 9223372036854775807], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 7], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 42], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, -1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, -1], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, -1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 0], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 2147483647], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 2], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 100], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 100], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, -2147483648], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, -100], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 255], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, -1], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, -2147483648], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, -100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 1], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 255], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 255], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 2147483647], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 255], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, -1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 7], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, -100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 7], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 255], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 1], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 2147483647], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 9223372036854775807], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 2147483647], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 42], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, -2147483648], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 100], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 2147483647], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, -2147483648], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 100], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, -2147483648], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, -100], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 42], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 255], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 42], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 2147483647], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 1], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 42], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 7], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 0], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 100], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 100], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, -2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 255], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 42], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 2147483647], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [42, 255], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 2], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 9223372036854775807], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 9223372036854775807], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483648, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [255, 42], "ok": 8589934601}
+{"fn": "wrap_bitmap_alloc_edge", "args": [7, 9223372036854775807], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, -100], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 42], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 2], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 7], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 2], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, 42], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9223372036854775807, -1], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 2], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-100, -2147483648], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 2], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [100, 9223372036854775807], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-7, 1], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483648, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2147483649, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [9007199254740993, 1], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-9223372036854775808, 1], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -7], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 2147483648], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -2147483649], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, 9007199254740993], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2, -9223372036854775808], "ok": 8589934595}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 255], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 2147483647], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, -100], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 100], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 2], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, -2147483648], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 1], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, -2147483648], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, -2147483648], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, -1], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 2147483647], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 2], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 42], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 42], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 2], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 7], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 1], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, -100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 1], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 255], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 42], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, -1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 2147483647], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 100], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 255], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 100], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 42], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 100], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 255], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 2], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 2147483647], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 1], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 42], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 9223372036854775807], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 100], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 2], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, -2147483648], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 42], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 2], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, -2147483648], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 2147483647], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 7], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, -1], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, -1], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, -1], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 100], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 42], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, -1], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, -100], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 7], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 255], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 1], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, -100], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 42], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, -100], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 2], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 2], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 255], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 1], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 100], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, -2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, -100], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 7], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, -1], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, -2147483648], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 2147483647], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 9223372036854775807], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 9223372036854775807], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 7], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 2147483647], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 2147483647], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 255], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483648, 9223372036854775807], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 9223372036854775807], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, -2147483648], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-100, 9223372036854775807], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 9223372036854775807], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 7], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 42], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9223372036854775807, 9223372036854775807], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, -1], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, 255], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [255, 0], "ok": 25769803785}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, -100], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 9223372036854775807], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [42, 2147483647], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, 255], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2, -1], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 2], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, -100], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [100, -2147483648], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, -100], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-7, 7], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483648, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2147483649, 7], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [9007199254740993, 7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-9223372036854775808, 7], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -7], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 2147483648], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -2147483649], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, 9007199254740993], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [7, -9223372036854775808], "ok": 25769803779}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 0], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [0, 32768], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1, 32768], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [63, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [63, 32768], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [64, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [64, 32768], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [65, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [65, 32768], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [127, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [127, 32768], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [128, 0], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [128, 32768], "ok": 8589934597}
+{"fn": "wrap_bitmap_alloc_edge", "args": [511, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_edge", "args": [511, 32768], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_edge", "args": [512, 0], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_edge", "args": [512, 32768], "ok": 8589934609}
+{"fn": "wrap_bitmap_alloc_edge", "args": [513, 0], "ok": 8589934611}
+{"fn": "wrap_bitmap_alloc_edge", "args": [513, 32768], "ok": 8589934611}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4096, 0], "ok": 8589934721}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4096, 32768], "ok": 8589934721}
+{"fn": "wrap_bitmap_alloc_edge", "args": [65535, 0], "ok": 8589936641}
+{"fn": "wrap_bitmap_alloc_edge", "args": [65535, 32768], "ok": 8589936641}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131071, 0], "ok": 8589938689}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131071, 32768], "ok": 8589938689}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131072, 0], "ok": 8589938689}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131072, 32768], "ok": 8589938689}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131073, 0], "ok": 8589938691}
+{"fn": "wrap_bitmap_alloc_edge", "args": [131073, 32768], "ok": 8589938691}
+{"fn": "wrap_bitmap_alloc_edge", "args": [262143, 0], "ok": 8589942785}
+{"fn": "wrap_bitmap_alloc_edge", "args": [262143, 32768], "ok": 8589942785}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1048575, 0], "ok": 8589967361}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1048575, 32768], "ok": 8589967361}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1048576, 0], "ok": 8589967361}
+{"fn": "wrap_bitmap_alloc_edge", "args": [1048576, 32768], "ok": 8589967361}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2097152, 0], "ok": 8590000129}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2097152, 32768], "ok": 8590000129}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483647, 32768], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483648, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [2147483648, 32768], "ok": 67108864}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967294, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967294, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967295, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967295, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-1, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-2, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-64, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-64, 32768], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-65, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [-65, 32768], "ok": 134217726}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967296, 0], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967296, 32768], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967297, 0], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [4294967297, 32768], "ok": 8589934595}
+{"fn": "wrap_bitmap_alloc_edge", "args": [8589934592, 0], "ok": 8589934593}
+{"fn": "wrap_bitmap_alloc_edge", "args": [8589934592, 32768], "ok": 8589934593}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [0, 32768], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1, 32768], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [63, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [63, 32768], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [64, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [64, 32768], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [65, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [65, 32768], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [127, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [127, 32768], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [128, 0], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [128, 32768], "ok": 25769803781}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [511, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [511, 32768], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [512, 0], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [512, 32768], "ok": 25769803793}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [513, 0], "ok": 25769803795}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [513, 32768], "ok": 25769803795}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4096, 0], "ok": 25769803905}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4096, 32768], "ok": 25769803905}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [65535, 0], "ok": 25769805825}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [65535, 32768], "ok": 25769805825}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131071, 0], "ok": 25769807873}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131071, 32768], "ok": 25769807873}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131072, 0], "ok": 25769807873}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131072, 32768], "ok": 25769807873}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131073, 0], "ok": 25769807875}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [131073, 32768], "ok": 25769807875}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [262143, 0], "ok": 25769811969}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [262143, 32768], "ok": 25769811969}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1048575, 0], "ok": 25769836545}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1048575, 32768], "ok": 25769836545}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1048576, 0], "ok": 25769836545}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [1048576, 32768], "ok": 25769836545}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2097152, 0], "ok": 25769869313}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2097152, 32768], "ok": 25769869313}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483647, 32768], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483648, 0], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [2147483648, 32768], "ok": 67108864}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967294, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967294, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967295, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967295, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-1, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2, 0], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-2, 32768], "ok": 134217728}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-64, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-64, 32768], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-65, 0], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [-65, 32768], "ok": 134217726}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967296, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967296, 32768], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967297, 0], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [4294967297, 32768], "ok": 25769803779}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [8589934592, 0], "ok": 25769803777}
+{"fn": "wrap_bitmap_zalloc_edge", "args": [8589934592, 32768], "ok": 25769803777}
