@@ -14618,8 +14618,10 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
                 16,                             // msgssz
                 (MAX_MSGQS * MSG_PER_Q) as u32, // msgtql
             ];
-            for (i, v) in vals.iter().enumerate() {
-                write_task_u32(t.pml4, buf + i as u64 * 4, *v);
+            let mut off = 0u64;
+            for v in vals.iter() {
+                write_task_u32(t.pml4, buf + off, *v);
+                off += 4;
             }
             write_task_u16(t.pml4, buf + 28, 0xffff); // msgseg
             write_task_u16(t.pml4, buf + 30, 0); // trailing pad
@@ -15274,8 +15276,10 @@ fn sem_info_ret(buf: u64) -> u64 {
         SEMVMX as u32,                 // semvmx
         32767,                         // semaem (recorded host value)
     ];
-    for (i, v) in vals.iter().enumerate() {
-        write_task_u32(t.pml4, buf + i as u64 * 4, *v);
+    let mut off = 0u64;
+    for v in vals.iter() {
+        write_task_u32(t.pml4, buf + off, *v);
+        off += 4;
     }
     sem_highest_live()
 }
