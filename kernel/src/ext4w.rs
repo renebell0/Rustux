@@ -36,6 +36,13 @@
 //! by the boot self-test in `main.rs` and the host harness in
 //! `tools/ext4w-hosttest/`.
 
+// The writer is not yet wired to mount/VFS (the VFS is still
+// RAM-backed), so in the kernel-bin build most of its public API
+// looks unused — the host harness tests and the boot self-test
+// exercise it instead. Silence that until the mount wiring lands
+// (precedent: `net.rs`'s module-level allow).
+#![allow(dead_code)]
+
 use crate::ext2::{self, BlockIo, Super};
 
 /// Largest block size we cache (log_block_size <= 2 -> 4096).
@@ -305,7 +312,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 _ => {}
             }
         }
-        if let Some(ent) = core::mem::replace(&mut self.cache[victim], None) {
+        if let Some(ent) = self.cache[victim].take() {
             if ent.dirty {
                 let bs = self.bs();
                 let off = ent.blk.checked_mul(bs)?;
@@ -356,7 +363,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
     pub fn sync(&mut self) -> bool {
         let mut ok = true;
         for i in 0..CACHE_SLOTS {
-            let Some(ent) = core::mem::replace(&mut self.cache[i], None) else {
+            let Some(ent) = self.cache[i].take() else {
                 continue;
             };
             if !ent.dirty {
@@ -515,8 +522,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         let mut found = None;
         {
             let b = self.blk(s)?;
-            for byte in 0..nbytes {
-                let v = b[byte];
+            for (byte, &v) in b.iter().enumerate().take(nbytes) {
                 if v == 0xff {
                     continue;
                 }
@@ -2180,7 +2186,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                             if let Some(entries) = eh_entries(&buf[..len]) {
                                 for i in 0..entries as usize {
                                     if let Some(e) = ext_read(&buf[..len], i) {
-                                        if lblock - 1 >= e.blk && lblock - 1 < e.blk + e.len {
+                                        if lblock > e.blk && lblock - 1 < e.blk + e.len {
                                             goal = e.phys + (lblock - e.blk) as u64;
                                         }
                                     }
@@ -2648,6 +2654,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
     ///   * `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`: free the
     ///     blocks in the range (offset and len must be block
     ///     aligned); the size does not change.
+    ///
     /// Any other mode bit, a punch without `KEEP_SIZE`, or a
     /// non-aligned punch range is `None` (EINVAL in Linux terms).
     /// Already-mapped blocks are left alone.
@@ -2669,7 +2676,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             if mode & FALLOC_FL_KEEP_SIZE == 0 {
                 return None;
             }
-            if offset % bs != 0 || len % bs != 0 {
+            if !offset.is_multiple_of(bs) || !len.is_multiple_of(bs) {
                 return None;
             }
             let first = (offset / bs) as u32;
