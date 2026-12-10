@@ -43,6 +43,7 @@ mod e1000;
 mod ext2;
 mod jbd2;
 mod ext2w;
+mod writeback;
 mod nvme;
 mod amlparse;
 mod nvdriver;
@@ -1991,7 +1992,10 @@ pub(crate) fn rustux_main(
                 if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
                     created = ino;
                     wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
-                    synced = fs.sync();
+                    // close() (unmount) implies the sync and marks
+                    // the image clean again, so the phase-3 test
+                    // below can open it (run-605).
+                    synced = fs.close();
                 }
             }
             // Read it back through the read-only driver.
@@ -2010,6 +2014,61 @@ pub(crate) fn rustux_main(
         };
         kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read}");
         assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read);
+        // writeback policy + durability (run-605): the policy state
+        // machine on a scratch WbState (threshold edges, expiry
+        // edge, clean after flush), then the engine on the same
+        // image — write 4 blocks (past the 4-block background
+        // threshold), sync, and read back through the read-only
+        // driver; the on-disk superblock must be clean again only
+        // after close() (a sync never claims the fs clean).
+        let (wb_policy, wb_sync, wb_read) = {
+            // SAFETY: single-threaded boot self-test; nothing else
+            // touches EXT2W_IMG.
+            let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
+            let cfg = writeback::WB_CFG_DEFAULT;
+            let mut st = writeback::WbState::clean();
+            writeback::wb_mark(&mut st, 1024, 1, 0);
+            let bg0 = writeback::wb_background_needed(&cfg, &st, 0);
+            let exp0 = writeback::wb_background_needed(&cfg, &st, 499);
+            let exp1 = writeback::wb_background_needed(&cfg, &st, 500);
+            writeback::wb_mark(&mut st, 3 * 1024, 3, 10);
+            let bg = writeback::wb_background_needed(&cfg, &st, 10);
+            let thr = writeback::wb_throttle_needed(&cfg, &st);
+            writeback::wb_flushed(&mut st, 4 * 1024, 4, 20);
+            let clean =
+                !writeback::wb_sync_needed(&st) && st.oldest_tick == -1;
+            let policy_ok = !bg0 && !exp0 && exp1 && bg && !thr && clean;
+            let mut synced = false;
+            let mut closed = false;
+            if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+                fs.set_time(1_700_000_000);
+                if let Some(ino) = fs.create_file(2, b"wb.txt", 0o644) {
+                    let data = [0xABu8; 4096];
+                    let n = fs.write_file(ino, 0, &data).unwrap_or(0);
+                    let (db, _) = fs.dirty_stats();
+                    synced = n == 4096 && db >= cfg.bg_blocks && fs.sync();
+                    // Still dirty on disk after sync is covered by
+                    // the host unit test (state_transitions); here
+                    // close() must mark it clean again.
+                    closed = synced && fs.close();
+                }
+            }
+            // fs dropped: read back through the read-only driver.
+            let mio = ext2::MemIo { data: &img[..] };
+            let mut s = [0u8; 2];
+            let state_ok = mio.read(1024 + 58, &mut s) && u16::from_le_bytes(s) == 1;
+            let mut read_ok = false;
+            if let Some(sb2) = ext2::parse_super(&mio) {
+                if let Some(ino2) = ext2::lookup(&mio, &sb2, 2, b"wb.txt") {
+                    let mut body = [0u8; 4096];
+                    let rn = ext2::read_file(&mio, &sb2, ino2, &mut body).unwrap_or(0);
+                    read_ok = rn == 4096 && body.iter().all(|&b| b == 0xAB);
+                }
+            }
+            (policy_ok, synced && closed && state_ok, read_ok)
+        };
+        kprintln!(con, "rustux: writeback: policy {wb_policy} sync {wb_sync} readback {wb_read}");
+        assert!(wb_policy && wb_sync && wb_read);
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only
@@ -2234,6 +2293,20 @@ pub(crate) fn rustux_main(
                                     Some((img.as_ptr(), img.len()));
                             }
                         }
+                    }
+                    // Writeback engine mount (run-605): the first
+                    // clean plain-ext2 partition gets the fsync
+                    // engine. open() eagerly writes the s_state=2
+                    // dirty mark (Linux ext2 rw-mount behaviour),
+                    // so mounting does touch the disk — but only
+                    // when the fs is plain ext2; ext3/ext4/dirty
+                    // roots are refused and the engine simply stays
+                    // unmounted (the make-run disks are ext4, so
+                    // expect mounted=false here).
+                    if !live_media && fam == "ext2" && !writeback::wb_is_mounted() {
+                        let mounted = writeback::wb_mount(d, base, size);
+                        let (db, dby) = writeback::wb_dirty_stats();
+                        kprintln!(con, "rustux: writeback: disk{d}p{slot} engine mounted={mounted} dirty_blocks={db} dirty_bytes={dby}");
                     }
                 }
             }

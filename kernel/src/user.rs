@@ -16677,14 +16677,28 @@ pub fn sys_settimeofday(tv: u64, tz: u64, compat: bool) -> u64 {
     0
 }
 
-/// syncfs(fd): fd must resolve to a real file — one flat store
-/// means fsync-all has nothing outstanding to schedule; inert 0
-/// like fd_fsync. Non-file fds EINVAL like Linux's no-superblock
+/// syncfs(fd): flush the filesystem `fd` lives on. RAM files and
+/// directories sync the (RAM) store plus the mounted engine if
+/// any — 0; block-device nodes flush their transport; anything
+/// without a filesystem is EINVAL like Linux's no-superblock
 /// answer.
 pub fn sys_syncfs(fd: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     match ofd(t, fd).map(|o| &o.kind) {
-        Some(FdKind::File(_)) | Some(FdKind::Ram(_)) => 0,
+        Some(FdKind::File(_)) | Some(FdKind::Ram(_)) | Some(FdKind::Dir(_)) => {
+            crate::writeback::wb_flush_engine();
+            0
+        }
+        Some(FdKind::Dev(i)) => match vfile(*i) {
+            Some(v) if v.fmt == 0o60000 && blk_window(v.rdev).is_some() => {
+                if blk_flush(v.rdev) {
+                    0
+                } else {
+                    (-5i64) as u64
+                }
+            }
+            _ => EINVAL,
+        },
         Some(_) => EINVAL,
         None => EBADF,
     }
@@ -30143,6 +30157,10 @@ pub fn sys_reboot(magic1: u64, magic2: u64, cmd: u64) -> u64 {
     match cmd {
         0x89abcdef | 0 => 0, // CAD_ON / CAD_OFF — acknowledged no-ops
         0x01234567 | 0xcdef0123 | 0x4321fedc | 0xa1b2c3d4 => {
+            // Clean shutdown: unmount the writeback engine first
+            // (final sync + s_state = 1) so the next boot can
+            // mount it again; a reset without this leaves it dirty.
+            crate::writeback::wb_unmount();
             // RB_AUTOBOOT/RESTART/HALT/POWER_OFF/RESTART2 — one real
             // 0xCF9 reset for all of them; under -no-reboot QEMU exits.
             // SAFETY: 0xCF9 is the standard x86 reset-control port;
@@ -44611,25 +44629,91 @@ pub fn fd_utimens(fd: u64, ts: Option<[[u64; 2]; 2]>) -> u64 {
     }
 }
 
-/// fsync/fdatasync(fd): RAM files have nothing to flush and archive
-/// files nothing to dirty — the honest answer to a valid fd is 0.
-/// Block-device nodes do have volatile cache worth committing:
-/// fsync on one drives the transport flush like fsync_bdev does.
-pub fn fd_fsync(fd: u64) -> u64 {
+/// fsync/fdatasync(fd, datasync): flush what the fd's object owes
+/// durable storage. `datasync` is Linux's fdatasync: data + only
+/// the metadata needed to read it back (size). It changes nothing
+/// observable until an ext2-backed fd exists (the future VFS rung)
+/// — today both flush the same superset, which POSIX allows.
+/// RAM/archive files have nothing to flush (0); block-device nodes
+/// drive the transport flush like fsync_bdev; anything without a
+/// syncable object (pipes, sockets, epoll, ...) is EINVAL like
+/// Linux (no fsync op -> -EINVAL). A due periodic writeback is
+/// drained first — the timer already decided it is due.
+pub fn fd_fsync(fd: u64, datasync: bool) -> u64 {
+    // Recorded for the VFS rung; today both flush the same.
+    let _ = datasync;
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     // O_PATH fds have no stream to sync — EBADF like Linux.
     if matches!(o.kind, FdKind::Path { .. }) {
         return EBADF;
     }
-    if let FdKind::Dev(i) = &o.kind {
-        if let Some(v) = vfile(*i) {
-            if v.fmt == 0o60000 && blk_window(v.rdev).is_some() {
-                return if blk_flush(v.rdev) { 0 } else { (-5i64) as u64 };
+    crate::writeback::wb_flush_if_due();
+    match &o.kind {
+        FdKind::Dev(i) => {
+            if let Some(v) = vfile(*i) {
+                if v.fmt == 0o60000 && blk_window(v.rdev).is_some() {
+                    return if blk_flush(v.rdev) { 0 } else { (-5i64) as u64 };
+                }
             }
+            0
+        }
+        FdKind::File(_)
+        | FdKind::Ram(_)
+        | FdKind::Dir(_)
+        | FdKind::Proc { .. }
+        | FdKind::ProcMem(_) => 0,
+        _ => EINVAL,
+    }
+}
+
+/// sync(): flush everything durable — the writeback engine if
+/// mounted, then every present block device's volatile cache.
+/// Linux's sync() never fails: always 0.
+pub fn sys_sync() -> u64 {
+    crate::writeback::wb_flush_engine();
+    blk_flush_all();
+    0
+}
+
+/// Flush every present block device's volatile cache — the
+/// `sync(2)` sweep. Transports are probed the same way
+/// `ext2::disk_count` counts them; a disk that reports no
+/// capacity is skipped (a flush to a dead transport could wedge).
+fn blk_flush_all() {
+    for d in 0..2usize {
+        if crate::ata::sectors_d(d) > 0 {
+            crate::ata::flush_d(d);
         }
     }
-    0
+    for d in 0..crate::ahci::disks() as usize {
+        crate::ahci::flush(d);
+    }
+    for d in 0..crate::virtio::disks() as usize {
+        crate::virtio::blk_flush(d);
+    }
+    for d in 0..crate::nvme::disks() as usize {
+        crate::nvme::flush(d);
+    }
+    for d in 0..crate::virtio::scsi_disks() as usize {
+        crate::virtio::scsi_flush(d);
+    }
+}
+
+/// sync_file_range(fd, offset, nbytes, flags): Linux order —
+/// EBADF first (fdget), then range validation, then the per-fd
+/// flush. nbytes == 0 means "to EOF". The flush itself is the
+/// fsync superset (the engine has no per-range writeback yet).
+pub fn fd_sync_range(fd: u64, offset: i64, nbytes: i64, flags: u32) -> u64 {
+    let Some(t) = cur_mut() else { return EBADF };
+    let Some(o) = ofd(t, fd) else { return EBADF };
+    if matches!(o.kind, FdKind::Path { .. }) {
+        return EBADF;
+    }
+    if crate::writeback::wb_sfr_validate(offset, nbytes, flags).is_err() {
+        return EINVAL;
+    }
+    fd_fsync(fd, false)
 }
 
 /// lseek(fd, off, whence): regular files only — Stdin/Console return
@@ -72084,7 +72168,8 @@ fn aio_run(t: &mut Task, op: u16, fd: u64, buf: u64, n: u64, off: i64, rwf: u32)
     match op {
         0 => fd_pread(fd, buf, n, off) as i64,              // PREAD
         1 => fd_pwrite(fd, buf, n, off) as i64,             // PWRITE
-        2 | 3 => fd_fsync(fd) as i64,                       // FSYNC/FDSYNC
+        2 => fd_fsync(fd, false) as i64,                    // FSYNC
+        3 => fd_fsync(fd, true) as i64,                     // FDSYNC
         5 => poll_revents(t, fd as i32, buf as u16) as i64, // POLL: buf is events
         6 => 0,                                             // NOOP
         7 => fd_preadv2(fd, buf, n, off, rwf as u64, false) as i64, // PREADV
@@ -73520,7 +73605,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
         0 => 0,                                                              // NOP
         1 => fd_preadv2(fd as u64, addr, len as u64, off, 0, false) as i64,  // READV
         2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64, // WRITEV
-        3 => fd_fsync(fd as u64) as i64,                                     // FSYNC
+        3 => fd_fsync(fd as u64, false) as i64,                              // FSYNC
         6 => poll_revents(t, fd, rwf as u16) as i64,                         // POLL_ADD
         7 => {
             // POLL_REMOVE: addr@16 is the user_data of the parked
@@ -73605,11 +73690,12 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             uring_timeout_check(t, addr, len).unwrap_or(-125) // -ECANCELED
         }
         8 => {
-            // SYNC_FILE_RANGE
-            if addr != 0 || bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
+            // SYNC_FILE_RANGE: off/len are the range, rwf the
+            // flags word; addr/bufidx/fidx must stay zero (prep).
+            if addr != 0 || bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                fd_fsync(fd as u64) as i64
+                fd_sync_range(fd as u64, off, len as i64, rwf) as i64
             }
         }
         9 => fd_sendmsg(ctx, fd as u64, addr, rwf as u64) as i64, // SENDMSG
