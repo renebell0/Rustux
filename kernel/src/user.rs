@@ -63686,7 +63686,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_statx((fd as u32) as u64, addr, rwf as u64, len as u64, off)
+                crate::syscall::sys_statx((fd as u32) as u64, addr, rwf as u64, len as u64, off as u64)
                     as i64
             }
         }
@@ -63756,7 +63756,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_openat2((fd as u32) as u64, addr, off, len as u64) as i64
+                crate::syscall::sys_openat2((fd as u32) as u64, addr, off as u64, len as u64) as i64
             }
         }
         29 => {
@@ -63802,7 +63802,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_renameat2((fd as u32) as u64, addr, len as u64, off, rwf as u64)
+                crate::syscall::sys_renameat2((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
                     as i64
             }
         }
@@ -63828,7 +63828,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_symlinkat(addr, (fd as u32) as u64, off) as i64
+                crate::syscall::sys_symlinkat(addr, (fd as u32) as u64, off as u64) as i64
             }
         }
         39 => {
@@ -63837,7 +63837,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_linkat((fd as u32) as u64, addr, len as u64, off, rwf as u64)
+                crate::syscall::sys_linkat((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
                     as i64
             }
         }
