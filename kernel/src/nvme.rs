@@ -867,7 +867,9 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
         e[4..8].copy_from_slice(&NSID[i].load(Ordering::Relaxed).to_le_bytes());
         e[24..32].copy_from_slice(&data.to_le_bytes());
         e[40..48].copy_from_slice(&(lba + done as u64).to_le_bytes());
-        e[48..50].copy_from_slice(&(n as u16 - 1).to_le_bytes());
+        // nlb-1 in 16 bits: n-1 is computed in usize first — `n as
+        // u16` would truncate 65536 to 0 before the subtract.
+        e[48..50].copy_from_slice(&((n - 1) as u16).to_le_bytes());
         if !q.submit(1, dstrd, &mut e) {
             return false;
         }
@@ -1013,7 +1015,9 @@ pub fn write_zeroes(i: usize, lba: u64, nsec: usize) -> bool {
         e[0] = OP_WRITE_ZEROES;
         e[4..8].copy_from_slice(&NSID[i].load(Ordering::Relaxed).to_le_bytes());
         e[40..48].copy_from_slice(&(lba + done as u64).to_le_bytes());
-        e[48..50].copy_from_slice(&(n as u16 - 1).to_le_bytes());
+        // nlb-1 in 16 bits: n-1 is computed in usize first — `n as
+        // u16` would truncate 65536 to 0 before the subtract.
+        e[48..50].copy_from_slice(&((n - 1) as u16).to_le_bytes());
         if !q.submit(1, dstrd, &mut e) {
             return false;
         }

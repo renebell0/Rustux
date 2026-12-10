@@ -36,14 +36,7 @@ pub fn nvme_dbl_val(tail: u64, size: u64) -> u64 {
 /// DSM ranges in one command for `nsec` sectors with `done` already
 /// covered: (remaining / 1024) clamped to [1, 128].
 pub fn nvme_dsm_ranges(nsec: u64, done: u64) -> u64 {
-    let mut r = nsec.wrapping_sub(done) / DSM_RANGE_SECTORS;
-    if r < 1 {
-        r = 1;
-    }
-    if r > DSM_MAX_RANGES {
-        r = DSM_MAX_RANGES;
-    }
-    r
+    (nsec.wrapping_sub(done) / DSM_RANGE_SECTORS).clamp(1, DSM_MAX_RANGES)
 }
 
 /// DSM (TRIM) commands needed for `nsec` sectors. Mirrors the
@@ -102,8 +95,7 @@ pub fn nvme_cq_decode(dw3: u64) -> u64 {
 /// LBA data size from an Identify-Namespace LBAF ldsf byte:
 /// 1 << min(ldsf, 15). Only 512 is bound by the driver.
 pub fn nvme_lbads(ldsf: u64) -> u64 {
-    let s = if ldsf < 15 { ldsf } else { 15 };
-    1u64 << s
+    1u64 << ldsf.min(15)
 }
 
 /// Classify an ioctl request number: 0 unknown, 1 ADMIN_CMD,
