@@ -25,3 +25,8 @@ rust-anything diff .     # run the recorded cases against Rust
 rust-anything shadow .   # run both in the app, log mismatches
 rust-anything gate .     # fmt, clippy, tests, unsafe, API, diff
 ```
+
+## Verification (run-579)
+
+- Record: 1679 cases, 0 threw. Diff: 1679/1679 exact. Gate: passed.
+- `cargo test -p klib` (workspace): 332 passed, 0 failed.

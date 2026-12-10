@@ -82,3 +82,16 @@ rust-anything gate .
   devm that exists until the driver model lands). Boot selftest in
   `bitmap_alloc_selftest()`, called from `main.rs` next to the slab
   selftest.
+
+## Verification (run-579)
+
+- `rust-anything record`: 1679 cases, 0 threw (200 generated per
+  function + 120 hand-written edge inputs; `free_null`/`free_seq`
+  deduplicate to 17 each).
+- `rust-anything diff`: **1679/1679 exact**.
+- `rust-anything gate`: **passed** (fmt, clippy no warnings, cargo
+  test, unsafe 22 uses all with `// SAFETY:`, size 1.2x, no literals,
+  no spawns, recording unchanged, every export covered). Held-out
+  skipped by the tool (C ABI ports have no fuzz held-out check).
+- `cargo test -p klib`: 332 passed, 0 failed (331 baseline + 1 new
+  `alloc_sizes`).

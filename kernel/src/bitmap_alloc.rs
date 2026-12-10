@@ -155,14 +155,27 @@ pub fn devm_bitmap_zalloc(dev: &mut Devm, nbits: u32, flags: u32) -> *mut u64 {
 /// Boot selftest for the bitmap allocator glue: alloc/zalloc/node
 /// variants, the zero-size and huge-request NULLs, `free(NULL)`, the
 /// devm register/release cycle, and the devm table-full failure.
-/// Restores exact allocator state (every allocation freed or released)
-/// so zero frames are leaked; returns false on the first failure.
+/// Every allocation is freed or released; the frame check accounts for
+/// slab refills carving buddy pages (see step 9). Returns false on the
+/// first failure, naming the step on the serial log.
 pub fn bitmap_alloc_selftest() -> bool {
+    // Failures name the step on the serial log, so a `false` is never
+    // the only evidence (the first boot run failed silently).
+    macro_rules! fail {
+        ($step:expr) => {{
+            crate::log::printk(format_args!(
+                "rustux: bitmap_alloc_selftest: step {} failed",
+                $step
+            ));
+            return false;
+        }};
+    }
     let f0 = crate::kalloc::free_frames();
+    let s0 = crate::kalloc::slab_pages();
     // 1. alloc: non-null, two words writable with a pattern, freed.
     let p = bitmap_alloc(65, 0);
     if p.is_null() {
-        return false;
+        fail!(1);
     }
     unsafe {
         p.write_volatile(0x0123_4567_89ab_cdef);
@@ -170,18 +183,18 @@ pub fn bitmap_alloc_selftest() -> bool {
         if p.read_volatile() != 0x0123_4567_89ab_cdef
             || p.add(1).read_volatile() != 0xfedc_ba98_7654_3210
         {
-            return false;
+            fail!(1);
         }
         bitmap_free(p);
     }
     // 2. zalloc: non-null, all zero, freed.
     let z = bitmap_zalloc(65, 0);
     if z.is_null() {
-        return false;
+        fail!(2);
     }
     unsafe {
         if z.read_volatile() != 0 || z.add(1).read_volatile() != 0 {
-            return false;
+            fail!(2);
         }
         bitmap_free(z);
     }
@@ -189,7 +202,7 @@ pub fn bitmap_alloc_selftest() -> bool {
     let a = bitmap_alloc_node(129, 0, -1);
     let b = bitmap_zalloc_node(129, 0, 999);
     if a.is_null() || b.is_null() {
-        return false;
+        fail!(3);
     }
     unsafe {
         bitmap_free(a);
@@ -198,11 +211,11 @@ pub fn bitmap_alloc_selftest() -> bool {
     // 4. zero-size: Rustux kmalloc(0) is NULL by design — upstream
     // would hand back ZERO_SIZE_PTR. Documented divergence, asserted.
     if !bitmap_alloc(0, 0).is_null() {
-        return false;
+        fail!(4);
     }
     // 5. huge request: 512 MiB can never satisfy the buddy allocator.
     if !bitmap_alloc(u32::MAX, 0).is_null() {
-        return false;
+        fail!(5);
     }
     // 6. free(NULL) is a no-op.
     unsafe { bitmap_free(core::ptr::null()) };
@@ -211,20 +224,20 @@ pub fn bitmap_alloc_selftest() -> bool {
     let d1 = devm_bitmap_alloc(&mut dev, 65, 0);
     let d2 = devm_bitmap_zalloc(&mut dev, 65, 0);
     if d1.is_null() || d2.is_null() || dev.len() != 2 {
-        return false;
+        fail!(7);
     }
     unsafe {
         if d2.read_volatile() != 0 {
-            return false;
+            fail!(7);
         }
     }
     dev.release_all();
     if dev.len() != 0 {
-        return false;
+        fail!(7);
     }
     let d3 = devm_bitmap_alloc(&mut dev, 65, 0);
     if d3.is_null() {
-        return false;
+        fail!(7);
     }
     dev.release_all();
     // 8. devm overflow: the 65th registration fails cleanly (NULL,
@@ -232,21 +245,29 @@ pub fn bitmap_alloc_selftest() -> bool {
     let mut dev2 = Devm::new();
     for _ in 0..DEVM_MAX_ACTIONS {
         if devm_bitmap_alloc(&mut dev2, 1, 0).is_null() {
-            return false;
+            fail!(8);
         }
     }
     if dev2.len() != DEVM_MAX_ACTIONS {
-        return false;
+        fail!(8);
     }
     if !devm_bitmap_alloc(&mut dev2, 65, 0).is_null() {
-        return false;
+        fail!(8);
     }
     if dev2.len() != DEVM_MAX_ACTIONS {
-        return false;
+        fail!(8);
     }
     dev2.release_all();
     if dev2.len() != 0 {
-        return false;
+        fail!(8);
     }
-    crate::kalloc::free_frames() == f0
+    // 9. frames: slab refills carve buddy pages that never return (by
+    // design — `slab_pages` counts them), so the exact invariant is
+    // free_frames + newly-carved-slab-pages == f0. The first version of
+    // this check compared free_frames to f0 directly and failed on
+    // first boot: steps 1-3 touch the cold 32/64-byte classes.
+    if crate::kalloc::free_frames() + (crate::kalloc::slab_pages() - s0) != f0 {
+        fail!(9);
+    }
+    true
 }
