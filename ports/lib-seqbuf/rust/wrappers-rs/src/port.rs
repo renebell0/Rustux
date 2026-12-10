@@ -14,19 +14,22 @@
 //! same output bytes by construction; real printf formatting is a
 //! separate unported unit.
 //!
-//! Out of scope, same as the C harness: seq_buf_print_seq (needs a live
-//! seq_file), seq_buf_path (needs d_path/VFS), seq_buf_bprintf
-//! (CONFIG_BINARY_PRINTF undefined).
+//! Out of scope, same as the C harness: nothing — the three skipped
+//! functions are ported here: seq_buf_print_seq (SeqFile sink model),
+//! seq_buf_path (d_path model + seq_mangle_path), seq_buf_bprintf
+//! (vbin/bstr_printf over the mini-printer surface).
 
 #![forbid(unsafe_code)]
 // pub fn names mirror the wrappers.c export names verbatim.
 #![allow(non_snake_case)]
 
 const BSZ: usize = 256;
+const MSZ: usize = 256;
 const DSZ: usize = 192;
 const SPSZ: usize = 512;
 const USZ: usize = 128;
 const KLOG: usize = 4096;
+const BINW: usize = 64;
 
 // ---- harness mirror --------------------------------------------------------
 
@@ -38,14 +41,25 @@ struct SeqBuf {
     len: usize,
 }
 
+/// `struct seq_file` buffer triple (linux/seq_file.h): only what
+/// seq_write() observes. The full kernel struct carries lock/op/file
+/// etc.; none of that is observable here.
+struct SeqFile {
+    buf: [u8; MSZ],
+    size: usize,
+    count: usize,
+}
+
 struct Rig {
     s: SeqBuf,
+    m: SeqFile,
     data: [u8; DSZ],
     strpool: [u8; SPSZ],
     ubuf: [u8; USZ],
     klog: [u8; KLOG],
     klog_len: usize,
     uaccess_ok: usize, // kshim_uaccess_ok: usize::MAX = copy never faults
+    binbuf: [u32; BINW],
     rng: u64,
     h: u64,
 }
@@ -109,12 +123,18 @@ fn rig_new() -> Rig {
             size: 0,
             len: 0,
         },
+        m: SeqFile {
+            buf: [0; MSZ],
+            size: 0,
+            count: 0,
+        },
         data: [0; DSZ],
         strpool: [0; SPSZ],
         ubuf: [0; USZ],
         klog: [0; KLOG],
         klog_len: 0,
         uaccess_ok: usize::MAX,
+        binbuf: [0; BINW],
         rng: 0,
         h: 0x9e3779b97f4a7c15,
     }
@@ -129,10 +149,16 @@ fn reset_all(r: &mut Rig) {
     r.klog = [0; KLOG];
     r.klog_len = 0;
     r.uaccess_ok = usize::MAX;
+    r.binbuf = [0; BINW];
     r.h = 0x9e3779b97f4a7c15;
     for (i, b) in r.s.buf.iter_mut().enumerate() {
         *b = (0x40 + (i * 37 % 59)) as u8;
     }
+    for (i, b) in r.m.buf.iter_mut().enumerate() {
+        *b = (0x61 + (i * 53 % 47)) as u8;
+    }
+    r.m.size = 0;
+    r.m.count = 0;
 }
 
 /// C `lay_str()`: n seeded body bytes + NUL at `off`, returns off.
@@ -156,6 +182,8 @@ fn cstrlen(b: &[u8]) -> usize {
 /// Format argument: models the promoted varargs the harness call sites
 /// pass. `S` is a byte slice containing a NUL (read like `const char *`);
 /// `P` is the %p arg — already a pool offset (C prints `p - data_base`).
+/// `Null` is a NULL pointer argument: %s renders "(null)" (upstream's
+/// check_pointer_msg), other conversions read it as zero.
 #[derive(Clone, Copy)]
 enum Arg<'a> {
     I(i64),
@@ -163,6 +191,7 @@ enum Arg<'a> {
     C(i64),
     S(&'a [u8]),
     P(u64),
+    Null,
 }
 
 struct FmtBuf<'a> {
@@ -196,7 +225,7 @@ fn arg_i(args: &[Arg], i: &mut usize) -> i64 {
     let v = match args[*i] {
         Arg::I(v) | Arg::C(v) => v,
         Arg::U(v) => v as i64,
-        Arg::S(_) | Arg::P(_) => 0,
+        Arg::S(_) | Arg::P(_) | Arg::Null => 0,
     };
     *i += 1;
     v
@@ -312,6 +341,7 @@ fn kshim_vsnprintf(dst: &mut [u8], fmt: &[u8], args: &[Arg]) -> i64 {
             b's' => {
                 let s = match args[ai] {
                     Arg::S(s) => s,
+                    Arg::Null => b"(null)",
                     _ => &[],
                 };
                 ai += 1;
@@ -669,6 +699,636 @@ fn seq_buf_printf(s: &mut SeqBuf, fmt: &[u8], args: &[Arg]) -> i64 {
     seq_buf_vprintf(s, fmt, args)
 }
 
+// ---- seq_file + the two skipped functions that need it ---------------
+
+fn seq_set_overflow(m: &mut SeqFile) {
+    m.count = m.size;
+}
+
+/// `seq_write` (fs/seq_file.c, verbatim): strict `<` — an exact fill
+/// overflows, the seq_file buffer always keeps one byte spare.
+fn seq_write(m: &mut SeqFile, data: &[u8]) -> i64 {
+    if m.count + data.len() < m.size {
+        m.buf[m.count..m.count + data.len()].copy_from_slice(data);
+        m.count += data.len();
+        0
+    } else {
+        seq_set_overflow(m);
+        -1
+    }
+}
+
+/// `seq_buf_print_seq`: move the used bytes of `s` into `m`.
+fn seq_buf_print_seq(m: &mut SeqFile, s: &SeqBuf) -> i64 {
+    let used = seq_buf_used(s) as usize;
+    seq_write(m, &s.buf[..used])
+}
+
+/// `seq_mangle_path` (fs/seq_file.c, verbatim): copy the path from
+/// `p_off` to `s_off` inside `buf`, escaping each byte found in `esc`
+/// as `\ooo`. `buf` is the whole seq_buf backing store; `s_off` is the
+/// tail start and `p_off` the d_path() result within it. Returns the
+/// end offset, or None when the path runs out of room to expand into.
+/// Indices stand in for the C pointers; the `s <= p` loop guard and
+/// the `s + 4 > p` escape-room check are the upstream ones.
+fn seq_mangle_path(buf: &mut [u8], mut s: usize, mut p: usize, esc: &[u8]) -> Option<usize> {
+    let esc_len = cstrlen(esc);
+    let esc = &esc[..esc_len];
+    while s <= p {
+        let c = *buf.get(p).unwrap_or(&0);
+        p += 1;
+        if c == 0 {
+            return Some(s);
+        } else if !esc.contains(&c) {
+            buf[s] = c;
+            s += 1;
+        } else if s + 4 > p {
+            break;
+        } else {
+            buf[s] = b'\\';
+            buf[s + 1] = b'0' + ((c & 0o300) >> 6);
+            buf[s + 2] = b'0' + ((c & 0o070) >> 3);
+            buf[s + 3] = b'0' + (c & 0o007);
+            s += 4;
+        }
+    }
+    None
+}
+
+/// d_path() MODEL (see seq_file.c): place the resolved path `path`
+/// end-anchored in the tail `[off, off + size)` — the string's NUL
+/// lands at the last tail byte, like __d_path() leaves it — and return
+/// its start offset, or None for ENAMETOOLONG.
+fn d_path_model(tail: &mut [u8], path: &[u8]) -> Option<usize> {
+    let len = cstrlen(path) + 1; // including the NUL
+    if len > tail.len() {
+        return None;
+    }
+    let p = tail.len() - len;
+    tail[p..p + len - 1].copy_from_slice(&path[..len - 1]);
+    tail[p + len - 1] = 0;
+    Some(p)
+}
+
+/// `seq_buf_path`: copy a path into the sequence buffer, escaping the
+/// `esc` set. `path` is the already-resolved absolute path (the VFS
+/// d_path() walk itself is another unit's job). Returns the bytes
+/// written, or -1 on overflow (and marks the seq_buf overflowed).
+fn seq_buf_path(s: &mut SeqBuf, path: &[u8], esc: &[u8]) -> i64 {
+    // WARN_ON(s->size == 0) — statement, no control flow.
+    let mut res: i64 = -1;
+    if let Some((off, size)) = seq_buf_get_buf(s) {
+        // d_path() writes into the tail; mangle works on the tail
+        // slice with offsets relative to it.
+        let tail = &mut s.buf[off..off + size];
+        if let Some(p) = d_path_model(tail, path) {
+            if let Some(end) = seq_mangle_path(tail, 0, p, esc) {
+                res = end as i64;
+            }
+        }
+    }
+    seq_buf_commit(s, res);
+    res
+}
+
+// ---- binary printf (CONFIG_BINARY_PRINTF) ----------------------------
+//
+// Mirror of vsprintf_bin.c: the binary layout (save_arg/get_arg) is
+// upstream's; rendering goes through the shared mini-printer. The
+// binary buffer is &[u32] on both sides; byte access goes through
+// bin_byte() (missing bytes past the end read as 0 — the sbyte model;
+// in-contract reads never go past the valid region).
+
+/// Byte `off` of the binary stream, or 0 past the end.
+fn bin_byte(binary: &[u32], off: usize) -> u8 {
+    let (w, b) = (off / 4, off % 4);
+    binary.get(w).map(|v| (v >> (8 * b)) as u8).unwrap_or(0)
+}
+
+/// Value-arg kinds: the binary layout each conversion reads/writes.
+#[derive(Clone, Copy, PartialEq)]
+enum BinVKind {
+    None,  // %% or unknown conversion: no value arg
+    I1,    // %hhd / %hhi: 1 byte, signed
+    I2,    // %hd / %hi: 2 bytes, signed
+    I4,    // %d / %i: 4 bytes, signed
+    I8,    // %lld / %ld / %zd / %td: 8 bytes, signed
+    U1,    // %hhu: 1 byte
+    U2,    // %hu: 2 bytes
+    U4,    // %u / %x / %X / %o: 4 bytes
+    U8,    // %llu / %lu / %zu / %tu: 8 bytes
+    Chr,   // %c: 1 byte
+    Str,   // %s: NUL-terminated string inline
+    Ptr,   // %p: 8 bytes
+}
+
+/// One parsed conversion spec; offsets are relative to the fmt slice
+/// passed to bin_parse_spec, `start` is the spec's '%' offset.
+struct BinSpec {
+    start: usize, // offset of '%'
+    f_end: usize, // end of flags (== start of width field)
+    w_end: usize, // end of width field ('*' or digits)
+    p_end: usize, // end of precision field ('.' + '*' or digits)
+    l_end: usize, // end of length field
+    end: usize,   // just past the conversion char
+    width_star: bool,
+    prec_star: bool,
+    conv: u8, // 0 when the format ends inside the spec
+    vkind: BinVKind,
+}
+
+/// Parse one spec at fmt[at] == b'%', mirroring the mini-printer's
+/// parse (flags, width, precision, length, conversion) exactly.
+fn bin_parse_spec(fmt: &[u8], at: usize) -> BinSpec {
+    let mut p = at;
+    let mut length = 0; // 0=int, 1=l, 2=ll, 3=z, 4=t
+    let mut len_h = 0; // 1=h, 2=hh
+    let mut sp = BinSpec {
+        start: at,
+        f_end: 0,
+        w_end: 0,
+        p_end: 0,
+        l_end: 0,
+        end: 0,
+        width_star: false,
+        prec_star: false,
+        conv: 0,
+        vkind: BinVKind::None,
+    };
+    p += 1; // '%'
+    while matches!(peek(fmt, p), b'-' | b'0' | b'+' | b' ' | b'#') {
+        p += 1;
+    }
+    sp.f_end = p;
+    if peek(fmt, p) == b'*' {
+        sp.width_star = true;
+        p += 1;
+    } else {
+        while peek(fmt, p).is_ascii_digit() {
+            p += 1;
+        }
+    }
+    sp.w_end = p;
+    if peek(fmt, p) == b'.' {
+        p += 1;
+        if peek(fmt, p) == b'*' {
+            sp.prec_star = true;
+            p += 1;
+        } else {
+            while peek(fmt, p).is_ascii_digit() {
+                p += 1;
+            }
+        }
+    }
+    sp.p_end = p;
+    match peek(fmt, p) {
+        b'l' => {
+            p += 1;
+            if peek(fmt, p) == b'l' {
+                p += 1;
+                length = 2;
+            } else {
+                length = 1;
+            }
+        }
+        b'h' => {
+            p += 1;
+            if peek(fmt, p) == b'h' {
+                p += 1;
+                len_h = 2;
+            } else {
+                len_h = 1;
+            }
+        }
+        b'z' => {
+            p += 1;
+            length = 3;
+        }
+        b't' => {
+            p += 1;
+            length = 4;
+        }
+        _ => {}
+    }
+    sp.l_end = p;
+    sp.conv = peek(fmt, p);
+    if sp.conv != 0 {
+        p += 1;
+    }
+    sp.end = p;
+    sp.vkind = match sp.conv {
+        b'd' | b'i' => {
+            if length != 0 {
+                BinVKind::I8
+            } else if len_h == 2 {
+                BinVKind::I1
+            } else if len_h == 1 {
+                BinVKind::I2
+            } else {
+                BinVKind::I4
+            }
+        }
+        b'u' | b'x' | b'X' | b'o' => {
+            if length != 0 {
+                BinVKind::U8
+            } else if len_h == 2 {
+                BinVKind::U1
+            } else if len_h == 1 {
+                BinVKind::U2
+            } else {
+                BinVKind::U4
+            }
+        }
+        b'c' => BinVKind::Chr,
+        b's' => BinVKind::Str,
+        b'p' => BinVKind::Ptr,
+        _ => BinVKind::None,
+    };
+    sp
+}
+
+/// Append the decimal digits of `v` to `one` at `o` (bounded).
+fn bin_emit_u64(one: &mut [u8], o: &mut usize, cap: usize, mut v: u64) {
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    loop {
+        tmp[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for i in (0..n).rev() {
+        if *o < cap {
+            one[*o] = tmp[i];
+            *o += 1;
+        }
+    }
+}
+
+/// Rebuild a spec for the mini-printer, substituting consumed `*`
+/// values. Effective values follow the mini-printer's `*` rules:
+/// negative width means left-justify with the absolute width;
+/// negative precision means "omitted". A zero width is omitted (it
+/// is the default); a zero precision is written as ".0" (it differs
+/// from omitted). Returns the length written (excluding the NUL).
+fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) -> usize {
+    let cap = one.len();
+    let mut o = 0usize;
+    if o < cap {
+        one[o] = b'%';
+        o += 1;
+    }
+    // A negative `*` width left-justifies: the '-' goes in the flags.
+    if sp.width_star && width < 0 && o < cap {
+        one[o] = b'-';
+        o += 1;
+    }
+    let mut copy = |o: &mut usize, from: usize, to: usize| {
+        for i in from..to {
+            if *o < cap {
+                one[*o] = fmt[i];
+                *o += 1;
+            }
+        }
+    };
+    copy(&mut o, sp.start + 1, sp.f_end); // flags
+    if sp.width_star {
+        let w = width.unsigned_abs();
+        if w != 0 {
+            bin_emit_u64(one, &mut o, cap, w);
+        }
+    } else {
+        copy(&mut o, sp.f_end, sp.w_end); // numeric width
+    }
+    if sp.prec_star {
+        if prec >= 0 {
+            if o < cap {
+                one[o] = b'.';
+                o += 1;
+            }
+            bin_emit_u64(one, &mut o, cap, prec as u64);
+        }
+    } else {
+        copy(&mut o, sp.w_end, sp.p_end); // ".digits" or nothing
+    }
+    copy(&mut o, sp.p_end, sp.l_end); // length
+    if o < cap {
+        one[o] = sp.conv;
+        o += 1;
+    }
+    o
+}
+
+/// save_arg() for a sub-8-byte int: align the cursor to its size,
+/// store the low bytes when they fit, always advance. `val` is the
+/// promoted int.
+fn bin_save_small(cur: &mut usize, bin: &mut [u32], val: i64, n: usize) {
+    let cap = bin.len() * 4;
+    *cur = (*cur + n - 1) / n * n; // align to n
+    if *cur + n <= cap {
+        for i in 0..n {
+            let off = *cur + i;
+            bin[off / 4] |= ((val as u64 >> (8 * i)) as u32 & 0xff) << (8 * (off % 4));
+        }
+    }
+    *cur += n;
+}
+
+/// save_arg() for an 8-byte value: align the cursor to u32, store the
+/// low word then the high word when they fit, always advance.
+fn bin_save_8(cur: &mut usize, bin: &mut [u32], val: u64) {
+    let cap = bin.len() * 4;
+    *cur = (*cur + 3) / 4 * 4; // align to u32
+    if *cur + 8 <= cap {
+        bin[*cur / 4] = val as u32;
+        bin[*cur / 4 + 1] = (val >> 32) as u32;
+    }
+    *cur += 8;
+}
+
+/// get_arg() for a sub-8-byte value: align the cursor to its size,
+/// read the low bytes (missing bytes past the end read as 0 — the
+/// sbyte model), always advance. Returns the zero-extended bits.
+fn bin_get_small(cur: &mut usize, binary: &[u32], n: usize) -> u64 {
+    *cur = (*cur + n - 1) / n * n; // align to n
+    let mut v = 0u64;
+    for i in 0..n {
+        v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
+    }
+    *cur += n;
+    v
+}
+
+/// get_arg() for an 8-byte value: align the cursor to u32, read the
+/// low word then the high word, always advance.
+fn bin_get_8(cur: &mut usize, binary: &[u32]) -> u64 {
+    *cur = (*cur + 3) / 4 * 4; // align to u32
+    let mut v = 0u64;
+    for i in 0..8 {
+        v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
+    }
+    *cur += 8;
+    v
+}
+
+/// `vbin_printf` (lib/vsprintf.c): parse `fmt` and place the args'
+/// binary values into `bin`. `args` are the promoted varargs; each
+/// arg's size comes from the spec (length + conversion), exactly like
+/// upstream's save_arg switch. Returns the number of u32 words the
+/// encoding would use (aligned up to a word), even when `bin` is too
+/// small — then the buffer is NOT valid for bstr_printf().
+fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
+    let mut cur = 0usize; // byte cursor
+    let mut ai = 0usize; // arg index
+    let mut p = 0usize;
+    while p < fmt.len() && fmt[p] != 0 {
+        if fmt[p] != b'%' {
+            p += 1;
+            continue;
+        }
+        let sp = bin_parse_spec(fmt, p);
+        p = sp.end;
+        if sp.width_star {
+            let v = arg_i(args, &mut ai);
+            bin_save_small(&mut cur, bin, v, 4);
+        }
+        if sp.prec_star {
+            let v = arg_i(args, &mut ai);
+            bin_save_small(&mut cur, bin, v, 4);
+        }
+        if sp.conv == 0 {
+            break; // trailing '%': stars consumed, nothing more
+        }
+        match sp.vkind {
+            BinVKind::I1 | BinVKind::U1 | BinVKind::Chr => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 1);
+            }
+            BinVKind::I2 | BinVKind::U2 => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 2);
+            }
+            BinVKind::I4 | BinVKind::U4 => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 4);
+            }
+            BinVKind::I8 | BinVKind::U8 => {
+                let v = match args.get(ai) {
+                    Some(Arg::U(v)) => *v,
+                    Some(Arg::I(v)) | Some(Arg::C(v)) => *v as u64,
+                    _ => 0,
+                };
+                ai += 1;
+                bin_save_8(&mut cur, bin, v);
+            }
+            BinVKind::Ptr => {
+                let v = match args.get(ai) {
+                    Some(Arg::P(v)) => *v,
+                    _ => 0,
+                };
+                ai += 1;
+                bin_save_8(&mut cur, bin, v);
+            }
+            BinVKind::Str => {
+                // check_pointer_msg: NULL -> "(null)".
+                let s: &[u8] = match args.get(ai) {
+                    Some(Arg::S(s)) => s,
+                    Some(Arg::Null) => b"(null)",
+                    _ => &[],
+                };
+                ai += 1;
+                let len = cstrlen(s) + 1;
+                if cur + len < bin.len() * 4 {
+                    for i in 0..len {
+                        let off = cur + i;
+                        let b = if i < len - 1 { s[i] } else { 0 };
+                        bin[off / 4] |= (b as u32) << (8 * (off % 4));
+                    }
+                }
+                cur += len;
+            }
+            BinVKind::None => {}
+        }
+    }
+    cur.div_ceil(4)
+}
+
+/// `bstr_printf` (lib/vsprintf.c): format a string from binary
+/// arguments. Walks `fmt`; literals are copied, each spec pulls its
+/// args from the binary stream per get_arg and renders through the
+/// mini-printer (one rebuilt spec at a time), except %s, which is
+/// rendered inline byte-at-a-time from the binary stream (the string
+/// has no contiguous slice in a &[u32] view). Returns the would-be
+/// length, like vsnprintf. `dst.len() > i32::MAX` is -EINVAL, like
+/// upstream's WARN_ON_ONCE guard (unreachable in-contract).
+fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
+    if dst.len() > i32::MAX as usize {
+        return -22; // -EINVAL
+    }
+    let mut out = FmtBuf { buf: dst, pos: 0 };
+    let mut cur = 0usize; // byte cursor into the binary stream
+    let mut p = 0usize;
+    while p < fmt.len() && fmt[p] != 0 {
+        if fmt[p] != b'%' {
+            out.putc(fmt[p]);
+            p += 1;
+            continue;
+        }
+        let sp = bin_parse_spec(fmt, p);
+        p = sp.end;
+        // `*` args are consumed during the parse, before the
+        // conversion is known — same as the mini-printer.
+        let mut width: i64 = 0;
+        let mut prec: i64 = -1;
+        if sp.width_star {
+            width = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+        }
+        if sp.prec_star {
+            prec = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+        }
+        if sp.conv == 0 {
+            break; // trailing '%': stars consumed, nothing more
+        }
+        if sp.vkind == BinVKind::None {
+            // %% prints one '%'; unknown conversions echo "%<conv>"
+            // — the mini-printer's rule.
+            out.putc(b'%');
+            if sp.conv != b'%' {
+                out.putc(sp.conv);
+            }
+            continue;
+        }
+        if sp.vkind == BinVKind::Str {
+            // Inline %s: the string starts at `cur` in the binary
+            // stream; slen is the precision-truncated length, the
+            // cursor advances past the full NUL-terminated string.
+            let soff = cur;
+            let full = cstrlen_bin(binary, soff);
+            cur = soff + full + 1;
+            let mut slen = 0usize;
+            while (prec < 0 || (slen as i64) < prec)
+                && slen < full
+            {
+                slen += 1;
+            }
+            let (lj, ew) = star_width(width);
+            // padding + bytes, exactly like the mini-printer's %s arm
+            if !lj {
+                out.emitn(b' ', ew - slen as i64);
+            }
+            for i in 0..slen {
+                out.putc(bin_byte(binary, soff + i));
+            }
+            if lj {
+                out.emitn(b' ', ew - slen as i64);
+            }
+            continue;
+        }
+        let mut one = [0u8; 48];
+        let olen = bin_rebuild(fmt, &sp, width, prec, &mut one);
+        // Render the single spec into the remaining tail. When the
+        // output is already past the end, the tail is empty and the
+        // call only counts the would-be length.
+        let tail: &mut [u8] = if out.pos < out.buf.len() {
+            &mut out.buf[out.pos..]
+        } else {
+            &mut []
+        };
+        let ret = match sp.vkind {
+            BinVKind::I1 => {
+                let v = bin_get_small(&mut cur, binary, 1) as i8 as i64;
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I2 => {
+                let v = bin_get_small(&mut cur, binary, 2) as i16 as i64;
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I4 => {
+                let v = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I8 => {
+                let v = bin_get_8(&mut cur, binary) as i64;
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::U1 => {
+                let v = bin_get_small(&mut cur, binary, 1);
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U2 => {
+                let v = bin_get_small(&mut cur, binary, 2);
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U4 => {
+                let v = bin_get_small(&mut cur, binary, 4);
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U8 => {
+                let v = bin_get_8(&mut cur, binary);
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::Chr => {
+                let v = bin_get_small(&mut cur, binary, 1) as i8 as i64;
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::C(v)])
+            }
+            BinVKind::Ptr => {
+                let v = bin_get_8(&mut cur, binary);
+                kshim_vsnprintf(tail, &one[..olen], &[Arg::P(v)])
+            }
+            BinVKind::Str | BinVKind::None => unreachable!(),
+        };
+        out.pos += ret as usize;
+    }
+    if !out.buf.is_empty() {
+        let end = if out.pos < out.buf.len() {
+            out.pos
+        } else {
+            out.buf.len() - 1
+        };
+        out.buf[end] = 0;
+    }
+    out.pos as i64
+}
+
+/// NUL-terminated length of the string starting at byte offset `off`
+/// in the binary stream (bounded by the stream end).
+fn cstrlen_bin(binary: &[u32], off: usize) -> usize {
+    let mut n = 0usize;
+    while bin_byte(binary, off + n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// Effective (left-justify, width) for a `*` width value, following
+/// the mini-printer's `*` rules. (Numeric widths never reach here.)
+fn star_width(width: i64) -> (bool, i64) {
+    if width < 0 {
+        (true, width.unsigned_abs() as i64)
+    } else {
+        (false, width)
+    }
+}
+
+/// `seq_buf_bprintf` (lib/seq_buf.c): format from binary arguments
+/// into the sequence buffer.
+fn seq_buf_bprintf(s: &mut SeqBuf, fmt: &[u8], binary: &[u32]) -> i64 {
+    // WARN_ON(s->size == 0) — statement, no control flow.
+    if s.len < s.size {
+        let len = bstr_printf(&mut s.buf[s.len..s.size], fmt, binary);
+        if (s.len as i64 + len) < s.size as i64 {
+            s.len += len as usize;
+            return 0;
+        }
+        // bstr_printf wrote as much as fits, so none of it is stale
+        s.len = s.size;
+    }
+    seq_buf_set_overflow(s);
+    -1
+}
+
 fn seq_buf_to_user(s: &SeqBuf, ubuf: &mut [u8], start: usize, cnt: i64, uaccess_ok: usize) -> i64 {
     if cnt == 0 {
         return 0;
@@ -913,6 +1573,21 @@ fn fold_all(r: &mut Rig) {
     fold(&mut r.h, kl);
 }
 
+fn fold_mstate(r: &mut Rig) {
+    let (count, size) = (r.m.count as u64, r.m.size as u64);
+    fold(&mut r.h, count);
+    fold(&mut r.h, size);
+}
+
+/// fold_all() plus the seq_file sink state and its buffer, for the
+/// print_seq/path/bprintf wrappers.
+fn fold_all_m(r: &mut Rig) {
+    fold_all(r);
+    fold_mstate(r);
+    let h4 = fnv1a(&r.m.buf);
+    fold(&mut r.h, h4);
+}
+
 /// C `do_printf()`: the 12 format call sites, same arg types/order.
 /// `p` is seq_buf_printf, `sp` the strpool slice at `soff`.
 fn do_printf(s: &mut SeqBuf, strpool: &[u8], fidx: u64, a: u64, b: u64, soff: usize) -> i64 {
@@ -939,6 +1614,87 @@ fn do_printf(s: &mut SeqBuf, strpool: &[u8], fidx: u64, a: u64, b: u64, soff: us
         9 => seq_buf_printf(s, b"%#x %#o", &[Arg::U(a as u32 as u64), Arg::U(u)]),
         10 => seq_buf_printf(s, b"%llu/%llx", &[Arg::U(a), Arg::U(b)]),
         _ => seq_buf_printf(s, b"%.8x:%-10.5s|", &[Arg::U(u), Arg::S(sp)]),
+    }
+}
+
+/// C `do_bprintf()`: the same 12 format call sites, but encoded with
+/// vbin_printf into `bin` and rendered with seq_buf_bprintf. Same arg
+/// types/order as do_printf; the `*` args range wider here (b%41,
+/// b%45) to exercise negative `*` width/precision. Returns
+/// (words, ret): the vbin_printf word count and the seq_buf_bprintf
+/// return — the wrapper folds both, like the C side.
+fn do_bprintf(
+    s: &mut SeqBuf,
+    strpool: &[u8],
+    bin: &mut [u32],
+    fidx: u64,
+    a: u64,
+    b: u64,
+    soff: usize,
+) -> (usize, i64) {
+    let sp = &strpool[soff..];
+    let (i, u) = (a as i32 as i64, b as u32 as u64); // common (int)a, (unsigned)b
+    match fidx % 12 {
+        0 => {
+            let w = vbin_printf(bin, b"x=%d y=%u", &[Arg::I(i), Arg::U(u)]);
+            (w, seq_buf_bprintf(s, b"x=%d y=%u", bin))
+        }
+        1 => {
+            let w = vbin_printf(bin, b"s=%s n=%x", &[Arg::S(sp), Arg::U(u)]);
+            (w, seq_buf_bprintf(s, b"s=%s n=%x", bin))
+        }
+        2 => {
+            let w = vbin_printf(
+                bin,
+                b"%5d|%-8x|%c",
+                &[Arg::I(i), Arg::U(u), Arg::C((a & 0x7f) as i64)],
+            );
+            (w, seq_buf_bprintf(s, b"%5d|%-8x|%c", bin))
+        }
+        3 => {
+            let w = vbin_printf(
+                bin,
+                b"%.3s:%.*s",
+                &[Arg::S(sp), Arg::I((b % 45) as i64 - 5), Arg::S(sp)],
+            );
+            (w, seq_buf_bprintf(s, b"%.3s:%.*s", bin))
+        }
+        4 => {
+            let w = vbin_printf(bin, b"p=%p", &[Arg::P(a % DSZ as u64)]);
+            (w, seq_buf_bprintf(s, b"p=%p", bin))
+        }
+        5 => {
+            let w = vbin_printf(bin, b"%08lx", &[Arg::U(a | 1)]);
+            (w, seq_buf_bprintf(s, b"%08lx", bin))
+        }
+        6 => {
+            let w = vbin_printf(bin, b"%%done %04u", &[Arg::U(b % 10000)]);
+            (w, seq_buf_bprintf(s, b"%%done %04u", bin))
+        }
+        7 => {
+            let w = vbin_printf(bin, b"%*d", &[Arg::I((b % 41) as i64 - 20), Arg::I(i)]);
+            (w, seq_buf_bprintf(s, b"%*d", bin))
+        }
+        8 => {
+            let w = vbin_printf(bin, b"%-+6i", &[Arg::I(i)]);
+            (w, seq_buf_bprintf(s, b"%-+6i", bin))
+        }
+        9 => {
+            let w = vbin_printf(
+                bin,
+                b"%#x %#o",
+                &[Arg::U(a as u32 as u64), Arg::U(u)],
+            );
+            (w, seq_buf_bprintf(s, b"%#x %#o", bin))
+        }
+        10 => {
+            let w = vbin_printf(bin, b"%llu/%llx", &[Arg::U(a), Arg::U(b)]);
+            (w, seq_buf_bprintf(s, b"%llu/%llx", bin))
+        }
+        _ => {
+            let w = vbin_printf(bin, b"%.8x:%-10.5s|", &[Arg::U(u), Arg::S(sp)]);
+            (w, seq_buf_bprintf(s, b"%.8x:%-10.5s|", bin))
+        }
     }
 }
 
@@ -1240,6 +1996,173 @@ pub fn wrap_seqbuf_hexdump(seed: u64, bsz_i: i64, n_i: i64) -> u64 {
             (x >> 48) & 1 != 0,
         );
         fold(&mut r.h, v as u64);
+    }
+    fold_all(&mut r);
+    r.h
+}
+
+/// Lay a NUL-terminated path-like string into the strpool at `off`:
+/// the next `n` chars are chosen from "/ab12 \" (slash, letters,
+/// digits, space, backslash), then NUL. Returns the offset (== `off`).
+fn lay_path(r: &mut Rig, off: usize, n: usize) -> usize {
+    const PATH_CHARS: &[u8] = b"/ab12 \\";
+    for i in 0..n {
+        let c = PATH_CHARS[(xs64(&mut r.rng) % PATH_CHARS.len() as u64) as usize];
+        r.strpool[off + i] = c;
+    }
+    r.strpool[off + n] = 0;
+    off
+}
+
+/// Port of `wrap_seqbuf_printseq`: seeded op-mix driver for
+/// seq_buf_print_seq() (sink = seq_file model `m`).
+pub fn wrap_seqbuf_printseq(seed: u64, msz_i: i64, bsz_i: i64, nops_i: i64) -> u64 {
+    let msize = (iabs(msz_i) % (MSZ as u64 + 1)) as usize;
+    let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
+    let nops = (iabs(nops_i) % 150) as usize;
+    let mut r = rig_seeded(seed, size, false);
+    r.m.size = msize;
+
+    for _ in 0..nops {
+        let x = xs64(&mut r.rng);
+        let op = (x % 16) as u32;
+
+        match op {
+            0 | 1 => {
+                // putc into the source
+                let c = (x >> 8) as u8;
+                let v = seq_buf_putc(&mut r.s, c);
+                fold(&mut r.h, v as u64);
+            }
+            2 => {
+                // puts into the source
+                let n = ((x >> 8) % 40) as usize;
+                let off = lay_str(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
+                let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
+                fold(&mut r.h, v as u64);
+            }
+            3 | 4 => {
+                // printf into the source. C is `do_printf(idx,
+                // xs64(), xs64(), off)` and GCC evaluates call args
+                // right-to-left: the param-a xs64() draws SECOND.
+                // Match: b draws first, then a.
+                let off = lay_str(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 64),
+                    ((x >> 20) % 40) as usize,
+                );
+                let b = xs64(&mut r.rng);
+                let a = xs64(&mut r.rng);
+                let v = do_printf(&mut r.s, &r.strpool, (x >> 28) % 12, a, b, off);
+                fold(&mut r.h, v as u64);
+            }
+            _ => {
+                // print_seq: move the source into the sink
+                let v = seq_buf_print_seq(&mut r.m, &r.s);
+                fold(&mut r.h, v as u64);
+            }
+        }
+    }
+    fold_all_m(&mut r);
+    r.h
+}
+
+/// Port of `wrap_seqbuf_path`: seeded op-mix driver for
+/// seq_buf_path() (d_path model + seq_mangle_path).
+pub fn wrap_seqbuf_path(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
+    let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
+    let nops = (iabs(nops_i) % 150) as usize;
+    let mut r = rig_seeded(seed, size, false);
+
+    for _ in 0..nops {
+        let x = xs64(&mut r.rng);
+        let op = (x % 8) as u32;
+
+        match op {
+            0 | 1 => {
+                // putc into the seq_buf first (then path appends)
+                let c = (x >> 8) as u8;
+                let v = seq_buf_putc(&mut r.s, c);
+                fold(&mut r.h, v as u64);
+            }
+            2 => {
+                // puts into the seq_buf first
+                let n = ((x >> 8) % 24) as usize;
+                let off = lay_str(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
+                let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
+                fold(&mut r.h, v as u64);
+            }
+            _ => {
+                // path: esc set is the strpool string at esc_off
+                let n = ((x >> 8) % 40) as usize;
+                let poff = lay_path(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
+                let en = ((x >> 24) % 5) as usize;
+                let eoff = lay_str(&mut r, ((x >> 32) as usize) % (SPSZ - 64), en);
+                let v = seq_buf_path(&mut r.s, &r.strpool[poff..], &r.strpool[eoff..]);
+                fold(&mut r.h, v as u64);
+            }
+        }
+    }
+    fold_all(&mut r);
+    r.h
+}
+
+/// Port of `wrap_seqbuf_bprintf`: seeded op-mix driver for
+/// seq_buf_bprintf() (vbin/bstr_printf over the mini-printer).
+pub fn wrap_seqbuf_bprintf(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
+    let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
+    let nops = (iabs(nops_i) % 150) as usize;
+    let mut r = rig_seeded(seed, size, true);
+
+    for _ in 0..nops {
+        let x = xs64(&mut r.rng);
+        let op = (x % 8) as u32;
+
+        match op {
+            0 | 1 => {
+                // bprintf. C is `do_bprintf(s, sp, binbuf, idx,
+                // xs64(), xs64(), off)` and GCC evaluates call args
+                // right-to-left: the param-a xs64() draws SECOND.
+                // Match: b draws first, then a.
+                let off = lay_str(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 64),
+                    ((x >> 20) % 40) as usize,
+                );
+                let b = xs64(&mut r.rng);
+                let a = xs64(&mut r.rng);
+                let (words, v) = do_bprintf(
+                    &mut r.s,
+                    &r.strpool,
+                    &mut r.binbuf,
+                    (x >> 28) % 12,
+                    a,
+                    b,
+                    off,
+                );
+                fold(&mut r.h, words as u64);
+                fold(&mut r.h, v as u64);
+            }
+            2 | 3 => {
+                // plain printf into the same buffer (then bprintf
+                // appends)
+                let off = lay_str(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 64),
+                    ((x >> 20) % 40) as usize,
+                );
+                let b = xs64(&mut r.rng);
+                let a = xs64(&mut r.rng);
+                let v = do_printf(&mut r.s, &r.strpool, (x >> 28) % 12, a, b, off);
+                fold(&mut r.h, v as u64);
+            }
+            _ => {
+                // puts into the buffer
+                let off = lay_str(&mut r, (x >> 8) as usize % (SPSZ - 64), ((x >> 20) % 40) as usize);
+                let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
+                fold(&mut r.h, v as u64);
+            }
+        }
     }
     fold_all(&mut r);
     r.h

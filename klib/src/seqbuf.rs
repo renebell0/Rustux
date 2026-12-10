@@ -11,10 +11,15 @@
 //!
 //! `seq_buf_printf`/`vprintf` run on [`crate::fmt::vsnprintf`], the
 //! interim mini-printer — real kernel printf lands with `lib/vsprintf.c`.
-//! `seq_buf_print_seq`, `seq_buf_path`, and `seq_buf_bprintf` are
-//! unported: they need `seq_file`, `d_path`, and `CONFIG_BINARY_PRINTF`.
+//! `seq_buf_print_seq` writes into a [`SeqFile`] sink (the buffer
+//! triple `seq_write` observes); `seq_buf_path` escapes a resolved
+//! absolute path (`d_path`'s VFS walk itself is another unit's job —
+//! the path arrives already resolved, placed end-anchored like
+//! `__d_path` leaves it); `seq_buf_bprintf` renders from binary args
+//! via [`crate::fmt::vbin_printf`]/[`crate::fmt::bstr_printf`]
+//! (CONFIG_BINARY_PRINTF).
 
-use crate::fmt::{vsnprintf, Arg};
+use crate::fmt::{bstr_printf, vsnprintf, Arg};
 
 /// `struct seq_buf`: a cursor over a caller-owned buffer.
 pub struct SeqBuf<'a> {
@@ -329,6 +334,46 @@ impl<'a> SeqBuf<'a> {
         self.vprintf(fmt, args)
     }
 
+    /// `seq_buf_print_seq`: move the used bytes of this buffer
+    /// into the seq_file sink `m`.
+    pub fn print_seq(&self, m: &mut SeqFile) -> i64 {
+        m.write(&self.buf[..self.used()])
+    }
+
+    /// `seq_buf_path`: copy a path into the sequence buffer,
+    /// escaping the `esc` set. `path` is the already-resolved
+    /// absolute path (the VFS d_path() walk itself is another
+    /// unit's job). Returns the bytes written, or -1 on overflow
+    /// (and marks the seq_buf overflowed).
+    pub fn path(&mut self, path: &[u8], esc: &[u8]) -> i64 {
+        let mut res: i64 = -1;
+        if let Some(tail) = self.tail_mut() {
+            if let Some(p) = d_path_model(&mut *tail, path) {
+                if let Some(end) = seq_mangle_path(tail, 0, p, esc) {
+                    res = end as i64;
+                }
+            }
+        }
+        self.commit(res);
+        res
+    }
+
+    /// `seq_buf_bprintf` (lib/seq_buf.c): format from binary
+    /// arguments into the sequence buffer.
+    pub fn bprintf(&mut self, fmt: &[u8], binary: &[u32]) -> i64 {
+        if self.len < self.size {
+            let len = bstr_printf(&mut self.buf[self.len..self.size], fmt, binary);
+            if (self.len as i64 + len) < self.size as i64 {
+                self.len += len as usize;
+                return 0;
+            }
+            // bstr_printf wrote as much as fits, so none of it is stale
+            self.len = self.size;
+        }
+        self.set_overflow();
+        -1
+    }
+
     /// `seq_buf_to_user` modelled on a destination slice: copies
     /// `min(cnt, used - start, dst.len())` bytes at `buf[start..]`.
     /// Returns bytes copied, 0 for cnt==0, `-EBUSY` when `start` is past
@@ -411,6 +456,113 @@ impl<'a> SeqBuf<'a> {
         }
         0
     }
+}
+
+/// `struct seq_file` buffer triple (linux/seq_file.h): only what
+/// `seq_write()` observes. The full kernel struct carries lock/op/file
+/// etc.; none of that is observable here.
+pub struct SeqFile<'a> {
+    buf: &'a mut [u8],
+    size: usize,
+    count: usize,
+}
+
+impl<'a> SeqFile<'a> {
+    /// `seq_file` sink over a caller-owned buffer; capacity `buf.len()`.
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        let size = buf.len();
+        SeqFile { buf, size, count: 0 }
+    }
+
+    /// `seq_file` sink with an explicit `size` (may be < buf.len()).
+    pub fn with_size(buf: &'a mut [u8], size: usize) -> Self {
+        assert!(size <= buf.len(), "seq_file: size exceeds backing store");
+        SeqFile { buf, size, count: 0 }
+    }
+
+    /// `seq_set_overflow`: count = size.
+    pub fn set_overflow(&mut self) {
+        self.count = self.size;
+    }
+
+    /// `seq_write` (fs/seq_file.c, verbatim): strict `<` — an exact
+    /// fill overflows, the seq_file buffer always keeps one byte spare.
+    pub fn write(&mut self, data: &[u8]) -> i64 {
+        if self.count + data.len() < self.size {
+            self.buf[self.count..self.count + data.len()].copy_from_slice(data);
+            self.count += data.len();
+            0
+        } else {
+            self.set_overflow();
+            -1
+        }
+    }
+
+    /// Bytes written so far.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Capacity.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The written bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf[..self.count.min(self.size)]
+    }
+
+    /// Release the backing store.
+    pub fn into_inner(self) -> &'a mut [u8] {
+        self.buf
+    }
+}
+
+/// `seq_mangle_path` (fs/seq_file.c, verbatim): copy the path from
+/// `p` to `s` inside `buf`, escaping each byte found in `esc` as
+/// `\ooo`. `buf` is the whole seq_buf backing store; `s` is the tail
+/// start and `p` the d_path() result within it. Returns the end
+/// offset, or None when the path runs out of room to expand into.
+/// Indices stand in for the C pointers; the `s <= p` loop guard and
+/// the `s + 4 > p` escape-room check are the upstream ones.
+pub fn seq_mangle_path(buf: &mut [u8], mut s: usize, mut p: usize, esc: &[u8]) -> Option<usize> {
+    let esc_len = cstrlen(esc);
+    let esc = &esc[..esc_len];
+    while s <= p {
+        let c = *buf.get(p).unwrap_or(&0);
+        p += 1;
+        if c == 0 {
+            return Some(s);
+        } else if !esc.contains(&c) {
+            buf[s] = c;
+            s += 1;
+        } else if s + 4 > p {
+            break;
+        } else {
+            buf[s] = b'\\';
+            buf[s + 1] = b'0' + ((c & 0o300) >> 6);
+            buf[s + 2] = b'0' + ((c & 0o070) >> 3);
+            buf[s + 3] = b'0' + (c & 0o007);
+            s += 4;
+        }
+    }
+    None
+}
+
+/// d_path() MODEL: place the resolved path `path` end-anchored in
+/// `tail` — the string's NUL lands at the last tail byte, like
+/// __d_path() leaves it — and return its start offset, or None
+/// for ENAMETOOLONG. The VFS walk itself is another unit's job.
+fn d_path_model(tail: &mut [u8], path: &[u8]) -> Option<usize> {
+    let len = cstrlen(path) + 1; // including the NUL
+    if len > tail.len() {
+        return None;
+    }
+    let p = tail.len() - len;
+    tail[p..p + len - 1].copy_from_slice(&path[..len - 1]);
+    tail[p + len - 1] = 0;
+    Some(p)
 }
 
 /// `sized_strscpy(dst, src, dst.len())` — copies the NUL-terminated src,

@@ -10,7 +10,10 @@
 
 /// Format argument — models the promoted varargs the C call sites
 /// pass. `S` is a byte slice treated like `const char *` (stops at the
-/// first NUL or the slice end). `P` is the `%p` argument.
+/// first NUL or the slice end). `P` is the `%p` argument. `Null` is a
+/// NULL pointer argument: `%s` renders "(null)" (upstream's
+/// `check_pointer_msg` in lib/vsprintf.c); other conversions read it
+/// as zero.
 #[derive(Clone, Copy)]
 pub enum Arg<'a> {
     /// `%d`/`%i`/`%u`/`%o`/`%x`/`%X`/`%c` numeric argument.
@@ -23,6 +26,8 @@ pub enum Arg<'a> {
     S(&'a [u8]),
     /// `%p` pointer argument, printed as `0x<hex>`.
     P(u64),
+    /// NULL pointer argument.
+    Null,
 }
 
 struct FmtBuf<'a> {
@@ -184,6 +189,7 @@ pub fn vsnprintf(dst: &mut [u8], fmt: &[u8], args: &[Arg]) -> i64 {
             b's' => {
                 let s = match args.get(ai) {
                     Some(Arg::S(s)) => *s,
+                    Some(Arg::Null) => b"(null)",
                     _ => &[],
                 };
                 ai += 1;
@@ -314,4 +320,533 @@ pub fn vsnprintf(dst: &mut [u8], fmt: &[u8], args: &[Arg]) -> i64 {
         f.buf[end] = 0;
     }
     f.pos as i64
+}
+
+// ---- binary printf (CONFIG_BINARY_PRINTF, lib/vsprintf.c) -------------
+//
+// The binary layout (save_arg/get_arg) is upstream's; rendering goes
+// through the shared mini-printer above. The binary buffer is &[u32]
+// on both sides; byte access goes through bin_byte() (missing bytes
+// past the end read as 0 — the sbyte model; in-contract reads never
+// go past the valid region). Out of scope, same as the mini-printer:
+// %n, %p extensions, floats.
+
+/// NUL-terminated length of `b` (bounded by the slice end).
+fn cstrlen(b: &[u8]) -> usize {
+    let mut n = 0usize;
+    while n < b.len() && b[n] != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// Byte `off` of the binary stream, or 0 past the end.
+fn bin_byte(binary: &[u32], off: usize) -> u8 {
+    let (w, b) = (off / 4, off % 4);
+    binary.get(w).map(|v| (v >> (8 * b)) as u8).unwrap_or(0)
+}
+
+/// NUL-terminated length of the string starting at byte offset `off`
+/// in the binary stream (bounded by the stream end).
+fn cstrlen_bin(binary: &[u32], off: usize) -> usize {
+    let mut n = 0usize;
+    while bin_byte(binary, off + n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// Value-arg kinds: the binary layout each conversion reads/writes.
+#[derive(Clone, Copy, PartialEq)]
+enum BinVKind {
+    None, // %% or unknown conversion: no value arg
+    I1,   // %hhd / %hhi: 1 byte, signed
+    I2,   // %hd / %hi: 2 bytes, signed
+    I4,   // %d / %i: 4 bytes, signed
+    I8,   // %lld / %ld / %zd / %td: 8 bytes, signed
+    U1,   // %hhu: 1 byte
+    U2,   // %hu: 2 bytes
+    U4,   // %u / %x / %X / %o: 4 bytes
+    U8,   // %llu / %lu / %zu / %tu: 8 bytes
+    Chr,  // %c: 1 byte
+    Str,  // %s: NUL-terminated string inline
+    Ptr,  // %p: 8 bytes
+}
+
+/// One parsed conversion spec; offsets are relative to the fmt slice
+/// passed to bin_parse_spec, `start` is the spec's '%' offset.
+struct BinSpec {
+    start: usize, // offset of '%'
+    f_end: usize, // end of flags (== start of width field)
+    w_end: usize, // end of width field ('*' or digits)
+    p_end: usize, // end of precision field ('.' + '*' or digits)
+    l_end: usize, // end of length field
+    end: usize,   // just past the conversion char
+    width_star: bool,
+    prec_star: bool,
+    conv: u8, // 0 when the format ends inside the spec
+    vkind: BinVKind,
+}
+
+/// Parse one spec at fmt[at] == b'%', mirroring the mini-printer's
+/// parse (flags, width, precision, length, conversion) exactly.
+fn bin_parse_spec(fmt: &[u8], at: usize) -> BinSpec {
+    let mut p = at;
+    let mut length = 0; // 0=int, 1=l, 2=ll, 3=z, 4=t
+    let mut len_h = 0; // 1=h, 2=hh
+    let mut sp = BinSpec {
+        start: at,
+        f_end: 0,
+        w_end: 0,
+        p_end: 0,
+        l_end: 0,
+        end: 0,
+        width_star: false,
+        prec_star: false,
+        conv: 0,
+        vkind: BinVKind::None,
+    };
+    p += 1; // '%'
+    while matches!(peek(fmt, p), b'-' | b'0' | b'+' | b' ' | b'#') {
+        p += 1;
+    }
+    sp.f_end = p;
+    if peek(fmt, p) == b'*' {
+        sp.width_star = true;
+        p += 1;
+    } else {
+        while peek(fmt, p).is_ascii_digit() {
+            p += 1;
+        }
+    }
+    sp.w_end = p;
+    if peek(fmt, p) == b'.' {
+        p += 1;
+        if peek(fmt, p) == b'*' {
+            sp.prec_star = true;
+            p += 1;
+        } else {
+            while peek(fmt, p).is_ascii_digit() {
+                p += 1;
+            }
+        }
+    }
+    sp.p_end = p;
+    match peek(fmt, p) {
+        b'l' => {
+            p += 1;
+            if peek(fmt, p) == b'l' {
+                p += 1;
+                length = 2;
+            } else {
+                length = 1;
+            }
+        }
+        b'h' => {
+            p += 1;
+            if peek(fmt, p) == b'h' {
+                p += 1;
+                len_h = 2;
+            } else {
+                len_h = 1;
+            }
+        }
+        b'z' => {
+            p += 1;
+            length = 3;
+        }
+        b't' => {
+            p += 1;
+            length = 4;
+        }
+        _ => {}
+    }
+    sp.l_end = p;
+    sp.conv = peek(fmt, p);
+    if sp.conv != 0 {
+        p += 1;
+    }
+    sp.end = p;
+    sp.vkind = match sp.conv {
+        b'd' | b'i' => {
+            if length != 0 {
+                BinVKind::I8
+            } else if len_h == 2 {
+                BinVKind::I1
+            } else if len_h == 1 {
+                BinVKind::I2
+            } else {
+                BinVKind::I4
+            }
+        }
+        b'u' | b'x' | b'X' | b'o' => {
+            if length != 0 {
+                BinVKind::U8
+            } else if len_h == 2 {
+                BinVKind::U1
+            } else if len_h == 1 {
+                BinVKind::U2
+            } else {
+                BinVKind::U4
+            }
+        }
+        b'c' => BinVKind::Chr,
+        b's' => BinVKind::Str,
+        b'p' => BinVKind::Ptr,
+        _ => BinVKind::None,
+    };
+    sp
+}
+
+/// Append the decimal digits of `v` to `one` at `o` (bounded).
+fn bin_emit_u64(one: &mut [u8], o: &mut usize, cap: usize, mut v: u64) {
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    loop {
+        tmp[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for i in (0..n).rev() {
+        if *o < cap {
+            one[*o] = tmp[i];
+            *o += 1;
+        }
+    }
+}
+
+/// Rebuild a spec for the mini-printer, substituting consumed `*`
+/// values. Effective values follow the mini-printer's `*` rules:
+/// negative width means left-justify with the absolute width;
+/// negative precision means "omitted". A zero width is omitted (it
+/// is the default); a zero precision is written as ".0" (it differs
+/// from omitted). Returns the length written (excluding the NUL).
+fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) -> usize {
+    let cap = one.len();
+    let mut o = 0usize;
+    let mut copy = |o: &mut usize, from: usize, to: usize| {
+        for i in from..to {
+            if *o < cap {
+                one[*o] = fmt[i];
+                *o += 1;
+            }
+        }
+    };
+    if o < cap {
+        one[o] = b'%';
+        o += 1;
+    }
+    // A negative `*` width left-justifies: the '-' goes in the flags.
+    if sp.width_star && width < 0 && o < cap {
+        one[o] = b'-';
+        o += 1;
+    }
+    copy(&mut o, sp.start + 1, sp.f_end); // flags
+    if sp.width_star {
+        let w = width.unsigned_abs();
+        if w != 0 {
+            bin_emit_u64(one, &mut o, cap, w);
+        }
+    } else {
+        copy(&mut o, sp.f_end, sp.w_end); // numeric width
+    }
+    if sp.prec_star {
+        if prec >= 0 {
+            if o < cap {
+                one[o] = b'.';
+                o += 1;
+            }
+            bin_emit_u64(one, &mut o, cap, prec as u64);
+        }
+    } else {
+        copy(&mut o, sp.w_end, sp.p_end); // ".digits" or nothing
+    }
+    copy(&mut o, sp.p_end, sp.l_end); // length
+    if o < cap {
+        one[o] = sp.conv;
+        o += 1;
+    }
+    o
+}
+
+/// save_arg() for a sub-8-byte int: align the cursor to its size,
+/// store the low bytes when they fit, always advance. `val` is the
+/// promoted int.
+fn bin_save_small(cur: &mut usize, bin: &mut [u32], val: i64, n: usize) {
+    let cap = bin.len() * 4;
+    *cur = (*cur + n - 1) / n * n; // align to n
+    if *cur + n <= cap {
+        for i in 0..n {
+            let off = *cur + i;
+            bin[off / 4] |= ((val as u64 >> (8 * i)) as u32 & 0xff) << (8 * (off % 4));
+        }
+    }
+    *cur += n;
+}
+
+/// save_arg() for an 8-byte value: align the cursor to u32, store the
+/// low word then the high word when they fit, always advance.
+fn bin_save_8(cur: &mut usize, bin: &mut [u32], val: u64) {
+    let cap = bin.len() * 4;
+    *cur = (*cur + 3) / 4 * 4; // align to u32
+    if *cur + 8 <= cap {
+        bin[*cur / 4] = val as u32;
+        bin[*cur / 4 + 1] = (val >> 32) as u32;
+    }
+    *cur += 8;
+}
+
+/// get_arg() for a sub-8-byte value: align the cursor to its size,
+/// read the low bytes (missing bytes past the end read as 0 — the
+/// sbyte model), always advance. Returns the zero-extended bits.
+fn bin_get_small(cur: &mut usize, binary: &[u32], n: usize) -> u64 {
+    *cur = (*cur + n - 1) / n * n; // align to n
+    let mut v = 0u64;
+    for i in 0..n {
+        v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
+    }
+    *cur += n;
+    v
+}
+
+/// get_arg() for an 8-byte value: align the cursor to u32, read the
+/// low word then the high word, always advance.
+fn bin_get_8(cur: &mut usize, binary: &[u32]) -> u64 {
+    *cur = (*cur + 3) / 4 * 4; // align to u32
+    let mut v = 0u64;
+    for i in 0..8 {
+        v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
+    }
+    *cur += 8;
+    v
+}
+
+/// Effective (left-justify, width) for a `*` width value, following
+/// the mini-printer's `*` rules. (Numeric widths never reach here.)
+fn star_width(width: i64) -> (bool, i64) {
+    if width < 0 {
+        (true, width.unsigned_abs() as i64)
+    } else {
+        (false, width)
+    }
+}
+
+/// `vbin_printf` (lib/vsprintf.c): parse `fmt` and place the args'
+/// binary values into `bin`. `args` are the promoted varargs; each
+/// arg's size comes from the spec (length + conversion), exactly like
+/// upstream's save_arg switch. Returns the number of u32 words the
+/// encoding would use (aligned up to a word), even when `bin` is too
+/// small — then the buffer is NOT valid for bstr_printf().
+pub fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
+    let mut cur = 0usize; // byte cursor
+    let mut ai = 0usize; // arg index
+    let mut p = 0usize;
+    while p < fmt.len() && fmt[p] != 0 {
+        if fmt[p] != b'%' {
+            p += 1;
+            continue;
+        }
+        let sp = bin_parse_spec(fmt, p);
+        p = sp.end;
+        if sp.width_star {
+            let v = arg_i(args, &mut ai);
+            bin_save_small(&mut cur, bin, v, 4);
+        }
+        if sp.prec_star {
+            let v = arg_i(args, &mut ai);
+            bin_save_small(&mut cur, bin, v, 4);
+        }
+        if sp.conv == 0 {
+            break; // trailing '%': stars consumed, nothing more
+        }
+        match sp.vkind {
+            BinVKind::I1 | BinVKind::U1 | BinVKind::Chr => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 1);
+            }
+            BinVKind::I2 | BinVKind::U2 => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 2);
+            }
+            BinVKind::I4 | BinVKind::U4 => {
+                let v = arg_i(args, &mut ai);
+                bin_save_small(&mut cur, bin, v, 4);
+            }
+            BinVKind::I8 | BinVKind::U8 => {
+                let v = match args.get(ai) {
+                    Some(Arg::U(v)) => *v,
+                    Some(Arg::I(v)) | Some(Arg::C(v)) => *v as u64,
+                    _ => 0,
+                };
+                ai += 1;
+                bin_save_8(&mut cur, bin, v);
+            }
+            BinVKind::Ptr => {
+                let v = match args.get(ai) {
+                    Some(Arg::P(v)) => *v,
+                    _ => 0,
+                };
+                ai += 1;
+                bin_save_8(&mut cur, bin, v);
+            }
+            BinVKind::Str => {
+                // check_pointer_msg: NULL -> "(null)".
+                let s: &[u8] = match args.get(ai) {
+                    Some(Arg::S(s)) => *s,
+                    Some(Arg::Null) => b"(null)",
+                    _ => &[],
+                };
+                ai += 1;
+                let len = cstrlen(s) + 1;
+                if cur + len < bin.len() * 4 {
+                    for i in 0..len {
+                        let off = cur + i;
+                        let b = if i < len - 1 { s[i] } else { 0 };
+                        bin[off / 4] |= (b as u32) << (8 * (off % 4));
+                    }
+                }
+                cur += len;
+            }
+            BinVKind::None => {}
+        }
+    }
+    cur.div_ceil(4)
+}
+
+/// `bstr_printf` (lib/vsprintf.c): format a string from binary
+/// arguments. Walks `fmt`; literals are copied, each spec pulls its
+/// args from the binary stream per get_arg and renders through the
+/// mini-printer (one rebuilt spec at a time), except %s, which is
+/// rendered inline byte-at-a-time from the binary stream (the string
+/// has no contiguous slice in a &[u32] view). Returns the would-be
+/// length, like vsnprintf. `dst.len() > i32::MAX` is -EINVAL, like
+/// upstream's WARN_ON_ONCE guard (unreachable in-contract).
+pub fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
+    if dst.len() > i32::MAX as usize {
+        return -22; // -EINVAL
+    }
+    let mut out = FmtBuf { buf: dst, pos: 0 };
+    let mut cur = 0usize; // byte cursor into the binary stream
+    let mut p = 0usize;
+    while p < fmt.len() && fmt[p] != 0 {
+        if fmt[p] != b'%' {
+            out.putc(fmt[p]);
+            p += 1;
+            continue;
+        }
+        let sp = bin_parse_spec(fmt, p);
+        p = sp.end;
+        // `*` args are consumed during the parse, before the
+        // conversion is known — same as the mini-printer.
+        let mut width: i64 = 0;
+        let mut prec: i64 = -1;
+        if sp.width_star {
+            width = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+        }
+        if sp.prec_star {
+            prec = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+        }
+        if sp.conv == 0 {
+            break; // trailing '%': stars consumed, nothing more
+        }
+        if sp.vkind == BinVKind::None {
+            // %% prints one '%'; unknown conversions echo "%<conv>"
+            // — the mini-printer's rule.
+            out.putc(b'%');
+            if sp.conv != b'%' {
+                out.putc(sp.conv);
+            }
+            continue;
+        }
+        if sp.vkind == BinVKind::Str {
+            // Inline %s: the string starts at `cur` in the binary
+            // stream; slen is the precision-truncated length, the
+            // cursor advances past the full NUL-terminated string.
+            let soff = cur;
+            let full = cstrlen_bin(binary, soff);
+            cur = soff + full + 1;
+            let mut slen = 0usize;
+            while (prec < 0 || (slen as i64) < prec) && slen < full {
+                slen += 1;
+            }
+            let (lj, ew) = star_width(width);
+            // padding + bytes, exactly like the mini-printer's %s arm
+            if !lj {
+                out.emitn(b' ', ew - slen as i64);
+            }
+            for i in 0..slen {
+                out.putc(bin_byte(binary, soff + i));
+            }
+            if lj {
+                out.emitn(b' ', ew - slen as i64);
+            }
+            continue;
+        }
+        let mut one = [0u8; 48];
+        let olen = bin_rebuild(fmt, &sp, width, prec, &mut one);
+        // Render the single spec into the remaining tail. When the
+        // output is already past the end, the tail is empty and the
+        // call only counts the would-be length.
+        let tail: &mut [u8] = if out.pos < out.buf.len() {
+            &mut out.buf[out.pos..]
+        } else {
+            &mut []
+        };
+        let ret = match sp.vkind {
+            BinVKind::I1 => {
+                let v = bin_get_small(&mut cur, binary, 1) as i8 as i64;
+                vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I2 => {
+                let v = bin_get_small(&mut cur, binary, 2) as i16 as i64;
+                vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I4 => {
+                let v = bin_get_small(&mut cur, binary, 4) as i32 as i64;
+                vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::I8 => {
+                let v = bin_get_8(&mut cur, binary) as i64;
+                vsnprintf(tail, &one[..olen], &[Arg::I(v)])
+            }
+            BinVKind::U1 => {
+                let v = bin_get_small(&mut cur, binary, 1);
+                vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U2 => {
+                let v = bin_get_small(&mut cur, binary, 2);
+                vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U4 => {
+                let v = bin_get_small(&mut cur, binary, 4);
+                vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::U8 => {
+                let v = bin_get_8(&mut cur, binary);
+                vsnprintf(tail, &one[..olen], &[Arg::U(v)])
+            }
+            BinVKind::Chr => {
+                let v = bin_get_small(&mut cur, binary, 1) as i8 as i64;
+                vsnprintf(tail, &one[..olen], &[Arg::C(v)])
+            }
+            BinVKind::Ptr => {
+                let v = bin_get_8(&mut cur, binary);
+                vsnprintf(tail, &one[..olen], &[Arg::P(v)])
+            }
+            BinVKind::Str | BinVKind::None => unreachable!(),
+        };
+        out.pos += ret as usize;
+    }
+    if !out.buf.is_empty() {
+        let end = if out.pos < out.buf.len() {
+            out.pos
+        } else {
+            out.buf.len() - 1
+        };
+        out.buf[end] = 0;
+    }
+    out.pos as i64
 }
