@@ -27,6 +27,12 @@ pub trait BlockIoMut: BlockIo {
     /// Fill `buf` from `off` into the device. False if the range is
     /// not writable.
     fn write(&mut self, off: u64, buf: &[u8]) -> bool;
+    /// Push the device's volatile write cache to stable storage —
+    /// the fsync durability point, like `blkdev_issue_flush`.
+    /// The default is a no-op success for RAM-backed devices.
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 /// A filesystem held in memory — the test path (mutable twin of
@@ -108,6 +114,16 @@ impl BlockIoMut for DiskIoMut {
             let lba = pos / 512;
             let insec = (pos % 512) as usize;
             let take = (512 - insec).min(buf.len() - done);
+            // A partial sector must keep its untouched bytes: the
+            // engine only ever writes whole blocks, but the trait
+            // contract is byte-granular — read the sector first
+            // (through the read-only adapter's own dispatch).
+            if insec != 0 || take != 512 {
+                let dio = ext2::DiskIo { disk: self.disk };
+                if !dio.read(lba * 512, &mut sec) {
+                    return false;
+                }
+            }
             sec[insec..insec + take].copy_from_slice(&buf[done..done + take]);
             let ok = match tr {
                 0 => crate::ata::write_d(lba as u32, 1, sec.as_ptr(), i),
@@ -122,6 +138,26 @@ impl BlockIoMut for DiskIoMut {
             done += take;
         }
         true
+    }
+
+    /// Flush the transport's volatile write cache. The ATA arm
+    /// mirrors `user::blk_flush`: a PIIX disk flushes through
+    /// `ata`, anything else on major 8 through AHCI.
+    fn flush(&mut self) -> bool {
+        let (tr, i) = ext2::transport(self.disk);
+        match tr {
+            0 => {
+                if crate::ata::sectors_d(i) > 0 {
+                    crate::ata::flush_d(i)
+                } else {
+                    crate::ahci::flush(i)
+                }
+            }
+            1 => crate::ahci::flush(i),
+            2 => crate::virtio::blk_flush(i),
+            3 => crate::nvme::flush(i),
+            _ => crate::virtio::scsi_flush(i),
+        }
     }
 }
 
@@ -188,6 +224,12 @@ pub struct Ext2Fs<I> {
     /// default; the boot path sets it from the RTC, tests set a
     /// fixed value. The writer never reads a clock on its own.
     now: u32,
+    /// True from the first mutation after `open` until `close()`.
+    /// The on-disk superblock carries `s_state = 2` for the whole
+    /// mounted-rw lifetime (stamped eagerly by `open`); `sync()`
+    /// never restores 1 — more writes may follow a sync. Only the
+    /// unmount (`close`) marks the fs clean again.
+    fs_dirty: bool,
 }
 
 impl<I: BlockIoMut> Ext2Fs<I> {
@@ -195,7 +237,16 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     /// plain ext2 filesystem: journal (ext3), extents/64bit and other
     /// incompat bits, metadata checksums, a dirty/error state, and
     /// inode sizes above [`MAX_INODE_SIZE`].
-    pub fn open(io: I) -> Option<Ext2Fs<I>> {
+    ///
+    /// Crash-consistency mark (Linux ext2: a rw mount clears VALID
+    /// on disk at once): a successful open writes `s_state = 2`
+    /// straight to the device before returning, so a crash while
+    /// mounted leaves the fs flagged dirty and the next `open`
+    /// refuses it until e2fsck. Only [`close`](Ext2Fs::close) —
+    /// the unmount — writes `s_state = 1` back; `sync()` does not
+    /// (more writes may follow a sync). A mount that cannot write
+    /// the mark fails.
+    pub fn open(mut io: I) -> Option<Ext2Fs<I>> {
         let sb = ext2::parse_super(&io)?;
         if !ext2::validate(&sb, io.len()) || !sb.readable() {
             return None;
@@ -213,12 +264,26 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if !io.read(1024 + 58, &mut st) || u16::from_le_bytes(st) != 1 {
             return None;
         }
+        // Eager dirty mark (see the doc above): read the
+        // superblock block, stamp s_state = 2, write it back.
+        let bs = sb.block_size() as usize;
+        let sblk = 1024u64 / bs as u64;
+        let soff = 1024usize % bs;
+        let mut blkbuf = [0u8; MAX_BLOCK];
+        if !io.read(sblk * bs as u64, &mut blkbuf[..bs]) {
+            return None;
+        }
+        blkbuf[soff + 58..soff + 60].copy_from_slice(&2u16.to_le_bytes());
+        if !io.write(sblk * bs as u64, &blkbuf[..bs]) {
+            return None;
+        }
         Some(Ext2Fs {
             io,
             sb,
             cache: core::array::from_fn(|_| None),
             clock: 0,
             now: 0,
+            fs_dirty: false,
         })
     }
 
@@ -311,12 +376,53 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if let Some(Some(ent)) = self.cache.get_mut(slot) {
             ent.dirty = true;
         }
+        // First dirt since open/clean-sync: stamp s_state = 2
+        // (error/dirty) into the cached superblock so a crash
+        // before the next sync leaves the fs marked dirty.
+        if !self.fs_dirty {
+            self.fs_dirty = true;
+            self.patch_sb_state(2);
+        }
     }
 
-    /// Flush every dirty cache entry to the device. False if any
-    /// device write failed (the entry stays dirty).
+    /// Write `state` into the cached superblock's `s_state` (and
+    /// mark that block dirty) without re-entering `mark_dirty`.
+    fn patch_sb_state(&mut self, state: u16) {
+        let (blk, off) = self.sb_loc();
+        let Some(s) = self.slot_for(blk) else {
+            return;
+        };
+        if let Some(b) = self.blk_mut(s) {
+            wr16(b, off + 58, state);
+        }
+        if let Some(Some(ent)) = self.cache.get_mut(s) {
+            ent.dirty = true;
+        }
+    }
+
+    /// (dirty blocks, dirty bytes) in the cache — the writeback
+    /// policy's view of this fs. Public, not just tests: the kernel
+    /// writeback layer accounts from it. Bytes are the cache
+    /// footprint (dirty blocks x block size), not exact file bytes.
+    pub fn dirty_stats(&self) -> (u64, u64) {
+        let n = self
+            .cache
+            .iter()
+            .filter(|e| e.as_ref().is_some_and(|ent| ent.dirty))
+            .count() as u64;
+        (n, n * self.bs())
+    }
+
+    /// Flush every dirty cache entry to the device, then the
+    /// device's volatile cache. False if any device write or the
+    /// device flush failed (dirty entries stay dirty for a retry).
+    /// The filesystem stays marked dirty (`s_state = 2`) while
+    /// mounted — only `close()` (the unmount) marks it clean, like
+    /// Linux ext2: more writes may follow a sync, so a sync must
+    /// never claim the fs is clean.
     pub fn sync(&mut self) -> bool {
         let mut ok = true;
+        let mut wrote = false;
         for i in 0..CACHE_SLOTS {
             let Some(ent) = core::mem::replace(&mut self.cache[i], None) else {
                 continue;
@@ -335,6 +441,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 }
             };
             if self.io.write(off, &ent.data[..bs as usize]) {
+                wrote = true;
                 let mut ent = ent;
                 ent.dirty = false;
                 self.cache[i] = Some(ent);
@@ -343,7 +450,42 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 ok = false;
             }
         }
-        ok
+        if !ok {
+            return false;
+        }
+        // The blocks are on the device but may still sit in its
+        // volatile write cache — flush it whenever this sync moved
+        // anything (or has a dirty fs to clean at close time).
+        if wrote || self.fs_dirty {
+            if !self.io.flush() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Unmount: final sync, then mark the filesystem clean
+    /// (`s_state = 1`, `s_wtime` stamped) on disk. Consumes the fs
+    /// — after this the image opens again. False if the final sync
+    /// or the clean mark failed: the fs stays dirty and the next
+    /// `open` refuses it until e2fsck.
+    pub fn close(mut self) -> bool {
+        if !self.sync() {
+            return false;
+        }
+        let (blk, off) = self.sb_loc();
+        let bs = self.bs() as usize;
+        let mut buf = [0u8; MAX_BLOCK];
+        if !self.io.read(blk * self.bs(), &mut buf[..bs]) {
+            return false;
+        }
+        wr16(&mut buf, off + 58, 1);
+        wr32(&mut buf, off + 48, self.now);
+        if !self.io.write(blk * self.bs(), &buf[..bs]) {
+            return false;
+        }
+        self.fs_dirty = false;
+        true
     }
 
     /// Number of dirty cache entries (test/diagnostic aid).
@@ -1321,6 +1463,36 @@ mod tests {
         let n = ext2::read_file(&mio, &sb, ino, &mut out)?;
         out.truncate(n);
         Some(out)
+    }
+
+    fn sb_state(img: &[u8]) -> u16 {
+        u16::from_le_bytes([img[1024 + 58], img[1024 + 59]])
+    }
+
+    #[test]
+    fn state_transitions_dirty_then_clean() {
+        let mut img = mini_fs();
+        // Write + sync, then drop WITHOUT close: the on-disk state
+        // must still be dirty (a sync never claims the fs clean
+        // while mounted — more writes may follow it).
+        {
+            let mut fs = open_mini(&mut img);
+            let ino = fs.create_file(2, b"s.txt", 0o644).expect("create");
+            fs.write_file(ino, 0, b"state").expect("write");
+            assert!(fs.sync());
+        }
+        assert_eq!(sb_state(&img), 2);
+        // A dirty fs refuses a fresh open until cleaned.
+        assert!(Ext2Fs::open(MemIoMut { data: &mut img }).is_none());
+        // e2fsck's job (mark clean by hand), then open + close
+        // (unmount) must leave it clean and reopenable.
+        img[1024 + 58..1024 + 60].copy_from_slice(&1u16.to_le_bytes());
+        {
+            let fs = open_mini(&mut img);
+            assert!(fs.close());
+        }
+        assert_eq!(sb_state(&img), 1);
+        assert!(open_mini(&mut img).sync());
     }
 
     #[test]

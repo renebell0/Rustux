@@ -49,7 +49,9 @@ fn linux_oracle_accepts_written_image() {
         let gone = fs.create_file(2, b"gone.txt", 0o644).expect("create gone");
         fs.write_file(gone, 0, b"temporary").expect("write gone");
         fs.unlink(2, b"gone.txt").expect("unlink gone");
-        assert!(fs.sync(), "sync flushes");
+        // close() (unmount) final-syncs and marks the fs clean:
+        // e2fsck below must see s_state == 1, not the mounted-rw 2.
+        assert!(fs.close(), "close final-syncs and cleans");
     }
     assert_eq!(img.len(), orig_len, "image size unchanged");
 

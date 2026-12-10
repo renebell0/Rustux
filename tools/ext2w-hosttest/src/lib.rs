@@ -33,6 +33,9 @@ pub mod ata {
     pub fn write_d(_lba: u32, _count: u32, _buf: *const u8, _d: usize) -> bool {
         false
     }
+    pub fn flush_d(_d: usize) -> bool {
+        true
+    }
 }
 
 pub mod ahci {
@@ -47,6 +50,9 @@ pub mod ahci {
     }
     pub fn write_range(_i: usize, _lba: u64, _count: usize, _buf: &[u8]) -> bool {
         false
+    }
+    pub fn flush(_i: usize) -> bool {
+        true
     }
 }
 
@@ -63,6 +69,9 @@ pub mod virtio {
     pub fn write_range(_i: usize, _lba: u64, _count: usize, _buf: &[u8]) -> bool {
         false
     }
+    pub fn blk_flush(_i: usize) -> bool {
+        true
+    }
     pub fn scsi_disks() -> u32 {
         0
     }
@@ -74,6 +83,9 @@ pub mod virtio {
     }
     pub fn scsi_write(_i: usize, _lba: u64, _count: usize, _buf: &[u8]) -> bool {
         false
+    }
+    pub fn scsi_flush(_i: usize) -> bool {
+        true
     }
 }
 
@@ -89,5 +101,8 @@ pub mod nvme {
     }
     pub fn write_range(_i: usize, _lba: u64, _count: usize, _buf: &[u8]) -> bool {
         false
+    }
+    pub fn flush(_i: usize) -> bool {
+        true
     }
 }
