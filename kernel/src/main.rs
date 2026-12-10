@@ -2518,6 +2518,11 @@ pub(crate) fn rustux_main(
     let t0 = unsafe { core::arch::x86_64::_rdtsc() };
     while unsafe { core::arch::x86_64::_rdtsc() } - t0 < 4_500_000_000 {}
 
+    // NVMe shutdown notification (§7.6.2) before the machine goes
+    // away — best-effort and bounded; a controller that never acks
+    // still exits on the next line.
+    let _ = crate::nvme::shutdown();
+
     // Exit code 0x10 -> QEMU exits 0x21. Anything else means we never got here.
     qemu_exit(0x10);
 }
