@@ -1255,6 +1255,12 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             }
             needs += 1; // this ancestor splits (or the root grows)
             if loc == NodeLoc::Root {
+                // A full root at max depth cannot grow: the insert
+                // is impossible (a file this large is out of scope),
+                // so fail before mutating anything.
+                if eh_depth(&buf[..len])? >= MAX_EXT_DEPTH {
+                    return None;
+                }
                 return Some(needs);
             }
         }
