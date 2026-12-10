@@ -258,15 +258,29 @@ int main(void) {
                 pfd.events = POLLIN;
                 errno = 0;
                 int pr = -1;
+                int perr = 0;
                 for (int tr = 0; tr < 4; tr++) {
                     pr = poll(&pfd, 1, 5000);
-                    if (pr >= 0 || errno != EINTR) break;
+                    perr = errno;
+                    if (pr >= 0 || perr != EINTR) break;
                 }
-                check(pr > 0 && (pfd.revents & POLLIN) != 0,
-                      "tty tiocsti wakes poll");
                 kill(kp, SIGKILL);
                 int st;
                 waitpid(kp, &st, 0);
+                /* run-598: diagnose the flake — pr/perr say whether
+                   the poll timed out or EINTR'd, the injector's
+                   exit says whether any TIOCSTI failed (its exit
+                   code is the first failing ioctl errno; 9 here is
+                   our SIGKILL, 0 is a clean 3s run). */
+                if (!(pr > 0 && (pfd.revents & POLLIN) != 0)) {
+                    char db[96];
+                    snprintf(db, sizeof(db),
+                             "  tiocsti-poll: pr=%d errno=%d injector=%d\n",
+                             pr, perr, st);
+                    say(db);
+                }
+                check(pr > 0 && (pfd.revents & POLLIN) != 0,
+                      "tty tiocsti wakes poll");
                 /* swallow the whole injected line only after the
                    child is done — leftover z's would feed later
                    suite stdin readers (a thief may have eaten the
