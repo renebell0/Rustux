@@ -471,13 +471,21 @@ impl<'a> SeqFile<'a> {
     /// `seq_file` sink over a caller-owned buffer; capacity `buf.len()`.
     pub fn new(buf: &'a mut [u8]) -> Self {
         let size = buf.len();
-        SeqFile { buf, size, count: 0 }
+        SeqFile {
+            buf,
+            size,
+            count: 0,
+        }
     }
 
     /// `seq_file` sink with an explicit `size` (may be < buf.len()).
     pub fn with_size(buf: &'a mut [u8], size: usize) -> Self {
         assert!(size <= buf.len(), "seq_file: size exceeds backing store");
-        SeqFile { buf, size, count: 0 }
+        SeqFile {
+            buf,
+            size,
+            count: 0,
+        }
     }
 
     /// `seq_set_overflow`: count = size.

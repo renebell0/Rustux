@@ -808,18 +808,18 @@ fn bin_byte(binary: &[u32], off: usize) -> u8 {
 /// Value-arg kinds: the binary layout each conversion reads/writes.
 #[derive(Clone, Copy, PartialEq)]
 enum BinVKind {
-    None,  // %% or unknown conversion: no value arg
-    I1,    // %hhd / %hhi: 1 byte, signed
-    I2,    // %hd / %hi: 2 bytes, signed
-    I4,    // %d / %i: 4 bytes, signed
-    I8,    // %lld / %ld / %zd / %td: 8 bytes, signed
-    U1,    // %hhu: 1 byte
-    U2,    // %hu: 2 bytes
-    U4,    // %u / %x / %X / %o: 4 bytes
-    U8,    // %llu / %lu / %zu / %tu: 8 bytes
-    Chr,   // %c: 1 byte
-    Str,   // %s: NUL-terminated string inline
-    Ptr,   // %p: 8 bytes
+    None, // %% or unknown conversion: no value arg
+    I1,   // %hhd / %hhi: 1 byte, signed
+    I2,   // %hd / %hi: 2 bytes, signed
+    I4,   // %d / %i: 4 bytes, signed
+    I8,   // %lld / %ld / %zd / %td: 8 bytes, signed
+    U1,   // %hhu: 1 byte
+    U2,   // %hu: 2 bytes
+    U4,   // %u / %x / %X / %o: 4 bytes
+    U8,   // %llu / %lu / %zu / %tu: 8 bytes
+    Chr,  // %c: 1 byte
+    Str,  // %s: NUL-terminated string inline
+    Ptr,  // %p: 8 bytes
 }
 
 /// One parsed conversion spec; offsets are relative to the fmt slice
@@ -1208,9 +1208,7 @@ fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
             let full = cstrlen_bin(binary, soff);
             cur = soff + full + 1;
             let mut slen = 0usize;
-            while (prec < 0 || (slen as i64) < prec)
-                && slen < full
-            {
+            while (prec < 0 || (slen as i64) < prec) && slen < full {
                 slen += 1;
             }
             let (lj, ew) = star_width(width);
@@ -1680,11 +1678,7 @@ fn do_bprintf(
             (w, seq_buf_bprintf(s, b"%-+6i", bin))
         }
         9 => {
-            let w = vbin_printf(
-                bin,
-                b"%#x %#o",
-                &[Arg::U(a as u32 as u64), Arg::U(u)],
-            );
+            let w = vbin_printf(bin, b"%#x %#o", &[Arg::U(a as u32 as u64), Arg::U(u)]);
             (w, seq_buf_bprintf(s, b"%#x %#o", bin))
         }
         10 => {
@@ -2158,7 +2152,11 @@ pub fn wrap_seqbuf_bprintf(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
             }
             _ => {
                 // puts into the buffer
-                let off = lay_str(&mut r, (x >> 8) as usize % (SPSZ - 64), ((x >> 20) % 40) as usize);
+                let off = lay_str(
+                    &mut r,
+                    (x >> 8) as usize % (SPSZ - 64),
+                    ((x >> 20) % 40) as usize,
+                );
                 let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
                 fold(&mut r.h, v as u64);
             }
