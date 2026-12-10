@@ -2008,8 +2008,51 @@ pub(crate) fn rustux_main(
             }
             (opened, created, wrote, synced, read_ok)
         };
-        kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read}");
-        assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read);
+        // Phase 2 (run-597): rmdir + truncate on the same image.
+        // Reads use a 1 KiB scratch so the boot stack stays small.
+        let (d_rmdir, d_trunc) = {
+            let mut rmdir_ok = false;
+            let mut trunc_ok = false;
+            if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+                fs.set_time(1_700_000_000);
+                if let Some(d) = fs.mkdir(2, b"d", 0o755) {
+                    if let Some(f) = fs.create_file(d, b"i.txt", 0o644) {
+                        fs.write_file(f, 0, b"inside");
+                        let refused = fs.rmdir(2, b"d").is_none();
+                        fs.unlink(d, b"i.txt");
+                        rmdir_ok =
+                            refused && fs.rmdir(2, b"d").is_some() && fs.dir_lookup(2, b"d").is_none();
+                    }
+                }
+                if let Some(t) = fs.create_file(2, b"t.bin", 0o644) {
+                    let mut ok = fs.write_file(t, 0, &[b'A'; 2500]).unwrap_or(0) == 2500;
+                    ok = ok && fs.truncate(t, 1500).is_some();
+                    ok = ok && fs.truncate(t, 2500).is_some();
+                    // Head still 'A', tail zeroed by the shrink.
+                    let mut buf = [0u8; 1024];
+                    let n = fs.read_file_cached(t, 0, &mut buf).unwrap_or(0);
+                    ok = ok && n == 1024 && buf.iter().all(|&b| b == b'A');
+                    let n = fs.read_file_cached(t, 1024, &mut buf[..476]).unwrap_or(0);
+                    ok = ok && n == 476 && buf[..476].iter().all(|&b| b == b'A');
+                    let n = fs.read_file_cached(t, 1500, &mut buf[..1000]).unwrap_or(0);
+                    ok = ok && n == 1000 && buf[..1000].iter().all(|&b| b == 0);
+                    // Sparse extend: the hole reads as zeros.
+                    ok = ok && fs.truncate(t, 9000).is_some();
+                    let mut off = 2500u64;
+                    while off < 9000 && ok {
+                        let take = (9000 - off).min(1024) as usize;
+                        let n = fs.read_file_cached(t, off, &mut buf[..take]).unwrap_or(0);
+                        ok = n == take && buf[..take].iter().all(|&b| b == 0);
+                        off += take as u64;
+                    }
+                    ok = ok && fs.truncate(t, 0).is_some() && fs.sync();
+                    trunc_ok = ok;
+                }
+            }
+            (rmdir_ok, trunc_ok)
+        };
+        kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read} rmdir {d_rmdir} truncate {d_trunc}");
+        assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read && d_rmdir && d_trunc);
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only
