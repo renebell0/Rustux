@@ -18838,7 +18838,13 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             // the wire never disagree again (the old B38400 lie).
             // Pty ends have no hardware — their cells stay virtual.
             if pty_dst.is_none() {
-                let cflag = unsafe { u32::from_le_bytes(*((dst as *const u8) as *const [u8; 4])) };
+                // TERMIOS[8..12] is c_cflag — offsets 0/4 are
+                // c_iflag/c_oflag in the 36-byte ABI.
+                let cflag = unsafe {
+                    u32::from_le_bytes(
+                        *((dst as *const u8).add(8) as *const [u8; 4]),
+                    )
+                };
                 crate::uart::Uart16550::apply_termios(cflag);
             }
             0
@@ -37104,6 +37110,27 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                                 Ok(m) => m,
                                 Err(e) => return e,
                             },
+                            _ => return ENXIO,
+                        },
+                        // /dev/ttyS0 — the COM1 16550 (4:64): the only
+                        // serial port that exists, so the real minor
+                        // opens and a crafted node on any other ttyS
+                        // minor answers ENXIO like a driverless line.
+                        // uart_startup re-raises DTR+RTS on open —
+                        // a hangup's drop is a session event, not a
+                        // permanent line state.
+                        4 => match v.rdev & 0xff {
+                            64 => {
+                                let u = unsafe {
+                                    crate::uart::Uart16550::new(crate::uart::COM1)
+                                };
+                                u.set_modem_control(
+                                    u.modem_control()
+                                        | crate::uart::MCR_DTR
+                                        | crate::uart::MCR_RTS,
+                                );
+                                i
+                            }
                             _ => return ENXIO,
                         },
                         // dev/pts/N — Linux's EIO on a still-locked
