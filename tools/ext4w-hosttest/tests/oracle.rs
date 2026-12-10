@@ -97,17 +97,29 @@ fn linux_oracle_accepts_written_image() {
         let big_ino = ext2::lookup(&mio, &sb, 2, b"big.bin").expect("reader finds big");
         let node = ext2::inode(&mio, &sb, big_ino).expect("big inode");
         assert_eq!(node.size, big_len as u64);
-        // big.bin is one contiguous extent: exactly one block_map
-        // call per block, all physical blocks consecutive.
+        // big.bin cannot be one contiguous extent: the fixture's
+        // 256-block inode table sits between block 65 (its first
+        // block) and block 323 (the next free one), so the writer
+        // correctly lands lb 0 before the table and lb 1..19 after
+        // it — exactly two runs. Assert the two runs plus a
+        // byte-exact readback instead of contiguity.
+        let mut runs = 0u32;
         let mut prev: Option<u64> = None;
         for lb in 0..(big_len as u64).div_ceil(1024) as u32 {
             let phys = ext2::block_map(&mio, &sb, &node, lb).expect("map big");
             assert_ne!(phys, 0);
-            if let Some(p) = prev {
-                assert_eq!(phys, p + 1, "big.bin is one contiguous extent");
+            match prev {
+                Some(p) if phys == p + 1 => {}
+                _ => runs += 1,
             }
             prev = Some(phys);
         }
+        assert_eq!(runs, 2, "big.bin is two extents around the inode table");
+        let big: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        let mut back = vec![0u8; big_len];
+        let n = ext2::read_file(&mio, &sb, big_ino, &mut back).expect("read big");
+        assert_eq!(n, big_len);
+        assert_eq!(&back[..], &big[..]);
     }
 
     // Write the mutated image out and let Linux judge it.
