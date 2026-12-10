@@ -97,10 +97,13 @@ Copy-up (`user::root_copy_up`):
   exactas OK y 4097 → `TooManyEntries`.
 - Unit tests `cpio.rs` en el harness host: 19 tests (11 previos +
   8 nuevos de `validate()`/CRC).
-- `cargo test -p klib`: (pendiente de lock — ver HANDOVER).
-- Clippy UEFI en ficheros tocados: (pendiente).
-- `make run`: PENDIENTE — RAM disponible ~0,7–1,2 GB, umbral 1,5 GB;
-  QEMUs ajenas (checkout principal + rung swap) ocupan ~2 GB.
+- `cargo test -p klib`, clippy UEFI y la corrida del diff Rust:
+  PENDIENTES — lock de build en manos de xhci durante los ~7 min
+  del intento (`build-lock.sh acquire mkinitrd-hardening 3600`,
+  cancelado a los ~7 min para no acaparar el lock después).
+- `make run`: PENDIENTE — RAM 0,7–1,2 GB casi toda la sesión
+  (1,7 GB al final, umbral cumplido tarde, pero sin lock); QEMUs
+  ajenas (checkout principal + rung swap) siguen corriendo.
   Delegado al CI del PR.
 
 ## Límites conocidos
