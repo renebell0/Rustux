@@ -246,7 +246,10 @@ impl Fnv {
 /// `wrap_sysfs_seq` in wrappers.c (same xorshift, same op order).
 pub fn wrap_sysfs_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
     let mut out = [0u8; 64];
-    let nops = nops_i as u64;
+    // Op count bounded to 30..285 (tmpfs pattern) — the record
+    // generator feeds extreme boundary seeds, and an unbounded
+    // count would loop billions of times and time out the record.
+    let nops = ((nops_i & 0xff) + 30) as u64;
     let mut xs = Xs {
         x: (seed as u64)
             .wrapping_mul(0x9e3779b97f4a7c15)
@@ -261,8 +264,7 @@ pub fn wrap_sysfs_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
         // Every 7th op uses a 3-byte scratch to force the -1 path.
         let cap = if i % 7 == 6 { 3 } else { 64 };
         let mut v = xs.next();
-        let n: i64;
-        match op {
+        let n: i64 = match op {
             0 => {
                 if i % 5 == 0 {
                     v = 0;
@@ -273,7 +275,7 @@ pub fn wrap_sysfs_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
                 } else if i % 5 == 3 {
                     v = 512;
                 }
-                n = sys_fmt_u64(&mut out[..cap], v);
+                sys_fmt_u64(&mut out[..cap], v)
             }
             1 => {
                 if i % 4 == 0 {
@@ -283,52 +285,40 @@ pub fn wrap_sysfs_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
                 } else if i % 4 == 2 {
                     v = 0;
                 }
-                n = sys_fmt_hex(&mut out[..cap], v);
+                sys_fmt_hex(&mut out[..cap], v)
             }
             2 => {
                 let w = 2 + 2 * ((xs.next() % 3) as u32);
-                n = sys_fmt_hexw(&mut out[..cap], v & 0xffffff, w);
+                sys_fmt_hexw(&mut out[..cap], v & 0xffffff, w)
             }
             3 => {
                 let mut mac = [0u8; 6];
-                for k in 0..6 {
-                    mac[k] = (xs.next() & 0xff) as u8;
+                for b in mac.iter_mut() {
+                    *b = (xs.next() & 0xff) as u8;
                 }
                 if i % 3 == 0 {
                     mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
                 } else if i % 3 == 1 {
                     mac = [0; 6];
                 }
-                n = sys_fmt_mac(&mut out[..cap], &mac);
+                sys_fmt_mac(&mut out[..cap], &mac)
             }
-            4 => {
-                n = sys_fmt_bdf(
-                    &mut out[..cap],
-                    (xs.next() % 256) as u32,
-                    (xs.next() % 32) as u32,
-                    (xs.next() % 8) as u32,
-                );
-            }
-            5 => {
-                n = sys_fmt_devnum(
-                    &mut out[..cap],
-                    (xs.next() % 300) as u32,
-                    (xs.next() % 256) as u32,
-                );
-            }
-            6 => {
-                n = sys_fmt_cpu_range(&mut out[..cap], 1 + ((xs.next() % 8) as u32));
-            }
-            7 => {
-                n = sys_fmt_sdname(&mut out[..cap], (xs.next() % 26) as u32);
-            }
-            8 => {
-                n = sys_fmt_nvme(&mut out[..cap], (xs.next() % 4) as u32);
-            }
-            _ => {
-                n = sys_fmt_loop(&mut out[..cap], (xs.next() % 8) as u32);
-            }
-        }
+            4 => sys_fmt_bdf(
+                &mut out[..cap],
+                (xs.next() % 256) as u32,
+                (xs.next() % 32) as u32,
+                (xs.next() % 8) as u32,
+            ),
+            5 => sys_fmt_devnum(
+                &mut out[..cap],
+                (xs.next() % 300) as u32,
+                (xs.next() % 256) as u32,
+            ),
+            6 => sys_fmt_cpu_range(&mut out[..cap], 1 + ((xs.next() % 8) as u32)),
+            7 => sys_fmt_sdname(&mut out[..cap], (xs.next() % 26) as u32),
+            8 => sys_fmt_nvme(&mut out[..cap], (xs.next() % 4) as u32),
+            _ => sys_fmt_loop(&mut out[..cap], (xs.next() % 8) as u32),
+        };
         fnv.fold_bytes(&out, n);
     }
     fnv.h

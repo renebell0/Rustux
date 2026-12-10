@@ -43,11 +43,15 @@ static void fold_bytes(const char *b, int n)
     }
 }
 
-/* One digest over nops formatter calls. Exported for rust-anything. */
+/* One digest over nops formatter calls. Exported for rust-anything.
+ * The op count is bounded to 30..285 (tmpfs pattern): the record
+ * generator feeds extreme boundary seeds (i32::MIN, i64::MAX, ...),
+ * and an unbounded count would loop billions of times and time out
+ * the record — 107 of 223 cases did exactly that before the bound. */
 uint64_t wrap_sysfs_seq(int64_t seed, int64_t nops_i, int64_t seed2)
 {
     char out[64];
-    uint64_t nops = (uint64_t)nops_i;
+    uint64_t nops = (uint64_t)((nops_i & 0xff) + 30);
     uint64_t i;
     xs = (uint64_t)seed * 0x9e3779b97f4a7c15ULL + (uint64_t)seed2 + 0x12345;
     fnv = 1469598103934665603ULL;
