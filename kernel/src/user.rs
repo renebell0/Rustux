@@ -13811,6 +13811,7 @@ fn shm_usage_ret(buf: u64, compat: bool) -> u64 {
         write_task_u32(t.pml4, buf + 20, 0);
     } else {
         write_task_u32(t.pml4, buf, used_ids);
+        write_task_u32(t.pml4, buf + 4, 0); // pad after used_ids
         write_task_u64(t.pml4, buf + 8, tot);
         write_task_u64(t.pml4, buf + 16, tot);
         write_task_u64(t.pml4, buf + 24, 0);
@@ -14621,6 +14622,7 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
                 write_task_u32(t.pml4, buf + i as u64 * 4, *v);
             }
             write_task_u16(t.pml4, buf + 28, 0xffff); // msgseg
+            write_task_u16(t.pml4, buf + 30, 0); // trailing pad
             msg_highest_live()
         }
         // MSG_STAT (11) / MSG_STAT_ANY (13) — run-611: `id` is a
