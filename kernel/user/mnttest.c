@@ -61,6 +61,17 @@ static int has_fstype(const char *fs) {
     return hit;
 }
 
+// substring search over the whole /proc/self/mountinfo snapshot
+static int mi_contains(const char *needle) {
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    if (!f) return 0;
+    static char mi[16384];
+    size_t n = fread(mi, 1, sizeof(mi) - 1, f);
+    fclose(f);
+    mi[n] = 0;
+    return strstr(mi, needle) != NULL;
+}
+
 static long n2h_mid(const char *path) {
     struct { unsigned int b; int t; unsigned char h[128]; } fh;
     int mid = -1;
@@ -678,29 +689,51 @@ int main(void) {
         check(syscall(155, "/t_pv", "/t_out") < 0
               && errno == EINVAL, "pivot put_old outside EINVAL");
         check(rmdir("/t_out") == 0, "rmdir /t_out");
-        check(mkdir("/t_pv/old/tp", 0755) == 0,
-              "mkdir restore point");
         check(syscall(155, "/t_pv", "/t_pv/old") == 0,
               "pivot_root forward");
-        // tmpfs now owns "/" coverage; rustux old root sits at
-        // /t_pv/old
+        // Upstream model (oracle: host Linux unshare -rm): the whole
+        // old tree moves under put_old-rel, new_root's subtree loses
+        // its prefix — tmpfs owns "/", rustux sits at "/old", proc
+        // at "/old/proc" (run-606: the old two-entry swap left proc
+        // named as if on the new root and the old root reachable at
+        // its pre-pivot path).
         check(has_mount("tmpfs", "/", "tmpfs", "rw"),
               "pivot: tmpfs is root");
-        check(has_mount("rustux", "/t_pv/old", "rustux", "rw"),
+        check(has_mount("rustux", "/old", "rustux", "rw"),
               "pivot: rustux under old");
-        check(statfs("/", &sf) == 0 && sf.f_type == TMPFS_MAGIC,
-              "statfs / -> tmpfs after pivot");
-        // pivot back to restore the suite's world
-        check(syscall(155, "/t_pv/old", "/t_pv/old/tp") == 0,
+        check(has_mount("proc", "/old/proc", "proc", "ro"),
+              "pivot: proc under old");
+        check(statfs("/old", &sf) == 0 && sf.f_type == RAMFS_MAGIC,
+              "statfs /old -> ramfs after pivot");
+        check(statfs("/old/proc", &sf) == 0 && sf.f_type == PROC_MAGIC,
+              "statfs /old/proc -> procfs after pivot");
+        check(mi_contains(" 0:0 / / rw,relatime - tmpfs tmpfs rw"),
+              "mountinfo: tmpfs is root after pivot");
+        check(mi_contains(" 0:0 / /old rw,relatime - rustux rustux rw"),
+              "mountinfo: rustux at /old after pivot");
+        // The return put_old must be mkdir'd at its POST-pivot name:
+        // dirs live in the global ramfs and are not re-rooted with
+        // their filesystem (flat-model limit, documented run-606 —
+        // only the mount table moves; file reachability under /old
+        // stays pre-pivot).
+        check(mkdir("/old", 0755) == 0 && mkdir("/old/tp", 0755) == 0,
+              "mkdir /old/tp");
+        // pivot back to restore the suite's world: new_root is the
+        // old root (now "/old"), put_old "/old/tp" — the tmpfs root
+        // lands at "/tp".
+        check(syscall(155, "/old", "/old/tp") == 0,
               "pivot_root back");
         check(has_mount("rustux", "/", "rustux", "rw"),
               "pivot back: rustux is root");
-        check(has_mount("tmpfs", "/t_pv/old/tp", "tmpfs", "rw"),
+        check(has_mount("tmpfs", "/tp", "tmpfs", "rw"),
               "pivot back: tmpfs under tp");
-        check(umount2("/t_pv/old/tp", 0) == 0,
+        check(has_mount("proc", "/proc", "proc", "ro"),
+              "pivot back: proc restored");
+        check(umount2("/tp", 0) == 0,
               "umount pivoted tmpfs");
-        check(rmdir("/t_pv/old/tp") == 0 && rmdir("/t_pv/old") == 0
-              && rmdir("/t_pv") == 0, "rmdir pivot dirs");
+        check(rmdir("/old/tp") == 0 && rmdir("/old") == 0
+              && rmdir("/t_pv/old") == 0 && rmdir("/t_pv") == 0,
+              "rmdir pivot dirs");
         // umounting the root mount stays EBUSY even post-pivot
         errno = 0;
         check(umount2("/", 0) < 0 && errno == EBUSY,
