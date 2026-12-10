@@ -263,6 +263,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-18344 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2017-18344 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2017-4915 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
+| CVE-2017-4915 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2017-4915 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2017-5426 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
 | CVE-2017-6001 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2017-7308 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
@@ -294,6 +296,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-18559 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2018-18710 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2018-19824 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
+| CVE-2018-19824 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2018-19824 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2018-20836 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
 | CVE-2018-25032 | ports-inflate | verbatim state machine + canonical table construction (root/min/drop/sub-table chase, ENOUGH=2048 arena, LENS ENOUGH-MAXD cap, op&64 invalid markers), fixed tables generated from… |
 | CVE-2018-3665 | FPU resume fix: resume_ctx lacked fxrstor | the tick/IRQ resume path set CUR_I/cr3/ctx but never restored the incoming task's fx image -- a timer switch left the PREVIOUS task's live xmm registers in the FPU, so a resuming… |
@@ -503,6 +507,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-52672 | run-423 | fixed in-tree — `Pipe.cap` pow2-page capacity over contiguous `alloc_frames` blocks, `PIPE_BUF`=4096 kept as the atomic-write threshold across all ~31 ring-math sites, `F_SETPIPE_… |
 | CVE-2023-52705 | install prompt/eject + read-cap split + ATA recovery: demomenu verifies, ATAPI-ejects /de… |  |
 | CVE-2023-52736 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
+| CVE-2023-52736 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2023-52736 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2023-52772 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
@@ -888,6 +894,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
+| CVE-2026-139273 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2026-139273 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2026-139274 | run-518 | fixed in-tree — shared sig_dispo_commit across native sigaction + ia32 sigaction_abi + signal(48): mask strip bits 8/18, ignore-shaped flush over all same-tgid tasks; audit also f… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
@@ -1106,6 +1114,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64460 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-64460 | nvdriver-m2-regio | implemented in-tree — Bar0Io requires the validated sized NVIDIA BAR0 type, enforces dword alignment and end bounds before volatile physmap access, uses checked base arithmetic, C… |
 | CVE-2026-64460 | nvdriver-m2-timer | implemented in-tree — HostClock calibrated TSC monotonic_ns + round-up div_ceil delay_us busywait (degenerate <1MHz calibration rejected); GspSequencerIo implements nv_rs_core Seq… |
+| CVE-2026-64490 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2026-64490 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -1324,6 +1334,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98087 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
+| CVE-2026-98116 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2026-98116 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2026-98124 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-98124 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-98127 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
@@ -1342,6 +1354,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98260 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-98262 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… |  |
 | CVE-2026-98266 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
+| CVE-2026-98266 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2026-98266 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2026-98271 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-98273 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
 | CVE-2026-98300 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
