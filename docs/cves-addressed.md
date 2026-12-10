@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**803 unique CVEs recorded.**
+**806 unique CVEs recorded.**
 
 ## klib ports
 
@@ -504,6 +504,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-52839 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… |  |
 | CVE-2023-52879 | pty open-count accounting hardening — the documented run-138 flake family root-caused and… | fd-table/vfile identity-confusion class (an index into the wrong table row reaching a lifecycle op — the flatten().position() class; CLOSED: both remaining sites converted, commen… |
 | CVE-2023-52903 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
+| CVE-2023-52903 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2023-53035 | ia32 compat foundation: ELFCLASS32/EM_386 static ELF32 loading + IA-32e compat-mode execu… |  |
 | CVE-2023-53035 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT\ |
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -817,6 +818,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2025-68785 | ports-nlattr | verbatim policy engine (fixed-len table, NESTED flag enforcement, REJECT, NUL_STRING scan, NESTED/NESTED_ARRAY recursion, BITFIELD32 triple-check, MASK, s16-packed ranges + range… |
+| CVE-2025-68805 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
+| CVE-2025-68805 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2025-68814 | fd table + initrd-as-rootfs (read/open/close) | 16-slot table bounded EMFILE; pathname copied byte-wise under range_ok, 256B cap ENAMETOOLONG (getname class); read target must be user-writable range; File borrows immortal LOADE… |
 | CVE-2025-68814 | file-I/O ABI: openat(257)+dirfd int32 semantics, pread64(17), fcntl(72) FD flags, dup(32)… | RUN-TIME BUG CAUGHT BY THE REAL BINARY: glibc passes dirfd as a 32-bit int (mov edi,-100 zero-extends to 0xffffff9c) so a u64 compare vs sign-extended AT_FDCWD never matched -- ev… |
 | CVE-2025-71089 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
@@ -951,6 +954,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46279 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-46315 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
 | CVE-2026-46315 | run-487 | fixed in-tree — waitid gained compat param (x86-64 arm false, int80 284 true); new waitid_sig_rec emits the i386 siginfo_t layout (signo@0, code@8, pid@12, uid@16, status@20, utim… |
+| CVE-2026-46315 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2026-46315 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-46315 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-46328 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
@@ -1350,6 +1354,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-99703 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-99725 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
+| CVE-2026-99798 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
+| CVE-2026-99798 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
+| CVE-2026-99800 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
+| CVE-2026-99800 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2026-99924 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-99924 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
