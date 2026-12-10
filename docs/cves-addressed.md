@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**843 unique CVEs recorded.**
 
 ## klib ports
 
@@ -903,6 +903,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
+| CVE-2026-143398 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
+| CVE-2026-143398 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-143401 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-19669 | run-364 |  |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
@@ -1186,10 +1188,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74658 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-74673 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
 | CVE-2026-74673 | i386 stat64 shims rung: glibc's stat family — fstatat64 (300), stat64/lstat64/fstat64 (19… |  |
+| CVE-2026-74673 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-74683 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
+| CVE-2026-74683 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-74698 | ports-dql | verbatim POSDIFF/AFTER_EQ signed-diff idioms, u32 wrapping arithmetic, jiffies modeled as u64, 4-word stall-history ring, C-order clamp (min(max(v,lo),hi)) and cast-first max_t fi… |
 | CVE-2026-77763 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
 | CVE-2026-77763 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
@@ -1312,9 +1316,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
+| CVE-2026-97986 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-97986 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
+| CVE-2026-97987 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-97987 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-97988 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
 | CVE-2026-98059 | real Debian dynamic userspace: dash 0.5.12 under bin/dash (dynamic PT_INTERP consumer) dr… | REAL-BINARY-CAUGHT ABI BUG: glibc wait wrappers zero-extend mov edi,-1 to 0xffffffff in rdi; dispatching it raw made wait4(-1) search pid 4294967295 -> ECHILD -> dash exited 255 o… |
@@ -1332,6 +1338,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98163 | CLONE_SIGHAND+CLONE_THREAD: SIGTABS shared-disposition ledger (users refcount, sighand_st… | cgroup dying-task iteration UAF class — structurally absent: no cgroups, no resurrect-able task refs, slot free is synchronous under the IF-masked sweep; DEAD_THREADS flag + cur-g… |
 | CVE-2026-98163 | run-369 |  |
 | CVE-2026-98205 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
+| CVE-2026-98205 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-98232 | run-478 | fixed in-tree — ~30 int80 arms; compat params on fd_pxvec/fd_pxvec2/process_vm/sys_clock_nanosleep/sig_wait/sys_io_getevents/pgetevents/sys_timer_*; pos64() reassembles i386 split… |
 | CVE-2026-98256 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2026-98256 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… |  |
