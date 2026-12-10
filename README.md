@@ -224,7 +224,11 @@ writes back yet; the JBD2 journal motor itself exists
 against Linux's own `e2fsck`/`debugfs`) but is not yet wired to the
 ext2 writer, the VFS or any syscall), mount/user namespaces, cgroups, capabilities,
 io_uring, USB, a GPU stack beyond the GOP framebuffer, and swap. Those
-are structural rungs, not syscalls — they are where the work goes next.
+are structural rungs, not syscalls — they are where the work goes next. (A
+first DRM/KMS modesetting layer now exists over the GOP scanout —
+`/dev/dri/card0` with CRTC/encoder/connector and a single framebuffer id,
+run-577 — but there is still no GEM, no dumb buffers and no real GPU
+behind it; that is the remaining GPU work.)
 
 ## A second personality: native Windows `.exe`, no Wine
 
