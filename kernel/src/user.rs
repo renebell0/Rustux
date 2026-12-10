@@ -50745,7 +50745,7 @@ pub fn fd_recvfrom(
 // accept); accept() mints the server side's fd. socketpair()
 // wires both halves directly. The rings are kernel-owned —
 // no user pointer ever crosses the peer boundary.
-const MAX_UNIX: usize = 16;
+const MAX_UNIX: usize = 128;
 const UNIX_BACKLOG: usize = 4;
 const UNIX_DQ: usize = 4;
 const UNIX_BUF: usize = 4096;
@@ -52345,6 +52345,39 @@ fn unix_mint_fd(t: &mut Task, kind: UnixKind, ce: bool, seq: bool) -> Result<u64
         ofds.iter().position(Option::is_none),
         fdt(t).fds.iter().position(Option::is_none),
     ) else {
+        // Log which pool ran dry (and, once, who holds the socks) —
+        // ENFILE on a full listener keeps the fd READABLE, so without
+        // the once-gate this prints on every accept retry.
+        static mut ENFILE_DUMPED: bool = false;
+        let (nsock, nofd, nfd) = (
+            socks.iter().flatten().count(),
+            ofds.iter().flatten().count(),
+            fdt(t).fds.iter().flatten().count(),
+        );
+        crate::log::printk(format_args!(
+            "rustux: unix mint ENFILE pid={} socks={}/{} ofds={} fds={}",
+            t.pid, nsock, MAX_UNIX, nofd, nfd
+        ));
+        let dumped = unsafe { &mut *core::ptr::addr_of_mut!(ENFILE_DUMPED) };
+        if !*dumped {
+            *dumped = true;
+            for (i, s) in socks.iter().enumerate() {
+                if let Some(s) = s {
+                    let (tag, cs) = match s.kind {
+                        UnixKind::Fresh => ("Fresh", (-1i32, -1i32)),
+                        UnixKind::Listen { .. } => ("Listen", (-1, -1)),
+                        UnixKind::Stream { conn, side } => {
+                            ("Stream", (conn as i32, side as i32))
+                        }
+                        UnixKind::Dgram { .. } => ("Dgram", (-1, -1)),
+                    };
+                    crate::log::printk(format_args!(
+                        "  usock[{i}] spid={} kind={} conn={} side={} seq={}",
+                        s.spid, tag, cs.0, cs.1, s.seq
+                    ));
+                }
+            }
+        }
         return Err(if fdt(t).fds.iter().all(Option::is_some) {
             EMFILE
         } else {
