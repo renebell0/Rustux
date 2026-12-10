@@ -25,7 +25,10 @@ recorded from the C original with `rust-anything record`
 (`--count 200` generated per function plus the edge cases in
 `oracle-inputs.jsonl`).
 
-Run: `./verify-all.sh` (source check → C selftest → build → diff → gate).
+Run: `./verify-all.sh` (source check → C selftest → oracle diff →
+build → diff → gate). `oracle.py` is the independent Python oracle
+(2781 cases vs the C reference, 0 mismatches) — the rung-97 pattern
+that runs without the build lock.
 
 ## What the rung changed in the kernel (run-586)
 
