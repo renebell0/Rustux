@@ -1416,6 +1416,15 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 self.write_node(ino, parent.loc, &buf)?;
                 return Some(());
             }
+            if parent.loc == NodeLoc::Root {
+                // A full root never splits in place: dropping to
+                // the plen==0 arm grows a new level instead.
+                // Splitting it here would leave a same-depth
+                // interior node as a child of the root — an invalid
+                // tree (caught by the host-side model fuzz).
+                plen -= 1;
+                continue;
+            }
             // Parent full: split it. The pending entry goes into
             // whichever half owns its key; the separator (first key
             // of the right half) propagates upward.
@@ -1481,6 +1490,9 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             if entries < max {
                 Self::leaf_insert_one(&mut buf, len, lb, phys, unwritten)?;
                 self.write_node(ino, leaf, &buf)?;
+                // A backwards merge can lower the leaf's first
+                // key: refresh the parent index chain.
+                self.fixup_indexes(ino, lb)?;
                 return Some(());
             }
             self.split_leaf_only(ino, &path, plen, leaf, &mut buf, len)?;
@@ -1525,6 +1537,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 self.write_node(ino, leaf, &buf)?;
                 // Merge with written neighbours when contiguous.
                 self.merge_around(ino, lblock)?;
+                self.fixup_indexes(ino, lblock)?;
                 return Some(e.phys);
             }
             // Splitting needs up to 2 extra slots.
@@ -1635,6 +1648,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             }
             self.write_node(ino, leaf, &buf)?;
             self.merge_around(ino, lblock)?;
+            self.fixup_indexes(ino, lblock)?;
             return Some(phys);
         }
         None
@@ -1704,6 +1718,83 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         }
         self.write_node(ino, leaf, &buf)
     }
+
+    /// First logical block of the subtree rooted at `loc`
+    /// (leftmost leaf's first extent), or `None` when the subtree
+    /// holds no extents.
+    fn subtree_first(&mut self, ino: u32, mut loc: NodeLoc) -> Option<u32> {
+        let mut buf = [0u8; MAX_BLOCK];
+        for _ in 0..6 {
+            let len = self.read_node(ino, loc, &mut buf)?;
+            let depth = eh_depth(&buf[..len])?;
+            let entries = eh_entries(&buf[..len])? as usize;
+            if entries == 0 {
+                return None;
+            }
+            if depth == 0 {
+                return Some(ext_read(&buf[..len], 0)?.blk);
+            }
+            let (_, child) = idx_read(&buf[..len], 0)?;
+            if child == 0 {
+                return None;
+            }
+            loc = NodeLoc::Block(child);
+        }
+        None
+    }
+
+    /// Fix stale index keys above `loc`: the parent entry for a
+    /// subtree must equal the subtree's first logical block
+    /// (Linux's `ext4_ext_correct_indexes` — the function behind
+    /// CVE-2026-31449, whose upstream bug was an unvalidated index
+    /// position; every index used here comes from a validated
+    /// descent path, and `idx_read` bounds-checks it). Walks up
+    /// while the subtree is its parent's first child; stops at the
+    /// first non-zero child index or when the key already matches.
+    /// Callers invoke this after any mutation that can move a
+    /// leaf's first extent: insert merging backwards into it,
+    /// conversion splits, removal shrinking/deleting it, and prune
+    /// dropping a parent's first entry. A stale key is not benign:
+    /// a key that is too large makes `descend` follow the wrong
+    /// sibling and report a mapped block as a hole.
+    fn correct_indexes(
+        &mut self,
+        ino: u32,
+        path: &[PathEnt; 6],
+        plen: usize,
+        loc: NodeLoc,
+    ) -> Option<()> {
+        let first = self.subtree_first(ino, loc)?;
+        let mut level = plen;
+        while level > 0 {
+            let parent = path[level - 1];
+            let mut buf = [0u8; MAX_BLOCK];
+            let len = self.read_node(ino, parent.loc, &mut buf)?;
+            let (key, leaf) = idx_read(&buf[..len], parent.idx)?;
+            if key == first {
+                return Some(());
+            }
+            idx_write(&mut buf, parent.idx, first, leaf)?;
+            self.write_node(ino, parent.loc, &buf)?;
+            if parent.idx != 0 {
+                return Some(());
+            }
+            level -= 1;
+        }
+        Some(())
+    }
+
+    /// Fresh-descend `lblock` and correct the index keys above its
+    /// leaf. Convenience wrapper for the post-mutation call sites.
+    fn fixup_indexes(&mut self, ino: u32, lblock: u32) -> Option<()> {
+        let mut path = [PathEnt {
+            loc: NodeLoc::Root,
+            idx: 0,
+        }; 6];
+        let mut plen = 0usize;
+        let leaf = self.descend(ino, lblock, &mut path, &mut plen)?;
+        self.correct_indexes(ino, &path, plen, leaf)
+    }
 }
 
 /// Set only the eh_entries field of a node buffer.
@@ -1761,6 +1852,8 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 if entries - 1 == 0 {
                     self.prune_empty(ino, &path, plen, leaf)?;
                 }
+                // Deleting the leaf's first extent moves its key.
+                self.fixup_indexes(ino, lb)?;
                 return Some(());
             }
             if lb == e.blk {
@@ -1770,6 +1863,8 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                 n.len -= 1;
                 ext_write(&mut buf, i, &n)?;
                 self.write_node(ino, leaf, &buf)?;
+                // Shrinking the leaf's first extent moves its key.
+                self.fixup_indexes(ino, lb)?;
                 return Some(());
             }
             if lb == e.blk + e.len - 1 {
@@ -1856,6 +1951,11 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             eh_set_count(&mut buf, len, (entries - 1) as u16);
             self.write_node(ino, parent.loc, &buf)?;
             if entries - 1 != 0 {
+                if parent.idx == 0 {
+                    // The parent's first child changed: refresh
+                    // the index keys above the parent.
+                    self.correct_indexes(ino, path, plen - 1, parent.loc)?;
+                }
                 return Some(());
             }
             // Parent emptied too: collapse it as well.
@@ -2815,6 +2915,130 @@ mod tests {
             assert!(mio.read(phys * 1024, &mut byte));
             assert_eq!(byte[0], lb as u8);
         }
+    }
+
+    /// Walk the extent tree and check every index entry's key
+    /// equals the first logical block of the subtree it points to
+    /// (the invariant `ext4_ext_correct_indexes` maintains). A
+    /// stale key is invisible to the writer — its `descend` follows
+    /// child 0 below the first key — but the read-only driver
+    /// returns `None` there, so a mapped block reads as a hole.
+    fn index_keys_ok(fs: &mut Ext4Fs<MemIoMut<'_>>, ino: u32) -> bool {
+        fn first_of(fs: &mut Ext4Fs<MemIoMut<'_>>, ino: u32, loc: NodeLoc) -> Option<u32> {
+            let mut buf = [0u8; MAX_BLOCK];
+            let len = fs.read_node(ino, loc, &mut buf)?;
+            let depth = eh_depth(&buf[..len])?;
+            let entries = eh_entries(&buf[..len])? as usize;
+            if entries == 0 {
+                return None;
+            }
+            if depth == 0 {
+                return Some(ext_read(&buf[..len], 0)?.blk);
+            }
+            let (_, child) = idx_read(&buf[..len], 0)?;
+            first_of(fs, ino, NodeLoc::Block(child))
+        }
+        fn check(fs: &mut Ext4Fs<MemIoMut<'_>>, ino: u32, loc: NodeLoc) -> bool {
+            let mut buf = [0u8; MAX_BLOCK];
+            let len = match fs.read_node(ino, loc, &mut buf) {
+                Some(l) => l,
+                None => return false,
+            };
+            let depth = match eh_depth(&buf[..len]) {
+                Some(d) => d,
+                None => return false,
+            };
+            let entries = match eh_entries(&buf[..len]) {
+                Some(e) => e as usize,
+                None => return false,
+            };
+            if depth == 0 {
+                return true;
+            }
+            for i in 0..entries {
+                let (key, child) = match idx_read(&buf[..len], i) {
+                    Some(v) => v,
+                    None => return false,
+                };
+                if child == 0 {
+                    return false;
+                }
+                match first_of(fs, ino, NodeLoc::Block(child)) {
+                    Some(first) if first == key => {}
+                    _ => return false,
+                }
+                if !check(fs, ino, NodeLoc::Block(child)) {
+                    return false;
+                }
+            }
+            true
+        }
+        check(fs, ino, NodeLoc::Root)
+    }
+
+    #[test]
+    fn index_keys_stay_correct_after_first_extent_ops() {
+        let mut img = mini_fs();
+        let mut fs = open_mini(&mut img);
+        // Fragment the allocator as in fragmented_write_grows_depth.
+        for i in 0..20u32 {
+            let name = format!("f{i:02}");
+            let ino = fs
+                .create_file(2, name.as_bytes(), 0o644)
+                .expect("frag create");
+            fs.write_file(ino, 0, b"x").expect("frag write");
+        }
+        for i in (0..20u32).step_by(2) {
+            let name = format!("f{i:02}");
+            fs.unlink(2, name.as_bytes()).expect("frag unlink");
+        }
+        let ino = fs.create_file(2, b"frag.bin", 0o644).expect("create");
+        // Sparse start: 8 scattered blocks at lb 5..12, so the
+        // tree grows to depth 1 with first-leaf key 5.
+        for lb in 5..13u32 {
+            let off = lb as u64 * 1024;
+            fs.write_file(ino, off, &[lb as u8; 1024])
+                .expect("scattered write");
+        }
+        assert_eq!(fs.tree_depth(ino), Some(1));
+        assert!(index_keys_ok(&mut fs, ino), "keys ok after build");
+        let phys7 = fs.map_read(ino, 7).expect("map lb 7");
+        // (a) Remove the first leaf's extents: it empties and is
+        // pruned, so the second leaf becomes the first (key 7).
+        fs.extent_remove_one(ino, 5).expect("remove lb 5");
+        fs.extent_remove_one(ino, 6).expect("remove lb 6");
+        assert!(
+            index_keys_ok(&mut fs, ino),
+            "keys ok after pruning first leaf"
+        );
+        assert_eq!(fs.map_read(ino, 7), Some(phys7));
+        // (b) Re-insert lb 6 one block before lb 7's block: it
+        // merges backwards into lb 7's extent, lowering the
+        // first leaf's first key from 7 to 6. Without
+        // correct_indexes the parent key stays 7 and the
+        // independent reader reports lb 6 as unmapped.
+        fs.extent_insert(ino, 6, phys7 - 1, false)
+            .expect("re-insert lb 6");
+        assert!(
+            index_keys_ok(&mut fs, ino),
+            "keys ok after backward merge into a leaf's first extent"
+        );
+        assert_eq!(fs.map_read(ino, 6), Some(phys7 - 1));
+        assert!(fs.sync());
+        drop(fs);
+        // The independent reader must map lb 6 too.
+        let mio = MemIo { data: &img };
+        let sb = ext2::parse_super(&mio).expect("parse");
+        let got = ext2::lookup(&mio, &sb, 2, b"frag.bin").expect("lookup");
+        let node = ext2::inode(&mio, &sb, got).expect("inode");
+        assert_eq!(
+            ext2::block_map(&mio, &sb, &node, 6).expect("reader maps lb 6"),
+            phys7 - 1
+        );
+        assert_eq!(
+            ext2::block_map(&mio, &sb, &node, 7).expect("reader maps lb 7"),
+            phys7
+        );
     }
 
     #[test]
