@@ -716,9 +716,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                         let mut rb = [0u8; 448];
                         let regs_line = crate::surgeon::fmt_regs(&mut rb, &fregs);
                         let _ = writeln!(u, "rustux: surgeon: regs {regs_line}");
-                        crate::log::printk(format_args!(
-                            "rustux: surgeon: regs {regs_line}"
-                        ));
+                        crate::log::printk(format_args!("rustux: surgeon: regs {regs_line}"));
                         let mut hb = [0u8; 64];
                         let hexs = match &rep {
                             Some(r) => crate::surgeon::fmt_bytes(&mut hb, &r.bytes, r.len as usize),

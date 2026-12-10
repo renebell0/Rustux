@@ -505,13 +505,29 @@ pub fn fmt_bytes<'a>(buf: &'a mut [u8; 64], bytes: &[u8; 15], len: usize) -> &'a
 /// 448 so truncation is impossible.
 pub fn fmt_regs<'a>(buf: &'a mut [u8; 448], regs: &FaultRegs) -> &'a str {
     let names: [&str; 19] = [
-        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11",
-        "r12", "r13", "r14", "r15", "rfl", "cs", "ss",
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15", "rfl", "cs", "ss",
     ];
     let vals: [u64; 19] = [
-        regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp, regs.rsp,
-        regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
-        regs.rflags, regs.cs, regs.ss,
+        regs.rax,
+        regs.rbx,
+        regs.rcx,
+        regs.rdx,
+        regs.rsi,
+        regs.rdi,
+        regs.rbp,
+        regs.rsp,
+        regs.r8,
+        regs.r9,
+        regs.r10,
+        regs.r11,
+        regs.r12,
+        regs.r13,
+        regs.r14,
+        regs.r15,
+        regs.rflags,
+        regs.cs,
+        regs.ss,
     ];
     let mut pos = 0usize;
     for (i, (nm, v)) in names.iter().zip(vals.iter()).enumerate() {
@@ -540,7 +556,11 @@ pub fn fmt_regs<'a>(buf: &'a mut [u8; 448], regs: &FaultRegs) -> &'a str {
         // at a glance, and the line length is constant.
         let h = |n: u64| -> u8 {
             let n = (n & 0xf) as u8;
-            if n < 10 { b'0' + n } else { b'a' + n - 10 }
+            if n < 10 {
+                b'0' + n
+            } else {
+                b'a' + n - 10
+            }
         };
         for s in (0..16).rev() {
             if pos + 1 >= buf.len() {
