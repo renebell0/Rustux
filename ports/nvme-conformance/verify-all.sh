@@ -12,6 +12,10 @@ export LC_ALL=C
 cc -O1 -w -DNVME_REF_MAIN -o /tmp/nvme-ref-selftest ref_nvme.c
 /tmp/nvme-ref-selftest | tail -1
 
+# Independent oracle: Python formulas vs the C reference on the edge
+# cases plus 300 seeded random inputs per function (2781 cases).
+python3 oracle.py | tail -1
+
 cd rust/wrappers-rs
 rust-anything build . 2>&1 | tail -1
 rust-anything diff . 2>&1 | tail -2
