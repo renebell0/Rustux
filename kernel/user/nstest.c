@@ -86,7 +86,7 @@ static int spin_thr(void *a) {
 }
 
 int main(void) {
-    const char *kinds[] = { "uts", "ipc", "net", "mnt", "pid", "user" };
+    const char *kinds[] = { "uts", "ipc", "net", "mnt", "pid", "user", "cgroup" };
     char lk[160], p[96];
 
     // Private uts copy: sibling suite tasks sethostname on the shared
@@ -94,8 +94,8 @@ int main(void) {
     sys_unshare(CLONE_NEWUTS);
 
     // ---- A: /proc/self/ns enumeration + link text ---------------
-    check(dir_has_all("/proc/self/ns", kinds, 6),
-          "getdents /proc/self/ns lists all six kinds");
+    check(dir_has_all("/proc/self/ns", kinds, 7),
+          "getdents /proc/self/ns lists all seven kinds");
     readlink0("/proc/self/ns/uts", lk, sizeof lk);
     check(strncmp(lk, "ns:uts:[", 7) == 0, "uts link is ns:uts:[ino]");
     readlink0("/proc/self/ns/pid", lk, sizeof lk);
@@ -434,9 +434,9 @@ int main(void) {
             uint32_t ns_type, spare2;
             uint64_t user_ns_id;
         } req;
-        // Sized for the worst-case listns enumeration (6 kinds x
+        // Sized for the worst-case listns enumeration (7 kinds x
         // MAX_TASKS slots) — see the covers-all-kinds probe below.
-        static uint64_t ids[1200];
+        static uint64_t ids[1600];
         memset(&req, 0, sizeof req);
         req.size = 32;
         errno = 0;
@@ -458,24 +458,24 @@ int main(void) {
               "listns spare2 EINVAL");
         req.spare2 = 0;
         // all types, init userns visible: every boot slot lists.
-        // The buffer must cover the worst case — 6 kinds x MAX_TASKS
+        // The buffer must cover the worst case — 7 kinds x MAX_TASKS
         // slots — or kind-major ordering starves the last kinds
         // under concurrent suite load.
-        long n = syscall(470, &req, ids, 1200, 0);
+        long n = syscall(470, &req, ids, 1600, 0);
         check(n >= 6, "listns all returns boot slots");
-        int kinds[6] = {0};
+        int kinds[7] = {0};
         uint64_t prev = 0;
         int sorted = 1;
         for (long i = 0; i < n; i++) {
             int k = (int)(ids[i] >> 32);
-            if (k < 0 || k > 5 || ids[i] <= prev) sorted = 0;
+            if (k < 0 || k > 6 || ids[i] <= prev) sorted = 0;
             prev = ids[i];
-            if (k >= 0 && k <= 5) kinds[k]++;
+            if (k >= 0 && k <= 6) kinds[k]++;
         }
         check(sorted, "listns ids sorted unique kinds");
         check(kinds[0] && kinds[1] && kinds[2] && kinds[3] && kinds[4]
-              && kinds[5],
-              "listns covers all six kinds");
+              && kinds[5] && kinds[6],
+              "listns covers all seven kinds");
         // ns_type filter: MNT only (1<<17), PID only (1<<29)
         req.ns_type = 1u << 17;
         n = syscall(470, &req, ids, 64, 0);
@@ -495,7 +495,7 @@ int main(void) {
               "listns foreign userns empty");
         req.user_ns_id = ~0ULL;
         n = syscall(470, &req, ids, 64, 0);
-        check(n >= 5, "listns current user lists");
+        check(n >= 6, "listns current user lists");
         req.user_ns_id = 0;
         // nr=0 answers 0 after validation
         check(syscall(470, &req, ids, 0, 0) == 0,
