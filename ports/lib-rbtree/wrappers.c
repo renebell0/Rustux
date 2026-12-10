@@ -36,6 +36,7 @@ struct tnode {
 	uint64_t key;
 	uint64_t val;
 	uint64_t aug;
+	uint64_t sum;
 	int present;
 };
 
@@ -80,6 +81,11 @@ static struct tnode *tn(const struct rb_node *p)
 static int tidx(const struct rb_node *p)
 {
 	return p ? (int)(tn(p) - pool) : NILX;
+}
+/* index of a tnode entry (rb_entry_safe's result); NULL -> NILX. */
+static int teidx(const struct tnode *p)
+{
+	return p ? (int)(p - pool) : NILX;
 }
 static struct ltnode *ltn(const struct rb_node_linked *l)
 {
@@ -174,7 +180,8 @@ static void tree_insert(struct rb_root *r, int i)
 }
 
 /* full state checksum: in-order walk of (idx, key, color, parent, left,
- * right [, aug]) then the node count. */
+ * right [, aug [, sum]]) then the node count. with_aug: 0 = none,
+ * 1 = aug (max), 2 = aug + sum (multi-field RB_DECLARE_CALLBACKS). */
 static void fold_tree(struct rb_root *r, int with_aug)
 {
 	struct rb_node *p = rb_first(r);
@@ -189,6 +196,8 @@ static void fold_tree(struct rb_root *r, int with_aug)
 		fold(tidx(p->rb_right));
 		if (with_aug)
 			fold(t->aug);
+		if (with_aug == 2)
+			fold(t->sum);
 		c++;
 		p = rb_next(p);
 	}
@@ -884,5 +893,193 @@ uint64_t wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i)
 		fold(ni);
 	}
 	fold_tree(&root, 0);
+	return g_h;
+}
+
+/* ================= postorder _safe iteration (thin surface) ============= */
+
+/* rbtree_postorder_for_each_entry_safe() + rb_entry_safe() +
+ * RB_EMPTY_ROOT(): the remaining thin surface of rbtree.h.
+ * mode 0: erase every visited entry inside the loop (whole-tree
+ * teardown, the canonical _safe use); mode 1: erase only even keys
+ * (the loop must continue correctly past survivors); mode 2:
+ * visit-only, no erase (sequence must match wrap_rbtree_postorder). */
+uint64_t wrap_rbtree_postorder_safe(uint64_t seed, int64_t n_i, int64_t seed2)
+{
+	int n = (int)(iabs(n_i) % (N + 1));
+	int mode = (int)(iabs(seed2) % 3);
+	int i;
+
+	reset_all();
+	rng_state = seed | 1;
+
+	for (i = 0; i < n; i++) {
+		pool[i].key = xs64() % KEYSPACE;
+		pool[i].val = pool[i].key;
+		tree_insert(&root, i);
+	}
+	fold(RB_EMPTY_ROOT(&root));
+	/* rb_entry_safe: live node -> its entry, NULL -> NULL. */
+	fold(teidx(rb_entry_safe(rb_first_postorder(&root), struct tnode, rb)));
+	fold(rb_entry_safe(NULL, struct tnode, rb) ? 1 : 0);
+	if (mode == 2) {
+		struct tnode *pos, *tmp;
+		rbtree_postorder_for_each_entry_safe(pos, tmp, &root, rb) {
+			fold((uint64_t)(pos - pool));
+			fold(pos->key);
+		}
+	} else {
+		struct tnode *pos, *tmp;
+		rbtree_postorder_for_each_entry_safe(pos, tmp, &root, rb) {
+			int idx = (int)(pos - pool);
+			if (mode == 0 || (pos->key & 1) == 0) {
+				rb_erase(&pos->rb, &root);
+				pool[idx].present = 0;
+				RB_CLEAR_NODE(&pos->rb);
+				fold(idx);
+				fold(pos->key);
+			} else {
+				fold(NILX);
+			}
+		}
+	}
+	fold(RB_EMPTY_ROOT(&root));
+	fold_tree(&root, 0);
+	return g_h;
+}
+
+/* ================= RB_EMPTY_ROOT over a full lifecycle ================= */
+
+uint64_t wrap_rb_empty_root(uint64_t seed, int64_t n_i)
+{
+	int n = (int)(iabs(n_i) % (N + 1));
+	int i;
+
+	reset_all();
+	rng_state = seed | 1;
+
+	fold(RB_EMPTY_ROOT(&root));
+	for (i = 0; i < n; i++) {
+		pool[i].key = xs64() % KEYSPACE;
+		pool[i].val = pool[i].key;
+		tree_insert(&root, i);
+		fold(RB_EMPTY_ROOT(&root));
+	}
+	fold(teidx(rb_entry_safe(rb_first(&root), struct tnode, rb)));
+	fold(rb_entry_safe(NULL, struct tnode, rb) ? 1 : 0);
+	while (!RB_EMPTY_ROOT(&root)) {
+		struct rb_node *p = rb_first(&root);
+		int idx = tidx(p);
+		rb_erase(p, &root);
+		pool[idx].present = 0;
+		fold(idx);
+		fold(RB_EMPTY_ROOT(&root));
+	}
+	fold_tree(&root, 0);
+	return g_h;
+}
+
+/* ================= multi-field augmented callbacks ================= */
+
+/* RB_DECLARE_CALLBACKS with two fields on one struct: `aug` = max(val)
+ * over the subtree and `sum` = sum(val) over the subtree. The generic
+ * macro's fold must be a two-argument macro/function, so the sum fold
+ * is spelled aug_add; max comes from linux/minmax.h like the MAX
+ * instantiation above. */
+#define aug_add(a, b) ((a) + (b))
+RB_DECLARE_CALLBACKS(static, aug2_cb, struct tnode, rb,
+		     RB_AUG_FUNC(TNODE_VAL, aug, max),
+		     RB_AUG_FUNC(TNODE_VAL, sum, aug_add))
+
+/* manual descent insert, rbtree_test.c idiom: fold the new node's
+ * value into every ancestor's aug (max) and sum on the way down, then
+ * rb_insert_augmented_cached() lets ->rotate fix the rest. */
+static void aug2_insert(int i)
+{
+	struct rb_node **link = &croot.rb_root.rb_node, *parent = NULL;
+	uint64_t k = pool[i].key, v = pool[i].val;
+	bool leftmost = true;
+	struct tnode *p;
+
+	while (*link) {
+		parent = *link;
+		p = tn(parent);
+		if (p->aug < v)
+			p->aug = v;
+		p->sum += v;
+		if (k < p->key)
+			link = &parent->rb_left;
+		else {
+			link = &parent->rb_right;
+			leftmost = false;
+		}
+	}
+	pool[i].aug = v;
+	pool[i].sum = v;
+	rb_link_node(&pool[i].rb, parent, link);
+	rb_insert_augmented_cached(&pool[i].rb, &croot, leftmost, &aug2_cb);
+	fold(leftmost);
+}
+
+uint64_t wrap_rbtree_augmented_multi(uint64_t seed, int64_t nops_i)
+{
+	int nops = (int)(iabs(nops_i) % 200);
+	int i;
+
+	reset_all();
+	rng_state = seed | 1;
+
+	for (i = 0; i < nops; i++) {
+		uint64_t r = xs64();
+		int t = (int)(r % 100);
+		if (t < 55) {
+			int idx = (int)(xs64() % N);
+			if (!pool[idx].present) {
+				pool[idx].key = xs64() % KEYSPACE;
+				pool[idx].val = xs64() % KEYSPACE;
+				if (r & 0x200)
+					aug2_insert(idx);
+				else {
+					struct rb_node *res;
+					pool[idx].aug = pool[idx].val;
+					pool[idx].sum = pool[idx].val;
+					res = rb_add_augmented_cached(
+						&pool[idx].rb, &croot,
+						tless, &aug2_cb);
+					fold(tidx(res));
+				}
+				pool[idx].present = 1;
+			} else
+				fold(NILX);
+		} else if (t < 85) {
+			int idx = pick_victim(&croot.rb_root, xs64());
+			if (idx >= 0) {
+				rb_erase_augmented_cached(&pool[idx].rb,
+							  &croot, &aug2_cb);
+				pool[idx].present = 0;
+				fold(idx);
+			} else
+				fold(NILX);
+		} else {
+			uint64_t q = xs64() % 3;
+			switch (q) {
+			case 0:
+				fold(tidx(rb_first_cached(&croot)));
+				break;
+			case 1:
+				if (croot.rb_root.rb_node) {
+					fold(tn(croot.rb_root.rb_node)->aug);
+					fold(tn(croot.rb_root.rb_node)->sum);
+				} else
+					fold(NILX);
+				break;
+			default:
+				fold(tidx(croot.rb_leftmost));
+				break;
+			}
+		}
+	}
+	fold(tidx(croot.rb_leftmost));
+	fold_tree(&croot.rb_root, 2);
 	return g_h;
 }

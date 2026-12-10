@@ -69,6 +69,9 @@ struct Rig {
     key: [u64; N],
     val: [u64; N],
     aug: [u64; N],
+    /// Multi-field augmentation: sum(val) over the subtree
+    /// (RB_DECLARE_CALLBACKS second field; `aug` is the max).
+    sum: [u64; N],
     present: [bool; N],
     lkey: [u64; N],
     lprev: [usize; N],
@@ -88,6 +91,7 @@ fn rig_new() -> Rig {
         key: [0; N],
         val: [0; N],
         aug: [0; N],
+        sum: [0; N],
         present: [false; N],
         lkey: [0; N],
         lprev: [NIL; N],
@@ -264,6 +268,79 @@ const AUG_CB: Augment = Augment {
     copy: aug_copy,
     rotate: aug_rotate,
     merge: aug_merge,
+};
+
+/// RB_DECLARE_CALLBACKS expansion for two fields at once: `aug` =
+/// max(val) over the subtree and `sum` = sum(val) over the subtree.
+/// Each per-field compute mirrors the macro's `_compute_n` exactly
+/// (own val, fold right child's field, fold left child's field,
+/// exit-early when unchanged); `__compute` ANDs the per-field results,
+/// so propagate stops only when *both* fields are stable.
+fn aug2_compute_max(r: &mut Rig, i: usize, exit: bool) -> bool {
+    let old_aug = r.aug[i];
+    let mut val = r.val[i];
+    if r.n[i].right != NIL {
+        val = val.max(r.aug[r.n[i].right]);
+    }
+    if r.n[i].left != NIL {
+        val = val.max(r.aug[r.n[i].left]);
+    }
+    if exit && old_aug == val {
+        return true;
+    }
+    r.aug[i] = val;
+    false
+}
+fn aug2_compute_sum(r: &mut Rig, i: usize, exit: bool) -> bool {
+    let old_sum = r.sum[i];
+    let mut val = r.val[i];
+    if r.n[i].right != NIL {
+        val += r.sum[r.n[i].right];
+    }
+    if r.n[i].left != NIL {
+        val += r.sum[r.n[i].left];
+    }
+    if exit && old_sum == val {
+        return true;
+    }
+    r.sum[i] = val;
+    false
+}
+fn aug2_compute(r: &mut Rig, i: usize, exit: bool) -> bool {
+    // `ret &= compute_n(...)` in the macro: both fields are always
+    // recomputed (no short-circuit), the AND only decides the return.
+    let mut ret = true;
+    ret &= aug2_compute_max(r, i, exit);
+    ret &= aug2_compute_sum(r, i, exit);
+    ret
+}
+fn aug2_propagate(r: &mut Rig, rb: usize, stop: usize) {
+    let mut rb = rb;
+    while rb != stop {
+        if aug2_compute(r, rb, true) {
+            break;
+        }
+        rb = rb_parent(r, rb);
+    }
+}
+fn aug2_copy(r: &mut Rig, old: usize, new: usize) {
+    r.aug[new] = r.aug[old];
+    r.sum[new] = r.sum[old];
+}
+fn aug2_rotate(r: &mut Rig, old: usize, new: usize) {
+    aug2_copy(r, old, new);
+    aug2_compute(r, old, false);
+}
+fn aug2_merge(r: &mut Rig, node: usize, new: usize) {
+    r.aug[node] = r.aug[node].max(r.aug[new]);
+    r.sum[node] += r.sum[new];
+}
+
+const AUG2_CB: Augment = Augment {
+    propagate: aug2_propagate,
+    copy: aug2_copy,
+    rotate: aug2_rotate,
+    merge: aug2_merge,
 };
 
 // ---- lib/rbtree.c -----------------------------------------------------------
@@ -819,6 +896,36 @@ fn rb_first_postorder(r: &Rig, root: &RbRoot) -> usize {
     rb_left_deepest_node(r, root.rb_node)
 }
 
+/// `RB_EMPTY_ROOT(root)` — true when the tree is empty.
+fn rb_empty_root(root: &RbRoot) -> bool {
+    root.rb_node == NIL
+}
+
+/// `rb_entry_safe(ptr, type, member)` — NULL in, NULL out; in the index
+/// model the entry *is* the node index, so this is the identity on
+/// live nodes and NIL on NIL.
+fn rb_entry_safe(p: usize) -> usize {
+    p
+}
+
+/// `rbtree_postorder_for_each_entry_safe(pos, n, root, field)` — the
+/// loop driver: `n` (the next node) is computed *before* the body runs,
+/// so the body may invalidate `pos` (erase + free it) and iteration
+/// still continues from the precomputed next node. Same caveat as
+/// upstream: erasing `pos` may rebalance the tree and skip nodes — the
+/// guarantee covers only `pos` itself, not the traversal order.
+fn rbtree_postorder_for_each_entry_safe<F>(r: &mut Rig, root: &mut RbRoot, mut f: F)
+where
+    F: FnMut(&mut Rig, &mut RbRoot, usize),
+{
+    let mut pos = rb_first_postorder(r, root);
+    while pos != NIL {
+        let n = rb_next_postorder(r, pos);
+        f(r, root, pos);
+        pos = n;
+    }
+}
+
 // ---- cached / linked / find-add inlines (rbtree.h / rbtree_augmented.h) ----
 
 fn rb_first_cached(root: &RbRootCached) -> usize {
@@ -1187,8 +1294,9 @@ fn tree_insert(r: &mut Rig, root: &mut RbRoot, i: usize) {
 }
 
 /// Full-state checksum: in-order (idx, key, color, parent, left, right
-/// [, aug]) per node, then the count.
-fn fold_tree(r: &Rig, root: &RbRoot, with_aug: bool, h: &mut u64) {
+/// [, aug [, sum]]) per node, then the count. `with_aug`: 0 = none,
+/// 1 = aug (max), 2 = aug + sum (multi-field RB_DECLARE_CALLBACKS).
+fn fold_tree(r: &Rig, root: &RbRoot, with_aug: u8, h: &mut u64) {
     let mut p = rb_first(r, root);
     let mut c = 0usize;
     while p != NIL {
@@ -1198,8 +1306,11 @@ fn fold_tree(r: &Rig, root: &RbRoot, with_aug: bool, h: &mut u64) {
         fold(h, fidx(rb_parent(r, p)));
         fold(h, fidx(r.n[p].left));
         fold(h, fidx(r.n[p].right));
-        if with_aug {
+        if with_aug != 0 {
             fold(h, r.aug[p]);
+        }
+        if with_aug == 2 {
+            fold(h, r.sum[p]);
         }
         c += 1;
         p = rb_next(r, p);
@@ -1239,7 +1350,7 @@ fn pick_victim(r: &Rig, root: &RbRoot, r2: u64) -> usize {
     }
 }
 
-/// Port of `uint64_t wrap_rbtree_run(uint64_t seed, int64_t nops_i, int64_t seed2)` (`wrappers.c:231`).
+/// Port of `uint64_t wrap_rbtree_run(uint64_t seed, int64_t nops_i, int64_t seed2)` (`wrappers.c:235`).
 pub fn wrap_rbtree_run(seed: u64, nops_i: i64, seed2: i64) -> u64 {
     const MIX: [[u64; 3]; 4] = [[55, 30, 15], [75, 15, 10], [40, 40, 20], [30, 50, 20]];
     let m = MIX[(iabs(seed2) % 4) as usize];
@@ -1368,11 +1479,11 @@ pub fn wrap_rbtree_run(seed: u64, nops_i: i64, seed2: i64) -> u64 {
             }
         }
     }
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_insert_seq(uint64_t seed, int64_t n_i)` (`wrappers.c:373`).
+/// Port of `uint64_t wrap_rbtree_insert_seq(uint64_t seed, int64_t n_i)` (`wrappers.c:377`).
 pub fn wrap_rbtree_insert_seq(seed: u64, n_i: i64) -> u64 {
     let n = (iabs(n_i) % (N as u64 + 1)) as usize;
 
@@ -1388,11 +1499,11 @@ pub fn wrap_rbtree_insert_seq(seed: u64, n_i: i64) -> u64 {
     }
     fold(&mut h, fidx(rb_first(&r, &root)));
     fold(&mut h, fidx(rb_last(&r, &root)));
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_erase_all(uint64_t seed, int64_t n_i)` (`wrappers.c:394`).
+/// Port of `uint64_t wrap_rbtree_erase_all(uint64_t seed, int64_t n_i)` (`wrappers.c:398`).
 pub fn wrap_rbtree_erase_all(seed: u64, n_i: i64) -> u64 {
     let n = (iabs(n_i) % (N as u64 + 1)) as usize;
 
@@ -1436,11 +1547,11 @@ pub fn wrap_rbtree_erase_all(seed: u64, n_i: i64) -> u64 {
             }
         }
     }
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_find(uint64_t seed, int64_t n_i, int64_t seed2)` (`wrappers.c:439`).
+/// Port of `uint64_t wrap_rbtree_find(uint64_t seed, int64_t n_i, int64_t seed2)` (`wrappers.c:443`).
 pub fn wrap_rbtree_find(seed: u64, n_i: i64, seed2: i64) -> u64 {
     let n = (iabs(n_i) % (N as u64 / 2)) as usize;
     let rcu_j = (iabs(seed2) % 8) as usize;
@@ -1502,11 +1613,11 @@ pub fn wrap_rbtree_find(seed: u64, n_i: i64, seed2: i64) -> u64 {
         fold(&mut h, ni as u64);
         ni += 1;
     }
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_cached(uint64_t seed, int64_t nops_i)` (`wrappers.c:482`).
+/// Port of `uint64_t wrap_rbtree_cached(uint64_t seed, int64_t nops_i)` (`wrappers.c:500`).
 pub fn wrap_rbtree_cached(seed: u64, nops_i: i64) -> u64 {
     let nops = (iabs(nops_i) % 200) as usize;
 
@@ -1615,11 +1726,11 @@ pub fn wrap_rbtree_cached(seed: u64, nops_i: i64) -> u64 {
         }
     }
     fold(&mut h, fidx(croot.rb_leftmost));
-    fold_tree(&r, &croot.root, false, &mut h);
+    fold_tree(&r, &croot.root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_linked(uint64_t seed, int64_t nops_i)` (`wrappers.c:594`).
+/// Port of `uint64_t wrap_rbtree_linked(uint64_t seed, int64_t nops_i)` (`wrappers.c:631`).
 pub fn wrap_rbtree_linked(seed: u64, nops_i: i64) -> u64 {
     let nops = (iabs(nops_i) % 200) as usize;
 
@@ -1727,7 +1838,7 @@ pub fn wrap_rbtree_linked(seed: u64, nops_i: i64) -> u64 {
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_augmented(uint64_t seed, int64_t nops_i)` (`wrappers.c:723`).
+/// Port of `uint64_t wrap_rbtree_augmented(uint64_t seed, int64_t nops_i)` (`wrappers.c:766`).
 pub fn wrap_rbtree_augmented(seed: u64, nops_i: i64) -> u64 {
     let nops = (iabs(nops_i) % 200) as usize;
 
@@ -1814,11 +1925,11 @@ pub fn wrap_rbtree_augmented(seed: u64, nops_i: i64) -> u64 {
         }
     }
     fold(&mut h, fidx(croot.rb_leftmost));
-    fold_tree(&r, &croot.root, true, &mut h);
+    fold_tree(&r, &croot.root, 1, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rbtree_postorder(uint64_t seed, int64_t n_i)` (`wrappers.c:791`).
+/// Port of `uint64_t wrap_rbtree_postorder(uint64_t seed, int64_t n_i)` (`wrappers.c:829`).
 pub fn wrap_rbtree_postorder(seed: u64, n_i: i64) -> u64 {
     let n = (iabs(n_i) % (N as u64 + 1)) as usize;
 
@@ -1839,11 +1950,11 @@ pub fn wrap_rbtree_postorder(seed: u64, n_i: i64) -> u64 {
         fold(&mut h, fidx(p));
     }
     fold(&mut h, fidx(rb_next_postorder(&r, NIL)));
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
     h
 }
 
-/// Port of `uint64_t wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i)` (`wrappers.c:817`).
+/// Port of `uint64_t wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i)` (`wrappers.c:856`).
 pub fn wrap_rb_replace(seed: u64, n_i: i64, k_i: i64) -> u64 {
     let n = (iabs(n_i) % (N as u64 / 2 + 1)) as usize;
     let m = (iabs(k_i) % 8) as usize;
@@ -1880,6 +1991,173 @@ pub fn wrap_rb_replace(seed: u64, n_i: i64, k_i: i64) -> u64 {
         fold(&mut h, v as u64);
         fold(&mut h, ni as u64);
     }
-    fold_tree(&r, &root, false, &mut h);
+    fold_tree(&r, &root, 0, &mut h);
+    h
+}
+
+/// Port of `uint64_t wrap_rbtree_postorder_safe(uint64_t seed, int64_t n_i, int64_t seed2)` (`wrappers.c:902`).
+pub fn wrap_rbtree_postorder_safe(seed: u64, n_i: i64, seed2: i64) -> u64 {
+    let n = (iabs(n_i) % (N as u64 + 1)) as usize;
+    let mode = (iabs(seed2) % 3) as usize;
+
+    let mut r = rig_new();
+    let mut root = RbRoot { rb_node: NIL };
+    let mut h = 0x9e3779b97f4a7c15u64;
+    let mut rs = seed | 1;
+
+    for i in 0..n {
+        r.key[i] = xs64(&mut rs) % KEYSPACE;
+        r.val[i] = r.key[i];
+        tree_insert(&mut r, &mut root, i);
+    }
+    fold(&mut h, rb_empty_root(&root) as u64);
+    // rb_entry_safe: live node -> its entry, NIL -> NIL.
+    fold(&mut h, fidx(rb_entry_safe(rb_first_postorder(&r, &root))));
+    fold(&mut h, if rb_entry_safe(NIL) == NIL { 0 } else { 1 });
+    if mode == 2 {
+        // visit-only: the _safe loop without erasing.
+        rbtree_postorder_for_each_entry_safe(&mut r, &mut root, |r, _root, pos| {
+            fold(&mut h, pos as u64);
+            fold(&mut h, r.key[pos]);
+        });
+    } else {
+        rbtree_postorder_for_each_entry_safe(&mut r, &mut root, |r, root, pos| {
+            if mode == 0 || r.key[pos] & 1 == 0 {
+                rb_erase(r, pos, root);
+                r.present[pos] = false;
+                rb_clear_node(r, pos);
+                fold(&mut h, pos as u64);
+                fold(&mut h, r.key[pos]);
+            } else {
+                fold(&mut h, NILX);
+            }
+        });
+    }
+    fold(&mut h, rb_empty_root(&root) as u64);
+    fold_tree(&r, &root, 0, &mut h);
+    h
+}
+
+/// Port of `uint64_t wrap_rb_empty_root(uint64_t seed, int64_t n_i)` (`wrappers.c:948`).
+pub fn wrap_rb_empty_root(seed: u64, n_i: i64) -> u64 {
+    let n = (iabs(n_i) % (N as u64 + 1)) as usize;
+
+    let mut r = rig_new();
+    let mut root = RbRoot { rb_node: NIL };
+    let mut h = 0x9e3779b97f4a7c15u64;
+    let mut rs = seed | 1;
+
+    fold(&mut h, rb_empty_root(&root) as u64);
+    for i in 0..n {
+        r.key[i] = xs64(&mut rs) % KEYSPACE;
+        r.val[i] = r.key[i];
+        tree_insert(&mut r, &mut root, i);
+        fold(&mut h, rb_empty_root(&root) as u64);
+    }
+    fold(&mut h, fidx(rb_entry_safe(rb_first(&r, &root))));
+    fold(&mut h, if rb_entry_safe(NIL) == NIL { 0 } else { 1 });
+    while !rb_empty_root(&root) {
+        let p = rb_first(&r, &root);
+        rb_erase(&mut r, p, &mut root);
+        r.present[p] = false;
+        fold(&mut h, p as u64);
+        fold(&mut h, rb_empty_root(&root) as u64);
+    }
+    fold_tree(&r, &root, 0, &mut h);
+    h
+}
+
+/// Port of `uint64_t wrap_rbtree_augmented_multi(uint64_t seed, int64_t nops_i)` (`wrappers.c:1019`).
+pub fn wrap_rbtree_augmented_multi(seed: u64, nops_i: i64) -> u64 {
+    let nops = (iabs(nops_i) % 200) as usize;
+
+    let mut r = rig_new();
+    let mut croot = RbRootCached {
+        root: RbRoot { rb_node: NIL },
+        rb_leftmost: NIL,
+    };
+    let mut h = 0x9e3779b97f4a7c15u64;
+    let mut rs = seed | 1;
+
+    // manual descent insert, rbtree_test.c idiom: fold the new node's val
+    // into every ancestor's aug (max) and sum on the way down.
+    fn aug2_insert(r: &mut Rig, croot: &mut RbRootCached, i: usize, h: &mut u64) {
+        let mut link = Link::Root;
+        let mut parent = NIL;
+        let k = r.key[i];
+        let v = r.val[i];
+        let mut leftmost = true;
+
+        loop {
+            let cur = link_get(r, &croot.root, link);
+            if cur == NIL {
+                break;
+            }
+            parent = cur;
+            if r.aug[parent] < v {
+                r.aug[parent] = v;
+            }
+            r.sum[parent] += v;
+            if k < r.key[parent] {
+                link = Link::Left(parent);
+            } else {
+                link = Link::Right(parent);
+                leftmost = false;
+            }
+        }
+        r.aug[i] = v;
+        r.sum[i] = v;
+        rb_link_node(r, i, parent, link, &mut croot.root);
+        rb_insert_augmented_cached(r, i, croot, leftmost, &AUG2_CB);
+        fold(h, leftmost as u64);
+    }
+
+    for _ in 0..nops {
+        let d = xs64(&mut rs);
+        let t = d % 100;
+        if t < 55 {
+            let idx = (xs64(&mut rs) % N as u64) as usize;
+            if !r.present[idx] {
+                r.key[idx] = xs64(&mut rs) % KEYSPACE;
+                r.val[idx] = xs64(&mut rs) % KEYSPACE;
+                if d & 0x200 != 0 {
+                    aug2_insert(&mut r, &mut croot, idx, &mut h);
+                } else {
+                    r.aug[idx] = r.val[idx];
+                    r.sum[idx] = r.val[idx];
+                    let res = rb_add_augmented_cached(&mut r, idx, &mut croot, tless, &AUG2_CB);
+                    fold(&mut h, fidx(res));
+                }
+                r.present[idx] = true;
+            } else {
+                fold(&mut h, NILX);
+            }
+        } else if t < 85 {
+            let idx = pick_victim(&r, &croot.root, xs64(&mut rs));
+            if idx != NIL {
+                rb_erase_augmented_cached(&mut r, idx, &mut croot, &AUG2_CB);
+                r.present[idx] = false;
+                fold(&mut h, idx as u64);
+            } else {
+                fold(&mut h, NILX);
+            }
+        } else {
+            let q = xs64(&mut rs) % 3;
+            match q {
+                0 => fold(&mut h, fidx(rb_first_cached(&croot))),
+                1 => {
+                    if croot.root.rb_node != NIL {
+                        fold(&mut h, r.aug[croot.root.rb_node]);
+                        fold(&mut h, r.sum[croot.root.rb_node]);
+                    } else {
+                        fold(&mut h, NILX);
+                    }
+                }
+                _ => fold(&mut h, fidx(croot.rb_leftmost)),
+            }
+        }
+    }
+    fold(&mut h, fidx(croot.rb_leftmost));
+    fold_tree(&r, &croot.root, 2, &mut h);
     h
 }
