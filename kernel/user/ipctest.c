@@ -13,6 +13,17 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
+
+// Kernel uapi struct shm_info (SHM_INFO writes this, not shminfo):
+// used_ids + tot/rss/swp/attempts/successes in pages.
+struct shm_info_k {
+    int used_ids;
+    unsigned long shm_tot, shm_rss, shm_swp, swap_attempts, swap_successes;
+};
 
 static int fails = 0;
 #define check(c) do { if (!(c)) { \
@@ -167,6 +178,91 @@ int main(void) {
     }
     check(waitkid(p5b) == 0);
     printf("ipctest: CLONE_NEWIPC teardown purge proof — zero cross-ns inheritance or SHM leak\n");
+
+    // proof 6: *_ctl INFO/STAT family, ns-scoped (run-611) —
+    // limits + highest-live-index + index scan find our key-4321
+    // objects in the boot ns; a fresh IPC ns sees an empty table.
+    long hi_msg, hi_sem, hi_shm;
+    {
+        struct msginfo mi;
+        hi_msg = syscall(71, 0, 3 /*IPC_INFO*/, &mi);
+        check(hi_msg >= 0 && mi.msgmax == 8192 && mi.msgmnb == 16384
+              && mi.msgmni == 16 && mi.msgssz == 16 && mi.msgseg == 65535);
+        check(syscall(71, 0, 12 /*MSG_INFO*/, &mi) == hi_msg);
+        struct msqid_ds mds;
+        check(syscall(71, hi_msg, 11 /*MSG_STAT*/, &mds) >= 0);
+        errno = 0;
+        check(syscall(71, hi_msg + 1, 11, &mds) == -1 && errno == EINVAL);
+        int found_msg = 0;
+        for (long i = 0; i <= hi_msg; i++) {
+            long qid = syscall(71, i, 11, &mds);
+            if (qid >= 0 && mds.msg_perm.__key == 4321 && qid == msq)
+                found_msg = 1;
+        }
+        check(found_msg);
+
+        struct seminfo si;
+        hi_sem = syscall(66, 0, 0, 3 /*IPC_INFO*/, &si);
+        check(hi_sem >= 0 && si.semmsl == 32 && si.semopm == 32
+              && si.semvmx == 32767 && si.semmni == 16);
+        check(syscall(66, 0, 0, 19 /*SEM_INFO*/, &si) == hi_sem);
+        struct semid_ds sds;
+        check(syscall(66, hi_sem, 0, 18 /*SEM_STAT*/, &sds) >= 0);
+        errno = 0;
+        check(syscall(66, hi_sem + 1, 0, 18, &sds) == -1 && errno == EINVAL);
+        int found_sem = 0;
+        for (long i = 0; i <= hi_sem; i++) {
+            long sid = syscall(66, i, 0, 18, &sds);
+            if (sid >= 0 && sds.sem_perm.__key == 4321 && sid == sem)
+                found_sem = 1;
+        }
+        check(found_sem);
+
+        struct shminfo shi;
+        hi_shm = syscall(31, 0, 3 /*IPC_INFO*/, &shi);
+        check(hi_shm >= 0 && shi.shmmax == 16777216UL && shi.shmmin == 1
+              && shi.shmmni == 256 && shi.shmall == ~0UL);
+        struct shm_info_k hk;
+        check(syscall(31, 0, 14 /*SHM_INFO*/, &hk) == hi_shm
+              && hk.used_ids >= 1 && hk.shm_tot >= 1);
+        struct shmid_ds hds;
+        check(syscall(31, hi_shm, 13 /*SHM_STAT*/, &hds) >= 0);
+        errno = 0;
+        check(syscall(31, hi_shm + 1, 13, &hds) == -1 && errno == EINVAL);
+        int found_shm = 0;
+        for (long i = 0; i <= hi_shm; i++) {
+            long hid = syscall(31, i, 13, &hds);
+            if (hid >= 0 && hds.shm_perm.__key == 4321 && hid == shm)
+                found_shm = 1;
+        }
+        check(found_shm);
+    }
+    pid_t p6 = fork();
+    if (p6 == 0) {
+        if (xunshare(CLONE_NEWIPC) != 0) _exit(2);
+        struct msginfo cmi;
+        if (syscall(71, 0, 12, &cmi) != 0) _exit(3);
+        struct msqid_ds cmds;
+        errno = 0;
+        if (syscall(71, 0, 11, &cmds) != -1 || errno != EINVAL) _exit(4);
+        // STAT_ANY is own-ns only: the parent's index must not leak.
+        if (syscall(71, hi_msg, 13, &cmds) != -1) _exit(5);
+        struct seminfo csi;
+        if (syscall(66, 0, 0, 19, &csi) != 0) _exit(6);
+        struct semid_ds csds;
+        errno = 0;
+        if (syscall(66, 0, 0, 18, &csds) != -1 || errno != EINVAL) _exit(7);
+        struct shm_info_k chk;
+        long chr = syscall(31, 0, 14, &chk);
+        if (chr != 0 || chk.used_ids != 0 || chk.shm_tot != 0) _exit(8);
+        struct shmid_ds chds;
+        errno = 0;
+        if (syscall(31, 0, 13, &chds) != -1 || errno != EINVAL) _exit(9);
+        _exit(0);
+    }
+    check(waitkid(p6) == 0);
+    printf("ipctest: *_ctl INFO/STAT family — limits, index scan, empty-ns proof\n");
+
 
     xmqunlink("ipctq");
     xshmctl(shm, IPC_RMID, 0);
