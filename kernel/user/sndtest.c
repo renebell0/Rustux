@@ -41,6 +41,17 @@ static int xioctl(int fd, unsigned long req, void *arg) {
     return ioctl(fd, req, arg);
 }
 
+// A "broad" hw_params request: every interval unset (0..=UINT_MAX),
+// like alsa-lib's snd_pcm_hw_params_any(). A zeroed struct is NOT
+// broad — (0,0) intervals match nothing and refine to EINVAL.
+static void hp_any(struct snd_pcm_hw_params *hp) {
+    memset(hp, 0, sizeof(*hp));
+    for (int i = 0; i < 12; i++) {
+        hp->intervals[i].min = 0;
+        hp->intervals[i].max = 0xffffffffu;
+    }
+}
+
 // ctl ioctl numbers — asound.h spells them via _IOR/_IOWR; spell
 // the encoded values too so a header drift can't silently skew us.
 #define CTL_PVERSION      0x80045500UL
@@ -239,7 +250,7 @@ int main(void) {
                 if (pcm2 >= 0) close(pcm2);
 
                 struct snd_pcm_hw_params hp;
-                memset(&hp, 0, sizeof(hp));
+                hp_any(&hp);
                 hp.masks[0].bits[0] |= (1u << 3); // RW_INTERLEAVED
                 hp.masks[1].bits[0] |= (1u << 2); // S16_LE
                 hp.masks[2].bits[0] |= (1u << 0); // STD
@@ -254,20 +265,20 @@ int main(void) {
                       "HW_REFINE sane values");
                 // Invalid refinements stay EINVAL and change nothing.
                 struct snd_pcm_hw_params bad;
-                memset(&bad, 0, sizeof(bad));
+                hp_any(&bad);
                 bad.masks[0].bits[0] |= (1u << 3);
                 bad.masks[1].bits[0] |= (1u << 3); // S16_BE, no LE peer
                 bad.masks[2].bits[0] |= (1u << 0);
                 check(xioctl(pcm, PCM_HW_PARAMS, &bad) == -1
                       && errno == EINVAL, "HW_PARAMS S16_BE EINVAL");
-                memset(&bad, 0, sizeof(bad));
+                hp_any(&bad);
                 bad.masks[0].bits[0] |= (1u << 3);
                 bad.masks[1].bits[0] |= (1u << 2);
                 bad.masks[2].bits[0] |= (1u << 0);
                 bad.intervals[3].min = bad.intervals[3].max = 12345;
                 check(xioctl(pcm, PCM_HW_PARAMS, &bad) == -1
                       && errno == EINVAL, "HW_PARAMS rate EINVAL");
-                memset(&bad, 0, sizeof(bad));
+                hp_any(&bad);
                 bad.masks[0].bits[0] |= (1u << 3);
                 bad.masks[1].bits[0] |= (1u << 2);
                 bad.masks[2].bits[0] |= (1u << 0);
@@ -401,7 +412,7 @@ int main(void) {
                 // nonblocking read takes EAGAIN (audiodev none never
                 // fills RX) or real frames — both are live.
                 struct snd_pcm_hw_params hpc;
-                memset(&hpc, 0, sizeof(hpc));
+                hp_any(&hpc);
                 hpc.masks[0].bits[0] |= (1u << 3);
                 hpc.masks[1].bits[0] |= (1u << 2);
                 hpc.masks[2].bits[0] |= (1u << 0);
