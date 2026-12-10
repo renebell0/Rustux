@@ -18749,7 +18749,10 @@ pub fn stdin_pump() {
     // pipe change does — one re-scan per pump, not per key. A key
     // that made no tty byte (release, modifier) still queued an
     // evdev record, so a pending event also counts as a change.
-    if fed || crate::kbd::ev_len() > 0 {
+    // The pointer ring counts too: queued tablet events fill PEV,
+    // and without this a GUI parked in poll() never wakes on the
+    // mouse alone (events sat in the virtqueue ~300s once).
+    if fed || crate::kbd::ev_len() > 0 || crate::kbd::ptr_ev_len() > 0 {
         wake_pollers();
     }
     // Service blocked evdev readers every pump — same reason.
@@ -60088,6 +60091,54 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         } else {
             *it += 1;
             if *it == 300 || (*it > 300 && *it % 300 == 0) {
+                // A parked desktop trips the same "nothing runnable"
+                // counter as a real wedge: every task idle on
+                // Poll/wait4/timer/input/accept/net-recv is just a
+                // resting system. The table dump exists for wait
+                // classes that actually wedge — UnixSend, PipeRead,
+                // Futex — so only those earn the full report; an
+                // all-benign idle gets a throttled one-liner.
+                let wedged = tasks.iter().flatten().any(|t| {
+                    t.state != TaskState::Exited
+                        && !matches!(
+                            t.wait_on,
+                            WaitOn::None
+                                | WaitOn::Poll
+                                | WaitOn::Pselect
+                                | WaitOn::Epoll(_)
+                                | WaitOn::Any
+                                | WaitOn::Child(_)
+                                | WaitOn::WaitIdAny
+                                | WaitOn::WaitIdChild(_)
+                                | WaitOn::WaitIdGroup(_)
+                                | WaitOn::SigWait
+                                | WaitOn::Timer
+                                | WaitOn::Timerfd(_)
+                                | WaitOn::Stdin
+                                | WaitOn::Evdev
+                                | WaitOn::EvdevPtr
+                                | WaitOn::UnixAccept(_)
+                                | WaitOn::TcpAccept(..)
+                                | WaitOn::UdpRecv(..)
+                                | WaitOn::TcpRecv(..)
+                                | WaitOn::NlRecv(..)
+                                | WaitOn::NlRecvM(..)
+                                | WaitOn::PktRecv(..)
+                                | WaitOn::TunRecv(_)
+                                | WaitOn::EventfdR(_)
+                                | WaitOn::Inotify(_)
+                                | WaitOn::Fano(_)
+                                | WaitOn::Kmsg(_)
+                        )
+                });
+                if !wedged {
+                    if *it == 300 || *it % 3000 == 0 {
+                        crate::log::printk(format_args!(
+                            "rustux: stall-watch: nothing runnable {} ticks (all waits benign — idle)",
+                            *it
+                        ));
+                    }
+                } else {
                 crate::log::printk(format_args!(
                     "rustux: stall-watch: nothing runnable {} ticks",
                     *it
@@ -60196,6 +60247,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     UDP_RX_DROP.load(core::sync::atomic::Ordering::Relaxed),
                 ));
                 crate::log::drain_task();
+                }
             }
         }
     }

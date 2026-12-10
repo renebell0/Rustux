@@ -67,7 +67,11 @@ impl core::fmt::Write for Console {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         let _ = self.uart.write_str(s);
         if let Some(fb) = self.fb.as_mut() {
-            let _ = fb.write_str(s);
+            // A user graphics client owns the fb (it wrote pixels):
+            // text output would scroll-tear its screen — serial only.
+            if !crate::log::fb_gfx_owned() {
+                let _ = fb.write_str(s);
+            }
         }
         Ok(())
     }

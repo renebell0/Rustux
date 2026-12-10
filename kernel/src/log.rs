@@ -16,7 +16,7 @@
 use crate::pio::{irq_restore, irq_save};
 use crate::Console;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use klib::prb::*;
 
 const TEXT_BITS: u32 = 12; // 4 KiB text ring (matched by clstest SIZE_BUFFER=4096)
@@ -212,10 +212,22 @@ pub fn fb_byte_len() -> usize {
     unsafe { (*con).fb.as_ref().map_or(0, |f| f.fb_byte_len()) }
 }
 
+/// Set on the first user pixel write to /dev/fb0 — a graphics client
+/// then owns the screen, so fbcon text output suspends (printk still
+/// reaches COM1, and the panic path clears it to render its report).
+/// Without this, every fbcon linefeed scrolls the whole framebuffer
+/// under the GUI, tearing it into shifted bands.
+static FB_GFX_OWNED: AtomicBool = AtomicBool::new(false);
+
+pub fn fb_gfx_owned() -> bool {
+    FB_GFX_OWNED.load(Ordering::Relaxed)
+}
+
 /// Copy user bytes into the framebuffer at `off`; bytes written.
 /// Same sole-drainer argument as user_out: syscall entry masks IF, so
 /// the LAPIC tick can't interleave a text render with a pixel blit.
 pub fn fb_write(off: usize, data: &[u8]) -> usize {
+    FB_GFX_OWNED.store(true, Ordering::Relaxed);
     let con = unsafe { *core::ptr::addr_of!(PANIC_CON) };
     if con.is_null() {
         return 0;
@@ -292,6 +304,8 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // report lands before the CPU parks.
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack));
+        // Re-enable fbcon: the GUI won't repaint over the report.
+        FB_GFX_OWNED.store(false, Ordering::Relaxed);
         let con = *core::ptr::addr_of!(PANIC_CON);
         if !con.is_null() {
             let _ = writeln!(*con, "rustux: PANIC: {info}");
