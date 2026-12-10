@@ -50,16 +50,16 @@ LINKAT — fd=old_dfd, addr=oldpath, off=newpath,
 FTRUNCATE — fd, off=new length
 last_op=62 (PIPE)
 Supported-op bitmap, index == opcode: 44 of 0..=62.
-crate::syscall::sys_statx((fd as u32) as u64, addr, rwf as u64, len as u64, off as u64)
+crate::syscall::sys_statx(
 crate::syscall::sys_openat2((fd as u32) as u64, addr, off as u64, len as u64)
 fd_epoll_ctl(fd as u64, len as u64, off as u64, addr)
 sys_splice(fidx as u64, 0, fd as u64, 0, len as u64, rwf as u64)
 sys_tee(fidx as u64, fd as u64, len as u64, rwf as u64)
-crate::syscall::sys_renameat2((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
+crate::syscall::sys_renameat2(
 crate::syscall::sys_unlinkat((fd as u32) as u64, addr, rwf as u64)
 crate::syscall::sys_mkdirat((fd as u32) as u64, addr, len as u64)
 crate::syscall::sys_symlinkat(addr, (fd as u32) as u64, off as u64)
-crate::syscall::sys_linkat((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
+crate::syscall::sys_linkat(
 fd_ftruncate(fd as u64, off as u64)
 sys_fadvise64(fd as u64, off as u64, len as u64, rwf as u64)
 sys_madvise(addr, len as u64, rwf as u64)

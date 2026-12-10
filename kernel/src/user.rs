@@ -63552,7 +63552,7 @@ fn uring_timeout_check(t: &Task, addr: u64, count: u32) -> Option<i64> {
     }
     let sec = i64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
     let nsec = i64::from_le_bytes([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]);
-    if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         Some(EINVAL as i64)
     } else {
         None
@@ -63595,10 +63595,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             // drain is sequential), so the timeout is disarmed and
             // completes -ECANCELED. Same timespec validation as
             // TIMEOUT; NULL timespec with count 0 is EINVAL.
-            match uring_timeout_check(t, addr, len) {
-                Some(e) => e,
-                None => -125, // -ECANCELED
-            }
+            uring_timeout_check(t, addr, len).unwrap_or(-125) // -ECANCELED
         }
         8 => {
             // SYNC_FILE_RANGE
@@ -63686,8 +63683,13 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_statx((fd as u32) as u64, addr, rwf as u64, len as u64, off as u64)
-                    as i64
+                crate::syscall::sys_statx(
+                    (fd as u32) as u64,
+                    addr,
+                    rwf as u64,
+                    len as u64,
+                    off as u64,
+                ) as i64
             }
         }
         22 => {
@@ -63802,8 +63804,13 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_renameat2((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
-                    as i64
+                crate::syscall::sys_renameat2(
+                    (fd as u32) as u64,
+                    addr,
+                    len as u64,
+                    off as u64,
+                    rwf as u64,
+                ) as i64
             }
         }
         36 => {
@@ -63837,8 +63844,13 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
             if bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
-                crate::syscall::sys_linkat((fd as u32) as u64, addr, len as u64, off as u64, rwf as u64)
-                    as i64
+                crate::syscall::sys_linkat(
+                    (fd as u32) as u64,
+                    addr,
+                    len as u64,
+                    off as u64,
+                    rwf as u64,
+                ) as i64
             }
         }
         45 => {
@@ -64106,8 +64118,8 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
                 1, 1, 0, 0, 0, 0, 1,
             ];
-            for i in 0..ops_len {
-                let f: u16 = if sup[i] != 0 { 1 } else { 0 };
+            for (i, s) in sup.iter().enumerate().take(ops_len) {
+                let f: u16 = if *s != 0 { 1 } else { 0 };
                 unsafe {
                     ((arg + 8 + i as u64 * 8) as *mut u8).write(i as u8);
                     ((arg + 8 + i as u64 * 8 + 2) as *mut u16).write_unaligned(f);
