@@ -346,6 +346,20 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         ok
     }
 
+    /// (free blocks, free inodes) from the superblock plus the
+    /// used-directory count of group 0, read through the cache
+    /// (so it sees un-synced updates). Test/diagnostic aid.
+    #[cfg(test)]
+    pub fn free_counts(&mut self) -> Option<(u32, u32, u32)> {
+        let (blk, off) = self.sb_loc();
+        let s = self.slot_for(blk)?;
+        let b = self.blk(s)?;
+        let fb = rd32(b, off + 12)?;
+        let fi = rd32(b, off + 16)?;
+        let (_, _, ud) = self.group_free(0)?;
+        Some((fb, fi, ud as u32))
+    }
+
     /// Number of dirty cache entries (test/diagnostic aid).
     #[cfg(test)]
     pub fn dirty_count(&self) -> usize {
@@ -1201,24 +1215,32 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     }
 
     /// Unlink `name` from directory `dir_ino`. Refuses directories
-    /// (no `rmdir` in this rung). When the last link goes away the
-    /// data blocks, indirect block and inode are freed.
+    /// (use `rmdir`). When the last link goes away the data blocks,
+    /// indirect block and inode are freed.
     pub fn unlink(&mut self, dir_ino: u32, name: &[u8]) -> Option<()> {
-        let ino = self.dir_remove(dir_ino, name)?;
+        let ino = self.dir_lookup(dir_ino, name)?;
         let node = self.read_inode(ino)?;
         if node.is_dir() {
-            // Cannot happen through dir_remove alone (a caller could
-            // still point at a dir): restore the entry and refuse.
-            self.dir_insert(dir_ino, name, ino, FT_DIR)?;
             return None;
         }
         let mut raw = self.read_inode_raw(ino)?;
         let links = rd16(&raw, 26)?;
         if links > 1 {
+            // No blocks are freed, so no map check is needed.
+            self.dir_remove(dir_ino, name)?;
             wr16(&mut raw, 26, links - 1);
             wr32(&mut raw, 12, self.now);
             self.write_inode_raw(ino, &raw)?;
         } else {
+            // Last link: the map must be fully freeable BEFORE the
+            // entry goes — free_map bails at the first
+            // double-indirect logical block even when nothing is
+            // allocated there, so a late refusal would leave freed
+            // blocks still referenced by the inode.
+            if !Self::freeable(&self.sb, &node) {
+                return None;
+            }
+            self.dir_remove(dir_ino, name)?;
             wr32(&mut raw, 20, self.now); // dtime
             self.write_inode_raw(ino, &raw)?;
             self.free_map(ino)?;
@@ -1228,6 +1250,231 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         wr32(&mut praw, 16, self.now);
         wr32(&mut praw, 12, self.now);
         self.write_inode_raw(dir_ino, &praw)?;
+        Some(())
+    }
+
+    /// True when `node`'s block map is within what this writer
+    /// understands: no extents flag, no double/triple-indirect
+    /// pointers. A foreign file can carry them; refusing beats
+    /// freeing the wrong blocks (same contract as `free_map`).
+    fn map_is_simple(node: &ext2::Inode) -> bool {
+        if node.flags & EXT4_EXTENTS_FL != 0 {
+            return false;
+        }
+        rd32(&node.iblock, 13 * 4).map_or(false, |v| v == 0)
+            && rd32(&node.iblock, 14 * 4).map_or(false, |v| v == 0)
+    }
+
+    /// True when `node` can be fully freed by this writer: a
+    /// simple map (see `map_is_simple`) whose size fits the
+    /// single-indirect capacity. `free_map` bails at the first
+    /// double-indirect logical block even when nothing is
+    /// allocated there, so callers must check first — a failed
+    /// free after the directory entry is gone would leave freed
+    /// blocks still referenced by the inode.
+    fn freeable(sb: &Super, node: &ext2::Inode) -> bool {
+        if !Self::map_is_simple(node) {
+            return false;
+        }
+        let bs = sb.block_size() as u64;
+        node.size <= (12 + bs / 4) * bs
+    }
+
+    /// True when directory `dir_ino` holds only `.` and `..`.
+    /// A malformed entry fails the check (refuse rather than
+    /// delete a directory whose contents we cannot see).
+    fn dir_is_empty(&mut self, dir_ino: u32) -> Option<bool> {
+        let node = self.read_inode(dir_ino)?;
+        if !node.is_dir() || node.size == 0 || node.size % self.bs() != 0 {
+            return None;
+        }
+        let bs = self.sb.block_size() as usize;
+        let nblocks = self.dir_blocks(node.size);
+        for lb in 0..nblocks {
+            let phys = self.map_read(dir_ino, lb as u32)?;
+            if phys == 0 {
+                continue;
+            }
+            let s = self.slot_for(phys)?;
+            let mut off = 0usize;
+            while off + 8 <= bs {
+                let (e_ino, rec_len, name_len) = {
+                    let b = self.blk(s)?;
+                    (
+                        rd32(b, off)?,
+                        rd16(b, off + 4)? as usize,
+                        b[off + 6] as usize,
+                    )
+                };
+                if rec_len < 8 || rec_len & 3 != 0 || off + rec_len > bs {
+                    return None;
+                }
+                if e_ino != 0 && name_len > 0 && 8 + name_len <= rec_len && {
+                    let b = self.blk(s)?;
+                    let nm = &b[off + 8..off + 8 + name_len];
+                    nm != b"." && nm != b".."
+                } {
+                    return Some(false);
+                }
+                off += rec_len;
+            }
+        }
+        Some(true)
+    }
+
+    /// Remove the empty subdirectory `name` from `dir_ino`
+    /// (Linux `rmdir(2)` on disk). Frees the directory's blocks
+    /// and inode, drops the parent's `..` link and the group's
+    /// used-directory count. Refuses non-directories, non-empty
+    /// directories, `.`/`..`, and maps this writer cannot free.
+    pub fn rmdir(&mut self, dir_ino: u32, name: &[u8]) -> Option<()> {
+        if name == b"." || name == b".." || name.is_empty() {
+            return None;
+        }
+        let ino = self.dir_lookup(dir_ino, name)?;
+        let node = self.read_inode(ino)?;
+        if !node.is_dir() || !Self::freeable(&self.sb, &node) {
+            return None;
+        }
+        if !self.dir_is_empty(ino)? {
+            return None; // ENOTEMPTY at the syscall layer
+        }
+        // The parent's link count and the group's used-directory
+        // count must both be sane before anything is removed: the
+        // parent drops by one (the child's `..` link) and the group
+        // drops by one as well.
+        let praw0 = self.read_inode_raw(dir_ino)?;
+        let plinks = rd16(&praw0, 26)?;
+        if plinks == 0 {
+            return None;
+        }
+        let g = (ino - 1) / self.sb.inodes_per_group;
+        let (_, _, used_dirs) = self.group_free(g)?;
+        if used_dirs == 0 {
+            return None;
+        }
+        self.dir_remove(dir_ino, name)?;
+        // Free blocks, then the inode; restore the entry if either
+        // step fails (same pattern as `unlink`'s dir case).
+        let freed = self.free_map(ino).and_then(|()| self.free_inode(ino));
+        if freed.is_none() {
+            let _ = self.dir_insert(dir_ino, name, ino, FT_DIR);
+            return None;
+        }
+        self.patch_group_free(g, 0, 0, -1)?;
+        let mut praw = self.read_inode_raw(dir_ino)?;
+        wr16(&mut praw, 26, plinks - 1);
+        wr32(&mut praw, 16, self.now);
+        wr32(&mut praw, 12, self.now);
+        self.write_inode_raw(dir_ino, &praw)?;
+        Some(())
+    }
+
+    /// Set regular file `ino` to `len` bytes (Linux `truncate(2)`
+    /// on disk). Shrinking frees every data block at or past the
+    /// new end — including the indirect block when it empties —
+    /// and zeroes the tail of the last kept partial block.
+    /// Growing only moves `i_size`: the new range is a hole and
+    /// reads back as zeros (sparse, like `write_file` past EOF).
+    /// Refuses directories, extents/double-indirect maps, and
+    /// sizes past the single-indirect capacity (`EFBIG` upstream).
+    pub fn truncate(&mut self, ino: u32, len: u64) -> Option<()> {
+        let node = self.read_inode(ino)?;
+        if !node.is_file() || !Self::map_is_simple(&node) {
+            return None;
+        }
+        let bs = self.bs();
+        let max = (12u64 + bs / 4).checked_mul(bs)?;
+        if len > max {
+            return None;
+        }
+        if len < node.size {
+            // A shrink frees blocks, so the current size must fit
+            // the single-indirect capacity too (see `freeable`).
+            if node.size > max {
+                return None;
+            }
+            self.truncate_shrink(ino, len)?;
+        }
+        let mut raw = self.read_inode_raw(ino)?;
+        wr32(&mut raw, 4, len as u32);
+        wr32(&mut raw, 108, (len >> 32) as u32);
+        wr32(&mut raw, 16, self.now); // mtime
+        wr32(&mut raw, 12, self.now); // ctime
+        self.write_inode_raw(ino, &raw)?;
+        Some(())
+    }
+
+    /// Shrink helper for `truncate`: free the data blocks at or
+    /// past `len`, drop the indirect block when it empties, zero
+    /// the tail of the last kept partial block, and debit
+    /// `i_blocks`. The caller sets the new `i_size`.
+    fn truncate_shrink(&mut self, ino: u32, len: u64) -> Option<()> {
+        let node = self.read_inode(ino)?;
+        let bs = self.bs();
+        let nblocks = (node.size + bs - 1) / bs;
+        let keep = len.div_ceil(bs);
+        // 512 B sectors freed so far.
+        let mut freed: u64 = 0;
+        // Free the data blocks past the new end first, while every
+        // map pointer is still in place for `map_read`.
+        for lb in keep..nblocks {
+            let phys = self.map_read(ino, lb as u32)?;
+            if phys != 0 {
+                self.free_block(phys)?;
+                freed += bs / 512;
+            }
+        }
+        // Indirect block: zero the freed entries, then drop the
+        // block itself when nothing references it any more.
+        let mut ind = rd32(&node.iblock, 12 * 4)? as u64;
+        if ind != 0 {
+            let s = self.slot_for(ind)?;
+            {
+                let b = self.blk_mut(s)?;
+                let per = (bs / 4) as usize;
+                let from = keep.saturating_sub(12) as usize;
+                let upto = (nblocks.saturating_sub(12) as usize).min(per);
+                for e in from..upto {
+                    wr32(b, e * 4, 0);
+                }
+            }
+            self.mark_dirty(s);
+            let empty = {
+                let b = self.blk(s)?;
+                b.iter().all(|&x| x == 0)
+            };
+            if empty {
+                self.free_block(ind)?;
+                freed += bs / 512;
+                ind = 0;
+            }
+        }
+        // Rewrite the inode: clear the freed direct pointers (and
+        // the indirect pointer when the block went away), debit
+        // `i_blocks`, and zero the tail of the last kept block.
+        let mut raw = self.read_inode_raw(ino)?;
+        for lb in keep..nblocks.min(12) {
+            wr32(&mut raw, 40 + lb as usize * 4, 0);
+        }
+        if ind == 0 {
+            wr32(&mut raw, 40 + 12 * 4, 0);
+        }
+        let blocks512 = rd32(&raw, 28)? as u64;
+        wr32(&mut raw, 28, blocks512.saturating_sub(freed) as u32);
+        self.write_inode_raw(ino, &raw)?;
+        if len % bs != 0 && keep > 0 {
+            let phys = self.map_read(ino, (keep - 1) as u32)?;
+            if phys != 0 {
+                let s = self.slot_for(phys)?;
+                {
+                    let b = self.blk_mut(s)?;
+                    let from = (len % bs) as usize;
+                    b[from..].fill(0);
+                }
+                self.mark_dirty(s);
+            }
+        }
         Some(())
     }
 }
@@ -1288,9 +1535,9 @@ mod tests {
         w32(&mut fs, i2 + 4, 1024); // size
         w16(&mut fs, i2 + 26, 2); // links
         w32(&mut fs, i2 + 28, 2); // i_blocks
-        w32(&mut fs, i2 + 40, 13); // i_block[0]
-                                   // root dir block 13: "." and ".."
-        let d = 13 * 1024;
+        w32(&mut fs, i2 + 40, 21); // i_block[0]
+                                   // root dir block 21: "." and ".."
+        let d = 21 * 1024;
         w32(&mut fs, d, 2);
         w16(&mut fs, d + 4, 12);
         fs[d + 6] = 1;
@@ -1472,5 +1719,178 @@ mod tests {
             read_back(&img, b"back.txt").as_deref(),
             Some(b"second life".as_slice())
         );
+    }
+
+    /// Superblock free-block / free-inode counts + group used-dirs.
+    fn free_counts(img: &[u8]) -> (u32, u32, u32) {
+        let mio = MemIo { data: img };
+        let mut raw = [0u8; 4];
+        mio.read(1024 + 12, &mut raw);
+        let fb = u32::from_le_bytes(raw);
+        mio.read(1024 + 16, &mut raw);
+        let fi = u32::from_le_bytes(raw);
+        let mut raw2 = [0u8; 2];
+        mio.read(2048 + 16, &mut raw2);
+        let ud = u16::from_le_bytes(raw2) as u32;
+        (fb, fi, ud)
+    }
+
+    fn root_links(img: &[u8]) -> u16 {
+        let mio = MemIo { data: img };
+        let mut raw = [0u8; 2];
+        mio.read(5 * 1024 + 128 + 26, &mut raw);
+        u16::from_le_bytes(raw)
+    }
+
+    #[test]
+    fn rmdir_empty_nested_and_refusals() {
+        let mut img = mini_fs();
+        assert_eq!(free_counts(&img), (106, 117, 1));
+        let sub;
+        {
+            let mut fs = open_mini(&mut img);
+            sub = fs.mkdir(2, b"sub", 0o755).expect("mkdir");
+            // Parent gains the ".." link; group gains a directory.
+            assert_eq!(fs.free_counts(), Some((105, 116, 2)));
+            let inner = fs.create_file(sub, b"inner.txt", 0o644).expect("create");
+            fs.write_file(inner, 0, b"inside").expect("write");
+            assert!(fs.rmdir(2, b"sub").is_none(), "non-empty refuses");
+            assert!(fs.rmdir(2, b"inner.txt").is_none(), "file refuses");
+            assert!(fs.rmdir(2, b".").is_none());
+            assert!(fs.rmdir(2, b"..").is_none());
+            assert!(fs.rmdir(2, b"nope").is_none());
+            assert!(fs.rmdir(sub, b"inner.txt").is_none(), "file in sub refuses");
+            fs.unlink(sub, b"inner.txt").expect("unlink inner");
+            fs.rmdir(2, b"sub").expect("rmdir empty");
+            assert!(fs.dir_lookup(2, b"sub").is_none());
+            // Everything the mkdir consumed is back.
+            assert_eq!(fs.free_counts(), Some((106, 117, 1)));
+            assert!(fs.sync());
+        }
+        assert_eq!(root_links(&img), 2);
+        // First-fit reuses the freed directory inode.
+        {
+            let mut fs = open_mini(&mut img);
+            let sub2 = fs.mkdir(2, b"sub2", 0o755).expect("mkdir again");
+            assert_eq!(sub2, sub);
+            assert!(fs.sync());
+        }
+        let mio = MemIo { data: &img };
+        let sb = ext2::parse_super(&mio).unwrap();
+        assert!(ext2::lookup(&mio, &sb, 2, b"sub").is_none());
+        assert!(ext2::lookup(&mio, &sb, 2, b"sub2").is_some());
+    }
+
+    #[test]
+    fn rmdir_frees_grown_dir_blocks() {
+        let mut img = mini_fs();
+        {
+            let mut fs = open_mini(&mut img);
+            let sub = fs.mkdir(2, b"big", 0o755).expect("mkdir");
+            // 100 files: ~16 B each, far past one block of slack, so
+            // the directory grows a second block.
+            for i in 0..100u32 {
+                let s = format!("g{i:02}.txt");
+                let f = fs.create_file(sub, s.as_bytes(), 0o644).expect("create");
+                fs.write_file(f, 0, b"x").expect("write");
+            }
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 2 - 100));
+            for i in 0..100u32 {
+                let s = format!("g{i:02}.txt");
+                fs.unlink(sub, s.as_bytes()).expect("unlink");
+            }
+            fs.rmdir(2, b"big").expect("rmdir grown dir");
+            assert_eq!(fs.free_counts(), Some((106, 117, 1)));
+            assert!(fs.sync());
+        }
+        let mio = MemIo { data: &img };
+        let sb = ext2::parse_super(&mio).unwrap();
+        assert!(ext2::lookup(&mio, &sb, 2, b"big").is_none());
+    }
+
+    #[test]
+    fn truncate_shrink_frees_blocks() {
+        let mut img = mini_fs();
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        {
+            let mut fs = open_mini(&mut img);
+            let ino = fs.create_file(2, b"big.bin", 0o644).expect("create");
+            fs.write_file(ino, 0, &data).expect("write");
+            // 20 data blocks (12 direct + 8 indirect) + 1 indirect.
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 21));
+            fs.truncate(ino, 5000).expect("shrink to 5 blocks");
+            // 15 data blocks + the now-empty indirect block freed.
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 5));
+            let mut out = [0u8; 5000];
+            let n = fs.read_file_cached(ino, 0, &mut out).expect("read");
+            assert_eq!(n, 5000);
+            assert_eq!(&out[..], &data[..5000]);
+            fs.truncate(ino, 0).expect("shrink to zero");
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106));
+            let n = fs.read_file_cached(ino, 0, &mut out).expect("read empty");
+            assert_eq!(n, 0);
+            assert!(fs.sync());
+        }
+        let mio = MemIo { data: &img };
+        let sb = ext2::parse_super(&mio).unwrap();
+        let ino = ext2::lookup(&mio, &sb, 2, b"big.bin").expect("still listed");
+        let node = ext2::inode(&mio, &sb, ino).unwrap();
+        assert_eq!(node.size, 0);
+    }
+
+    #[test]
+    fn truncate_extend_sparse_and_tail_zero() {
+        let mut img = mini_fs();
+        {
+            let mut fs = open_mini(&mut img);
+            let ino = fs.create_file(2, b"rw.bin", 0o644).expect("create");
+            fs.write_file(ino, 0, &vec![b'A'; 2500]).expect("write");
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 3));
+            // Shrink past a block boundary: the tail of the last
+            // kept block must read back as zeros once re-extended
+            // (Linux zeroes it; stale bytes would leak otherwise).
+            fs.truncate(ino, 1500).expect("shrink");
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 2));
+            fs.truncate(ino, 2500).expect("re-extend");
+            let mut out = [0u8; 2500];
+            let n = fs.read_file_cached(ino, 0, &mut out).expect("read");
+            assert_eq!(n, 2500);
+            assert!(out[..1500].iter().all(|&b| b == b'A'));
+            assert!(out[1500..].iter().all(|&b| b == 0));
+            // Extending is free: no blocks allocated, holes are zeros.
+            fs.truncate(ino, 9000).expect("extend sparse");
+            assert_eq!(fs.free_counts().map(|c| c.0), Some(106 - 2));
+            let mut out = [0u8; 9000];
+            let n = fs.read_file_cached(ino, 0, &mut out).expect("read sparse");
+            assert_eq!(n, 9000);
+            assert!(out[2500..].iter().all(|&b| b == 0));
+            fs.write_file(ino, 8192, b"TAIL").expect("write past hole");
+            let n = fs.read_file_cached(ino, 0, &mut out).expect("read tail");
+            assert_eq!(n, 9000);
+            assert_eq!(&out[8192..8196], b"TAIL");
+            assert!(fs.sync());
+        }
+        let mio = MemIo { data: &img };
+        let sb = ext2::parse_super(&mio).unwrap();
+        let ino = ext2::lookup(&mio, &sb, 2, b"rw.bin").expect("listed");
+        assert_eq!(ext2::inode(&mio, &sb, ino).unwrap().size, 9000);
+    }
+
+    #[test]
+    fn truncate_refusals() {
+        let mut img = mini_fs();
+        {
+            let mut fs = open_mini(&mut img);
+            let sub = fs.mkdir(2, b"sub", 0o755).expect("mkdir");
+            assert!(fs.truncate(sub, 0).is_none(), "dir refuses");
+            let ino = fs.create_file(2, b"f.bin", 0o644).expect("create");
+            // Single-indirect capacity at 1 KiB blocks: 268 blocks.
+            assert!(fs.truncate(ino, 274_432).is_some(), "max size ok");
+            assert!(fs.truncate(ino, 274_433).is_none(), "past max is EFBIG");
+            assert!(fs.truncate(ino, 274_432).is_some(), "same size ok");
+            let node = fs.read_inode(ino).expect("read back");
+            assert_eq!(node.size, 274_432);
+            assert!(fs.sync());
+        }
     }
 }
