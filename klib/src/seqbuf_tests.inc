@@ -577,3 +577,33 @@ fn fmt_null_string_renders_null() {
     assert_eq!(n, 8);
     assert_eq!(&dst[..9], b"s=(null)\0");
 }
+
+#[test]
+fn bprintf_str_width_prec_flags() {
+    // %s renders through the rebuilt spec: numeric width, '-' flag
+    // and numeric precision all apply (the C side renders %s via
+    // vsnprintf, not inline).
+    let mut backing = [0u8; 64];
+    let mut bin = [0u32; 16];
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%10s", &[Arg::S(b"ab\0")]);
+    assert_eq!(s.bprintf(b"%10s", &bin), 0);
+    assert_eq!(s.as_slice(), b"        ab");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%-10s", &[Arg::S(b"ab\0")]);
+    assert_eq!(s.bprintf(b"%-10s", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab        ");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.2s", &[Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%.2s", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%-10.2s|", &[Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%-10.2s|", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab        |");
+    // the do_bprintf case-11 shape: "%-10.5s" with a longer string
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.8x:%-10.5s|", &[Arg::U(0xab), Arg::S(b"hello world\0")]);
+    assert_eq!(s.bprintf(b"%.8x:%-10.5s|", &bin), 0);
+    assert_eq!(s.as_slice(), b"000000ab:hello     |");
+}

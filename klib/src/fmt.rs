@@ -624,14 +624,47 @@ fn bin_get_8(cur: &mut usize, binary: &[u32]) -> u64 {
     v
 }
 
-/// Effective (left-justify, width) for a `*` width value, following
-/// the mini-printer's `*` rules. (Numeric widths never reach here.)
-fn star_width(width: i64) -> (bool, i64) {
-    if width < 0 {
-        (true, width.unsigned_abs() as i64)
-    } else {
-        (false, width)
+/// Effective (left-justify, width, precision) for a spec, mirroring
+/// how this file's mini-printer parses the rebuilt spec: a '-' flag
+/// or a negative `*` width left-justifies; numeric width/precision
+/// come from the spec text; `*` values replace them (negative width
+/// means left + absolute; negative precision means "omitted").
+/// Width is clamped to FIELD_WIDTH_MAX and precision to
+/// PRECISION_MAX, exactly like vsnprintf above.
+fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, i64) {
+    let mut left = false;
+    for i in sp.start + 1..sp.f_end {
+        if fmt[i] == b'-' {
+            left = true;
+        }
     }
+    let mut w: i64;
+    if sp.width_star {
+        w = width;
+        if w < 0 {
+            left = true;
+            w = w.unsigned_abs() as i64;
+        }
+    } else {
+        w = 0;
+        for i in sp.f_end..sp.w_end {
+            w = w.saturating_mul(10).saturating_add((fmt[i] - b'0') as i64);
+        }
+    }
+    w = w.min(FIELD_WIDTH_MAX);
+    let pr: i64;
+    if sp.prec_star {
+        pr = prec;
+    } else if sp.p_end > sp.w_end {
+        let mut p = 0i64;
+        for i in sp.w_end + 1..sp.p_end {
+            p = p.saturating_mul(10).saturating_add((fmt[i] - b'0') as i64);
+        }
+        pr = p;
+    } else {
+        pr = -1;
+    }
+    (left, w, pr.min(PRECISION_MAX))
 }
 
 /// `vbin_printf` (lib/vsprintf.c): parse `fmt` and place the args'
@@ -763,16 +796,20 @@ pub fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
         }
         if sp.vkind == BinVKind::Str {
             // Inline %s: the string starts at `cur` in the binary
-            // stream; slen is the precision-truncated length, the
-            // cursor advances past the full NUL-terminated string.
+            // stream; the cursor advances past the full
+            // NUL-terminated string. The effective (left, width,
+            // prec) come from the whole spec — flags, numeric fields
+            // and `*` values — exactly like the mini-printer parses
+            // the rebuilt spec (the C side renders %s through
+            // vsnprintf, so a "%10s" or "%-s" must pad here too).
             let soff = cur;
             let full = cstrlen_bin(binary, soff);
             cur = soff + full + 1;
             let mut slen = 0usize;
-            while (prec < 0 || (slen as i64) < prec) && slen < full {
+            while (eprec < 0 || (slen as i64) < eprec) && slen < full {
                 slen += 1;
             }
-            let (lj, ew) = star_width(width);
+            let (lj, ew, eprec) = bin_eff_spec(fmt, &sp, width, prec);
             // padding + bytes, exactly like the mini-printer's %s arm
             if !lj {
                 out.emitn(b' ', ew - slen as i64);

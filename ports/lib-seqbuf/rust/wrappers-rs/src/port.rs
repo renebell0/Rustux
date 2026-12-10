@@ -1202,16 +1202,20 @@ fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
         }
         if sp.vkind == BinVKind::Str {
             // Inline %s: the string starts at `cur` in the binary
-            // stream; slen is the precision-truncated length, the
-            // cursor advances past the full NUL-terminated string.
+            // stream; the cursor advances past the full
+            // NUL-terminated string. The effective (left, width,
+            // prec) come from the whole spec — flags, numeric fields
+            // and `*` values — exactly like the mini-printer parses
+            // the rebuilt spec (the C side renders %s through
+            // vsnprintf, so a "%10s" or "%-s" must pad here too).
             let soff = cur;
             let full = cstrlen_bin(binary, soff);
             cur = soff + full + 1;
+            let (lj, ew, eprec) = bin_eff_spec(fmt, &sp, width, prec);
             let mut slen = 0usize;
-            while (prec < 0 || (slen as i64) < prec) && slen < full {
+            while (eprec < 0 || (slen as i64) < eprec) && slen < full {
                 slen += 1;
             }
-            let (lj, ew) = star_width(width);
             // padding + bytes, exactly like the mini-printer's %s arm
             if !lj {
                 out.emitn(b' ', ew - slen as i64);
@@ -1300,14 +1304,46 @@ fn cstrlen_bin(binary: &[u32], off: usize) -> usize {
     n
 }
 
-/// Effective (left-justify, width) for a `*` width value, following
-/// the mini-printer's `*` rules. (Numeric widths never reach here.)
-fn star_width(width: i64) -> (bool, i64) {
-    if width < 0 {
-        (true, width.unsigned_abs() as i64)
-    } else {
-        (false, width)
+/// Effective (left-justify, width, precision) for a spec, mirroring
+/// how this file's mini-printer parses the rebuilt spec: a '-' flag
+/// or a negative `*` width left-justifies; numeric width/precision
+/// come from the spec text; `*` values replace them (negative width
+/// means left + absolute; negative precision means "omitted"). No
+/// clamps here — the mini-printer in this file has none either (the
+/// C shim does not clamp; klib's fmt.rs does — see its own copy).
+fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, i64) {
+    let mut left = false;
+    for i in sp.start + 1..sp.f_end {
+        if fmt[i] == b'-' {
+            left = true;
+        }
     }
+    let mut w: i64;
+    if sp.width_star {
+        w = width;
+        if w < 0 {
+            left = true;
+            w = w.unsigned_abs() as i64;
+        }
+    } else {
+        w = 0;
+        for i in sp.f_end..sp.w_end {
+            w = w * 10 + (fmt[i] - b'0') as i64;
+        }
+    }
+    let pr: i64;
+    if sp.prec_star {
+        pr = prec;
+    } else if sp.p_end > sp.w_end {
+        let mut p = 0i64;
+        for i in sp.w_end + 1..sp.p_end {
+            p = p * 10 + (fmt[i] - b'0') as i64;
+        }
+        pr = p;
+    } else {
+        pr = -1;
+    }
+    (left, w, pr)
 }
 
 /// `seq_buf_bprintf` (lib/seq_buf.c): format from binary arguments
@@ -1620,7 +1656,10 @@ fn do_printf(s: &mut SeqBuf, strpool: &[u8], fidx: u64, a: u64, b: u64, soff: us
 /// types/order as do_printf; the `*` args range wider here (b%41,
 /// b%45) to exercise negative `*` width/precision. Returns
 /// (words, ret): the vbin_printf word count and the seq_buf_bprintf
-/// return — the wrapper folds both, like the C side.
+/// return — the wrapper folds both, in that order, like the C side
+/// (which folds words inside do_bprintf). When the encoding needs
+/// more than BINW words, the render is skipped and ret is -99.
+/// Note the two-switch shape mirrors the C function exactly.
 fn do_bprintf(
     s: &mut SeqBuf,
     strpool: &[u8],
@@ -1632,64 +1671,46 @@ fn do_bprintf(
 ) -> (usize, i64) {
     let sp = &strpool[soff..];
     let (i, u) = (a as i32 as i64, b as u32 as u64); // common (int)a, (unsigned)b
-    match fidx % 12 {
-        0 => {
-            let w = vbin_printf(bin, b"x=%d y=%u", &[Arg::I(i), Arg::U(u)]);
-            (w, seq_buf_bprintf(s, b"x=%d y=%u", bin))
-        }
-        1 => {
-            let w = vbin_printf(bin, b"s=%s n=%x", &[Arg::S(sp), Arg::U(u)]);
-            (w, seq_buf_bprintf(s, b"s=%s n=%x", bin))
-        }
-        2 => {
-            let w = vbin_printf(
-                bin,
-                b"%5d|%-8x|%c",
-                &[Arg::I(i), Arg::U(u), Arg::C((a & 0x7f) as i64)],
-            );
-            (w, seq_buf_bprintf(s, b"%5d|%-8x|%c", bin))
-        }
-        3 => {
-            let w = vbin_printf(
-                bin,
-                b"%.3s:%.*s",
-                &[Arg::S(sp), Arg::I((b % 45) as i64 - 5), Arg::S(sp)],
-            );
-            (w, seq_buf_bprintf(s, b"%.3s:%.*s", bin))
-        }
-        4 => {
-            let w = vbin_printf(bin, b"p=%p", &[Arg::P(a % DSZ as u64)]);
-            (w, seq_buf_bprintf(s, b"p=%p", bin))
-        }
-        5 => {
-            let w = vbin_printf(bin, b"%08lx", &[Arg::U(a | 1)]);
-            (w, seq_buf_bprintf(s, b"%08lx", bin))
-        }
-        6 => {
-            let w = vbin_printf(bin, b"%%done %04u", &[Arg::U(b % 10000)]);
-            (w, seq_buf_bprintf(s, b"%%done %04u", bin))
-        }
-        7 => {
-            let w = vbin_printf(bin, b"%*d", &[Arg::I((b % 41) as i64 - 20), Arg::I(i)]);
-            (w, seq_buf_bprintf(s, b"%*d", bin))
-        }
-        8 => {
-            let w = vbin_printf(bin, b"%-+6i", &[Arg::I(i)]);
-            (w, seq_buf_bprintf(s, b"%-+6i", bin))
-        }
-        9 => {
-            let w = vbin_printf(bin, b"%#x %#o", &[Arg::U(a as u32 as u64), Arg::U(u)]);
-            (w, seq_buf_bprintf(s, b"%#x %#o", bin))
-        }
-        10 => {
-            let w = vbin_printf(bin, b"%llu/%llx", &[Arg::U(a), Arg::U(b)]);
-            (w, seq_buf_bprintf(s, b"%llu/%llx", bin))
-        }
-        _ => {
-            let w = vbin_printf(bin, b"%.8x:%-10.5s|", &[Arg::U(u), Arg::S(sp)]);
-            (w, seq_buf_bprintf(s, b"%.8x:%-10.5s|", bin))
-        }
+    let words = match fidx % 12 {
+        0 => vbin_printf(bin, b"x=%d y=%u", &[Arg::I(i), Arg::U(u)]),
+        1 => vbin_printf(bin, b"s=%s n=%x", &[Arg::S(sp), Arg::U(u)]),
+        2 => vbin_printf(
+            bin,
+            b"%5d|%-8x|%c",
+            &[Arg::I(i), Arg::U(u), Arg::C((a & 0x7f) as i64)],
+        ),
+        3 => vbin_printf(
+            bin,
+            b"%.3s:%.*s",
+            &[Arg::S(sp), Arg::I((b % 45) as i64 - 5), Arg::S(sp)],
+        ),
+        4 => vbin_printf(bin, b"p=%p", &[Arg::P(a % DSZ as u64)]),
+        5 => vbin_printf(bin, b"%08lx", &[Arg::U(a | 1)]),
+        6 => vbin_printf(bin, b"%%done %04u", &[Arg::U(b % 10000)]),
+        7 => vbin_printf(bin, b"%*d", &[Arg::I((b % 41) as i64 - 20), Arg::I(i)]),
+        8 => vbin_printf(bin, b"%-+6i", &[Arg::I(i)]),
+        9 => vbin_printf(bin, b"%#x %#o", &[Arg::U(a as u32 as u64), Arg::U(u)]),
+        10 => vbin_printf(bin, b"%llu/%llx", &[Arg::U(a), Arg::U(b)]),
+        _ => vbin_printf(bin, b"%.8x:%-10.5s|", &[Arg::U(u), Arg::S(sp)]),
+    };
+    if words > BINW {
+        return (words, -99);
     }
+    let ret = match fidx % 12 {
+        0 => seq_buf_bprintf(s, b"x=%d y=%u", bin),
+        1 => seq_buf_bprintf(s, b"s=%s n=%x", bin),
+        2 => seq_buf_bprintf(s, b"%5d|%-8x|%c", bin),
+        3 => seq_buf_bprintf(s, b"%.3s:%.*s", bin),
+        4 => seq_buf_bprintf(s, b"p=%p", bin),
+        5 => seq_buf_bprintf(s, b"%08lx", bin),
+        6 => seq_buf_bprintf(s, b"%%done %04u", bin),
+        7 => seq_buf_bprintf(s, b"%*d", bin),
+        8 => seq_buf_bprintf(s, b"%-+6i", bin),
+        9 => seq_buf_bprintf(s, b"%#x %#o", bin),
+        10 => seq_buf_bprintf(s, b"%llu/%llx", bin),
+        _ => seq_buf_bprintf(s, b"%.8x:%-10.5s|", bin),
+    };
+    (words, ret)
 }
 
 // ---- exported wrappers -----------------------------------------------------
@@ -1995,14 +2016,14 @@ pub fn wrap_seqbuf_hexdump(seed: u64, bsz_i: i64, n_i: i64) -> u64 {
     r.h
 }
 
-/// Lay a NUL-terminated path-like string into the strpool at `off`:
-/// the next `n` chars are chosen from "/ab12 \" (slash, letters,
-/// digits, space, backslash), then NUL. Returns the offset (== `off`).
+/// C `lay_path()`: an absolute path in the strpool at `off`: '/' first,
+/// then `n - 1` chars drawn from "ab12 /\\_.-", then NUL. Returns off.
+/// (n == 0 writes just the NUL: the '/' is overwritten.)
 fn lay_path(r: &mut Rig, off: usize, n: usize) -> usize {
-    const PATH_CHARS: &[u8] = b"/ab12 \\";
-    for i in 0..n {
-        let c = PATH_CHARS[(xs64(&mut r.rng) % PATH_CHARS.len() as u64) as usize];
-        r.strpool[off + i] = c;
+    const SEGS: &[u8] = b"ab12 /\\_.-";
+    r.strpool[off] = b'/';
+    for i in 1..n {
+        r.strpool[off + i] = SEGS[(xs64(&mut r.rng) % SEGS.len() as u64) as usize];
     }
     r.strpool[off + n] = 0;
     off
@@ -2013,29 +2034,30 @@ fn lay_path(r: &mut Rig, off: usize, n: usize) -> usize {
 pub fn wrap_seqbuf_printseq(seed: u64, msz_i: i64, bsz_i: i64, nops_i: i64) -> u64 {
     let msize = (iabs(msz_i) % (MSZ as u64 + 1)) as usize;
     let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
-    let nops = (iabs(nops_i) % 150) as usize;
+    let nops = (iabs(nops_i) % 40) as usize;
     let mut r = rig_seeded(seed, size, false);
     r.m.size = msize;
+    r.m.count = 0;
 
     for _ in 0..nops {
         let x = xs64(&mut r.rng);
-        let op = (x % 16) as u32;
+        let op = (x % 6) as u32;
 
         match op {
-            0 | 1 => {
+            0 => {
                 // putc into the source
                 let c = (x >> 8) as u8;
                 let v = seq_buf_putc(&mut r.s, c);
                 fold(&mut r.h, v as u64);
             }
-            2 => {
+            1 => {
                 // puts into the source
                 let n = ((x >> 8) % 40) as usize;
                 let off = lay_str(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
                 let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
                 fold(&mut r.h, v as u64);
             }
-            3 | 4 => {
+            2 => {
                 // printf into the source. C is `do_printf(idx,
                 // xs64(), xs64(), off)` and GCC evaluates call args
                 // right-to-left: the param-a xs64() draws SECOND.
@@ -2050,10 +2072,29 @@ pub fn wrap_seqbuf_printseq(seed: u64, msz_i: i64, bsz_i: i64, nops_i: i64) -> u
                 let v = do_printf(&mut r.s, &r.strpool, (x >> 28) % 12, a, b, off);
                 fold(&mut r.h, v as u64);
             }
-            _ => {
+            3 => {
                 // print_seq: move the source into the sink
                 let v = seq_buf_print_seq(&mut r.m, &r.s);
                 fold(&mut r.h, v as u64);
+                fold_mstate(&mut r);
+                let h4 = fnv1a(&r.m.buf);
+                fold(&mut r.h, h4);
+            }
+            4 => {
+                // drain the sink, keep the source
+                r.m.count = 0;
+                fold_mstate(&mut r);
+            }
+            _ => {
+                // overflow the source, then print it
+                if x & 0x40 != 0 {
+                    seq_buf_set_overflow(&mut r.s);
+                }
+                let v = seq_buf_print_seq(&mut r.m, &r.s);
+                fold(&mut r.h, v as u64);
+                fold_mstate(&mut r);
+                let h4 = fnv1a(&r.m.buf);
+                fold(&mut r.h, h4);
             }
         }
     }
@@ -2064,36 +2105,66 @@ pub fn wrap_seqbuf_printseq(seed: u64, msz_i: i64, bsz_i: i64, nops_i: i64) -> u
 /// Port of `wrap_seqbuf_path`: seeded op-mix driver for
 /// seq_buf_path() (d_path model + seq_mangle_path).
 pub fn wrap_seqbuf_path(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
+    const ESCS: [&[u8]; 5] = [b"", b" ", b"\\", b" \t", b"/\\ "];
     let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
-    let nops = (iabs(nops_i) % 150) as usize;
+    let nops = (iabs(nops_i) % 40) as usize;
     let mut r = rig_seeded(seed, size, false);
 
     for _ in 0..nops {
         let x = xs64(&mut r.rng);
-        let op = (x % 8) as u32;
+        let op = (x % 6) as u32;
 
         match op {
-            0 | 1 => {
-                // putc into the seq_buf first (then path appends)
-                let c = (x >> 8) as u8;
-                let v = seq_buf_putc(&mut r.s, c);
-                fold(&mut r.h, v as u64);
-            }
-            2 => {
-                // puts into the seq_buf first
-                let n = ((x >> 8) % 24) as usize;
-                let off = lay_str(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
+            0 => {
+                // puts: prefix content in s
+                let off = lay_str(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 64),
+                    ((x >> 20) % 12) as usize,
+                );
                 let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
                 fold(&mut r.h, v as u64);
             }
-            _ => {
-                // path: esc set is the strpool string at esc_off
-                let n = ((x >> 8) % 40) as usize;
-                let poff = lay_path(&mut r, ((x >> 16) as usize) % (SPSZ - 64), n);
-                let en = ((x >> 24) % 5) as usize;
-                let eoff = lay_str(&mut r, ((x >> 32) as usize) % (SPSZ - 64), en);
-                let v = seq_buf_path(&mut r.s, &r.strpool[poff..], &r.strpool[eoff..]);
+            1 | 2 => {
+                // seq_buf_path: the rung's function
+                let n = ((x >> 8) % 70) as usize;
+                let poff = lay_path(&mut r, ((x >> 16) as usize) % (SPSZ - 96), n);
+                let esc = ESCS[((x >> 28) % 5) as usize];
+                let v = seq_buf_path(&mut r.s, &r.strpool[poff..], esc);
                 fold(&mut r.h, v as u64);
+                fold_state(&mut r);
+                let h1 = fnv1a(&r.s.buf);
+                fold(&mut r.h, h1);
+            }
+            3 => {
+                // clear the source
+                seq_buf_clear(&mut r.s);
+                fold_state(&mut r);
+            }
+            4 => {
+                // empty path: d_path of ""
+                let off = lay_str(&mut r, ((x >> 8) as usize) % (SPSZ - 64), 0);
+                let v = seq_buf_path(&mut r.s, &r.strpool[off..], b"");
+                fold(&mut r.h, v as u64);
+                fold_state(&mut r);
+                let h1 = fnv1a(&r.s.buf);
+                fold(&mut r.h, h1);
+            }
+            _ => {
+                // overflow the source, then path
+                if x & 0x40 != 0 {
+                    seq_buf_set_overflow(&mut r.s);
+                }
+                let poff = lay_path(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 96),
+                    ((x >> 20) % 24) as usize,
+                );
+                let v = seq_buf_path(&mut r.s, &r.strpool[poff..], b"\\");
+                fold(&mut r.h, v as u64);
+                fold_state(&mut r);
+                let h1 = fnv1a(&r.s.buf);
+                fold(&mut r.h, h1);
             }
         }
     }
@@ -2105,19 +2176,26 @@ pub fn wrap_seqbuf_path(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
 /// seq_buf_bprintf() (vbin/bstr_printf over the mini-printer).
 pub fn wrap_seqbuf_bprintf(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
     let size = (iabs(bsz_i) % (BSZ as u64 + 1)) as usize;
-    let nops = (iabs(nops_i) % 150) as usize;
+    let nops = (iabs(nops_i) % 40) as usize;
     let mut r = rig_seeded(seed, size, true);
 
     for _ in 0..nops {
         let x = xs64(&mut r.rng);
-        let op = (x % 8) as u32;
+        let op = (x % 6) as u32;
 
         match op {
-            0 | 1 => {
-                // bprintf. C is `do_bprintf(s, sp, binbuf, idx,
-                // xs64(), xs64(), off)` and GCC evaluates call args
-                // right-to-left: the param-a xs64() draws SECOND.
-                // Match: b draws first, then a.
+            0 => {
+                // puts: prefix content in s
+                let off = lay_str(
+                    &mut r,
+                    ((x >> 8) as usize) % (SPSZ - 64),
+                    ((x >> 20) % 12) as usize,
+                );
+                let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
+                fold(&mut r.h, v as u64);
+            }
+            1 | 2 => {
+                // bprintf: the rung's function
                 let off = lay_str(
                     &mut r,
                     ((x >> 8) as usize) % (SPSZ - 64),
@@ -2136,10 +2214,14 @@ pub fn wrap_seqbuf_bprintf(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
                 );
                 fold(&mut r.h, words as u64);
                 fold(&mut r.h, v as u64);
+                fold_state(&mut r);
+                let h1 = fnv1a(&r.s.buf);
+                fold(&mut r.h, h1);
             }
-            2 | 3 => {
-                // plain printf into the same buffer (then bprintf
-                // appends)
+            3 => {
+                // plain printf, for contrast. C passes lay_str()
+                // inline as the last call arg; GCC evaluates args
+                // right-to-left, so lay_str draws first, then b, a.
                 let off = lay_str(
                     &mut r,
                     ((x >> 8) as usize) % (SPSZ - 64),
@@ -2150,15 +2232,46 @@ pub fn wrap_seqbuf_bprintf(seed: u64, bsz_i: i64, nops_i: i64) -> u64 {
                 let v = do_printf(&mut r.s, &r.strpool, (x >> 28) % 12, a, b, off);
                 fold(&mut r.h, v as u64);
             }
+            4 => {
+                // encoder into a tiny buffer: the would-be word
+                // count is the point
+                let nwords = ((x >> 8) % 3) as usize;
+                let off = lay_str(&mut r, ((x >> 40) as usize) % (SPSZ - 64), 5);
+                let words = vbin_printf(
+                    &mut r.binbuf[..nwords],
+                    b"x=%d y=%u %s",
+                    &[
+                        Arg::I((x >> 16) as i32 as i64),
+                        Arg::U((x >> 32) as u32 as u64),
+                        Arg::S(&r.strpool[off..]),
+                    ],
+                );
+                fold(&mut r.h, words as u64);
+            }
             _ => {
-                // puts into the buffer
+                // clear, then bprintf from empty
+                seq_buf_clear(&mut r.s);
                 let off = lay_str(
                     &mut r,
-                    (x >> 8) as usize % (SPSZ - 64),
+                    ((x >> 8) as usize) % (SPSZ - 64),
                     ((x >> 20) % 40) as usize,
                 );
-                let v = seq_buf_puts(&mut r.s, &r.strpool[off..]);
+                let b = xs64(&mut r.rng);
+                let a = xs64(&mut r.rng);
+                let (words, v) = do_bprintf(
+                    &mut r.s,
+                    &r.strpool,
+                    &mut r.binbuf,
+                    (x >> 28) % 12,
+                    a,
+                    b,
+                    off,
+                );
+                fold(&mut r.h, words as u64);
                 fold(&mut r.h, v as u64);
+                fold_state(&mut r);
+                let h1 = fnv1a(&r.s.buf);
+                fold(&mut r.h, h1);
             }
         }
     }
