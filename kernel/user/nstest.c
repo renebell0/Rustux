@@ -34,6 +34,7 @@ static long sys_unshare(long fl) { return syscall(272, fl); }
 static long pfd_open(pid_t p) { return syscall(434, p, 0); }
 
 #define CLONE_NEWNS   0x00020000
+#define CLONE_NEWCGROUP 0x02000000
 #define CLONE_NEWUTS  0x04000000
 #define CLONE_NEWIPC  0x08000000
 #define CLONE_NEWUSER 0x10000000
@@ -85,7 +86,7 @@ static int spin_thr(void *a) {
 }
 
 int main(void) {
-    const char *kinds[] = { "uts", "ipc", "net", "mnt", "pid" };
+    const char *kinds[] = { "uts", "ipc", "net", "mnt", "pid", "user" };
     char lk[160], p[96];
 
     // Private uts copy: sibling suite tasks sethostname on the shared
@@ -93,17 +94,19 @@ int main(void) {
     sys_unshare(CLONE_NEWUTS);
 
     // ---- A: /proc/self/ns enumeration + link text ---------------
-    check(dir_has_all("/proc/self/ns", kinds, 5),
-          "getdents /proc/self/ns lists all five kinds");
+    check(dir_has_all("/proc/self/ns", kinds, 6),
+          "getdents /proc/self/ns lists all six kinds");
     readlink0("/proc/self/ns/uts", lk, sizeof lk);
     check(strncmp(lk, "ns:uts:[", 7) == 0, "uts link is ns:uts:[ino]");
     readlink0("/proc/self/ns/pid", lk, sizeof lk);
     check(strncmp(lk, "ns:pid:[", 7) == 0, "pid link is ns:pid:[ino]");
     readlink0("/proc/self/ns/net", lk, sizeof lk);
     check(strncmp(lk, "ns:net:[", 7) == 0, "net link is ns:net:[ino]");
-    // A bogus kind name is not an ns entry.
-    check(open("/proc/self/ns/user", O_RDONLY) < 0,
-          "ns/user does not exist");
+    // The user kind exists now (run-608, U1).
+    check(open("/proc/self/ns/user", O_RDONLY) >= 0,
+          "ns/user exists");
+    readlink0("/proc/self/ns/user", lk, sizeof lk);
+    check(strncmp(lk, "ns:user:[", 8) == 0, "user link is ns:user:[ino]");
     check(open("/proc/self/ns/uts/extra", O_RDONLY) < 0,
           "ns/uts/extra does not exist");
 
@@ -116,7 +119,7 @@ int main(void) {
               && (st.st_mode & 07777) == 0444,
               "nsfd stats S_IFREG|0444");
         unsigned int nt = 0;
-        check(ioctl(ufd, 0xb701, &nt) == 0 && nt == CLONE_NEWUTS,
+        check(ioctl(ufd, 0xb703, &nt) == 0 && nt == CLONE_NEWUTS,
               "NS_GET_NSTYPE reports CLONE_NEWUTS");
         errno = 0;
         check(read(ufd, lk, 8) == -1 && errno == EINVAL,
@@ -139,7 +142,9 @@ int main(void) {
               "setns explicit matching type ok");
         check(sys_setns(ufd, 0) == 0, "setns nstype=0 ok");
     }
-    // Self-join every kind — exercises install for all five tables.
+    // Self-join every kind except USER — exercises install for the
+    // five tables. USER self-join is EINVAL upstream (joining your
+    // own userns is refused), checked separately below.
     for (int i = 0; i < 5; i++) {
         sprintf(p, "/proc/self/ns/%s", kinds[i]);
         int f = open(p, O_RDONLY);
@@ -148,6 +153,16 @@ int main(void) {
             errno = 0;
             check(sys_setns(f, 0) == 0, "setns self kind ok");
             close(f);
+        }
+    }
+    {
+        int uf = open("/proc/self/ns/user", O_RDONLY);
+        check(uf >= 0, "open self user nsfd");
+        if (uf >= 0) {
+            errno = 0;
+            check(sys_setns(uf, 0) == -1 && errno == EINVAL,
+                  "setns own userns EINVAL");
+            close(uf);
         }
     }
 
@@ -171,7 +186,7 @@ int main(void) {
         check(sys_setns(pfd, 0) == -1 && errno == EINVAL,
               "pidfd setns flags=0 EINVAL");
         errno = 0;
-        check(sys_setns(pfd, CLONE_NEWUTS | CLONE_NEWUSER) == -1
+        check(sys_setns(pfd, CLONE_NEWUTS | CLONE_NEWCGROUP) == -1
               && errno == EINVAL,
               "pidfd unimplemented kind bit EINVAL");
         errno = 0;
@@ -419,7 +434,7 @@ int main(void) {
             uint32_t ns_type, spare2;
             uint64_t user_ns_id;
         } req;
-        // Sized for the worst-case listns enumeration (5 kinds x
+        // Sized for the worst-case listns enumeration (6 kinds x
         // MAX_TASKS slots) — see the covers-all-kinds probe below.
         static uint64_t ids[1200];
         memset(&req, 0, sizeof req);
@@ -443,23 +458,24 @@ int main(void) {
               "listns spare2 EINVAL");
         req.spare2 = 0;
         // all types, init userns visible: every boot slot lists.
-        // The buffer must cover the worst case — 5 kinds x MAX_TASKS
+        // The buffer must cover the worst case — 6 kinds x MAX_TASKS
         // slots — or kind-major ordering starves the last kinds
         // under concurrent suite load.
-        long n = syscall(470, &req, ids, 1150, 0);
-        check(n >= 5, "listns all returns boot slots");
-        int kinds[5] = {0};
+        long n = syscall(470, &req, ids, 1200, 0);
+        check(n >= 6, "listns all returns boot slots");
+        int kinds[6] = {0};
         uint64_t prev = 0;
         int sorted = 1;
         for (long i = 0; i < n; i++) {
             int k = (int)(ids[i] >> 32);
-            if (k < 0 || k > 4 || ids[i] <= prev) sorted = 0;
+            if (k < 0 || k > 5 || ids[i] <= prev) sorted = 0;
             prev = ids[i];
-            if (k >= 0 && k <= 4) kinds[k]++;
+            if (k >= 0 && k <= 5) kinds[k]++;
         }
         check(sorted, "listns ids sorted unique kinds");
-        check(kinds[0] && kinds[1] && kinds[2] && kinds[3] && kinds[4],
-              "listns covers all five kinds");
+        check(kinds[0] && kinds[1] && kinds[2] && kinds[3] && kinds[4]
+              && kinds[5],
+              "listns covers all six kinds");
         // ns_type filter: MNT only (1<<17), PID only (1<<29)
         req.ns_type = 1u << 17;
         n = syscall(470, &req, ids, 64, 0);

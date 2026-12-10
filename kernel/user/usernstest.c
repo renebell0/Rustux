@@ -1,0 +1,577 @@
+// userns test — user namespaces (run-608, U1):
+//   unshare/clone CLONE_NEWUSER unprivileged, parent-written
+//   uid_map/gid_map/setgroups, caps-by-creator (capget), nested
+//   creation (R12), parse/permission EINVAL/EPERM, ns/user +
+//   NS_GET_* ioctls, setns(USER), R11 EACCES. Forked sections
+//   report via exit status; exit = failures. Map writes always
+//   target CLONE-born children (parent-write to an unshare-born
+//   child EPERMs on the host, R14 — Rustux does not reproduce it).
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <stdint.h>
+
+static int fails = 0;
+#define check(c) do { if (!(c)) { \
+    printf("FAIL: %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } \
+} while (0)
+#define CCHK(c, w) do { if (!(c)) { printf("FAIL(child): %s\n", w); cf++; } } while (0)
+
+#define CLONE_NEWUSER 0x10000000
+#define CLONE_NEWUTS  0x04000000
+#define CLONE_NEWNS   0x00020000
+#define NS_GET_USERNS    0xb701
+#define NS_GET_PARENT    0xb702
+#define NS_GET_NSTYPE    0xb703
+#define NS_GET_OWNER_UID 0xb704
+
+static long sys_unshare(long fl) { return syscall(272, fl); }
+static long sys_setns(long fd, long fl) { return syscall(308, fd, fl); }
+
+struct cap_hdr { uint32_t ver; int pid; };
+struct cap_dat { uint32_t eff, prm, inh; };
+
+// capget self: returns eff/prm word pairs (v2 layout).
+static int capget_self(uint32_t *eff_lo, uint32_t *eff_hi,
+                       uint32_t *prm_lo, uint32_t *prm_hi) {
+    struct cap_hdr h = { 0x20080522, 0 };
+    struct cap_dat d[2];
+    memset(d, 0, sizeof d);
+    if (syscall(SYS_capget, &h, d) != 0) return -1;
+    *eff_lo = d[0].eff; *eff_hi = d[1].eff;
+    *prm_lo = d[0].prm; *prm_hi = d[1].prm;
+    return 0;
+}
+
+static int read_all(const char *path, char *buf, size_t n) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    size_t r = fread(buf, 1, n - 1, f);
+    buf[r] = 0;
+    fclose(f);
+    return (int)r;
+}
+
+// Write `data` to `path` (O_WRONLY, fresh open); returns the
+// write(2) result and the errno in *err.
+static long write_path(const char *path, const char *data, int *err) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) { *err = errno; return -1; }
+    errno = 0;
+    ssize_t w = write(fd, data, strlen(data));
+    *err = errno;
+    close(fd);
+    return (long)w;
+}
+
+static void map_path(char *out, size_t n, pid_t pid, const char *leaf) {
+    snprintf(out, n, "/proc/%d/%s", (int)pid, leaf);
+}
+
+static int status_uids(const char *st, unsigned *r, unsigned *e,
+                       unsigned *s, unsigned *f) {
+    const char *p = strstr(st, "Uid:\t");
+    if (!p) return 0;
+    return sscanf(p + 5, "%u %u %u %u", r, e, s, f) == 4;
+}
+
+// A clone-born child that blocks on `rd` until the parent has
+// written its maps, then runs `body(cf)` and exits with cf.
+// The parent drives it with: write(go, "x", 1) then waitpid.
+static volatile int spin_go;
+struct child_ctx {
+    int rd;      // parent->child go pipe (read end)
+    int wr;      // child->parent report pipe (write end)
+    int (*body)(int *cf);
+    pid_t pid;
+};
+static int clone_child_fn(void *arg) {
+    struct child_ctx *c = arg;
+    int cf = 0;
+    char b = 0;
+    if (read(c->rd, &b, 1) != 1) cf++;
+    else if (c->body) cf += c->body(&cf);
+    (void)!write(c->wr, &cf, 1);
+    close(c->rd);
+    close(c->wr);
+    return cf;
+}
+
+static pid_t spawn_mapped_child(struct child_ctx *c, int (*body)(int *cf)) {
+    static char stk[65536];
+    int go[2], rep[2];
+    if (pipe(go) != 0 || pipe(rep) != 0) return -1;
+    c->rd = go[0];
+    c->wr = rep[1];
+    c->body = body;
+    pid_t p = clone(clone_child_fn, stk + sizeof stk,
+                    CLONE_NEWUSER | SIGCHLD, c, 0, 0, 0);
+    if (p < 0) {
+        close(go[0]); close(go[1]); close(rep[0]); close(rep[1]);
+        return -1;
+    }
+    c->pid = p;
+    close(go[0]);
+    close(rep[1]);
+    c->rd = go[1]; // parent's write end (go)
+    c->wr = rep[0]; // parent's read end (report)
+    return p;
+}
+
+// Parent side: write uid_map/gid_map/setgroups for `pid` with the
+// standard single-extent own-id maps (lower = `lower`).
+static int write_maps(pid_t pid, unsigned lower, int with_deny) {
+    char p[64], m[64];
+    int e;
+    map_path(p, sizeof p, pid, "uid_map");
+    snprintf(m, sizeof m, "0 %u 1", lower);
+    if (write_path(p, m, &e) != (long)strlen(m) || e != 0) return -1;
+    if (with_deny) {
+        map_path(p, sizeof p, pid, "setgroups");
+        if (write_path(p, "deny", &e) != 4 || e != 0) return -1;
+    }
+    map_path(p, sizeof p, pid, "gid_map");
+    snprintf(m, sizeof m, "0 %u 1", lower);
+    if (write_path(p, m, &e) != (long)strlen(m) || e != 0) return -1;
+    return 0;
+}
+
+static int release_child(struct child_ctx *c, int *cf_out) {
+    char b = 'x';
+    (void)!write(c->rd, &b, 1);
+    close(c->rd);
+    int got = -1;
+    if (read(c->wr, &got, 1) != 1) got = -1;
+    close(c->wr);
+    int st;
+    if (waitpid(c->pid, &st, 0) != c->pid) return -1;
+    if (cf_out) *cf_out = got;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0 && got == 0) ? 0 : -1;
+}
+
+// ---- bodies: run inside the mapped child -------------------------
+
+// Root-parent's child: euid 0 in-ns, full caps, host uts EPERM
+// until it unshares UTS, then sethostname works on its own uts.
+static int body_rootchild(int *cf) {
+    (void)cf;
+    int f = 0;
+    if (getuid() != 0) f++;
+    if (geteuid() != 0) f++;
+    if (getgid() != 0) f++;
+    if (getegid() != 0) f++;
+    uint32_t el, eh, pl, ph;
+    if (capget_self(&el, &eh, &pl, &ph) != 0) f++;
+    else if (el != 0xffffffffu || eh != 0x1ff || pl != 0xffffffffu || ph != 0x1ff) f++;
+    char st[2048];
+    if (read_all("/proc/self/status", st, sizeof st) <= 0) f++;
+    else {
+        unsigned r, e, s, fu;
+        if (!status_uids(st, &r, &e, &s, &fu)) f++;
+        else if (r != 0 || e != 0 || s != 0 || fu != 0) f++;
+    }
+    // sethostname on the HOST uts ns EPERMs (walk-up rule).
+    errno = 0;
+    if (sethostname("x", 1) == 0 || errno != EPERM) f++;
+    // Unshare UTS, then the name is ours to set.
+    if (sys_unshare(CLONE_NEWUTS) != 0) f++;
+    else if (sethostname("uchild", 6) != 0) f++;
+    // Nested NEWUSER creation succeeds (both ids mapped, R12);
+    // the nested ns starts unmapped.
+    if (sys_unshare(CLONE_NEWUSER) != 0) f++;
+    else if (getuid() != 65534) f++;
+    // setgroups(2) is EPERM after the gid map (deny written).
+    errno = 0;
+    if (syscall(SYS_setgroups, 0L, NULL) == 0 || errno != EPERM) f++;
+    return f;
+}
+
+// Nobody-parent's child: euid 0 in-ns, ZERO caps, host uts EPERM,
+// unshare(NEWUTS) EPERM. Nested NEWUSER creation SUCCEEDS here —
+// both euid and egid are mapped (R12) — and the nested ns starts
+// unmapped (getuid 65534).
+static int body_nobodychild(int *cf) {
+    (void)cf;
+    int f = 0;
+    if (getuid() != 0) f++;
+    if (getgid() != 0) f++;
+    uint32_t el, eh, pl, ph;
+    if (capget_self(&el, &eh, &pl, &ph) != 0) f++;
+    else if (el != 0 || eh != 0 || pl != 0 || ph != 0) f++;
+    errno = 0;
+    if (sethostname("x", 1) == 0 || errno != EPERM) f++;
+    errno = 0;
+    if (sys_unshare(CLONE_NEWUTS) == 0 || errno != EPERM) f++;
+    // Nested creation is allowed (both ids mapped); the nested ns
+    // starts empty, so the child reads overflow there.
+    if (sys_unshare(CLONE_NEWUSER) != 0) f++;
+    else if (getuid() != 65534) f++;
+    // setgroups(2) EPERM after the gid map (deny written).
+    errno = 0;
+    if (syscall(SYS_setgroups, 0L, NULL) == 0 || errno != EPERM) f++;
+    return f;
+}
+
+// Mapped child for the R11 EACCES probe: a 0600 file owned by uid
+// 0 outside must EACCES; one owned by 65534 (created here) opens.
+static int body_r11(int *cf) {
+    (void)cf;
+    int f = 0;
+    errno = 0;
+    int fd = open("/t_u0600", O_RDONLY);
+    if (fd >= 0 || errno != EACCES) f++;
+    if (fd >= 0) close(fd);
+    fd = open("/t_n0600", O_CREAT | O_WRONLY, 0600);
+    if (fd < 0) f++;
+    else {
+        close(fd);
+        fd = open("/t_n0600", O_RDONLY);
+        if (fd < 0) f++;
+        else close(fd);
+    }
+    return f;
+}
+
+// Mapped child for the ns/user + ioctl probes.
+static int body_nsioctl(int *cf) {
+    (void)cf;
+    int f = 0;
+    int ufd = open("/proc/self/ns/user", O_RDONLY);
+    if (ufd < 0) f++;
+    else {
+        unsigned int nt = 0;
+        if (ioctl(ufd, NS_GET_NSTYPE, &nt) != 0 || nt != CLONE_NEWUSER) f++;
+        int u2 = ioctl(ufd, NS_GET_USERNS);
+        if (u2 < 0) f++;
+        else close(u2);
+        int par = ioctl(ufd, NS_GET_PARENT);
+        if (par < 0) f++;
+        else {
+            // The parent userns is the init ns: its NSTYPE is also
+            // CLONE_NEWUSER and its owner is uid 0 (root creator).
+            unsigned int pnt = 0;
+            if (ioctl(par, NS_GET_NSTYPE, &pnt) != 0 || pnt != CLONE_NEWUSER) f++;
+            close(par);
+        }
+        uint32_t owner = 0xffffffffu;
+        if (ioctl(ufd, NS_GET_OWNER_UID, &owner) != 0 || owner != 0) f++;
+        close(ufd);
+    }
+    // setns into our OWN userns is EINVAL.
+    int uf2 = open("/proc/self/ns/user", O_RDONLY);
+    if (uf2 < 0) f++;
+    else {
+        errno = 0;
+        if (sys_setns(uf2, 0) == 0 || errno != EINVAL) f++;
+        close(uf2);
+    }
+    return f;
+}
+
+// Mapped child with a TWO-extent parent map: spawns B itself and
+// writes B's maps — a lower range crossing both extents EPERMs
+// (single-extent containment), a range inside one extent lands.
+static int body_two_extent(int *cf) {
+    (void)cf;
+    int f = 0, e = 0;
+    if (getuid() != 0) f++;
+    struct child_ctx cb;
+    pid_t b = spawn_mapped_child(&cb, NULL);
+    if (b <= 0) return f + 1;
+    char bp[64];
+    map_path(bp, sizeof bp, b, "uid_map");
+    // Lower [0,2) crosses our two extents -> EPERM.
+    if (write_path(bp, "0 0 2", &e) != -1 || e != EPERM) f++;
+    // Single-extent inside the first -> OK.
+    if (write_path(bp, "0 0 1", &e) != 5) f++;
+    int bcf = -1;
+    if (release_child(&cb, &bcf) != 0) f++;
+    return f;
+}
+
+int main(void) {
+    char buf[256];
+    int e;
+
+    // ---- A: unshare(CLONE_NEWUSER) as root, in a forked child ----
+    {
+        pid_t c = fork();
+        check(c >= 0);
+        if (c == 0) {
+            int cf = 0;
+            if (sys_unshare(CLONE_NEWUSER) != 0) cf++;
+            else {
+                if (getuid() != 65534) cf++;
+                if (geteuid() != 65534) cf++;
+                if (read_all("/proc/self/uid_map", buf, sizeof buf) != 0) cf++;
+                if (read_all("/proc/self/gid_map", buf, sizeof buf) != 0) cf++;
+                if (read_all("/proc/self/setgroups", buf, sizeof buf) <= 0
+                    || strcmp(buf, "allow\n") != 0) cf++;
+                char st[2048];
+                if (read_all("/proc/self/status", st, sizeof st) <= 0) cf++;
+                else {
+                    unsigned r, ee, s, fu;
+                    if (!status_uids(st, &r, &ee, &s, &fu)) cf++;
+                    else if (r != 65534 || ee != 65534 || s != 65534 || fu != 65534) cf++;
+                }
+                // Caps survive unshare (root's bools are kept).
+                uint32_t el, eh, pl, ph;
+                if (capget_self(&el, &eh, &pl, &ph) != 0) cf++;
+                else if (el != 0xffffffffu || eh != 0x1ff) cf++;
+                // sethostname on the host uts ns EPERMs.
+                errno = 0;
+                if (sethostname("x", 1) == 0 || errno != EPERM) cf++;
+                // Nested creation from an UNMAPPED ns EPERMs (R12:
+                // euid 65534 has no mapping in the fresh ns).
+                errno = 0;
+                if (sys_unshare(CLONE_NEWUSER) == 0 || errno != EPERM) cf++;
+            }
+            _exit(cf);
+        }
+        int st;
+        check(waitpid(c, &st, 0) == c);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    // ---- B: root parent writes maps for a clone-born child -------
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_rootchild);
+        check(p > 0);
+        if (p > 0) {
+            check(write_maps(p, 0, 1) == 0);
+            // Double write EPERMs.
+            char mp[64];
+            map_path(mp, sizeof mp, p, "uid_map");
+            check(write_path(mp, "0 0 1", &e) == -1 && e == EPERM);
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- C: parse EINVALs on one fresh child, then a valid write --
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_rootchild);
+        check(p > 0);
+        if (p > 0) {
+            char mp[64];
+            map_path(mp, sizeof mp, p, "uid_map");
+            check(write_path(mp, "4294967295 0 1", &e) == -1 && e == EINVAL);
+            check(write_path(mp, "0 4294967295 1", &e) == -1 && e == EINVAL);
+            check(write_path(mp, "1 0 4294967295", &e) == -1 && e == EINVAL);
+            check(write_path(mp, "0 0 1 2", &e) == -1 && e == EINVAL);
+            check(write_path(mp, "\n", &e) == -1 && e == EINVAL);
+            // Failed parses install nothing — a valid write lands.
+            check(write_maps(p, 0, 1) == 0);
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- D: nobody parent: unshare OK, maps, zero caps -----------
+    {
+        int fd = open("/t_u0600", O_CREAT | O_WRONLY, 0600);
+        if (fd >= 0) close(fd);
+        pid_t n = fork();
+        check(n >= 0);
+        if (n == 0) {
+            int cf = 0;
+            // setgid BEFORE setuid: setuid drops the caps.
+            if (setgid(65534) != 0) cf++;
+            if (setuid(65534) != 0) cf++;
+            if (getuid() != 65534) cf++;
+            // Unprivileged unshare (R1) in a plain forked child.
+            pid_t u = fork();
+            if (u == 0) {
+                int uf = 0;
+                if (sys_unshare(CLONE_NEWUSER) != 0) uf++;
+                else if (getuid() != 65534) uf++;
+                _exit(uf);
+            }
+            int ust;
+            if (waitpid(u, &ust, 0) != u
+                || !WIFEXITED(ust) || WEXITSTATUS(ust) != 0) cf++;
+            // Clone-born grandchild, parent-written maps.
+            struct child_ctx cx;
+            pid_t p = spawn_mapped_child(&cx, body_nobodychild);
+            if (p <= 0) cf++;
+            else {
+                // gid_map without deny EPERMs for the unprivileged.
+                char gp[64];
+                map_path(gp, sizeof gp, p, "gid_map");
+                if (write_path(gp, "0 65534 1", &e) != -1 || e != EPERM) cf++;
+                if (write_maps(p, 65534, 1) != 0) cf++;
+                int gcf = -1;
+                if (release_child(&cx, &gcf) != 0) cf++;
+            }
+            // R11: the nobody child itself EACCESes the root file.
+            errno = 0;
+            int rfd = open("/t_u0600", O_RDONLY);
+            if (rfd >= 0 || errno != EACCES) cf++;
+            if (rfd >= 0) close(rfd);
+            _exit(cf);
+        }
+        int st;
+        check(waitpid(n, &st, 0) == n);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    // ---- E: R11 — mapped nobody-child vs root-owned 0600 ---------
+    {
+        struct child_ctx cx;
+        // The grandchild is created by a nobody parent, so reuse
+        // the D pattern inline: fork a nobody, it spawns the child.
+        pid_t n = fork();
+        check(n >= 0);
+        if (n == 0) {
+            int cf = 0;
+            if (setgid(65534) != 0) cf++;
+            if (setuid(65534) != 0) cf++;
+            pid_t p = spawn_mapped_child(&cx, body_r11);
+            if (p <= 0) cf++;
+            else {
+                if (write_maps(p, 65534, 1) != 0) cf++;
+                int gcf = -1;
+                if (release_child(&cx, &gcf) != 0) cf++;
+            }
+            unlink("/t_n0600");
+            _exit(cf);
+        }
+        int st;
+        check(waitpid(n, &st, 0) == n);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        unlink("/t_u0600");
+    }
+
+    // ---- F: ns/user + ioctls + setns-own EINVAL -------------------
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_nsioctl);
+        check(p > 0);
+        if (p > 0) {
+            check(write_maps(p, 0, 1) == 0);
+            // From the parent (init ns): OWNER_UID is the creator's
+            // kuid — 0 for this root-created child.
+            char up[64];
+            snprintf(up, sizeof up, "/proc/%d/ns/user", (int)p);
+            int ufd = open(up, O_RDONLY);
+            check(ufd >= 0);
+            if (ufd >= 0) {
+                uint32_t owner = 0xffffffffu;
+                check(ioctl(ufd, NS_GET_OWNER_UID, &owner) == 0
+                      && owner == 0);
+                unsigned int nt = 0;
+                check(ioctl(ufd, NS_GET_NSTYPE, &nt) == 0
+                      && nt == CLONE_NEWUSER);
+                int par = ioctl(ufd, NS_GET_PARENT);
+                check(par >= 0);
+                if (par >= 0) {
+                    // Parent is the init ns: OWNER_UID 0 there too.
+                    uint32_t powner = 0xffffffffu;
+                    check(ioctl(par, NS_GET_OWNER_UID, &powner) == 0
+                          && powner == 0);
+                    close(par);
+                }
+                close(ufd);
+            }
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- G: two-extent parent map — crossing lower EPERMs --------
+    // A is a mapped child (two-extent uid/gid maps, written by the
+    // root parent); its body spawns B and writes B's maps itself.
+    {
+        struct child_ctx ca;
+        pid_t a = spawn_mapped_child(&ca, body_two_extent);
+        check(a > 0);
+        if (a > 0) {
+            char mp[64];
+            map_path(mp, sizeof mp, a, "uid_map");
+            check(write_path(mp, "0 0 1\n1 1000 1", &e)
+                      == (long)strlen("0 0 1\n1 1000 1"));
+            map_path(mp, sizeof mp, a, "setgroups");
+            check(write_path(mp, "deny", &e) == 4);
+            map_path(mp, sizeof mp, a, "gid_map");
+            check(write_path(mp, "0 0 1\n1 1000 1", &e)
+                      == (long)strlen("0 0 1\n1 1000 1"));
+            int cf = -1;
+            check(release_child(&ca, &cf) == 0);
+        }
+    }
+
+    // ---- H: setns(USER) into a live child ns ----------------------
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_rootchild);
+        check(p > 0);
+        if (p > 0) {
+            check(write_maps(p, 0, 1) == 0);
+            pid_t j = fork();
+            check(j >= 0);
+            if (j == 0) {
+                int cf = 0;
+                char up[64];
+                snprintf(up, sizeof up, "/proc/%d/ns/user", (int)p);
+                int ufd = open(up, O_RDONLY);
+                if (ufd < 0) cf++;
+                else {
+                    if (sys_setns(ufd, 0) != 0) cf++;
+                    else if (getuid() != 0) cf++;
+                    close(ufd);
+                }
+                _exit(cf);
+            }
+            int jst;
+            check(waitpid(j, &jst, 0) == j);
+            check(WIFEXITED(jst) && WEXITSTATUS(jst) == 0);
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- I: setgroups write rules on a fresh child ----------------
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_rootchild);
+        check(p > 0);
+        if (p > 0) {
+            char sp[64], gp[64];
+            map_path(sp, sizeof sp, p, "setgroups");
+            // "allow" while the flag is set is a no-op OK.
+            check(write_path(sp, "allow", &e) == 5);
+            // Junk EINVALs.
+            check(write_path(sp, "maybe", &e) == -1 && e == EINVAL);
+            // "deny" clears the flag; "allow" after deny EPERMs.
+            check(write_path(sp, "deny", &e) == 4);
+            check(write_path(sp, "allow", &e) == -1 && e == EPERM);
+            // gid_map now installs (flag cleared, own-egid single).
+            map_path(gp, sizeof gp, p, "gid_map");
+            check(write_path(gp, "0 0 1", &e) == 5);
+            // "deny" after the gid map EPERMs.
+            check(write_path(sp, "deny", &e) == -1 && e == EPERM);
+            // uid_map still installs (it was never written).
+            char mp[64];
+            map_path(mp, sizeof mp, p, "uid_map");
+            check(write_path(mp, "0 0 1", &e) == 5);
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    printf("usernstest: %d failures, done\n", fails);
+    return fails;
+}
