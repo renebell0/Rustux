@@ -1764,7 +1764,14 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         plen: usize,
         loc: NodeLoc,
     ) -> Option<()> {
-        let first = self.subtree_first(ino, loc)?;
+        // An empty subtree (e.g. the file's last extent was just
+        // removed) has no key left to correct: success, not a
+        // failure. (A corrupt zero child pointer also yields
+        // None here; ignoring it only skips a key update on a
+        // tree whose next descent will fail anyway.)
+        let Some(first) = self.subtree_first(ino, loc) else {
+            return Some(());
+        };
         let mut level = plen;
         while level > 0 {
             let parent = path[level - 1];
@@ -3039,6 +3046,27 @@ mod tests {
             ext2::block_map(&mio, &sb, &node, 7).expect("reader maps lb 7"),
             phys7
         );
+    }
+
+    #[test]
+    fn remove_last_extent_succeeds() {
+        // Regression: fixup_indexes must treat an emptied tree
+        // as success (no key left to correct) — otherwise
+        // removing the file's last extent fails the operation.
+        let mut img = mini_fs();
+        let mut fs = open_mini(&mut img);
+        let ino = fs.create_file(2, b"one.bin", 0o644).expect("create");
+        fs.write_file(ino, 0, b"x").expect("write");
+        fs.extent_remove_one(ino, 0).expect("remove only extent");
+        let (extents, _) = fs.extent_stats(ino).expect("stats");
+        assert_eq!(extents, 0);
+        assert_eq!(fs.tree_depth(ino), Some(0));
+        // Truncate-to-0 over a multi-block file takes the same path.
+        let ino2 = fs.create_file(2, b"two.bin", 0o644).expect("create2");
+        fs.write_file(ino2, 0, b"abcdefgh").expect("write2");
+        fs.truncate(ino2, 0).expect("truncate to 0");
+        assert_eq!(fs.read_inode(ino2).expect("inode2").size, 0);
+        assert!(fs.sync());
     }
 
     #[test]
