@@ -2683,14 +2683,32 @@ pub fn scsi_passthrough(i: usize, cdb: &[u8], wr: bool, buf: &mut [u8], sense: &
 const DEV_SND: u16 = 0x1059;
 /// VIRTIO_SND_R_PCM_INFO — query_info for PCM stream records.
 const SND_R_PCM_INFO: u32 = 0x0100;
+/// VIRTIO_SND_R_PCM_SET_PARAMS — configure a stream (24B request).
+pub const SND_R_PCM_SET_PARAMS: u32 = 0x0101;
+/// VIRTIO_SND_R_PCM_PREPARE — arm a configured stream.
+pub const SND_R_PCM_PREPARE: u32 = 0x0102;
+/// VIRTIO_SND_R_PCM_RELEASE — free a configured stream.
+pub const SND_R_PCM_RELEASE: u32 = 0x0103;
+/// VIRTIO_SND_R_PCM_START — start a prepared stream.
+pub const SND_R_PCM_START: u32 = 0x0104;
+/// VIRTIO_SND_R_PCM_STOP — stop a running/paused stream.
+pub const SND_R_PCM_STOP: u32 = 0x0105;
 /// VIRTIO_SND_S_OK — control-response status.
-const SND_S_OK: u32 = 0x8000;
+pub const SND_S_OK: u32 = 0x8000;
 
 /// The control virtqueue + its staging page, kept for the PCM
 /// command paths the streaming rung adds. Probe issues PCM_INFO
 /// synchronously and then the queue idles.
 static mut SND_CTRL: Option<Vq> = None;
 static mut SND_CTRL_PA: u64 = 0;
+/// Event (1), TX (2) and RX (3) virtqueues, set up by probe
+/// alongside the control queue. The event queue is posted with 4
+/// empty 8-byte buffers at probe (spec conformance — no jack
+/// events are expected with audiodev none).
+static mut SND_EVENT: Option<Vq> = None;
+static mut SND_TX: Option<Vq> = None;
+static mut SND_RX: Option<Vq> = None;
+static mut SND_EVT_PA: u64 = 0;
 
 /// virtio device ordinal in PCI scan order — upstream names them
 /// virtio0, virtio1, ... for the longname's /virtioN suffix.
@@ -2752,11 +2770,41 @@ pub fn snd_probe() -> bool {
         cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
         return false;
     };
+    // All four virtio-snd queues exist before DRIVER_OK: the
+    // device only accepts the extra queues while negotiating.
+    let Some(evq) = Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 1) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    let Some(txq) = Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 2) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    let Some(rxq) = Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 3) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    let Some(evt_page) = kalloc::alloc_frames(0) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
     cw8(vc.common + C_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
     // SAFETY: init-time single-threaded; page is our DMA block.
     unsafe {
         *core::ptr::addr_of_mut!(SND_CTRL) = Some(ctrl);
         *core::ptr::addr_of_mut!(SND_CTRL_PA) = page;
+        *core::ptr::addr_of_mut!(SND_EVENT) = Some(evq);
+        *core::ptr::addr_of_mut!(SND_TX) = Some(txq);
+        *core::ptr::addr_of_mut!(SND_RX) = Some(rxq);
+        *core::ptr::addr_of_mut!(SND_EVT_PA) = evt_page;
+    }
+    // Post 4 empty event buffers (8B each) and kick once.
+    if let Some(eq) = unsafe { (*core::ptr::addr_of_mut!(SND_EVENT)).as_ref() } {
+        for s in 0..4usize {
+            eq.put_desc(s, evt_page + s as u64 * 8, 8, DESC_WRITE, 0);
+            eq.avail_push(s as u16);
+        }
+        eq.notify();
     }
     if nstreams == 0 {
         crate::log::printk(format_args!("rustux: virtio: snd no streams"));
@@ -2853,6 +2901,10 @@ pub fn snd_probe() -> bool {
             continue;
         }
         card.pcms[pi].streams[dir as usize] = true;
+        // The virtio ordinal `i` is the stream id the control
+        // requests address; caps come from the 32B info record.
+        card.pcms[pi].stream_id[dir as usize] = i as u32;
+        card.pcms[pi].caps[dir as usize] = klib::snd_pcm::Caps::from_info(inf);
         crate::log::printk(format_args!(
             "rustux: virtio: snd sid {i} nid {nid} {}",
             if dir == 0 { "playback" } else { "capture" }
@@ -2868,6 +2920,165 @@ pub fn snd_probe() -> bool {
             card.npcms
         )),
         None => crate::log::printk(format_args!("rustux: virtio: snd card table full")),
+    }
+    true
+}
+
+// -------------------------------------------------------------------
+// virtio-snd PCM transport (streaming rung): control requests,
+// TX submit, RX post/drain. All synchronous — the kernel is
+// single-threaded here, so the control queue's descs 0/1 and the
+// TX queue's descs 0/1/2 are reused after each poll_once().
+// -------------------------------------------------------------------
+
+/// A bare control request {code, stream_id} (8B hdr) with an 8B
+/// status reply at +2048. Returns true only on VIRTIO_SND_S_OK.
+pub fn snd_pcm_cmd(code: u32, stream_id: u32) -> bool {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_CTRL)).as_mut() }) else {
+        return false;
+    };
+    let pa = unsafe { *core::ptr::addr_of!(SND_CTRL_PA) };
+    if pa == 0 {
+        return false;
+    }
+    let va = mm::pmap(pa);
+    // SAFETY: request at +0 (16B), reply at +2048 — inside the page.
+    unsafe {
+        (va as *mut u32).write_volatile(code);
+        ((va + 4) as *mut u32).write_volatile(stream_id);
+        ((va + 8) as *mut u64).write_volatile(0);
+        ((va + 2048) as *mut u64).write_volatile(0);
+    }
+    q.put_desc(0, pa, 16, DESC_NEXT, 1);
+    q.put_desc(1, pa + 2048, 8, DESC_WRITE, 0);
+    if !q.poll_once(0) {
+        return false;
+    }
+    // SAFETY: reply region the device just wrote.
+    let status = unsafe { ((va + 2048) as *const u32).read_volatile() };
+    status == SND_S_OK
+}
+
+/// SET_PARAMS for a stream: 24B request (hdr + buffer/period
+/// bytes + features 0 + channels/format/rate). The chosen values
+/// already passed the klib refine, so a refusal here is a device
+/// error, not a bad request.
+pub fn snd_set_params(stream_id: u32, c: &klib::snd_pcm::Chosen) -> bool {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_CTRL)).as_mut() }) else {
+        return false;
+    };
+    let pa = unsafe { *core::ptr::addr_of!(SND_CTRL_PA) };
+    if pa == 0 {
+        return false;
+    }
+    let va = mm::pmap(pa);
+    // SAFETY: request at +0 (24B), reply at +2048 — inside the page.
+    unsafe {
+        (va as *mut u32).write_volatile(SND_R_PCM_SET_PARAMS);
+        ((va + 4) as *mut u32).write_volatile(stream_id);
+        ((va + 8) as *mut u32).write_volatile(c.buffer_bytes);
+        ((va + 12) as *mut u32).write_volatile(c.period_bytes);
+        ((va + 16) as *mut u32).write_volatile(0); // features: none
+        ((va + 20) as *mut u8).write_volatile(c.channels as u8);
+        ((va + 21) as *mut u8).write_volatile(klib::snd_pcm::virtio_format(c.fmt));
+        ((va + 22) as *mut u8).write_volatile(klib::snd_pcm::virtio_rate(c.rate));
+        ((va + 23) as *mut u8).write_volatile(0);
+        ((va + 2048) as *mut u64).write_volatile(0);
+    }
+    q.put_desc(0, pa, 24, DESC_NEXT, 1);
+    q.put_desc(1, pa + 2048, 8, DESC_WRITE, 0);
+    if !q.poll_once(0) {
+        return false;
+    }
+    let status = unsafe { ((va + 2048) as *const u32).read_volatile() };
+    status == SND_S_OK
+}
+
+/// Submit one playback period: desc chain hdr(4B stream id) +
+/// data(period_bytes) + status(8B) at the staging page. Returns
+/// the device latency_bytes on S_OK, else EIO (-5).
+pub fn snd_tx_submit(stream_id: u32, stage_pa: u64, period_bytes: u32) -> Result<u32, i32> {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_TX)).as_mut() }) else {
+        return Err(5);
+    };
+    q.put_desc(0, stage_pa, 4, DESC_NEXT, 1);
+    q.put_desc(1, stage_pa + 16, period_bytes, DESC_NEXT, 2);
+    q.put_desc(2, stage_pa + 16 + period_bytes as u64, 8, DESC_WRITE, 0);
+    if !q.poll_once(0) {
+        return Err(5);
+    }
+    let va = mm::pmap(stage_pa);
+    // SAFETY: status region the device just wrote.
+    let (status, latency) = unsafe {
+        let s = va + 16 + period_bytes as u64;
+        (
+            (s as *const u32).read_volatile(),
+            ((s + 4) as *const u32).read_volatile(),
+        )
+    };
+    if status == SND_S_OK {
+        Ok(latency)
+    } else {
+        Err(5)
+    }
+}
+
+/// Post one capture slot (3 descs: hdr + data + status) to the RX
+/// queue and kick. Slot layout inside the RX staging block:
+/// slot s at s*(period_bytes+24), hdr @+0, data @+16, status @+16+period.
+pub fn snd_rx_post(slot: usize, rx_pa: u64, period_bytes: u32) {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_RX)).as_mut() }) else {
+        return;
+    };
+    let base = rx_pa + slot as u64 * (period_bytes as u64 + 24);
+    let h = (slot * 3) as u16;
+    q.put_desc(h as usize, base, 4, DESC_NEXT, h + 1);
+    q.put_desc(h as usize + 1, base + 16, period_bytes, DESC_NEXT, h + 2);
+    q.put_desc(h as usize + 2, base + 16 + period_bytes as u64, 8, DESC_WRITE, 0);
+    q.avail_push(h);
+    q.notify();
+}
+
+/// Current RX used-ring index (0 when the queue is absent).
+pub fn snd_rx_used_idx() -> u16 {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_RX)).as_mut() }) else {
+        return 0;
+    };
+    q.used_idx()
+}
+
+/// RX used-ring entry `i` (descriptor id, bytes written).
+pub fn snd_rx_entry(i: usize) -> (u32, u32) {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_RX)).as_mut() }) else {
+        return (0, 0);
+    };
+    q.used_entry(i)
+}
+
+/// The status word the device wrote for RX slot `slot`.
+pub fn snd_rx_slot_status(rx_pa: u64, slot: usize, period_bytes: u32) -> u32 {
+    let va = mm::pmap(rx_pa);
+    // SAFETY: status word inside our RX staging block.
+    unsafe {
+        ((va + slot as u64 * (period_bytes as u64 + 24) + 16 + period_bytes as u64)
+            as *const u32)
+            .read_volatile()
+    }
+}
+
+/// Bounded spin until the RX used index moves past `prev` — one
+/// poll for a blocking capture read. False on timeout.
+pub fn snd_rx_wait(prev: u16) -> bool {
+    let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_RX)).as_mut() }) else {
+        return false;
+    };
+    let mut spins = 0u64;
+    while q.used_idx() == prev {
+        spins += 1;
+        if spins > SPIN {
+            return false;
+        }
+        core::hint::spin_loop();
     }
     true
 }

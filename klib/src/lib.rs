@@ -36,6 +36,7 @@ pub mod rhashtable;
 pub mod seqbuf;
 pub mod sha;
 pub mod smp_balance;
+pub mod snd_pcm;
 pub mod sort;
 pub mod string;
 pub mod string_helpers;
