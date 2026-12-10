@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**846 unique CVEs recorded.**
 
 ## klib ports
 
@@ -424,6 +424,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-48986 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… |  |
 | CVE-2022-49014 | tun/tap rung (/dev/net/tun packet fds): char 10:200 open mints FdKind::Tun(i) over TUNS[4… | resource-leak class (fixed in-run: tun_alloc inside kind but 3 later bail paths — ENOTDIR/OFD-EMFILE/fd-EMFILE — now release the slot; 4 failures would have exhausted TUNS); detac… |
 | CVE-2022-49014 | tun/tap rung (/dev/net/tun packet fds): char 10:200 open mints FdKind::Tun(i) over TUNS[4… | resource-leak class (fixed in-run: tun_alloc inside kind but 3 later bail paths — ENOTDIR/OFD-EMFILE/fd-EMFILE — now release the slot; 4 failures would have exhausted TUNS); detac… |
+| CVE-2022-49049 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2022-49049 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2022-49049 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2022-49049 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2022-49059 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… |  |
@@ -672,6 +674,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-50133 | run-540 | fixed in-tree — prebuilt prelinked vdso.so (RX+RW LOADs, phdr-patched so headers sit inside first LOAD for glibc l_addr=0) mapped via map_loads at 0x7f80_0000_0000, per-task RO vv… |
 | CVE-2024-50182 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2024-50182 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
+| CVE-2024-50182 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2024-50182 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2024-50207 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
@@ -834,6 +838,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40249 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2025-40254 | ports-nlattr | verbatim policy engine (fixed-len table, NESTED flag enforcement, REJECT, NUL_STRING scan, NESTED/NESTED_ARRAY recursion, BITFIELD32 triple-check, MASK, s16-packed ranges + range… |
 | CVE-2025-40271 | NT directory enumeration: NtQueryDirectoryFile (FileDirectoryInformation records, wildcar… |  |
+| CVE-2025-40272 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2025-40272 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2025-40292 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
 | CVE-2025-40292 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
 | CVE-2025-40292 | virtio-net socket wiring rung (NIC abstraction): e1000.rs becomes the NIC-agnostic IP sta… |  |
@@ -890,6 +896,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2026-139274 | run-518 | fixed in-tree — shared sig_dispo_commit across native sigaction + ia32 sigaction_abi + signal(48): mask strip bits 8/18, ignore-shaped flush over all same-tgid tasks; audit also f… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
+| CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -904,6 +912,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2026-143401 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
+| CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-19669 | run-364 |  |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
@@ -1069,6 +1079,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63913 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
+| CVE-2026-63952 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2026-63952 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-63981 | run-105 |  |
 | CVE-2026-63981 | run-364 |  |
 | CVE-2026-63981 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
@@ -1437,6 +1449,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
+| CVE-2026-99579 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2026-99579 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
+| CVE-2026-99579 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
 | CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
 | CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
