@@ -973,6 +973,16 @@ fn bin_emit_u64(one: &mut [u8], o: &mut usize, cap: usize, mut v: u64) {
 /// negative precision means "omitted". A zero width is omitted (it
 /// is the default); a zero precision is written as ".0" (it differs
 /// from omitted). Returns the length written (excluding the NUL).
+/// Copy fmt[from..to] into `one` at `o` (bounded by `cap`).
+fn bin_copy(one: &mut [u8], o: &mut usize, cap: usize, fmt: &[u8], from: usize, to: usize) {
+    for i in from..to {
+        if *o < cap {
+            one[*o] = fmt[i];
+            *o += 1;
+        }
+    }
+}
+
 fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) -> usize {
     let cap = one.len();
     let mut o = 0usize;
@@ -985,22 +995,14 @@ fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) 
         one[o] = b'-';
         o += 1;
     }
-    let mut copy = |o: &mut usize, from: usize, to: usize| {
-        for i in from..to {
-            if *o < cap {
-                one[*o] = fmt[i];
-                *o += 1;
-            }
-        }
-    };
-    copy(&mut o, sp.start + 1, sp.f_end); // flags
+    bin_copy(one, &mut o, cap, fmt, sp.start + 1, sp.f_end); // flags
     if sp.width_star {
         let w = width.unsigned_abs();
         if w != 0 {
             bin_emit_u64(one, &mut o, cap, w);
         }
     } else {
-        copy(&mut o, sp.f_end, sp.w_end); // numeric width
+        bin_copy(one, &mut o, cap, fmt, sp.f_end, sp.w_end); // numeric width
     }
     if sp.prec_star {
         if prec >= 0 {
@@ -1011,9 +1013,9 @@ fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) 
             bin_emit_u64(one, &mut o, cap, prec as u64);
         }
     } else {
-        copy(&mut o, sp.w_end, sp.p_end); // ".digits" or nothing
+        bin_copy(one, &mut o, cap, fmt, sp.w_end, sp.p_end); // ".digits" or nothing
     }
-    copy(&mut o, sp.p_end, sp.l_end); // length
+    bin_copy(one, &mut o, cap, fmt, sp.p_end, sp.l_end); // length
     if o < cap {
         one[o] = sp.conv;
         o += 1;
@@ -1134,7 +1136,7 @@ fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
             BinVKind::Str => {
                 // check_pointer_msg: NULL -> "(null)".
                 let s: &[u8] = match args.get(ai) {
-                    Some(Arg::S(s)) => s,
+                    Some(Arg::S(s)) => *s,
                     Some(Arg::Null) => b"(null)",
                     _ => &[],
                 };
