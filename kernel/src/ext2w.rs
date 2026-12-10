@@ -1288,9 +1288,9 @@ mod tests {
         w32(&mut fs, i2 + 4, 1024); // size
         w16(&mut fs, i2 + 26, 2); // links
         w32(&mut fs, i2 + 28, 2); // i_blocks
-        w32(&mut fs, i2 + 40, 13); // i_block[0]
-                                   // root dir block 13: "." and ".."
-        let d = 13 * 1024;
+        w32(&mut fs, i2 + 40, 21); // i_block[0]
+                                   // root dir block 21: "." and ".."
+        let d = 21 * 1024;
         w32(&mut fs, d, 2);
         w16(&mut fs, d + 4, 12);
         fs[d + 6] = 1;
