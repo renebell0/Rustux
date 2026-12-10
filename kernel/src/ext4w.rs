@@ -1233,7 +1233,13 @@ impl<I: BlockIoMut> Ext4Fs<I> {
     /// fails clean instead of stranding a half-split tree with
     /// orphaned blocks (the CVE-2026-31448 class: a failed insert
     /// leaving residual/orphaned extent state behind).
-    fn split_needs(&mut self, ino: u32, path: &[PathEnt; 6], plen: usize, leaf: NodeLoc) -> Option<u32> {
+    fn split_needs(
+        &mut self,
+        ino: u32,
+        path: &[PathEnt; 6],
+        plen: usize,
+        leaf: NodeLoc,
+    ) -> Option<u32> {
         let mut needs = 1u32;
         if leaf == NodeLoc::Root {
             needs += 1;
