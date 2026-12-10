@@ -3123,6 +3123,7 @@ fn kf_resume_into(n: usize) -> ! {
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
+        rseq_note_cpu(t, cpu::cpu_slot() as u32);
         fxrstor(&t.fx);
         // SAFETY: MSR write of a task-owned user FS base.
         unsafe { cpu::wrmsr(cpu::MSR_FS_BASE, t.fs_base) };
@@ -4061,9 +4062,12 @@ pub struct Task {
     /// steal a Runnable task), fork/clone inherit the parent's mask,
     /// sched_setaffinity rewrites it. pick_next filters on it so no
     /// task can leak onto a disallowed cpu's cursor. Migration is
-    /// lazy like Linux's non-forced path: a task already running on
-    /// a now-disallowed cpu finishes its run until it blocks/yields;
-    /// the next Runnable->pick transition honors the new mask.
+    /// lazy like Linux's non-forced path, hardened in run-593: a
+    /// task already running on a now-disallowed cpu finishes its
+    /// current tick there — the tick/yield paths refuse to resume a
+    /// Runnable task outside its mask and park the cpu instead, so
+    /// an allowed cpu steals it at once (a lone CPU-bound task can
+    /// no longer sit on a forbidden cpu forever).
     cpu_mask: u64,
     /// SMP home CPU (run-561): the task's preferred CPU — the
     /// placement the load balancer owns. pick_next prefers home
@@ -15234,12 +15238,28 @@ fn affinity_task_slot(pid: u64) -> Option<usize> {
     task_slot_by_pid(g)
 }
 
+/// Which cpu (if any) currently names `slot` as its running task —
+/// the CUR_I cursor. A slot named by a cursor while Runnable is the
+/// task executing (or mid-syscall) on that cpu; a Blocked slot named
+/// by a cursor is suspended on that cpu's kernel stack, not running.
+/// Callers use this to find where a migration target runs (run-593).
+fn task_running_cpu(slot: usize) -> Option<u32> {
+    for c in 0..crate::smp::WORK_SLOTS {
+        if unsafe { (*core::ptr::addr_of!(CUR_I))[c] } == slot {
+            return Some(c as u32);
+        }
+    }
+    None
+}
+
 /// sched_setaffinity(pid, size, mask): cpus_allowed = mask ∩ online —
 /// an empty intersection EINVALs like Linux. Cross-task writes need
 /// caller euid == target ruid or euid (root short-circuits). The
 /// write is lazy like Linux's non-forced path: a task mid-run on a
-/// now-disallowed cpu finishes there until it blocks; the next
-/// Runnable->pick transition honors the new mask, and a Runnable
+/// now-disallowed cpu finishes its current tick there — but no
+/// longer a full quantum (run-593): the target's running cpu gets a
+/// resched kick, and the tick parks it instead of resuming it
+/// outside its mask, so an allowed cpu steals it at once. A Runnable
 /// target's masked APs get kicked so the steal is immediate.
 fn setaffinity_common(pid: u64, m: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
@@ -15289,6 +15309,24 @@ fn setaffinity_common(pid: u64, m: u64) -> u64 {
     // placement hint, never the running context).
     if m & (1u64 << t.home_cpu) == 0 {
         t.home_cpu = m.trailing_zeros() as u8;
+    }
+    // run-593: a running target stranded by the new mask gets a
+    // resched kick on the cpu it runs on — its next tick parks it
+    // (tick/ap_tick refuse to resume a Runnable task outside its
+    // mask) instead of letting it finish a full quantum on a
+    // disallowed cpu. Only a Runnable target can be running: a
+    // Blocked target is suspended on a kernel stack somewhere and
+    // is stolen by an allowed cpu when it wakes. The kick is
+    // advisory — the tick is the backstop — so a stale cursor
+    // (task already switched away) costs one spurious IPI at most.
+    // The caller itself is covered: CUR_I[this cpu] names it.
+    let running = if t.state == TaskState::Runnable {
+        task_running_cpu(i)
+    } else {
+        None
+    };
+    if let Some(c) = klib::mig::stranded_kick(m, running) {
+        crate::smp::resched_kick(c);
     }
     if t.state == TaskState::Runnable {
         let mut k = m & !1;
@@ -21731,25 +21769,41 @@ pub fn sys_clock_getres(_clk: u64, res: u64, ts32: bool) -> u64 {
 
 /// sched_yield(): ctx-save then switch to another runnable task if
 /// one exists — self just returns 0 when it wins the pick again.
+/// run-593: when no local pick exists and this cpu is no longer in
+/// the task's mask, returning would keep it running on a disallowed
+/// cpu until the next tick (and forever, were it the sole runnable
+/// task there — the pre-fix hole). Park via block_switch instead:
+/// the task stays Runnable and an allowed cpu steals it at once;
+/// the saved ctx (rax=0) is its yield return when resumed there.
 pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
     ctx.rax = 0;
-    let Some(t) = cur_mut() else { return 0 };
-    t.ctx = *ctx;
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    let mask = match cur_mut() {
+        Some(t) => {
+            t.ctx = *ctx;
+            t.cpu_mask
+        }
+        None => return 0,
+    };
     if let Some(n) = pick_ready() {
         if n != cur {
             switch_to(n)
         }
+    }
+    if klib::mig::must_park(mask, cpu::cpu_slot() as u32) {
+        block_switch()
     }
     0
 }
 
 /// rseq(rseq, rseq_len, flags, sig): restartable-sequences
 /// registration — glibc calls this once at startup and a 0 return
-/// makes it engage its rseq fast paths. Single-CPU: cpu_id is
-/// always 0, so the kernel only writes the two leading cpu_id
-/// fields once (userspace maintains rseq_cs itself). Per-task:
-/// not inherited at fork, implicitly dropped at exec.
+/// makes it engage its rseq fast paths. Per-task: not inherited at
+/// fork, implicitly dropped at exec. The cpu_id fields are written
+/// with the registering cpu (run-593: they used to be hardcoded 0
+/// with a "no migration events ever occur" comment — false on SMP)
+/// and refreshed to the running cpu on every resume by
+/// rseq_note_cpu, so the values track migration like Linux's.
 /// EINVAL on short len/unaligned area/unknown flags/bad sig,
 /// EBUSY on double registration, EINVAL on mismatched unregister.
 pub fn sys_rseq(uaddr: u64, len: u64, flags: u64, sig: u64) -> u64 {
@@ -21775,11 +21829,13 @@ pub fn sys_rseq(uaddr: u64, len: u64, flags: u64, sig: u64) -> u64 {
     if !range_ok_w(uaddr, 8) {
         return EFAULT_;
     }
-    // cpu_id_start then cpu_id — Linux's write order; both stay 0
-    // on a single CPU (no migration events ever occur).
+    // cpu_id_start then cpu_id — Linux's write order; both carry
+    // the registering cpu here, and rseq_note_cpu refreshes them
+    // on every resume so they track migration (run-593).
+    let cpu = cpu::cpu_slot() as u32;
     unsafe {
-        (uaddr as *mut u32).write_unaligned(0);
-        ((uaddr + 4) as *mut u32).write_unaligned(0);
+        (uaddr as *mut u32).write_unaligned(cpu);
+        ((uaddr + 4) as *mut u32).write_unaligned(cpu);
     }
     t.rseq_va = uaddr;
     0
@@ -61858,6 +61914,10 @@ pub fn launch() {
         (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
     };
     cpu::init_syscall(syscall::entry_addr());
+    // run-593: rseq cpu_id follows the task from its first launch.
+    if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut() } {
+        rseq_note_cpu(t, cpu::cpu_slot() as u32);
+    }
     let (ctx, pml4, kst) = {
         let t = unsafe { (*core::ptr::addr_of!(TASKS))[n].as_ref().unwrap() };
         fxrstor(&t.fx);
@@ -61892,6 +61952,34 @@ pub fn launch() {
     unsafe { syscall::sched_launch(ctx, pml4) };
 }
 
+/// rseq cpu_id follows the task across migration (run-593).
+/// Linux updates `struct rseq`'s `cpu_id_start`/`cpu_id` whenever
+/// the thread lands on a cpu; Rustux wrote 0 once at registration
+/// and never again, so after any migration glibc's rseq fast paths
+/// read a stale cpu and can take the wrong per-cpu branch. Called
+/// on every resume path for the incoming task, with the cpu it is
+/// about to run on. The area is written through `translate()` on
+/// the task's own tables (valid whatever cr3 is live) and gated on
+/// a writable leaf — `rseq_va` is 32-aligned at registration, so
+/// the two u32s share one page and land together. If the area went
+/// away (munmap/mprotect after registration) the registration is
+/// dropped instead of faulting in kernel mode.
+fn rseq_note_cpu(t: &mut Task, cpu: u32) {
+    if t.rseq_va == 0 {
+        return;
+    }
+    let Some(pa) = translate(t.pml4, t.rseq_va) else {
+        t.rseq_va = 0;
+        return;
+    };
+    // SAFETY: pa is a writable user dword pair in t's map
+    // (translate's leaf gate); identity-mapped via pmap.
+    unsafe {
+        (crate::mm::pmap(pa) as *mut u32).write_unaligned(cpu);
+        (crate::mm::pmap(pa + 4) as *mut u32).write_unaligned(cpu);
+    }
+}
+
 /// Resume the chosen task: set its kstack for syscalls and iret
 /// into its saved ctx. Never returns to the caller's context.
 fn switch_to(n: usize) -> ! {
@@ -61921,6 +62009,7 @@ fn switch_to(n: usize) -> ! {
     let (ctx, pml4, kst, kf) = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
+        rseq_note_cpu(t, cpu::cpu_slot() as u32);
         fxrstor(&t.fx);
         // SAFETY: MSR write of a task-owned user FS base.
         unsafe { cpu::wrmsr(cpu::MSR_FS_BASE, t.fs_base) };
@@ -63025,6 +63114,7 @@ fn resume_kf_irq(n: usize) -> ! {
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
         t.nswitch += 1;
+        rseq_note_cpu(t, cpu::cpu_slot() as u32);
         syscall::set_kstack(t.kstack_top);
         // SAFETY: pml4 is a live task-owned PML4.
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) t.pml4) };
@@ -63065,6 +63155,7 @@ fn resume_ctx(n: usize) -> *const UCtx {
     };
     let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
     t.nswitch += 1;
+    rseq_note_cpu(t, cpu::cpu_slot() as u32);
     syscall::set_kstack(t.kstack_top);
     // Switch address space before returning the new task's ctx —
     // shared kernel slots make the swap safe mid-function.
@@ -63135,7 +63226,19 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
     let Some(n) = pick_ready() else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         match tasks[cur].as_ref() {
-            Some(t) if t.state == TaskState::Runnable => return &t.ctx,
+            // run-593: resume cur only when it is affine here. A
+            // Runnable task stranded by a setaffinity (its mask no
+            // longer names this cpu) must NOT resume on a
+            // disallowed cpu — before this fix it kept running there
+            // forever when it was the only runnable task on the cpu,
+            // and the allowed cpu idled. Fall through to the park
+            // loop instead: an allowed cpu steals it at once.
+            Some(t)
+                if t.state == TaskState::Runnable
+                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+            {
+                return &t.ctx
+            }
             _ => loop {
                 if run_over(tasks) {
                     crate::smp::resched_kick(0);
@@ -63541,18 +63644,35 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         // Nothing else runnable: if cur survived delivery it's the
-        // only task — resume its (possibly redirected) ctx. The run
-        // is over only when every task has Exited; Stopped/Blocked
-        // tasks can still be revived (SIGCONT, a serviced deadline,
-        // fed input), so idle on hlt until one is runnable again.
+        // only task — resume its (possibly redirected) ctx, but
+        // only when it is affine here (run-593: a Runnable task
+        // stranded by a setaffinity must not resume on a disallowed
+        // cpu — it would keep running there forever as the sole
+        // runnable task while the allowed cpu idles). A stranded
+        // cur falls through to the park loop so an allowed cpu
+        // steals it. The run is over only when every task has
+        // Exited; Stopped/Blocked tasks can still be revived
+        // (SIGCONT, a serviced deadline, fed input), so idle on
+        // hlt until one is runnable again.
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         match tasks[cur].as_ref() {
-            Some(t) if t.state == TaskState::Runnable => return &t.ctx,
+            Some(t)
+                if t.state == TaskState::Runnable
+                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+            {
+                return &t.ctx
+            }
             _ => {
                 if run_over(tasks) {
                     syscall::terminate()
                 }
                 loop {
+                    // run-593: release the BKL across the hlt (the
+                    // ap_tick idiom) — this loop used to idle holding
+                    // it, so a sibling AP could never take the lock
+                    // to steal a task parked here. Release, halt,
+                    // drain, reacquire, re-pick.
+                    crate::smp::bkl_release_all();
                     // SAFETY: halts with interrupts enabled, masks
                     // again after — same idiom as block_switch.
                     unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
@@ -63560,6 +63680,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     // loop IS the dominant idle state, so ring-0
                     // work must be picked up here too.
                     crate::smp::work_drain();
+                    crate::smp::bkl_lock();
                     if let Some(n) = pick_ready() {
                         if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
                             .as_ref()
