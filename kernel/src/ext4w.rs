@@ -1323,9 +1323,13 @@ impl<I: BlockIoMut> Ext4Fs<I> {
 
     /// Insert the pending index entry `(key, blk)` into the parent
     /// chain from `path[..plen]`, splitting interior nodes as needed
-    /// and growing the root when it fills. The root here is always
-    /// an interior node: root-leaf splits grow the root inside
-    /// `split_leaf_only` and never reach this function.
+    /// and growing the root when it fills. The parent at
+    /// `path[plen-1]` may be the root (when a non-root leaf splits
+    /// under it): a full root is never split in place — the loop
+    /// drops to the plen==0 arm, which grows a new level instead
+    /// (splitting it here would leave a same-depth interior node
+    /// as a child of the root). Root-leaf splits grow the root
+    /// inside `split_leaf_only` and never reach this function.
     fn insert_index_up(
         &mut self,
         ino: u32,
