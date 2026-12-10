@@ -18216,13 +18216,15 @@ pub fn sys_lsm_list_modules(ids: u64, size: u64, flags: u64) -> u64 {
 
 /// The default tty termios — 36-byte kernel ABI (4 u32 c_*flag,
 /// c_line, c_cc[19]). Cooked-mode defaults like a fresh Linux tty:
-/// ICRNL|IXON, OPOST|ONLCR, B38400|CS8|CREAD|HUPCL, ISIG|ICANON|
+/// ICRNL|IXON, OPOST|ONLCR, B115200|CS8|CREAD|HUPCL, ISIG|ICANON|
 /// ECHO|ECHOE|ECHOK|ECHOCTL|ECHOKE|IEXTEN, then VINTR/VERASE/VMIN&co
 /// in c_cc order. Seeds the console TERMIOS and every minted pty.
+/// B115200 matches the UART's programmed divisor (1) — the old
+/// B38400 lied about hardware running at 115200.
 const TERMIOS_INIT: [u8; 36] = [
     0x00, 0x05, 0x00, 0x00, // c_iflag = ICRNL|IXON
     0x03, 0x00, 0x00, 0x00, // c_oflag = OPOST|ONLCR
-    0xbf, 0x04, 0x00, 0x00, // c_cflag = B38400|CS8|CREAD|HUPCL
+    0xb2, 0x14, 0x00, 0x00, // c_cflag = B115200|CS8|CREAD|HUPCL
     0x3b, 0x8a, 0x00, 0x00, // c_lflag = ISIG|ICANON|ECHO|...
     0,    // c_line  = N_TTY
     3, 0x1c, 0x7f, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1a, 0, 0x12, 0x0f, 0x17, 0x16, 0, 0,
@@ -18668,7 +18670,14 @@ pub fn stdin_pump() {
     // Serial-console input: `-serial stdio` lands host keystrokes in
     // the UART RX FIFO — drain it through the same ldisc as the PS/2
     // path, CR->NL per ICRNL like a real tty. Bounded: FIFO drain.
+    // IRQ-delivered bytes come first (the 0xf8 handler's ring);
+    // the poll below is the fallback for a missed IRQ or a port
+    // whose IRQ never routed — same IRQ+poll design as kbd.
     let icrnl = t_iflag() & 0x100 != 0;
+    while let Some(b) = crate::uart::rx_ring_pop() {
+        stdin_key(if b == b'\r' && icrnl { b'\n' } else { b });
+        fed = true;
+    }
     let mut u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
     let mut drained = 0u32;
     while let Some(b) = u.get_byte() {
@@ -18714,13 +18723,21 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
     let Some(o) = ofd(t, fd) else { return EBADF };
     let tty = matches!(o.kind, FdKind::Stdin | FdKind::Console)
         || matches!(&o.kind, FdKind::Dev(i)
-            if vfile(*i).is_some_and(|v| matches!(v.rdev >> 8, 5 | 128 | 136)));
+            if vfile(*i).is_some_and(|v| matches!(v.rdev >> 8, 4 | 5 | 128 | 136)));
     // TIOCSTI injects into the shared console ldisc queue — only the
     // major-5/Console/Stdin kinds read it; pty Dev ends have their
     // own rings and per-pty injection is a separate feature.
     let con_tty = matches!(o.kind, FdKind::Stdin | FdKind::Console)
         || matches!(&o.kind, FdKind::Dev(i)
             if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5));
+    // The 16550 UART backs the console tty AND /dev/ttyS0 (major 4,
+    // minor 64) — the same physical COM1. Pty ends are virtual ttys
+    // with no hardware behind them and stay out of the serial ioctls.
+    let is_uart = matches!(o.kind, FdKind::Stdin | FdKind::Console)
+        || matches!(&o.kind, FdKind::Dev(i)
+            if vfile(*i).is_some_and(|v| v.rdev == 0x440));
+    let is_ttys0 = matches!(&o.kind, FdKind::Dev(i)
+        if vfile(*i).is_some_and(|v| v.rdev == 0x440));
     // Landlock ABI v5 IOCTL_DEV: ioctl() on a device file needs the
     // right frozen into the OFD's allowed-access mask at open()
     // (upstream hook_file_ioctl). do_vfs_ioctl's fd/file/fs-targeted
@@ -18788,6 +18805,14 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             // a 36-byte termios cell — shared across that tty's fds,
             // not per-fd, like Linux.
             unsafe { core::ptr::copy_nonoverlapping(arg as *const u8, dst, 36) };
+            // Console tcsetattr programs the hardware: the 16550's
+            // divisor + line format follow c_cflag, so termios and
+            // the wire never disagree again (the old B38400 lie).
+            // Pty ends have no hardware — their cells stay virtual.
+            if pty_dst.is_none() {
+                let cflag = unsafe { u32::from_le_bytes(*((dst as *const u8) as *const [u8; 4])) };
+                crate::uart::Uart16550::apply_termios(cflag);
+            }
             0
         }
         TIOCSTI => {
@@ -19606,8 +19631,16 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !range_ok_w(arg, 8) {
                 return EFAULT;
             }
-            let (c, r) = crate::fbcon::tty_dims();
-            let (c, r) = if c == 0 { (80u16, 25u16) } else { (c, r) };
+            // A serial tty has no framebuffer grid — Linux reports
+            // its stored winsize, zero until TIOCSWINSZ sets one.
+            // The console tty keeps the fbcon grid (with the 80x25
+            // fallback when no GOP exists).
+            let (c, r) = if is_ttys0 {
+                (0u16, 0u16)
+            } else {
+                let (c, r) = crate::fbcon::tty_dims();
+                if c == 0 { (80u16, 25u16) } else { (c, r) }
+            };
             // SAFETY: arg is a validated 8-byte user window — the
             // winsize struct is {ws_row, ws_col, ws_xpixel, ws_ypixel}.
             unsafe {
@@ -19796,7 +19829,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                                     .map_or(0, |r| (r.tail - r.head) as u64)
                             })
                             .unwrap_or(0)
-                    } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5) {
+                    } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5 || v.rdev == 0x440) {
                         (unsafe { RD_LEN }) as u64
                     } else {
                         0
@@ -20033,6 +20066,118 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
         // 'A'-type arms above (NVMe passthrough) match first.
         r if r >> 8 & 0xff == 0x55 => snd_ctl_ioctl(o, req, arg),
         r if r >> 8 & 0xff == 0x41 => snd_pcm_ioctl(o, req, arg),
+        // TCSBRK/TIOCSBRK (0x5409) + TIOCCBRK (0x540a) — break
+        // condition on the UART (LCR bit 6, TX held spacing).
+        // Linux's TCSBRK pulses ~0.25 s and clears itself; this
+        // port holds the break until TIOCCBRK — callers that pulse
+        // pair the two back-to-back, like uarttest does.
+        0x5409 | 0x540a => {
+            if !is_uart {
+                return ENOTTY_;
+            }
+            let u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+            u.set_break(req == 0x5409);
+            0
+        }
+        // 16550 serial ioctls ('T' type): modem lines + serial_struct
+        // on the console tty and /dev/ttyS0 — the same COM1. Linux
+        // gates these in uart_ioctl; pty ends are ENOTTY here.
+        0x5415 => {
+            // TIOCMGET — modem status as TIOCM_* bits.
+            if !is_uart {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 4) {
+                return EFAULT;
+            }
+            let u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+            // SAFETY: arg validated writable for 4 bytes.
+            unsafe { (arg as *mut u32).write_unaligned(u.tiocm_get()) };
+            0
+        }
+        0x5416..=0x5418 => {
+            // TIOCMBIS / TIOCMBIC / TIOCMSET — DTR/RTS lines only;
+            // input lines (CTS/DSR/RI/DCD) are read-only hardware.
+            if !is_uart {
+                return ENOTTY_;
+            }
+            if !range_ok(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: arg validated readable for 4 bytes.
+            let bits = unsafe { (arg as *const u32).read_unaligned() };
+            let u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+            const OUT: u32 = crate::uart::TIOCM_DTR | crate::uart::TIOCM_RTS;
+            match req {
+                0x5416 => u.tiocm_set(bits & OUT, 0),
+                0x5417 => u.tiocm_set(0, bits & OUT),
+                _ => u.tiocm_set(bits & OUT, !bits & OUT),
+            }
+            0
+        }
+        0x541e => {
+            // TIOCGSERIAL — struct serial_struct (72 bytes on
+            // x86_64): type/line/port/irq/flags/xmit_fifo_size/
+            // custom_divisor/baud_base/close_delay/io_type/hub6/
+            // closing_wait{,2}/iomem_base/reg_shift/port_high/
+            // iomap_base. Type 4 = PORT_16550A, baud_base 115200.
+            if !is_uart {
+                return ENOTTY_;
+            }
+            if !range_ok_w(arg, 72) {
+                return EFAULT;
+            }
+            let u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+            let (typ, line, port, irq, xmit, baud_base, _div) = u.serial_info();
+            let mut s = [0u8; 72];
+            s[0..4].copy_from_slice(&typ.to_le_bytes());
+            s[4..8].copy_from_slice(&line.to_le_bytes());
+            s[8..12].copy_from_slice(&port.to_le_bytes());
+            s[12..16].copy_from_slice(&irq.to_le_bytes());
+            s[16..20].copy_from_slice(&0u32.to_le_bytes()); // flags
+            s[20..24].copy_from_slice(&xmit.to_le_bytes());
+            s[24..28].copy_from_slice(&0u32.to_le_bytes()); // custom_divisor
+            s[28..32].copy_from_slice(&baud_base.to_le_bytes());
+            s[32..34].copy_from_slice(&50u16.to_le_bytes()); // close_delay
+            s[34] = 0; // io_type = SERIAL_IO_PORT
+            s[36..40].copy_from_slice(&0u32.to_le_bytes()); // hub6
+            s[40..42].copy_from_slice(&3000u16.to_le_bytes()); // closing_wait
+            // closing_wait2, iomem_base, reg_shift, port_high,
+            // iomap_base stay 0.
+            // SAFETY: arg validated writable for 72 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), arg as *mut u8, 72) };
+            0
+        }
+        0x541f => {
+            // TIOCSSERIAL — apply custom_divisor (the divisor latch
+            // directly); any other baud_base than 115200 is EINVAL
+            // since the 1.8432 MHz clock is fixed hardware.
+            if !is_uart {
+                return ENOTTY_;
+            }
+            if !range_ok(arg, 72) {
+                return EFAULT;
+            }
+            // SAFETY: arg validated readable for 72 bytes; the two
+            // fields read sit at offsets 24 and 28.
+            let (custom_divisor, baud_base) = unsafe {
+                (
+                    (arg as *const u8).add(24).cast::<u32>().read_unaligned(),
+                    (arg as *const u8).add(28).cast::<u32>().read_unaligned(),
+                )
+            };
+            if baud_base != 0 && baud_base != 115200 {
+                return EINVAL;
+            }
+            if custom_divisor != 0 {
+                if custom_divisor > 0xffff {
+                    return EINVAL;
+                }
+                let u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+                u.set_divisor(custom_divisor as u16);
+            }
+            0
+        }
         _ => ENOTTY_,
     }
 }
@@ -30021,6 +30166,11 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 // /dev/tty and /dev/console read the ldisc queue —
                 // the same path fd 0 takes, job-control gate and all.
                 0x500 | 0x501 => tty_input_read(t, ctx, buf, len, o.nonblock),
+                // /dev/ttyS0 — the same physical terminal as the
+                // console (console=ttyS0 on Linux): the same ldisc
+                // queue, so a ttyS0 reader competes with fd 0 like
+                // a second opener of the console would.
+                0x440 => tty_input_read(t, ctx, buf, len, o.nonblock),
                 // /dev/hvc0 — drained virtio-console bytes; a stream,
                 // so the OFD position is meaningless and untouched.
                 0xe500 => {
@@ -30475,6 +30625,19 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 // SAFETY: validated user window under cur cr3.
                 let src = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
                 crate::virtio::console_write(src) as u64
+            }
+            // /dev/ttyS0 — bytes straight to the COM1 THR with the
+            // console's \n -> \r\n expansion. Unlike major-5 writes
+            // this never touches the framebuffer console: ttyS0 is
+            // the serial port, not the screen.
+            0x440 => {
+                if len > 0 && !range_ok(buf, len) {
+                    return EFAULT;
+                }
+                // SAFETY: validated user window under cur cr3.
+                let src = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
+                let mut u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+                u.write_bytes(src) as u64
             }
             // /dev/snd/* — neither the ctl nor the pcm file ops has
             // a write() upstream; the VFS answer is EINVAL, not a
@@ -31987,6 +32150,11 @@ pub fn dev_init() {
         (b"dev/urandom", 0x109, 0o666),
         (b"dev/tty", 0x500, 0o666),
         (b"dev/console", 0x501, 0o600),
+        // /dev/ttyS0 — the COM1 16550 itself (char major 4, minor
+        // 64): the console's UART as its own device, so termios and
+        // modem ioctls address the hardware instead of the virtual
+        // console. Reads share the console ldisc queue.
+        (b"dev/ttyS0", 0x440, 0o660),
         (b"dev/ptmx", 0x502, 0o666),
         (b"dev/fb0", 0x1d00, 0o660),
         (b"dev/input/event0", 0xd40, 0o660),
@@ -33452,15 +33620,16 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     b"  %3u: %10u   LocalAPIC    edge      timer\n",
                     &[Arg::U(0xf0), Arg::U(t)],
                 );
-                const NAMES: [&[u8]; 6] = [
+                const NAMES: [&[u8]; 7] = [
                     b"PIT\0",
                     b"keyboard\0",
                     b"e1000\0",
                     b"virtio-net\0",
                     b"nvme\0",
+                    b"uart\0",
                     b"spurious\0",
                 ];
-                const VECS: [u64; 6] = [0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xff];
+                const VECS: [u64; 7] = [0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf8, 0xff];
                 for (k, &v) in VECS.iter().enumerate() {
                     let c = crate::apic::IRQ_COUNT[(v - 0xf0) as usize]
                         .load(core::sync::atomic::Ordering::Relaxed);
@@ -33829,10 +33998,11 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // "%3u %s\n" rows per registered major, "Block
                 // devices:" likewise. The table mirrors exactly the
                 // driver families the /dev mint registers — majors
-                // with no implementation (ttyS/vcs/drm/…) stay out.
+                // with no implementation (vcs/drm/…) stay out.
                 s.puts(
                     b"Character devices:\n\
                       \x20\x201 mem\n\
+                      \x20\x204 ttyS\n\
                       \x20\x205 tty\n\
                       \x2010 misc\n\
                       \x2013 input\n\
@@ -41706,8 +41876,8 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                     r |= POLLHUP;
                 }
                 r
-            } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5) {
-                // tty: writable always, readable when input queues.
+            } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == 5 || v.rdev == 0x440) {
+                // tty / ttyS0: writable always, readable when input queues.
                 let mut r = POLLOUT;
                 if stdin_ready() > 0 {
                     r |= POLLIN;

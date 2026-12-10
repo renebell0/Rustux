@@ -1,0 +1,1 @@
+{"time":"2026-12-10T02:47:26Z","command":"gate","change":"gate","unit":"uart16550.c","crate":"uart16550-rs","crate_dir":"rust/uart-16550-rs","cases":{"matched":1073,"total":1073},"gate":{"passed":true,"checks_passed":19,"checks":19},"version":"5.2.0","commit":"021d3d5f7200d4f8f023e37c890f307d16ba69ff"}
