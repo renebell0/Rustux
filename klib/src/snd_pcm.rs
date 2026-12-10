@@ -144,34 +144,146 @@ pub struct Fmt {
 }
 
 pub const FMTS: &[Fmt] = &[
-    Fmt { alsa: 0, virtio: VFMT_S8, bits: 8, phys: 1 }, // S8
-    Fmt { alsa: 1, virtio: VFMT_U8, bits: 8, phys: 1 }, // U8
-    Fmt { alsa: 2, virtio: VFMT_S16, bits: 16, phys: 2 }, // S16_LE
-    Fmt { alsa: 4, virtio: VFMT_U16, bits: 16, phys: 2 }, // U16_LE
-    Fmt { alsa: 6, virtio: VFMT_S24, bits: 24, phys: 4 }, // S24_LE (24 in 32)
-    Fmt { alsa: 8, virtio: VFMT_U24, bits: 24, phys: 4 }, // U24_LE
-    Fmt { alsa: 10, virtio: VFMT_S32, bits: 32, phys: 4 }, // S32_LE
-    Fmt { alsa: 12, virtio: VFMT_U32, bits: 32, phys: 4 }, // U32_LE
-    Fmt { alsa: 14, virtio: VFMT_FLOAT, bits: 32, phys: 4 }, // FLOAT_LE
-    Fmt { alsa: 16, virtio: VFMT_FLOAT64, bits: 64, phys: 8 }, // FLOAT64_LE
-    Fmt { alsa: 25, virtio: VFMT_S20, bits: 20, phys: 4 }, // S20_LE
-    Fmt { alsa: 27, virtio: VFMT_U20, bits: 20, phys: 4 }, // U20_LE
-    Fmt { alsa: 32, virtio: VFMT_S24_3, bits: 24, phys: 3 }, // S24_3LE
-    Fmt { alsa: 34, virtio: VFMT_U24_3, bits: 24, phys: 3 }, // U24_3LE
-    Fmt { alsa: 36, virtio: VFMT_S20_3, bits: 20, phys: 3 }, // S20_3LE
-    Fmt { alsa: 38, virtio: VFMT_U20_3, bits: 20, phys: 3 }, // U20_3LE
-    Fmt { alsa: 40, virtio: VFMT_S18_3, bits: 18, phys: 3 }, // S18_3LE
-    Fmt { alsa: 42, virtio: VFMT_U18_3, bits: 18, phys: 3 }, // U18_3LE
-    Fmt { alsa: 48, virtio: VFMT_DSD_U8, bits: 8, phys: 1 }, // DSD_U8
-    Fmt { alsa: 49, virtio: VFMT_DSD_U16, bits: 16, phys: 2 }, // DSD_U16_LE
-    Fmt { alsa: 50, virtio: VFMT_DSD_U32, bits: 32, phys: 4 }, // DSD_U32_LE
-    Fmt { alsa: 18, virtio: VFMT_IEC958, bits: 32, phys: 4 }, // IEC958_SUBFRAME_LE
+    Fmt {
+        alsa: 0,
+        virtio: VFMT_S8,
+        bits: 8,
+        phys: 1,
+    }, // S8
+    Fmt {
+        alsa: 1,
+        virtio: VFMT_U8,
+        bits: 8,
+        phys: 1,
+    }, // U8
+    Fmt {
+        alsa: 2,
+        virtio: VFMT_S16,
+        bits: 16,
+        phys: 2,
+    }, // S16_LE
+    Fmt {
+        alsa: 4,
+        virtio: VFMT_U16,
+        bits: 16,
+        phys: 2,
+    }, // U16_LE
+    Fmt {
+        alsa: 6,
+        virtio: VFMT_S24,
+        bits: 24,
+        phys: 4,
+    }, // S24_LE (24 in 32)
+    Fmt {
+        alsa: 8,
+        virtio: VFMT_U24,
+        bits: 24,
+        phys: 4,
+    }, // U24_LE
+    Fmt {
+        alsa: 10,
+        virtio: VFMT_S32,
+        bits: 32,
+        phys: 4,
+    }, // S32_LE
+    Fmt {
+        alsa: 12,
+        virtio: VFMT_U32,
+        bits: 32,
+        phys: 4,
+    }, // U32_LE
+    Fmt {
+        alsa: 14,
+        virtio: VFMT_FLOAT,
+        bits: 32,
+        phys: 4,
+    }, // FLOAT_LE
+    Fmt {
+        alsa: 16,
+        virtio: VFMT_FLOAT64,
+        bits: 64,
+        phys: 8,
+    }, // FLOAT64_LE
+    Fmt {
+        alsa: 25,
+        virtio: VFMT_S20,
+        bits: 20,
+        phys: 4,
+    }, // S20_LE
+    Fmt {
+        alsa: 27,
+        virtio: VFMT_U20,
+        bits: 20,
+        phys: 4,
+    }, // U20_LE
+    Fmt {
+        alsa: 32,
+        virtio: VFMT_S24_3,
+        bits: 24,
+        phys: 3,
+    }, // S24_3LE
+    Fmt {
+        alsa: 34,
+        virtio: VFMT_U24_3,
+        bits: 24,
+        phys: 3,
+    }, // U24_3LE
+    Fmt {
+        alsa: 36,
+        virtio: VFMT_S20_3,
+        bits: 20,
+        phys: 3,
+    }, // S20_3LE
+    Fmt {
+        alsa: 38,
+        virtio: VFMT_U20_3,
+        bits: 20,
+        phys: 3,
+    }, // U20_3LE
+    Fmt {
+        alsa: 40,
+        virtio: VFMT_S18_3,
+        bits: 18,
+        phys: 3,
+    }, // S18_3LE
+    Fmt {
+        alsa: 42,
+        virtio: VFMT_U18_3,
+        bits: 18,
+        phys: 3,
+    }, // U18_3LE
+    Fmt {
+        alsa: 48,
+        virtio: VFMT_DSD_U8,
+        bits: 8,
+        phys: 1,
+    }, // DSD_U8
+    Fmt {
+        alsa: 49,
+        virtio: VFMT_DSD_U16,
+        bits: 16,
+        phys: 2,
+    }, // DSD_U16_LE
+    Fmt {
+        alsa: 50,
+        virtio: VFMT_DSD_U32,
+        bits: 32,
+        phys: 4,
+    }, // DSD_U32_LE
+    Fmt {
+        alsa: 18,
+        virtio: VFMT_IEC958,
+        bits: 32,
+        phys: 4,
+    }, // IEC958_SUBFRAME_LE
 ];
 
 /// Refine preference order when the request leaves several formats
 /// open: the common LE workhorses first. The order is a documented
 /// choice, not an upstream rule — tests only pin singleton picks.
-const FMT_PREF: &[u32] = &[2, 10, 14, 16, 6, 4, 1, 0, 12, 32, 25, 8, 34, 36, 40, 27, 38, 42, 48, 49, 50, 18];
+const FMT_PREF: &[u32] = &[
+    2, 10, 14, 16, 6, 4, 1, 0, 12, 32, 25, 8, 34, 36, 40, 27, 38, 42, 48, 49, 50, 18,
+];
 
 pub fn fmt_for_alsa(id: u32) -> Option<&'static Fmt> {
     FMTS.iter().find(|f| f.alsa == id)
@@ -200,18 +312,12 @@ pub fn rate_supported(rates: u64, hz: u32) -> bool {
 
 /// The device's capabilities for one stream, straight from its
 /// 32-byte `virtio_snd_pcm_info` record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Caps {
     pub formats: u64,
     pub rates: u64,
     pub ch_min: u8,
     pub ch_max: u8,
-}
-
-impl Default for Caps {
-    fn default() -> Caps {
-        Caps { formats: 0, rates: 0, ch_min: 0, ch_max: 0 }
-    }
 }
 
 impl Caps {
@@ -276,7 +382,11 @@ impl Interval {
     /// an empty interval matches nothing, an unset interval
     /// (0..=u32::MAX, no flags) matches everything.
     fn lo(&self) -> u64 {
-        if self.openmin { self.min as u64 + 1 } else { self.min as u64 }
+        if self.openmin {
+            self.min as u64 + 1
+        } else {
+            self.min as u64
+        }
     }
     fn hi(&self) -> u64 {
         if self.openmax {
@@ -311,12 +421,19 @@ fn rd32(b: &[u8], off: usize) -> u32 {
 impl HwReq {
     pub fn parse(b: &[u8; HW_PARAMS_LEN]) -> HwReq {
         let mut masks = [[0u32; 8]; 3];
-        for m in 0..3 {
-            for w in 0..8 {
-                masks[m][w] = rd32(b, 4 + m * 32 + w * 4);
+        for (m, row) in masks.iter_mut().enumerate() {
+            for (w, slot) in row.iter_mut().enumerate() {
+                *slot = rd32(b, 4 + m * 32 + w * 4);
             }
         }
-        let mut iv = [Interval { min: 0, max: 0, openmin: false, openmax: false, integer: false, empty: false }; 12];
+        let mut iv = [Interval {
+            min: 0,
+            max: 0,
+            openmin: false,
+            openmax: false,
+            integer: false,
+            empty: false,
+        }; 12];
         for i in 0..12 {
             iv[i] = Interval::parse(&b[260 + i * 12..260 + (i + 1) * 12]);
         }
@@ -417,7 +534,11 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     }
     // An unconstrained interval (0..=MAX) picks ch_min; otherwise
     // the lowest requested channel count in range.
-    let channels = if ch_iv.is_unset() { caps.ch_min as u32 } else { ch_lo as u32 };
+    let channels = if ch_iv.is_unset() {
+        caps.ch_min as u32
+    } else {
+        ch_lo as u32
+    };
     if channels == 0 || channels > caps.ch_max as u32 {
         return Err(EINVAL);
     }
@@ -430,10 +551,8 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
         return Err(EINVAL);
     }
     let mut rate: Option<u32> = None;
-    if rate_iv.is_unset() {
-        if rate_supported(caps.rates, DEFAULT_RATE_HZ) {
-            rate = Some(DEFAULT_RATE_HZ);
-        }
+    if rate_iv.is_unset() && rate_supported(caps.rates, DEFAULT_RATE_HZ) {
+        rate = Some(DEFAULT_RATE_HZ);
     }
     if rate.is_none() {
         for &hz in RATES_HZ.iter() {
@@ -450,20 +569,22 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     // sample_bits / frame_bits, when constrained, must agree with
     // the chosen format and channel count.
     let sb_iv = &req.iv[0];
-    if !sb_iv.is_unset() && !sb_iv.empty {
-        if sb_iv.lo() > fmt.bits as u64 || sb_iv.hi() < fmt.bits as u64 {
-            return Err(EINVAL);
-        }
+    if !sb_iv.is_unset()
+        && !sb_iv.empty
+        && (sb_iv.lo() > fmt.bits as u64 || sb_iv.hi() < fmt.bits as u64)
+    {
+        return Err(EINVAL);
     }
     if sb_iv.empty {
         return Err(EINVAL);
     }
     let frame_bits = fmt.bits * channels;
     let fb_iv = &req.iv[1];
-    if !fb_iv.is_unset() && !fb_iv.empty {
-        if fb_iv.lo() > frame_bits as u64 || fb_iv.hi() < frame_bits as u64 {
-            return Err(EINVAL);
-        }
+    if !fb_iv.is_unset()
+        && !fb_iv.empty
+        && (fb_iv.lo() > frame_bits as u64 || fb_iv.hi() < frame_bits as u64)
+    {
+        return Err(EINVAL);
     }
     if fb_iv.empty {
         return Err(EINVAL);
@@ -513,7 +634,7 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     if !pb_iv.is_unset() {
         // period_bytes must be a whole number of frames.
         let b = pb_iv.lo();
-        if b % frame_bytes as u64 != 0 {
+        if !b.is_multiple_of(frame_bytes as u64) {
             return Err(EINVAL);
         }
         let f = (b / frame_bytes as u64) as u32;
@@ -524,7 +645,7 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     }
     if !bb_iv.is_unset() {
         let b = bb_iv.lo();
-        if b % frame_bytes as u64 != 0 {
+        if !b.is_multiple_of(frame_bytes as u64) {
             return Err(EINVAL);
         }
         let f = (b / frame_bytes as u64) as u32;
@@ -537,10 +658,10 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     let period_size = period_size.unwrap_or(DEFAULT_PERIOD_FRAMES);
     let periods = periods.unwrap_or(DEFAULT_PERIODS);
     let buffer_size = buffer_size.unwrap_or_else(|| period_size.saturating_mul(periods));
-    if period_size < PERIOD_MIN_FRAMES || period_size > PERIOD_MAX_FRAMES {
+    if !(PERIOD_MIN_FRAMES..=PERIOD_MAX_FRAMES).contains(&period_size) {
         return Err(EINVAL);
     }
-    if periods < PERIODS_MIN || periods > PERIODS_MAX {
+    if !(PERIODS_MIN..=PERIODS_MAX).contains(&periods) {
         return Err(EINVAL);
     }
     if buffer_size != period_size.saturating_mul(periods) {
@@ -556,19 +677,15 @@ pub fn refine(caps: &Caps, req: &HwReq) -> Result<Chosen, i32> {
     let period_us = period_size as u64 * 1_000_000 / rate as u64;
     let buffer_us = buffer_size as u64 * 1_000_000 / rate as u64;
     let pt_iv = &req.iv[4];
-    if !pt_iv.is_unset() && !pt_iv.empty {
-        if pt_iv.lo() > period_us || pt_iv.hi() < period_us {
-            return Err(EINVAL);
-        }
+    if !pt_iv.is_unset() && !pt_iv.empty && !(pt_iv.lo()..=pt_iv.hi()).contains(&period_us) {
+        return Err(EINVAL);
     }
     if pt_iv.empty {
         return Err(EINVAL);
     }
     let bt_iv = &req.iv[8];
-    if !bt_iv.is_unset() && !bt_iv.empty {
-        if bt_iv.lo() > buffer_us || bt_iv.hi() < buffer_us {
-            return Err(EINVAL);
-        }
+    if !bt_iv.is_unset() && !bt_iv.empty && !(bt_iv.lo()..=bt_iv.hi()).contains(&buffer_us) {
+        return Err(EINVAL);
     }
     if bt_iv.empty {
         return Err(EINVAL);
@@ -624,11 +741,19 @@ pub fn hw_params_bytes(c: &Chosen, rmask: u32) -> [u8; HW_PARAMS_LEN] {
     set_iv(&mut b, 1, c.frame_bits);
     set_iv(&mut b, 2, c.channels);
     set_iv(&mut b, 3, c.rate);
-    set_iv(&mut b, 4, (c.period_size as u64 * 1_000_000 / c.rate as u64) as u32);
+    set_iv(
+        &mut b,
+        4,
+        (c.period_size as u64 * 1_000_000 / c.rate as u64) as u32,
+    );
     set_iv(&mut b, 5, c.period_size);
     set_iv(&mut b, 6, c.period_bytes);
     set_iv(&mut b, 7, c.periods);
-    set_iv(&mut b, 8, (c.buffer_size as u64 * 1_000_000 / c.rate as u64) as u32);
+    set_iv(
+        &mut b,
+        8,
+        (c.buffer_size as u64 * 1_000_000 / c.rate as u64) as u32,
+    );
     set_iv(&mut b, 9, c.buffer_size);
     set_iv(&mut b, 10, c.buffer_bytes);
     set_iv(&mut b, 11, 0);
@@ -696,7 +821,9 @@ pub fn sw_parse(b: &[u8; SW_PARAMS_LEN], c: &Chosen, stream: usize) -> Result<Sw
         let v = rd64(b, 64);
         if v == 0 {
             (c.buffer_size as u64) << 20
-        } else if v % c.buffer_size as u64 != 0 || !(v / c.buffer_size as u64).is_power_of_two() {
+        } else if !v.is_multiple_of(c.buffer_size as u64)
+            || !(v / c.buffer_size as u64).is_power_of_two()
+        {
             return Err(EINVAL);
         } else {
             v
@@ -705,14 +832,22 @@ pub fn sw_parse(b: &[u8; SW_PARAMS_LEN], c: &Chosen, stream: usize) -> Result<Sw
     let start_threshold = {
         let v = rd64(b, 32);
         if v == 0 {
-            if stream == PLAYBACK { c.period_size as u64 } else { 1 }
+            if stream == PLAYBACK {
+                c.period_size as u64
+            } else {
+                1
+            }
         } else {
             v
         }
     };
     let stop_threshold = {
         let v = rd64(b, 40);
-        if v == 0 { c.buffer_size as u64 } else { v }
+        if v == 0 {
+            c.buffer_size as u64
+        } else {
+            v
+        }
     };
     let silence_threshold = rd64(b, 48);
     let silence_size = rd64(b, 56);
@@ -729,7 +864,11 @@ pub fn sw_parse(b: &[u8; SW_PARAMS_LEN], c: &Chosen, stream: usize) -> Result<Sw
         tstamp_mode,
         period_step,
         sleep_min,
-        avail_min: if avail_min == 0 { c.period_size } else { avail_min },
+        avail_min: if avail_min == 0 {
+            c.period_size
+        } else {
+            avail_min
+        },
         xfer_align,
         start_threshold,
         stop_threshold,
@@ -748,7 +887,11 @@ pub fn sw_default(c: &Chosen, stream: usize) -> SwParams {
         sleep_min: 0,
         avail_min: c.period_size,
         xfer_align: 1,
-        start_threshold: if stream == PLAYBACK { c.period_size as u64 } else { 1 },
+        start_threshold: if stream == PLAYBACK {
+            c.period_size as u64
+        } else {
+            1
+        },
         stop_threshold: c.buffer_size as u64,
         silence_threshold: 0,
         silence_size: 0,
@@ -1057,10 +1200,10 @@ impl Runtime {
             if self.state == ST_RUNNING && self.hw > self.appl {
                 self.state = ST_XRUN;
             }
-        } else if self.hw.saturating_sub(self.appl) > c.buffer_size as u64 {
-            if self.state == ST_RUNNING {
-                self.state = ST_XRUN;
-            }
+        } else if self.hw.saturating_sub(self.appl) > c.buffer_size as u64
+            && self.state == ST_RUNNING
+        {
+            self.state = ST_XRUN;
         }
         if self.state == ST_DRAINING && self.appl == self.hw {
             self.state = ST_SETUP;
@@ -1074,11 +1217,14 @@ impl Runtime {
             ST_RUNNING | ST_PAUSED | ST_DRAINING | ST_PREPARED => {}
             _ => return Err(EBADFD),
         }
-        let Some(c) = self.chosen else { return Err(EBADFD) };
+        let Some(c) = self.chosen else {
+            return Err(EBADFD);
+        };
         let back = if self.stream == PLAYBACK {
             self.appl.saturating_sub(self.hw)
         } else {
-            self.appl.saturating_sub(self.hw.saturating_sub(c.buffer_size as u64))
+            self.appl
+                .saturating_sub(self.hw.saturating_sub(c.buffer_size as u64))
         };
         let n = frames.min(back);
         self.appl -= n;
@@ -1090,7 +1236,9 @@ impl Runtime {
             ST_RUNNING | ST_PAUSED | ST_DRAINING | ST_PREPARED => {}
             _ => return Err(EBADFD),
         }
-        let Some(c) = self.chosen else { return Err(EBADFD) };
+        let Some(c) = self.chosen else {
+            return Err(EBADFD);
+        };
         let fwd = if self.stream == PLAYBACK {
             (self.hw + c.buffer_size as u64).saturating_sub(self.appl)
         } else {
@@ -1124,7 +1272,7 @@ impl Runtime {
         wts(&mut b, 24, sec, nsec);
         w64(&mut b, 40, self.appl % boundary);
         w64(&mut b, 48, self.hw % boundary);
-        w64(&mut b, 56, self.delay() as u64);
+        w64(&mut b, 56, self.delay());
         w64(&mut b, 64, self.avail());
         w64(&mut b, 72, self.avail_max);
         w32(&mut b, 80, 0); // overrange
@@ -1156,12 +1304,95 @@ impl Runtime {
     }
 }
 
+/// ALSA format id -> virtio-snd format enum. Every entry of
+/// FMTS is covered; anything else is not representable on the
+/// wire and maps to S16 (the refine never emits it).
+pub fn virtio_format(alsa_fmt: u32) -> u8 {
+    match fmt_for_alsa(alsa_fmt) {
+        Some(f) => f.virtio,
+        None => 5, // S16
+    }
+}
+
+/// Sample rate (Hz) -> virtio-snd rate enum. The refine only
+/// picks rates the device advertised, so the fallback (48000)
+/// is unreachable in practice.
+pub fn virtio_rate(hz: u32) -> u8 {
+    match hz {
+        5512 => 0,
+        8000 => 1,
+        11025 => 2,
+        16000 => 3,
+        22050 => 4,
+        32000 => 5,
+        44100 => 6,
+        48000 => 7,
+        64000 => 8,
+        88200 => 9,
+        96000 => 10,
+        176400 => 11,
+        192000 => 12,
+        384000 => 13,
+        _ => 7,
+    }
+}
+
+/// ALSA format id -> short name (for /proc/asound leaves).
+pub fn fmt_name(id: u32) -> &'static str {
+    match id {
+        0 => "S8",
+        1 => "U8",
+        2 => "S16_LE",
+        4 => "U16_LE",
+        6 => "S24_LE",
+        8 => "U24_LE",
+        10 => "S32_LE",
+        12 => "U32_LE",
+        14 => "FLOAT_LE",
+        16 => "FLOAT64_LE",
+        18 => "IEC958_SUBFRAME_LE",
+        25 => "S20_LE",
+        27 => "U20_LE",
+        32 => "S24_3LE",
+        34 => "U24_3LE",
+        36 => "S20_3LE",
+        38 => "U20_3LE",
+        40 => "S18_3LE",
+        42 => "U18_3LE",
+        48 => "DSD_U8",
+        49 => "DSD_U16_LE",
+        50 => "DSD_U32_LE",
+        _ => "UNKNOWN",
+    }
+}
+
+/// PCM state number -> upstream state name.
+pub fn state_name(s: u8) -> &'static str {
+    match s {
+        ST_OPEN => "OPEN",
+        ST_SETUP => "SETUP",
+        ST_PREPARED => "PREPARED",
+        ST_RUNNING => "RUNNING",
+        ST_XRUN => "XRUN",
+        ST_DRAINING => "DRAINING",
+        ST_PAUSED => "PAUSED",
+        ST_SUSPENDED => "SUSPENDED",
+        ST_DISCONNECTED => "DISCONNECTED",
+        _ => "UNKNOWN",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn caps_all() -> Caps {
-        Caps { formats: u64::MAX, rates: u64::MAX, ch_min: 1, ch_max: 2 }
+        Caps {
+            formats: u64::MAX,
+            rates: u64::MAX,
+            ch_min: 1,
+            ch_max: 2,
+        }
     }
 
     fn w32(b: &mut [u8; HW_PARAMS_LEN], off: usize, v: u32) {
@@ -1264,7 +1495,12 @@ mod tests {
         set_iv(&mut b, 9, 4095, 4095);
         assert_eq!(refine(&caps_all(), &HwReq::parse(&b)), Err(EINVAL));
         // Device without S16_LE at all.
-        let caps = Caps { formats: 1u64 << VFMT_S32, rates: u64::MAX, ch_min: 1, ch_max: 2 };
+        let caps = Caps {
+            formats: 1u64 << VFMT_S32,
+            rates: u64::MAX,
+            ch_min: 1,
+            ch_max: 2,
+        };
         let b = req_valid();
         assert_eq!(refine(&caps, &HwReq::parse(&b)), Err(EINVAL));
     }
@@ -1463,89 +1699,14 @@ mod tests {
         assert_eq!(r64(56), 1000); // delay
         assert_eq!(r64(64), 4096 - 1000); // avail
         assert_eq!(r64(72), 3072); // avail_max (avail right after the write)
-        // sync_ptr mirrors state/hw/appl.
+                                   // sync_ptr mirrors state/hw/appl.
         let sp = rt.sync_ptr_bytes(1, 100, 500);
         assert_eq!(u32::from_le_bytes(sp[0..4].try_into().unwrap()), 1);
-        assert_eq!(u32::from_le_bytes(sp[8..12].try_into().unwrap()), ST_RUNNING as u32);
+        assert_eq!(
+            u32::from_le_bytes(sp[8..12].try_into().unwrap()),
+            ST_RUNNING as u32
+        );
         assert_eq!(u64::from_le_bytes(sp[16..24].try_into().unwrap()), 24);
         assert_eq!(u64::from_le_bytes(sp[72..80].try_into().unwrap()), 1024);
-    }
-}
-
-/// ALSA format id -> virtio-snd format enum. Every entry of
-/// FMTS is covered; anything else is not representable on the
-/// wire and maps to S16 (the refine never emits it).
-pub fn virtio_format(alsa_fmt: u32) -> u8 {
-    match fmt_for_alsa(alsa_fmt) {
-        Some(f) => f.virtio,
-        None => 5, // S16
-    }
-}
-
-/// Sample rate (Hz) -> virtio-snd rate enum. The refine only
-/// picks rates the device advertised, so the fallback (48000)
-/// is unreachable in practice.
-pub fn virtio_rate(hz: u32) -> u8 {
-    match hz {
-        5512 => 0,
-        8000 => 1,
-        11025 => 2,
-        16000 => 3,
-        22050 => 4,
-        32000 => 5,
-        44100 => 6,
-        48000 => 7,
-        64000 => 8,
-        88200 => 9,
-        96000 => 10,
-        176400 => 11,
-        192000 => 12,
-        384000 => 13,
-        _ => 7,
-    }
-}
-
-/// ALSA format id -> short name (for /proc/asound leaves).
-pub fn fmt_name(id: u32) -> &'static str {
-    match id {
-        0 => "S8",
-        1 => "U8",
-        2 => "S16_LE",
-        4 => "U16_LE",
-        6 => "S24_LE",
-        8 => "U24_LE",
-        10 => "S32_LE",
-        12 => "U32_LE",
-        14 => "FLOAT_LE",
-        16 => "FLOAT64_LE",
-        18 => "IEC958_SUBFRAME_LE",
-        25 => "S20_LE",
-        27 => "U20_LE",
-        32 => "S24_3LE",
-        34 => "U24_3LE",
-        36 => "S20_3LE",
-        38 => "U20_3LE",
-        40 => "S18_3LE",
-        42 => "U18_3LE",
-        48 => "DSD_U8",
-        49 => "DSD_U16_LE",
-        50 => "DSD_U32_LE",
-        _ => "UNKNOWN",
-    }
-}
-
-/// PCM state number -> upstream state name.
-pub fn state_name(s: u8) -> &'static str {
-    match s {
-        ST_OPEN => "OPEN",
-        ST_SETUP => "SETUP",
-        ST_PREPARED => "PREPARED",
-        ST_RUNNING => "RUNNING",
-        ST_XRUN => "XRUN",
-        ST_DRAINING => "DRAINING",
-        ST_PAUSED => "PAUSED",
-        ST_SUSPENDED => "SUSPENDED",
-        ST_DISCONNECTED => "DISCONNECTED",
-        _ => "UNKNOWN",
     }
 }
