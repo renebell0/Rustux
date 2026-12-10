@@ -52,6 +52,7 @@ mod fbcon;
 mod kalloc;
 mod bitmap_alloc;
 mod kbd;
+mod kms;
 mod log;
 mod logo_data;
 mod load;
