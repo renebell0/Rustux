@@ -3352,6 +3352,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
         } else if stop_in_flight
             && t.state == TaskState::Runnable
             && t.kf_sp == 0
+            && t.inject == 0
             && t.restart_nr.iter().any(|&n| n != u64::MAX)
         {
             // The stop never took effect — the task never reached
@@ -3369,7 +3370,8 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             // Stopped resume above and the sigreturn path:
             // restart_apply no-ops unless the ctx still holds the
             // -EINTR deposit at the armed insn, and a live
-            // kernel-frame ctx (kf_sp) is never rewritten here.
+            // kernel-frame ctx (kf_sp) or a ptrace delivery-stop
+            // ctx (inject) is never rewritten here.
             // No WCONTINUED: no stop ever happened to report.
             let mut c = t.ctx;
             restart_apply(t, &mut c, (-4i64) as u64);
