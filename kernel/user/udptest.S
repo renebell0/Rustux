@@ -1,7 +1,12 @@
 # udptest.S - UDP socket checks: socket/bind/sendto/recvfrom/poll.
 # End-to-end: a real DNS query to QEMU slirp's resolver (10.0.2.3:53)
 # comes back through our RX ring -> demux -> socket queue/wake.
-# socket=41 sendto=44 recvfrom=45 bind=49 poll=7 write=1 exit=60.
+# The DNS socket is connect()ed first (Linux udp_err, run-616): only
+# a connected socket ever sees slirp's ICMP dest-unreachable, so a
+# recv error of ENETUNREACH/EHOSTUNREACH/ECONNREFUSED means the
+# environment cannot forward DNS (sandbox EPERM on slirp's UDP) and
+# the test skips instead of failing. A poll timeout stays a failure.
+# socket=41 connect=42 sendto=44 recvfrom=45 bind=49 poll=7 write=1 exit=60.
 # Failure exit codes pinpoint the check.
     .global _start
     .text
@@ -40,21 +45,33 @@ _start:
     syscall
     cmp $-98, %rax
     jne e4
-    # --- socket(AF_UNIX=1,...) -> EAFNOSUPPORT(-97) ---
+    # --- socket(AF_UNIX=1,...) now succeeds (unixtest) ---
     mov $41, %eax
     mov $1, %edi
     mov $2, %esi
     xor %edx, %edx
     syscall
-    cmp $-97, %rax
-    jne e5
-    # --- sendto(fd, dnsq1, qlen, 0, sa_dns, 16) -> qlen ---
+    test %rax, %rax
+    js e5
+    mov %rax, %r15            # unix fd, unused -- close it
+    mov %eax, %edi
+    mov $3, %eax
+    syscall
+    # --- connect(fd, sa_dns, 16) -> 0 (peer-pin for udp_err) ---
+    mov %r12d, %edi
+    lea sa_dns(%rip), %rsi
+    mov $16, %edx
+    mov $42, %eax
+    syscall
+    test %rax, %rax
+    jnz e17
+    # --- send(fd, dnsq1, qlen, 0) -> qlen ---
     mov %r12d, %edi
     lea dnsq1(%rip), %rsi
     mov $(dnsq1_end - dnsq1), %edx
     xor %r10d, %r10d
-    lea sa_dns(%rip), %r8
-    mov $16, %r9d
+    xor %r8d, %r8d
+    xor %r9d, %r9d
     mov $44, %eax
     syscall
     cmp $(dnsq1_end - dnsq1), %rax
@@ -70,7 +87,7 @@ _start:
     syscall
     cmp $1, %rax
     jne e7
-    testw $1, pf+6(%rip)
+    testw $9, pf+6(%rip)        # POLLIN or POLLERR (ICMP err)
     jz e8
     # --- recvfrom -> reply bytes + sockaddr ---
     mov %r12d, %edi
@@ -82,9 +99,18 @@ _start:
     mov $45, %eax
     syscall
     test %rax, %rax
-    js e9
-    test %rax, %rax
     jz e9
+    js recv_err1
+    jmp recv_ok1
+recv_err1:
+    cmp $-101, %rax           # ENETUNREACH: slirp DNS dead -- skip
+    je report_skip
+    cmp $-111, %rax           # ECONNREFUSED
+    je report_skip
+    cmp $-113, %rax           # EHOSTUNREACH
+    je report_skip
+    jmp e9
+recv_ok1:
     # txid echo: rbuf[0..2] == 0x15 0x82
     cmpb $0x15, rbuf(%rip)
     jne e10
@@ -105,8 +131,8 @@ _start:
     lea dnsq2(%rip), %rsi
     mov $(dnsq2_end - dnsq2), %edx
     xor %r10d, %r10d
-    lea sa_dns(%rip), %r8
-    mov $16, %r9d
+    xor %r8d, %r8d
+    xor %r9d, %r9d
     mov $44, %eax
     syscall
     cmp $(dnsq2_end - dnsq2), %rax
@@ -121,9 +147,18 @@ _start:
     mov $45, %eax
     syscall
     test %rax, %rax
-    js e14
-    test %rax, %rax
     jz e14
+    js recv_err2
+    jmp recv_ok2
+recv_err2:
+    cmp $-101, %rax
+    je report_skip
+    cmp $-111, %rax
+    je report_skip
+    cmp $-113, %rax
+    je report_skip
+    jmp e14
+recv_ok2:
     cmpb $0x15, rbuf(%rip)
     jne e15
     cmpb $0x83, rbuf+1(%rip)
@@ -204,6 +239,10 @@ e16: mov $60, %eax
     mov $16, %edi
     syscall
     ud2
+e17: mov $60, %eax
+    mov $17, %edi
+    syscall
+    ud2
 
 report:
     mov $1, %eax
@@ -215,9 +254,21 @@ report:
     xor %edi, %edi
     syscall
 
+report_skip:
+    mov $1, %eax
+    mov $1, %edi
+    lea skipmsg(%rip), %rsi
+    mov $(skipmsg_end - skipmsg), %edx
+    syscall
+    mov $60, %eax
+    xor %edi, %edi
+    syscall
+
     .data
 msg:    .ascii "udptest: udp socket checks done\n"
 msg_end:
+skipmsg: .ascii "udptest: slirp DNS unreachable (ICMP) -- skip\n"
+skipmsg_end:
 # DNS A-query for example.com, txid 0x1582
 dnsq1:  .byte 0x15,0x82, 0x01,0x00, 0x00,0x01, 0x00,0x00, 0x00,0x00, 0x00,0x00
         .byte 7,'e','x','a','m','p','l','e', 3,'c','o','m', 0

@@ -2218,6 +2218,50 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
                 UDP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
             }
         }
+    } else if ip.proto == crate::net::NH_ICMP && ip.dst == our {
+        // ICMP destination-unreachable (RFC 792): the error quotes
+        // the original IPv4 header + 8 payload bytes. A connected
+        // UDP socket that sent the quoted datagram gets the errno
+        // latched (Linux udp_err) — without this, a dead slirp DNS
+        // looks exactly like a broken RX path: the query times out
+        // in poll and nothing ever says why (run-616: slirp answers
+        // every DNS query with ICMP net-unreachable because the cell
+        // sandbox refuses its unconnected-UDP forward with EPERM).
+        // NOTE: the quoted header's total_len is NOT validated —
+        // only 28 bytes are quoted, so parse_ipv4's total<=len
+        // check would reject every real error. Fixed offsets only.
+        if let Some(m) = crate::net::parse_icmp(ip.payload) {
+            if m.ty == 3 && m.rest.len() >= 28 {
+                let emb = m.rest;
+                let ihl = (emb[0] & 0x0f) as usize * 4;
+                if emb[0] >> 4 == 4
+                    && ihl >= 20
+                    && emb.len() >= ihl + 8
+                    && emb[9] == crate::net::NH_UDP
+                {
+                    let mut esrc = [0u8; 4];
+                    esrc.copy_from_slice(&emb[12..16]);
+                    let mut edst = [0u8; 4];
+                    edst.copy_from_slice(&emb[16..20]);
+                    let esport =
+                        u16::from_be_bytes([emb[ihl], emb[ihl + 1]]);
+                    let edport =
+                        u16::from_be_bytes([emb[ihl + 2], emb[ihl + 3]]);
+                    if esrc == our {
+                        // Linux udp_err code map (subset we can
+                        // surface): 0 net, 1 host, 3 port, 4 frag.
+                        let errno: u16 = match m.code {
+                            0 => 101, // ENETUNREACH
+                            1 => 113, // EHOSTUNREACH
+                            3 => 111, // ECONNREFUSED
+                            4 => 90,  // EMSGSIZE
+                            _ => 113, // EHOSTUNREACH
+                        };
+                        crate::user::udp_icmp_err(esport, edst, edport, errno);
+                    }
+                }
+            }
+        }
     } else if ip.proto == crate::net::NH_TCP
         && (ip.dst == our || ip.dst[0] == 127)
     {

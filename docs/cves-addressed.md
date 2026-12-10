@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**806 unique CVEs recorded.**
+**808 unique CVEs recorded.**
 
 ## klib ports
 
@@ -683,6 +683,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-56695 | run-404 | CVE-2009-0835 (Linux x86_64 `seccomp` 32/64-bit syscall architecture bypass), CVE-2022-50661 & CVE-2025-21834 (`seccomp` filter lifecycle), CVE-2024-56695 (kernel stack overflow) |
 | CVE-2024-57897 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2024-57921 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
+| CVE-2024-57974 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
+| CVE-2024-57974 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
+| CVE-2024-57974 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
 | CVE-2024-58090 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2024-58090 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2024-8612 | virtio-scsi rung (fourth storage transport): virtio.rs gains the scsi driver — DEV_SCSI 0… |  |
@@ -1292,6 +1295,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
 | CVE-2026-99016 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
+| CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
+| CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
+| CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
 | CVE-2026-99088 | ipv6/ndp/icmpv6 | no direct CVEs; frag-header CVEs reinforce the no-extension-headers/no-fragments design; hop==255 + solicited-dst + target==us enforced; pseudo-header csum validated (neg-zero res… |
 | CVE-2026-99096 | run-520 | fixed in-tree — 13 new opcode arms in uring_run with upstream-verified layouts (addr2@8/off alias, flags@28 union, file_index@44, addr_len u16@44+pad3); all route to the audited f… |
 | CVE-2026-99116 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |

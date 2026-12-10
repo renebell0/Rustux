@@ -41983,16 +41983,18 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
         FdKind::Ram(_) => POLLIN | POLLOUT,
         // UDP: readable when a datagram queues or the read side
         // is shut (recv answers EOF — datagram_poll's
-        // RCV_SHUTDOWN arm); send never blocks.
+        // RCV_SHUTDOWN arm); send never blocks. A latched ICMP
+        // error (udp_err) reports POLLERR like Linux.
         FdKind::Udp(i) => {
             let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
             let mut r = POLLOUT;
-            if socks
-                .get(*i)
-                .and_then(|s| s.as_ref())
-                .is_some_and(|k| k.q.is_some() || k.shut & 1 != 0)
-            {
-                r |= POLLIN;
+            if let Some(k) = socks.get(*i).and_then(|s| s.as_ref()) {
+                if k.err != 0 {
+                    r |= POLLERR;
+                }
+                if k.q.is_some() || k.shut & 1 != 0 {
+                    r |= POLLIN;
+                }
             }
             r
         }
@@ -47927,6 +47929,13 @@ struct UdpSock {
     /// latches it even when answering ENOTCONN, so bits recorded
     /// on an unconnected socket still fire EPIPE after connect().
     shut: u8,
+    /// Latched ICMP error (errno, 0 = none) — Linux's sk_err for
+    /// UDP: an ICMP destination-unreachable quoting a datagram this
+    /// (connected) socket sent latches here (udp_err, run-616) and
+    /// the next recv/send reports it once, then clears it. Only
+    /// connected sockets get errors: unconnected ones never see
+    /// them, exactly like Linux without IP_RECVERR.
+    err: u16,
     /// Slot generation — wait keys carry it so a free+reuse
     /// can't resolve a stale parked recv on the wrong sock.
     gen: u64,
@@ -48055,6 +48064,47 @@ pub fn udp_rx(src_ip: [u8; 4], sport: u16, dport: u16, p: &[u8], ins: u8) {
     wake_pollers(); // POLLIN may have just become true
 }
 
+/// ICMP destination-unreachable delivery for UDP (Linux udp_err,
+/// run-616): `sport` is the quoted datagram's local source port,
+/// `(dip, dport)` its destination. Only a CONNECTED socket whose
+/// peer matches gets the errno latched — an unconnected socket
+/// never sees ICMP errors (no IP_RECVERR). The first error wins
+/// until reported; a blocked recvfrom is woken with -errno, poll
+/// waiters see POLLERR through poll_revents (wake_pollers).
+pub fn udp_icmp_err(sport: u16, dip: [u8; 4], dport: u16, errno: u16) {
+    let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+    let Some(si) = socks.iter().position(|s| {
+        s.as_ref().is_some_and(|k| {
+            k.port == sport && k.peer.is_some_and(|(pp, pip)| pp == dport && pip == dip)
+        })
+    }) else {
+        return; // nobody sent this datagram (or unconnected) — drop
+    };
+    let Some(k) = socks[si].as_mut() else {
+        return;
+    };
+    if k.err == 0 {
+        k.err = errno;
+    }
+    let errno = k.err;
+    let g = k.gen;
+    // A blocked recvfrom gets the error straight through its
+    // tables — same wake shape as udp_rx's data delivery.
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state == TaskState::Blocked && t.wait_on == WaitOn::UdpRecv(si, g) {
+            t.ctx.rax = (-(errno as i64)) as u64;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.wait_ptr2 = 0;
+            t.state = TaskState::Runnable;
+            break;
+        }
+    }
+    wake_pollers(); // POLLERR may have just become true
+}
+
 /// Shared recv path for recvfrom() and read() on a socket fd —
 /// `sa` is the sockaddr_out VA (0 = none). Queued dgram or block;
 /// the waker fills buf/sa through our tables.
@@ -48103,6 +48153,20 @@ fn udp_recv_or_block(
             }
         }
         return n as u64;
+    }
+    // Empty queue — a latched ICMP error (udp_err) is reported
+    // once, like Linux __skb_try_recv_datagram: data already
+    // queued wins above, otherwise the error answers instead of
+    // a sleep that could never end.
+    {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+        if let Some(k) = socks.get_mut(si).and_then(|s| s.as_mut()) {
+            if k.err != 0 {
+                let e = k.err;
+                k.err = 0;
+                return (-(e as i64)) as u64;
+            }
+        }
     }
     // Empty queue — validate the targets BEFORE sleeping, then
     // block: the demux writes through OUR tables on arrival.
@@ -48303,6 +48367,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             rcvtimeo: 0,
             sndtimeo: 0,
             shut: 0,
+            err: 0,
             o: SockO::default(),
             gen: sock_next_gen(),
         });
@@ -49191,6 +49256,19 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64, _nosig
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
         socks[si].as_ref().map(|k| k.ns).unwrap_or(0)
     };
+    // A latched ICMP error (udp_err) answers the next send once,
+    // before anything new goes on the wire — same once-only rule
+    // as the recv side.
+    {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
+        if let Some(k) = socks.get_mut(si).and_then(|s| s.as_mut()) {
+            if k.err != 0 {
+                let e = k.err;
+                k.err = 0;
+                return (-(e as i64)) as u64;
+            }
+        }
+    }
     if !crate::e1000::udp_tx(mac, dip, sport, dport, pay, uns) {
         return (-5i64) as u64; // EIO — tx ring rejected
     }
