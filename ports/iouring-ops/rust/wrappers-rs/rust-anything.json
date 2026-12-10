@@ -1,0 +1,143 @@
+{
+  "crate_name": "wrappers-rs",
+  "exports": [
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 41,
+      "name": "uring_op_supported",
+      "native_return": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "native_type": "int32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "int32_t uring_op_supported(int32_t op)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 61,
+      "name": "uring_op_classify",
+      "native_return": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "native_type": "int32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "fd",
+          "native_type": "int32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "off",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "addr",
+          "native_type": "uint64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "len",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "rwf",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "ioprio",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "bufidx",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "fidx",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "a3",
+          "native_type": "uint64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "ts_null",
+          "native_type": "int32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "ts_sec",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "ts_nsec",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "posted",
+          "native_type": "uint32_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "int32_t uring_op_classify(int32_t op, int32_t fd, int64_t off, uint64_t addr, uint32_t len, uint32_t rwf, uint32_t ioprio, uint32_t bufidx, uint32_t fidx, uint64_t a3, int32_t ts_null, int64_t ts_sec, int64_t ts_nsec, uint32_t posted)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "kind": "c-abi",
+  "language": "c",
+  "root": "/home/hatch/workspace/rustux-team/iouring-ops/ports/iouring-ops",
+  "schema": "rust-anything/bridge@1",
+  "unit": "wrappers.c"
+}
