@@ -284,7 +284,7 @@ pub fn wrap_bitmap_free_seq(seed: i64) -> u64 {
 pub fn wrap_devm_bitmap_alloc(a: i64, flags: u64) -> u64 {
     let n = nbits_of(a);
     let nw = bits_to_longs(n);
-    let mut devm = DEVM.lock().unwrap();
+    let mut devm = DEVM.lock().unwrap_or_else(|e| e.into_inner());
     devm.release_all();
     let idx = devm.devm_bitmap_alloc(n, flags);
     let ok = idx.is_some();
@@ -298,7 +298,7 @@ pub fn wrap_devm_bitmap_alloc(a: i64, flags: u64) -> u64 {
 pub fn wrap_devm_bitmap_zalloc(a: i64, flags: u64) -> u64 {
     let n = nbits_of(a);
     let nw = bits_to_longs(n);
-    let mut devm = DEVM.lock().unwrap();
+    let mut devm = DEVM.lock().unwrap_or_else(|e| e.into_inner());
     devm.release_all();
     let idx = devm.devm_bitmap_zalloc(n, flags);
     let ok = idx.is_some();
@@ -319,7 +319,7 @@ pub fn wrap_devm_bitmap_zalloc(a: i64, flags: u64) -> u64 {
 /// Port of `uint64_t wrap_devm_overflow(int64_t a, uint64_t flags)` (`wrappers.c:240`).
 pub fn wrap_devm_overflow(a: i64, flags: u64) -> u64 {
     let n = nbits_of(a);
-    let mut devm = DEVM.lock().unwrap();
+    let mut devm = DEVM.lock().unwrap_or_else(|e| e.into_inner());
     devm.release_all();
     let mut filled = 0;
     for _ in 0..DEVM_MAX_ACTIONS {
