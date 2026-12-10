@@ -2,6 +2,9 @@
 // the three fixed mmap offsets, SQE->CQE synchronous completions
 // (NOP/READ/WRITE/bad-op), eventfd notification, PROBE +
 // REGISTER_BUFFERS ENXIO, EBADF on a non-uring fd.
+// run-596: +16 ops (TIMEOUT family, STATX, FADVISE, MADVISE,
+// OPENAT2, EPOLL_CTL, SPLICE, TEE, RENAMEAT, UNLINKAT, MKDIRAT,
+// SYMLINKAT, LINKAT, FTRUNCATE) + PROBE last_op 62 / 44 ops.
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <errno.h>
@@ -14,6 +17,9 @@
 #include <sys/mman.h>
 #include <sys/eventfd.h>
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/epoll.h>
+#include <time.h>
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -305,12 +311,31 @@ int main(void) {
 
     // ---------- register: PROBE / EVENTFD / fixed-table ENXIO ----
     {
-        unsigned char probe[8 + 24 * 8];
+        unsigned char probe[8 + 64 * 8];
         memset(probe, 0, sizeof(probe));
-        check(uring_register(fd, 8, probe, 24) == 0, "register: PROBE ok");
+        check(uring_register(fd, 8, probe, 64) == 0, "register: PROBE ok");
+        check(probe[0] == 62 && probe[1] == 63,
+              "probe: last_op 62, ops_len 63");
         check(probe[8 + 2] == 1 && probe[8 + 22 * 8 + 2] == 1
               && probe[8 + 23 * 8 + 2] == 1 && probe[8 + 5 * 8 + 2] == 0,
               "probe: supported-op flags");
+        // run-596: the new ops report supported; fixed-buffer/file,
+        // msg-ring, zc, multishot, waitid/futex stay 0.
+        check(probe[8 + 11 * 8 + 2] == 1 && probe[8 + 12 * 8 + 2] == 1
+              && probe[8 + 15 * 8 + 2] == 1 && probe[8 + 21 * 8 + 2] == 1
+              && probe[8 + 24 * 8 + 2] == 1 && probe[8 + 25 * 8 + 2] == 1
+              && probe[8 + 28 * 8 + 2] == 1 && probe[8 + 29 * 8 + 2] == 1
+              && probe[8 + 30 * 8 + 2] == 1 && probe[8 + 33 * 8 + 2] == 1
+              && probe[8 + 35 * 8 + 2] == 1 && probe[8 + 36 * 8 + 2] == 1
+              && probe[8 + 37 * 8 + 2] == 1 && probe[8 + 38 * 8 + 2] == 1
+              && probe[8 + 39 * 8 + 2] == 1 && probe[8 + 55 * 8 + 2] == 1
+              && probe[8 + 62 * 8 + 2] == 1, "probe: run-596 ops supported");
+        check(probe[8 + 4 * 8 + 2] == 0 && probe[8 + 20 * 8 + 2] == 0
+              && probe[8 + 31 * 8 + 2] == 0 && probe[8 + 32 * 8 + 2] == 0
+              && probe[8 + 40 * 8 + 2] == 0 && probe[8 + 46 * 8 + 2] == 0
+              && probe[8 + 47 * 8 + 2] == 0 && probe[8 + 49 * 8 + 2] == 0
+              && probe[8 + 51 * 8 + 2] == 0 && probe[8 + 52 * 8 + 2] == 0
+              && probe[8 + 54 * 8 + 2] == 0, "probe: unsupported stay 0");
         int efd = eventfd(0, 0);
         check(efd >= 0, "eventfd minted");
         check(uring_register(fd, 4, &efd, 1) == 0,
@@ -355,6 +380,241 @@ int main(void) {
               "closed REGISTER_EVENTFD never signals recycled eventfd");
         close(efd2);
         check(uring_register(fd, 5, 0, 0) == 0, "register: UNREG_EFD");
+    }
+
+    // ---------- run-596 batch D: TIMEOUT family + FADVISE ----------
+    // SQ tail is 24 -> slots 0..7; CQ tail is 24, head 22.
+    {
+        int rfd = open("/motd.txt", O_RDONLY);
+        check(rfd >= 0, "batchD: open motd");
+        struct timespec ts0 = { 0, 0 };
+        struct timespec ts1 = { 1, 0 };
+        struct timespec tsbad = { 0, 2000000000 };
+        put_sqe(sqes, 0, 11, -1, 0, (uint64_t)&ts0, 0, 0, 0xd00);   // TIMEOUT 0 -> -ETIME
+        put_sqe(sqes, 1, 0, -1, 0, 0, 0, 0, 0xd01);                 // NOP -> 0
+        put_sqe(sqes, 2, 11, -1, 0, 0, 1, 0, 0xd02);                // TIMEOUT NULL cnt=1 -> 0
+        put_sqe(sqes, 3, 11, -1, 0, (uint64_t)&tsbad, 0, 0, 0xd03); // TIMEOUT bad ts -> -EINVAL
+        put_sqe(sqes, 4, 12, -1, 0, 0x1234, 0, 0, 0xd04);           // TIMEOUT_REMOVE -> -ENOENT
+        put_sqe(sqes, 5, 12, -1, 0, 0, 0, 2, 0xd05);                // TIMEOUT_REMOVE bad flag -> -EINVAL
+        put_sqe(sqes, 6, 15, -1, 0, (uint64_t)&ts1, 0, 0, 0xd06);   // LINK_TIMEOUT -> -ECANCELED
+        put_sqe(sqes, 7, 24, rfd, 0, 0, 0, 0, 0xd07);               // FADVISE NORMAL -> 0
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 8; i++) arr[i] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 32); // sq tail 24 -> 32
+        long r = uring_enter(fd, 8, 0, 0);
+        check(r == 8, "batchD: enter 8");
+        int32_t rd[8];
+        for (int i = 0; i < 8; i++)
+            rd[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rd[0] == -ETIME, "TIMEOUT 0 -> -ETIME");
+        check(rd[1] == 0, "TIMEOUT NOP -> 0");
+        check(rd[2] == 0, "TIMEOUT count=1 -> 0");
+        check(rd[3] == -EINVAL, "TIMEOUT bad ts -> -EINVAL");
+        check(rd[4] == -ENOENT, "TIMEOUT_REMOVE -> -ENOENT");
+        check(rd[5] == -EINVAL, "TIMEOUT_REMOVE bad flag -> -EINVAL");
+        check(rd[6] == -ECANCELED, "LINK_TIMEOUT -> -ECANCELED");
+        check(rd[7] == 0, "FADVISE normal -> 0");
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        close(rfd);
+    }
+
+    // ---------- run-596 batch E: FADVISE-bad / STATX / OPENAT2 / MADVISE ----------
+    // SQ tail 32 -> 40; CQ tail 32, head 32.
+    {
+        int rfd = open("/motd.txt", O_RDONLY);
+        check(rfd >= 0, "batchE: open motd");
+        char path[] = "/motd.txt";
+        unsigned char stx[256];
+        unsigned char stx2[256];
+        memset(stx, 0, sizeof stx);
+        memset(stx2, 0, sizeof stx2);
+        struct stat st;
+        check(stat("/motd.txt", &st) == 0, "batchE: stat motd");
+        struct open_how { uint64_t flags, mode, resolve; } how = { 0, 0, 0 };
+        void *page = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(page != MAP_FAILED, "batchE: mmap page");
+        put_sqe(sqes, 0, 24, rfd, 0, 0, 0, 6, 0xe00);          // FADVISE advice 6 -> -EINVAL
+        put_sqe(sqes, 1, 21, -100, (uint64_t)stx, (uint64_t)path, 0xfff, 0, 0xe01); // STATX -> 0
+        put_sqe(sqes, 2, 21, 99, (uint64_t)stx2, (uint64_t)path, 0xfff, 0, 0xe02);  // STATX bad dfd -> -EBADF
+        put_sqe(sqes, 3, 28, -100, (uint64_t)&how, (uint64_t)path, 24, 0, 0xe03);  // OPENAT2 -> fd
+        put_sqe(sqes, 4, 28, -100, (uint64_t)&how, (uint64_t)path, 16, 0, 0xe04);  // OPENAT2 len 16 -> -EINVAL
+        put_sqe(sqes, 5, 25, -1, 0, (uint64_t)page, 4096, 0, 0xe05);   // MADVISE normal -> 0
+        put_sqe(sqes, 6, 25, -1, 0, (uint64_t)page, 4096, 99, 0xe06);  // MADVISE advice 99 -> -EINVAL
+        put_sqe(sqes, 7, 25, -1, 0, (uint64_t)page + 1, 4096, 0, 0xe07); // MADVISE unaligned -> -EINVAL
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 8; i++) arr[i] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 40); // sq tail 32 -> 40
+        long r = uring_enter(fd, 8, 0, 0);
+        check(r == 8, "batchE: enter 8");
+        int32_t re[8];
+        for (int i = 0; i < 8; i++)
+            re[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(re[0] == -EINVAL, "FADVISE advice 6 -> -EINVAL");
+        check(re[1] == 0, "STATX -> 0");
+        check(*(uint64_t *)(stx + 40) == (uint64_t)st.st_size, "STATX size matches stat");
+        check(re[2] == -EBADF, "STATX bad dirfd -> -EBADF");
+        check(re[3] >= 0, "OPENAT2 motd -> fd");
+        check(re[4] == -EINVAL, "OPENAT2 len 16 -> -EINVAL");
+        check(re[5] == 0, "MADVISE normal -> 0");
+        check(re[6] == -EINVAL, "MADVISE advice 99 -> -EINVAL");
+        check(re[7] == -EINVAL, "MADVISE unaligned -> -EINVAL");
+        if (re[3] >= 0) {
+            char buf[16];
+            check(read(re[3], buf, 16) == 16 && buf[0] == 'M', "OPENAT2 fd reads motd");
+            close(re[3]);
+        }
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        close(rfd);
+        if (page != MAP_FAILED) munmap(page, 4096);
+    }
+
+    // ---------- run-596 batch F: EPOLL_CTL / FTRUNCATE / MKDIRAT / RENAMEAT-flags ----------
+    // SQ tail 40 -> 48; CQ tail 40, head 40. /urdir stays for batch G.
+    {
+        int epfd = epoll_create1(0);
+        check(epfd >= 0, "batchF: epoll_create1");
+        int pfd[2] = { -1, -1 };
+        check(pipe(pfd) == 0, "batchF: pipe");
+        int xfd = open("/xur2", O_CREAT | O_RDWR, 0666);
+        check(xfd >= 0, "batchF: create /xur2");
+        if (xfd >= 0) {
+            char wb[100];
+            memset(wb, 'x', sizeof wb);
+            check(write(xfd, wb, sizeof wb) == 100, "batchF: fill /xur2");
+        }
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.events = EPOLLIN;
+        char dirpath[] = "/urdir";
+        char oldpath[] = "/urdir/nope";
+        char newpath[] = "/urdir/nope2";
+        put_sqe(sqes, 0, 29, epfd, (uint64_t)pfd[0], (uint64_t)&ev, 1, 0, 0xf00); // EPOLL_CTL ADD -> 0
+        put_sqe(sqes, 1, 29, epfd, (uint64_t)pfd[0], (uint64_t)&ev, 0, 0, 0xf01); // EPOLL_CTL op 0 -> -EINVAL
+        put_sqe(sqes, 2, 29, 99, (uint64_t)pfd[0], (uint64_t)&ev, 1, 0, 0xf02);   // EPOLL_CTL bad epfd -> -EBADF
+        put_sqe(sqes, 3, 55, xfd, 10, 0, 0, 0, 0xf03);   // FTRUNCATE 10 -> 0
+        put_sqe(sqes, 4, 55, xfd, (uint64_t)-1, 0, 0, 0, 0xf04); // FTRUNCATE -1 -> -EINVAL
+        put_sqe(sqes, 5, 37, -100, 0, (uint64_t)dirpath, 0755, 0, 0xf05); // MKDIRAT -> 0
+        put_sqe(sqes, 6, 37, -100, 0, (uint64_t)dirpath, 0755, 0, 0xf06); // MKDIRAT again -> -EEXIST
+        put_sqe(sqes, 7, 35, -100, (uint64_t)newpath, (uint64_t)oldpath, (uint32_t)-100, 8, 0xf07); // RENAMEAT flags 8 -> -EINVAL
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 8; i++) arr[i] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 48); // sq tail 40 -> 48
+        long r = uring_enter(fd, 8, 0, 0);
+        check(r == 8, "batchF: enter 8");
+        int32_t rf[8];
+        for (int i = 0; i < 8; i++)
+            rf[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rf[0] == 0, "EPOLL_CTL ADD -> 0");
+        check(rf[1] == -EINVAL, "EPOLL_CTL op 0 -> -EINVAL");
+        check(rf[2] == -EBADF, "EPOLL_CTL bad epfd -> -EBADF");
+        check(rf[3] == 0, "FTRUNCATE 10 -> 0");
+        struct stat fst;
+        check(fstat(xfd, &fst) == 0 && fst.st_size == 10, "FTRUNCATE size 10");
+        check(rf[4] == -EINVAL, "FTRUNCATE -1 -> -EINVAL");
+        check(rf[5] == 0, "MKDIRAT -> 0");
+        check(rf[6] == -EEXIST, "MKDIRAT again -> -EEXIST");
+        check(rf[7] == -EINVAL, "RENAMEAT flags 8 -> -EINVAL");
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        close(epfd);
+        close(pfd[0]);
+        close(pfd[1]);
+        close(xfd);
+        unlink("/xur2");
+    }
+
+    // ---------- run-596 batch G: RENAMEAT / SYMLINKAT / LINKAT / UNLINKAT ----------
+    // SQ tail 48 -> 56; CQ tail 48, head 48.
+    {
+        char f1[] = "/urdir/f1";
+        char f2[] = "/urdir/f2";
+        char lnk[] = "/urdir/lnk";
+        char hard[] = "/urdir/hard";
+        char noent[] = "/urdir/nope";
+        char f3[] = "/urdir/f3";
+        int cfd = open(f1, O_CREAT | O_WRONLY, 0666);
+        check(cfd >= 0, "batchG: create f1");
+        if (cfd >= 0) {
+            check(write(cfd, "data", 4) == 4, "batchG: write f1");
+            close(cfd);
+        }
+        put_sqe(sqes, 0, 35, -100, (uint64_t)f2, (uint64_t)f1, (uint32_t)-100, 0, 0x600); // RENAMEAT f1->f2 -> 0
+        put_sqe(sqes, 1, 38, -100, (uint64_t)lnk, (uint64_t)f2, 0, 0, 0x601);            // SYMLINKAT f2->lnk -> 0
+        put_sqe(sqes, 2, 39, -100, (uint64_t)hard, (uint64_t)f2, (uint32_t)-100, 0, 0x602); // LINKAT f2->hard -> 0
+        put_sqe(sqes, 3, 36, -100, 0, (uint64_t)hard, 0, 0, 0x603);  // UNLINKAT hard -> 0
+        put_sqe(sqes, 4, 36, -100, 0, (uint64_t)lnk, 0, 0, 0x604);   // UNLINKAT lnk -> 0
+        put_sqe(sqes, 5, 36, -100, 0, (uint64_t)f2, 0, 0, 0x605);    // UNLINKAT f2 -> 0
+        put_sqe(sqes, 6, 36, -100, 0, (uint64_t)noent, 0, 0, 0x606); // UNLINKAT nope -> -ENOENT
+        put_sqe(sqes, 7, 35, -100, (uint64_t)f3, (uint64_t)f1, (uint32_t)-100, 0, 0x607); // RENAMEAT gone -> -ENOENT
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 8; i++) arr[i] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 56); // sq tail 48 -> 56
+        long r = uring_enter(fd, 8, 0, 0);
+        check(r == 8, "batchG: enter 8");
+        int32_t rg[8];
+        for (int i = 0; i < 8; i++)
+            rg[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rg[0] == 0, "RENAMEAT f1->f2 -> 0");
+        check(rg[1] == 0, "SYMLINKAT -> 0");
+        check(rg[2] == 0, "LINKAT -> 0");
+        check(rg[3] == 0, "UNLINKAT hard -> 0");
+        check(rg[4] == 0, "UNLINKAT lnk -> 0");
+        check(rg[5] == 0, "UNLINKAT f2 -> 0");
+        check(rg[6] == -ENOENT, "UNLINKAT nope -> -ENOENT");
+        check(rg[7] == -ENOENT, "RENAMEAT gone -> -ENOENT");
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume cqes
+        unlink(f1);
+        unlink(f2);
+        unlink(lnk);
+        unlink(hard);
+        rmdir("/urdir");
+    }
+
+    // ---------- run-596 batch H: SPLICE / TEE ----------
+    // SQ tail 56 -> 60; CQ tail 56, head 56. The 4 CQEs stay
+    // unread on purpose: the poll section below asserts POLLIN.
+    {
+        int p1[2] = { -1, -1 }, p2[2] = { -1, -1 };
+        check(pipe(p1) == 0 && pipe(p2) == 0, "batchH: pipes");
+        int rfd = open("/motd.txt", O_RDONLY);
+        check(rfd >= 0, "batchH: open motd");
+        struct sqe *s0 = (struct sqe *)sqes;
+        put_sqe(sqes, 0, 30, p1[1], (uint64_t)-1, (uint64_t)-1, 16, 0, 0x700); // SPLICE file->pipe -> 16
+        s0[0].splice_fd_in = rfd;
+        put_sqe(sqes, 1, 30, p1[1], 0, (uint64_t)-1, 16, 0, 0x701); // SPLICE off 0 -> -EINVAL
+        s0[1].splice_fd_in = rfd;
+        put_sqe(sqes, 2, 33, p2[1], 0, 0, 16, 0, 0x702); // TEE p1->p2 -> 16
+        s0[2].splice_fd_in = p1[0];
+        put_sqe(sqes, 3, 33, p2[1], 0, 0, 16, 0x10, 0x703); // TEE bad flags -> -EINVAL
+        s0[3].splice_fd_in = p1[0];
+        uint32_t *arr = (uint32_t *)((char *)sq + 32);
+        for (int i = 0; i < 4; i++) arr[i] = i;
+        uint32_t ct0 = rd32((char *)cq + 4);
+        wr32((char *)sq + 4, 60); // sq tail 56 -> 60
+        long r = uring_enter(fd, 4, 0, 0);
+        check(r == 4, "batchH: enter 4");
+        int32_t rh[4];
+        for (int i = 0; i < 4; i++)
+            rh[i] = *(int32_t *)((char *)cq + 32 + 16 * ((ct0 + i) & 15) + 8);
+        check(rh[0] == 16, "SPLICE file->pipe -> 16");
+        check(rh[1] == -EINVAL, "SPLICE explicit off -> -EINVAL");
+        check(rh[2] == 16, "TEE pipe->pipe -> 16");
+        check(rh[3] == -EINVAL, "TEE bad flags -> -EINVAL");
+        if (rh[0] == 16 && rh[2] == 16) {
+            char b1[16], b2[16];
+            check(read(p2[0], b2, 16) == 16 && b2[0] == 'M', "TEE copy in p2");
+            check(read(p1[0], b1, 16) == 16 && b1[0] == 'M', "TEE source intact in p1");
+            check(memcmp(b1, b2, 16) == 0, "TEE bytes equal SPLICE bytes");
+        }
+        close(p1[0]);
+        close(p1[1]);
+        close(p2[0]);
+        close(p2[1]);
+        close(rfd);
     }
 
     // ---------- poll: POLLIN while cq unread ----------
