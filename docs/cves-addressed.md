@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**808 unique CVEs recorded.**
+**810 unique CVEs recorded.**
 
 ## klib ports
 
@@ -849,6 +849,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-13478 | installed-root pivot rung: the mounted ext2 root is copied whole into the RAM fs at boot… |  |
+| CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
+| CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
@@ -1004,6 +1006,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-58098 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-58098 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-58098 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
+| CVE-2026-63805 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
+| CVE-2026-63805 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-63833 | real file metadata: chmod/fchmod/fchmodat + chown/lchown/fchown/fchownat + utime/utimensa… |  |
 | CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |
 | CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |

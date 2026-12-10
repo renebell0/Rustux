@@ -47,6 +47,7 @@ mod rand;
 mod rtc;
 mod sound;
 mod smp;
+mod shash;
 mod surgeon;
 mod syscall;
 mod uart;
@@ -854,6 +855,12 @@ pub(crate) fn rustux_main(
             ]
         );
         assert_eq!(hm[..4], [0x5b, 0xdc, 0xc1, 0x46]);
+    }
+
+    {
+        let shash_ok = shash::shash_selftest();
+        kprintln!(con, "rustux: shash: 10-alg registry + export/import selftest {shash_ok}");
+        assert!(shash_ok);
     }
 
     {
