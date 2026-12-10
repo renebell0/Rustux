@@ -993,6 +993,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-139011 | run-587 | fixed in-tree — best-effort GHC.HR reset + BOHC handoff (OOS, wait BOS clear) before programming ports; CAP.SSS sets PxCMD.SUD + bounded link-up wait; DISK_SECTORS u64 + saturatin… |
+| CVE-2026-139087 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
+| CVE-2026-139087 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
@@ -1166,6 +1168,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-45866 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
 | CVE-2026-45975 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2026-45990 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
+| CVE-2026-46002 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
+| CVE-2026-46002 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-46022 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-46040 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-46057 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
@@ -1527,6 +1531,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2026-92499 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
+| CVE-2026-92499 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-92522 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-92522 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
 | CVE-2026-93134 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
