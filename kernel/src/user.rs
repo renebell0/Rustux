@@ -28284,11 +28284,14 @@ fn cap_exec_recalc(t: &mut Task) {
 /// itself is EPERM too). Unrelated pairs stay settable while
 /// another pair is locked; unknown low bits (0x100..0x800) are
 /// stored verbatim.
-fn securebits_set(old: u32, new: u32) -> Result<u32, u64> {
+fn securebits_set(old: u32, new: u64) -> Result<u32, u64> {
     const EPERM_: u64 = (-1i64) as u64;
+    // The mask check runs on the full prctl argument — truncating
+    // to u32 first would swallow a high bit (e.g. bit 32) silently.
     if new & !0xFFF != 0 {
         return Err(EPERM_);
     }
+    let new = new as u32;
     for (v, l) in [
         (SECBIT_NOROOT, SECBIT_NOROOT_LOCKED),
         (SECBIT_NO_SETUID_FIXUP, SECBIT_NO_SETUID_FIXUP_LOCKED),
@@ -28643,7 +28646,7 @@ pub fn sys_prctl(op: u64, a2: u64, a3: u64) -> u64 {
         28 => {
             // PR_SET_SECUREBITS — EPERM on bits above 0xFFF or on
             // changing a locked pair (see securebits_set).
-            match securebits_set(t.securebits, a2 as u32) {
+            match securebits_set(t.securebits, a2) {
                 Ok(v) => {
                     t.securebits = v;
                     0
