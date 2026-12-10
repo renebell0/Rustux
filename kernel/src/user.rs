@@ -18073,7 +18073,8 @@ pub fn fd_process_madvise(
     // CAP_SYS_PTRACE snapshot — process_madvise on a foreign-uid
     // task exercises it (upstream → ptrace_may_access); taken
     // before the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
+    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -18085,9 +18086,16 @@ pub fn fd_process_madvise(
     else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here: upstream gates pidfd_getfd /
+    // process_madvise / process_mrelease by the ptrace check only
+    // (uid check below). CVE-2026-143175's -EREMOTE rule covers the
+    // pidfd namespace *ioctls* (fs/pidfs.c) only — Rustux has none —
+    // and the host oracle confirms cross-ns getfd succeeds when the
+    // ptrace check passes (run-609 probe-getfd2, 2 binaries, 4 runs).
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
-    {        return EPERM_;
+    {
+        return EPERM_;
     }
     let mut advised = 0u64;
     for i in 0..iovcnt {
@@ -47559,7 +47567,8 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     // CAP_SYS_PTRACE snapshot — pidfd_getfd on a foreign-uid task
     // exercises it (upstream → ptrace_may_access); taken before
     // the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
+    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -47572,9 +47581,16 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here: upstream gates pidfd_getfd by
+    // the ptrace check only (uid check below). CVE-2026-143175's
+    // -EREMOTE rule covers the pidfd namespace *ioctls* (fs/pidfs.c)
+    // only — Rustux has none — and the host oracle confirms
+    // cross-ns getfd succeeds when the ptrace check passes
+    // (run-609 probe-getfd2, 2 binaries, 4 runs).
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
-    {        return EPERM_;
+    {
+        return EPERM_;
     }
     let Some(oi) = fdt(tgt).fds[targetfd as usize] else {
         return EBADF;
@@ -47641,7 +47657,8 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     // CAP_SYS_PTRACE snapshot — process_mrelease on a foreign-uid
     // task exercises it (upstream → ptrace_may_access); taken
     // before the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
+    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -47649,9 +47666,14 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     let Some(tt) = tasks.iter_mut().flatten().find(|x| x.pid == pid) else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here (same as getfd/madvise above):
+    // upstream gates process_mrelease by the ptrace check only.
+    // CVE-2026-143175's -EREMOTE rule covers the pidfd namespace
+    // *ioctls* only — Rustux has none.
     if (my_uid != 0 && my_uid != tt.uid)
         || (my_uid == 0 && tt.uid != 0 && !cap_ptrace_ok)
-    {        return EPERM_;
+    {
+        return EPERM_;
     }
     // mm_busy: another walker (reap/wait4/mrelease) is mid-teardown
     // on this pml4 — a second walk double-frees the PRESENT-stale

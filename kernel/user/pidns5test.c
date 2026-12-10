@@ -67,7 +67,10 @@ static void phase1(void) {
         msleep(500);
         _exit(0);
     }
-    msleep(100);
+    // setsid runs in the child; under TCG the child may not have run
+    // within a fixed 100 ms sleep — poll until its pgid renders as b
+    // (bounded 5 s) instead of assuming the sleep sufficed.
+    { int i = 0; while (i++ < 50 && getpgid(b) != b) msleep(100); }
     check(getpgid(b) == b);
     check(getsid(b) == b);
     { int st = 0; check(waitpid(b, &st, 0) == b); }
@@ -90,7 +93,9 @@ static void phase1(void) {
         msleep(2000);
         _exit(0);
     }
-    msleep(200);
+    // D leads its group only after it runs setpgid — same poll,
+    // bounded 5 s, instead of assuming the 200 ms sleep sufficed.
+    { int i = 0; while (i++ < 50 && kill(-d, 0) != 0) msleep(100); }
     check(kill(-d, 0) == 0);
     check(kill(-d, SIGTERM) == 0);
     msleep(300);
@@ -116,7 +121,10 @@ static void phase1(void) {
     if (b2 == 0) {
         pid_t c2 = fork();
         if (c2 == 0) {
-            msleep(300);
+            // Reparenting runs in the parent's exit path — poll for
+            // ppid 1 (bounded 5 s) instead of a fixed sleep.
+            int i = 0;
+            while (i++ < 50 && getppid() != 1) msleep(100);
             check(getppid() == 1);
             _exit(0);
         }
@@ -173,11 +181,16 @@ static int init_fn(void *arg) {
     char hdr = 0;
     if (read(pipe_sig[0], &hdr, 1) != 1 || hdr < '0' || hdr > '9') _exit(8);
     int xfd = hdr - '0';
-    // pidfd_getfd across the boundary (CVE-2026-143175 class): the
-    // pidfd names a task outside this ns -> EPERM (host record),
-    // never the fd.
+    // pidfd_getfd across the boundary: upstream ALLOWS it when the
+    // ptrace check passes (caller/target share the userns and creds
+    // here) — CVE-2026-143175's -EREMOTE rule covers the pidfd
+    // namespace *ioctls* only, not getfd (host oracle probe-getfd2:
+    // returns a valid fd, 2 binaries, 4 runs). The stolen fd is the
+    // launcher's fd 0; close it again at once.
     errno = 0;
-    check(syscall(438, xfd, 0, 0) == -1 && errno == EPERM);
+    int xg = syscall(438, xfd, 0, 0);
+    check(xg >= 0);
+    if (xg >= 0) close(xg);
     // Positive control: pidfd for A (vpid 2, same ns) CAN lend fd 0.
     int afd = syscall(434, 2, 0);
     check(afd >= 0);
@@ -215,8 +228,10 @@ static int run_launcher(void) {
     // from the launcher (pipe_res[1] for their writes, both ends
     // of pipe_sig); the reads below are poll-bounded, not EOF-based.
     // Open a pidfd naming the launcher itself (root ns) BEFORE
-    // cloning: init1 inherits it and must NOT be able to use it
-    // (CVE-2026-143175 class). Its number rides pipe_sig as byte 1.
+    // cloning: init1 inherits it and CAN use it — upstream gates
+    // pidfd_getfd by ptrace only, and caller/target share the
+    // userns and creds here (host oracle probe-getfd2: succeeds).
+    // Its number rides pipe_sig as byte 1.
     int xfd = syscall(434, getpid(), 0);
     check(xfd >= 0 && xfd < 10);
     if (xfd >= 0 && xfd < 10) {
