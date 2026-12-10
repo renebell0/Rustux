@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**798 unique CVEs recorded.**
+**801 unique CVEs recorded.**
 
 ## klib ports
 
@@ -351,6 +351,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-4440 | task abstraction + frame reclaim | per-task page tables + kmalloc'd syscall stack, initrd iterates as process table; teardown freeing designed-in: reap walks user PML4 slots 128-255 only, PHYS_MASK strips NX/flags… |
 | CVE-2021-46960 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2021-47040 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
+| CVE-2021-47044 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2021-47044 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2021-47044 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2021-47123 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-47130 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2021-47283 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
@@ -617,6 +620,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2024-42243 | ports-repin-drift | xas_find shifted-node offset correction + xas_shrink parent-null order verified faithful to master via re-recorded digest corpora (891/891, 819/819, 666/666); maple-tree zero-chan… |
+| CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2024-42318 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2024-42318 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2024-42318 | run-502 | fixed in-tree — VERSION→4; handled_access_net accepts TCP BIND/CONNECT only; NET_PORT rule type 2 (16B attr, ENOMSG empty, EINVAL unhandled/port>65535, EBUSY frozen, OR-merge same… |
@@ -1290,6 +1296,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99186 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
+| CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2026-99211 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99211 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99223 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
