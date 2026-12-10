@@ -3883,6 +3883,14 @@ pub struct Task {
     /// a now-disallowed cpu finishes its run until it blocks/yields;
     /// the next Runnable->pick transition honors the new mask.
     cpu_mask: u64,
+    /// SMP home CPU (run-561): the task's preferred CPU — the
+    /// placement the load balancer owns. pick_next prefers home
+    /// tasks on their own CPU and steals foreign ones when idle;
+    /// the periodic balancer re-homes tasks to correct imbalance.
+    /// Always an online CPU inside cpu_mask: spawn mints the
+    /// least-loaded allowed CPU, fork/clone inherit it, and
+    /// sched_setaffinity re-homes when the new mask excludes it.
+    home_cpu: u8,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -11621,6 +11629,18 @@ fn load(img: &[u8]) -> Option<Task> {
     pidtab_share(pidni);
     let pidcni = pidni;
     pidtab_share(pidcni);
+    let spawn_mask = crate::smp::online_mask();
+    // Spawn placement (run-561): home the newborn on the
+    // least-loaded allowed CPU so a spawn burst spreads at birth;
+    // the periodic balancer drains whatever imbalance remains.
+    // load() runs under the BKL (spawn_idx_locked), so the
+    // snapshot cannot tear against a foreign pick.
+    let spawn_home = {
+        let views = balance_snapshot();
+        let ncpus = crate::smp::cpu_count() as usize;
+        let loads = klib::smp_balance::cpu_loads(ncpus, &views);
+        klib::smp_balance::least_loaded_cpu(ncpus, spawn_mask, &loads).unwrap_or(0)
+    };
     let mut t = Task {
         pml4,
         fdi,
@@ -11640,7 +11660,8 @@ fn load(img: &[u8]) -> Option<Task> {
         stack_top: 0,
         kstack_base: 0,
         kstack_top: 0,
-        cpu_mask: crate::smp::online_mask(),
+        cpu_mask: spawn_mask,
+        home_cpu: spawn_home,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -14950,6 +14971,13 @@ fn setaffinity_common(pid: u64, m: u64) -> u64 {
         return EINVAL;
     }
     t.cpu_mask = m;
+    // The home must stay inside the new mask: a task whose home
+    // fell outside it re-homes to the lowest allowed CPU (the task
+    // itself still migrates lazily — this only moves the balancer's
+    // placement hint, never the running context).
+    if m & (1u64 << t.home_cpu) == 0 {
+        t.home_cpu = m.trailing_zeros() as u8;
+    }
     if t.state == TaskState::Runnable {
         let mut k = m & !1;
         while k != 0 {
@@ -28292,6 +28320,7 @@ pub fn nt_thread_create(
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
         cpu_mask: p.cpu_mask,
+        home_cpu: p.home_cpu,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -58139,6 +58168,9 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     // an AP's park-loop dispatch can run it. cpu 0 on UP firmware.
     if name == "cputest" {
         t.cpu_mask = if crate::smp::cpu_count() > 1 { 1 << 1 } else { 1 };
+        // Its home follows the pin — the balancer must never try
+        // to re-home a task off its only allowed CPU.
+        t.home_cpu = if crate::smp::cpu_count() > 1 { 1 } else { 0 };
     }
     if t.pers == PERS_NT {
         let _ = pe_late_init(&t);
@@ -58205,27 +58237,93 @@ fn pick_next() -> Option<usize> {
             *s = None;
         }
     }
-    for k in 1..=MAX_TASKS {
-        let i = if cur == usize::MAX {
-            k - 1
-        } else {
-            (cur + k) % MAX_TASKS
-        };
-        // held: a Runnable task still pinned by ANOTHER cpu's cursor
-        // (running there, or mid-switch outgoing on its kstack) must
-        // not be re-picked here — the hard-pin era got this exclusion
-        // for free; masks need it explicit. Our own CUR_I is excluded
-        // from the check: the just-preempted task this cpu stands on
-        // stays legitimately re-pickable.
-        if tasks[i].as_ref().is_some_and(|t| {
-            t.state == TaskState::Runnable
-                && t.cpu_mask & (1u64 << cpu::cpu_slot()) != 0
-        }) && !pick_held(i)
-        {
-            return Some(i);
+    // Two passes, same round-robin order (after cur) in each:
+    // home tasks first — placement stickiness is what makes the
+    // balancer's per-CPU loads mean something — then any affine
+    // Runnable task (work stealing: an idle cpu never starves
+    // while a foreign task waits). The held guard is identical
+    // in both passes.
+    let slot = cpu::cpu_slot();
+    let bit = 1u64 << slot;
+    for home_only in [true, false] {
+        for k in 1..=MAX_TASKS {
+            let i = if cur == usize::MAX {
+                k - 1
+            } else {
+                (cur + k) % MAX_TASKS
+            };
+            // held: a Runnable task still pinned by ANOTHER cpu's cursor
+            // (running there, or mid-switch outgoing on its kstack) must
+            // not be re-picked here — the hard-pin era got this exclusion
+            // for free; masks need it explicit. Our own CUR_I is excluded
+            // from the check: the just-preempted task this cpu stands on
+            // stays legitimately re-pickable.
+            if tasks[i].as_ref().is_some_and(|t| {
+                t.state == TaskState::Runnable
+                    && t.cpu_mask & bit != 0
+                    && (!home_only || t.home_cpu as usize == slot)
+            }) && !pick_held(i)
+            {
+                return Some(i);
+            }
         }
     }
     None
+}
+
+/// Snapshot the task table into balancer views (run-561): one
+/// `BalanceTask` per slot, `running` = the CUR_I / HELD_PREV pin.
+/// Callers hold the BKL (spawn path, BSP tick), so the snapshot
+/// cannot tear against a foreign pick. The 224-entry array is
+/// ~3.5 KiB — fine on the 48 KiB kstack.
+fn balance_snapshot() -> [klib::smp_balance::BalanceTask; MAX_TASKS] {
+    let mut views = [klib::smp_balance::BalanceTask::new(0, 0, false, false); MAX_TASKS];
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    for (i, s) in tasks.iter().enumerate() {
+        if let Some(t) = s {
+            views[i] = klib::smp_balance::BalanceTask::new(
+                t.cpu_mask,
+                t.home_cpu,
+                t.state == TaskState::Runnable,
+                task_held(i),
+            );
+        }
+    }
+    views
+}
+
+/// Migrations applied — the balancer's proof surface (one printk
+/// line per migration carries the pid and the home move).
+static BAL_MIGRATIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// One periodic SMP balance pass (run-561): ask klib's decision
+/// core for the single best migration and apply it — re-home the
+/// task, count it, kick the destination CPU so the steal is
+/// immediate. Runs on the BSP tick under the BKL; a no-op when
+/// only one CPU is online, loads are balanced, or the busiest CPU
+/// has no migratable task. Snapshot and apply share this one BKL
+/// hold, so the decision cannot go stale between the two.
+fn balance_load() {
+    let n = crate::smp::cpu_count() as usize;
+    if n < 2 {
+        return;
+    }
+    let views = balance_snapshot();
+    let Some((i, dst)) = klib::smp_balance::pick_migration(n, &views) else {
+        return;
+    };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    let (pid, from) = (t.pid, t.home_cpu);
+    t.home_cpu = dst;
+    BAL_MIGRATIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    crate::log::printk(format_args!(
+        "rustux: smp: balance: pid={} home {}->{}",
+        pid, from, dst
+    ));
+    crate::smp::resched_kick(dst as u32);
 }
 
 /// Enter the scheduler: pick the first task and resume its ctx.
@@ -59606,6 +59704,18 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     // kernel-CS frames the hlt-idle loops take, where skipping them
     // would freeze every Blocked task's deadline and input feed.
     tick_services();
+    // SMP load balancer (run-561): one balance pass every 10 BSP
+    // ticks (~100 ms at 100 Hz). The tick runs under the BKL via
+    // sched_tick_frame's try_lock, so the pass sees a stable table;
+    // slot 0 gates it to the BSP (APs tick on IRQ_APTIMER).
+    {
+        static mut BAL_LAST: u64 = 0;
+        let last = unsafe { *core::ptr::addr_of!(BAL_LAST) };
+        if cpu::cpu_slot() == 0 && tks.wrapping_sub(last) >= 10 {
+            unsafe { *core::ptr::addr_of_mut!(BAL_LAST) = tks };
+            balance_load();
+        }
+    }
                   // Stall watchdog: 300 consecutive ticks (~3s) with NO runnable
                   // task is a wedge — dump every live task's wait class so a
                   // stuck gate prints its culprit instead of hanging silently.
@@ -60281,6 +60391,7 @@ pub fn fork(
         kstack_base: 0,
         kstack_top: 0,
         cpu_mask: p.cpu_mask,
+        home_cpu: p.home_cpu,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -60712,6 +60823,7 @@ fn clone_vm(
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
         cpu_mask: p.cpu_mask,
+        home_cpu: p.home_cpu,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
