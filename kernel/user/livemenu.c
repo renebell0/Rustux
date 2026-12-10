@@ -24,6 +24,7 @@
 #define SD_PATH "/dev/sda"
 
 #include "mke2.c"
+#include "gptwrite.c"
 
 static void banner(void)
 {
@@ -282,10 +283,10 @@ static int copy_image(int img, int sd, off_t n)
     return 0;
 }
 
-// Write an MBR describing one partition. Today the layout matches the
-// image (FAT at LBA 0 covering the disk), so nothing that boots
-// changes — but the installer now OWNS the partition table, which is
-// the hook the layout choice will use (ESP at 1 MiB, root after it).
+// Write an MBR describing one partition. The installer writes GPT
+// first (see gpt_write); this MBR writer survives as the fallback
+// when the GPT write fails, and as the single-partition shape the
+// layout used before GPT landed.
 static void mbr_entry(unsigned char *e, unsigned int start_lba,
                       unsigned long long sectors, unsigned char type, int active)
 {
@@ -330,28 +331,6 @@ static int mke2_sink(void *ctx, uint64_t off, const void *buf, uint32_t len)
     if (lseek(fd, (off_t)off, SEEK_SET) < 0)
         return 1;
     return write(fd, buf, len) == (ssize_t)len ? 0 : 1;
-}
-
-// zlib-compatible crc32 (reflected poly 0xEDB88320) — must match the
-// manifest mkinitrd emits (zlib.crc32) and the kernel's crc32_le.
-static uint32_t crc32_tab[256];
-static int crc32_ready;
-static uint32_t rx_crc32(uint32_t crc, const void *data, size_t len)
-{
-    if (!crc32_ready) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            crc32_tab[i] = c;
-        }
-        crc32_ready = 1;
-    }
-    crc = ~crc;
-    const unsigned char *p = data;
-    while (len--)
-        crc = crc32_tab[(crc ^ *p++) & 0xff] ^ (crc >> 8);
-    return ~crc;
 }
 
 // rustux.manifest holds "name crc32" for every regular initrd member.
@@ -484,6 +463,11 @@ static void install(const char *path)
             if (total > 2048 + esp_secs + 2048) {
                 root_secs = total - 2048 - esp_secs;
             }
+            // The root must end before the backup GPT (last 33
+            // sectors): clamp it here so the prompt, the size
+            // choice and the format all agree.
+            root_secs = gpt_fit_root(total, 2048 + (unsigned int)esp_secs,
+                                     root_secs);
         }
         printf("\n  target : %s (%llu MiB)\n", path,
                (unsigned long long)((cap0 > 0 ? cap0 : 0) >> 20));
@@ -616,6 +600,8 @@ static void install(const char *path)
                 if (chosen_root_secs > 0 && chosen_root_secs < root_secs) {
                     root_secs = chosen_root_secs;
                 }
+                // Same backup-GPT clamp as the prompt computation.
+                root_secs = gpt_fit_root(total, root_lba, root_secs);
                 unsigned int blocks = (unsigned int)(root_secs / 2); // 1 KiB blocks
                 printf("install: formatting ext2 root at LBA %u (%u blocks)...\n",
                        root_lba, blocks);
@@ -1027,10 +1013,21 @@ static void install(const char *path)
                 fflush(stdout);
             }
         }
-        if (write_mbr2(sd, PART_LBA, esp_secs,
-                       (unsigned int)(PART_LBA + esp_secs), root_secs) == 0)
-            printf("install: partition table written (ESP at %u +%llu, root at %u +%llu)\n",
-                   PART_LBA, esp_secs, PART_LBA + (unsigned int)esp_secs, root_secs);
+        // GPT is the primary layout now: protective MBR + primary
+        // and backup tables, so OVMF and the kernel's gpt_scan find
+        // the ESP and the ext2 root by type GUID. If the GPT write
+        // fails, the legacy MBR table is the fallback — a disk with
+        // a valid MBR still boots, which beats a disk with no table
+        // at all. (gpt_write fails closed on out-of-range layouts;
+        // cap <= 0 here also lands on the MBR path, as before.)
+        unsigned int root_lba2 = PART_LBA + (unsigned int)esp_secs;
+        if (gpt_write(sd, (unsigned long long)(cap > 0 ? cap / 512 : 0),
+                      PART_LBA, esp_secs, root_lba2, root_secs) == 0)
+            printf("install: GPT written (ESP at %u +%llu, root at %u +%llu)\n",
+                   PART_LBA, esp_secs, root_lba2, root_secs);
+        else if (write_mbr2(sd, PART_LBA, esp_secs, root_lba2, root_secs) == 0)
+            printf("install: GPT write failed — MBR fallback written (ESP at %u +%llu, root at %u +%llu)\n",
+                   PART_LBA, esp_secs, root_lba2, root_secs);
         else
             printf("install: partition table write failed: %s\n", strerror(errno));
         fflush(stdout);
