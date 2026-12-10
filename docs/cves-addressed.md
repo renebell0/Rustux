@@ -899,6 +899,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-138875 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
+| CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
@@ -907,6 +909,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
 | CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
@@ -1045,6 +1049,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52923 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16\ | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-52923 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-52923 | run-402 | fixed in-tree — `sem_id_resolve_ns(a.semid, ns)` + `sem_undo_all(cpid, cipci)` in `exit_bookkeeping_body` before `release_ipc` & `wait4` wake; `ipcns_purge(i)` reclaiming `SHMSEGS… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-52928 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-52928 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2026-52928 | unix-seqpacket + recvmmsg rung: SOCK_SEQPACKET (5) for AF_UNIX — socketpair + bind/listen… |  |
@@ -1432,6 +1438,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99170 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-99186 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
