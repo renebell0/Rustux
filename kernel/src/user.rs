@@ -19226,14 +19226,25 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             // Pty ends answer their own pair's termios — a slave's
             // settings must not alias the console cell. A stale end
-            // whose pair is gone falls back to the console cell.
-            let pty_src = ofd_pty(o).and_then(|(id, _)| {
-                unsafe { &mut *core::ptr::addr_of_mut!(PTYS) }
-                    .get_mut(id)
-                    .and_then(|s| s.as_mut())
-                    .map(|p| core::ptr::addr_of!(p.tio) as *const u8)
-            });
-            let src = pty_src.unwrap_or(core::ptr::addr_of!(TERMIOS) as *const u8);
+            // whose pair is gone is ENOTTY, not the console cell:
+            // the read/write arms already answer EIO on a retired
+            // pty, and aliasing the console would let a dead pty fd
+            // read the live console's settings (run-557
+            // needs_validation, closed run-604). Only a fd that
+            // names no pty at all (Stdin/Console/major-5) reads the
+            // console cell.
+            let src = match ofd_pty(o) {
+                Some((id, _)) => {
+                    let Some(p) = unsafe { &mut *core::ptr::addr_of_mut!(PTYS) }
+                        .get_mut(id)
+                        .and_then(|s| s.as_mut())
+                    else {
+                        return ENOTTY_;
+                    };
+                    core::ptr::addr_of!(p.tio) as *const u8
+                }
+                None => core::ptr::addr_of!(TERMIOS) as *const u8,
+            };
             // SAFETY: arg is a validated 36-byte user window; src
             // points at a fixed 36-byte termios cell.
             unsafe { core::ptr::copy_nonoverlapping(src, arg as *mut u8, 36) };
@@ -19246,13 +19257,22 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !range_ok(arg, 36) {
                 return EFAULT;
             }
-            let pty_dst = ofd_pty(o).and_then(|(id, _)| {
-                unsafe { &mut *core::ptr::addr_of_mut!(PTYS) }
-                    .get_mut(id)
-                    .and_then(|s| s.as_mut())
-                    .map(|p| core::ptr::addr_of_mut!(p.tio) as *mut u8)
-            });
-            let dst = pty_dst.unwrap_or(core::ptr::addr_of_mut!(TERMIOS) as *mut u8);
+            // Same fail-closed rule as TCGETS: a pty end writes its
+            // own pair's termios, a stale end is ENOTTY, and only a
+            // non-pty fd writes the console cell — a dead pty fd
+            // must never rewrite the live console's settings.
+            let dst = match ofd_pty(o) {
+                Some((id, _)) => {
+                    let Some(p) = unsafe { &mut *core::ptr::addr_of_mut!(PTYS) }
+                        .get_mut(id)
+                        .and_then(|s| s.as_mut())
+                    else {
+                        return ENOTTY_;
+                    };
+                    core::ptr::addr_of_mut!(p.tio) as *mut u8
+                }
+                None => core::ptr::addr_of_mut!(TERMIOS) as *mut u8,
+            };
             // SAFETY: arg validated readable for 36 bytes; dst names
             // a 36-byte termios cell — shared across that tty's fds,
             // not per-fd, like Linux.
@@ -19261,7 +19281,11 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             // divisor + line format follow c_cflag, so termios and
             // the wire never disagree again (the old B38400 lie).
             // Pty ends have no hardware — their cells stay virtual.
-            if pty_dst.is_none() {
+            // (Rebase repair run-604: rung-95's `pty_dst` binding
+            // was removed by the run-604 fail-closed rewrite; the
+            // guard is now the dst==TERMIOS pointer test, same
+            // meaning — only the console cell programs hardware.)
+            if core::ptr::eq(dst, core::ptr::addr_of!(TERMIOS) as *const u8) {
                 // TERMIOS[8..12] is c_cflag — offsets 0/4 are
                 // c_iflag/c_oflag in the 36-byte ABI.
                 let cflag = unsafe {
