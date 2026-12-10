@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**810 unique CVEs recorded.**
+**811 unique CVEs recorded.**
 
 ## klib ports
 
@@ -904,6 +904,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31555 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-31613 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
+| CVE-2026-31667 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-31692 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-31717 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-31721 | epoll EPOLLET+EPOLLONESHOT (depth rung — syscall surface already wired): the documented "… |  |
@@ -1126,6 +1127,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74658 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-74673 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
 | CVE-2026-74673 | i386 stat64 shims rung: glibc's stat family — fstatat64 (300), stat64/lstat64/fstat64 (19… |  |
+| CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
+| CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
+| CVE-2026-74673 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-74683 | /dev/input/event0 evdev + DOOM keyboard input: PS/2 decoder now emits Linux keycode press… |  |
 | CVE-2026-74698 | ports-dql | verbatim POSDIFF/AFTER_EQ signed-diff idioms, u32 wrapping arithmetic, jiffies modeled as u64, 4-word stall-history ring, C-order clamp (min(max(v,lo),hi)) and cast-first max_t fi… |
 | CVE-2026-77763 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
@@ -1231,6 +1235,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
+| CVE-2026-97986 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-97986 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-97987 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
