@@ -59,6 +59,98 @@ pub fn in_irq() -> bool {
     IRQ_DEPTH[depth_slot()].load(Ordering::Relaxed) != 0
 }
 
+/// Fault-context register snapshot, captured in the exception path
+/// from the TrapFrame + dispatch-saved regs (cpu.rs report_frame).
+/// The interrupted rcx/rbp arrive via the dispatch slots; rsp,
+/// rflags, cs, ss come from the hardware frame. This is Phase A's
+/// "registro del contexto del fallo": the CrashRecord carries the
+/// full context a daemon (or a human reading the serial log) needs
+/// to name the faulting site without re-running the fault.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaultRegs {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub rsp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rflags: u64,
+    pub cs: u64,
+    pub ss: u64,
+}
+
+impl FaultRegs {
+    /// The 16 GPRs in record order (rax..r15), for the v2 ring slot.
+    pub fn gprs(&self) -> [u64; 16] {
+        [
+            self.rax, self.rbx, self.rcx, self.rdx, self.rsi, self.rdi, self.rbp, self.rsp,
+            self.r8, self.r9, self.r10, self.r11, self.r12, self.r13, self.r14, self.r15,
+        ]
+    }
+}
+
+// ------------------------------------------------------------------
+// Phase A counters — the /proc/sys/kernel/surgeon surface.
+// Every CPL0 fault that reaches the surgeon is counted once, under
+// exactly one outcome bucket (kill/skip/patch/unsurvivable), so
+// faults == kills + skips + patches + unsurvivable always holds.
+// A PATCH that fails verification falls back to KILL_TASK and is
+// counted as a kill, never as a patch: the counters name the action
+// actually taken. Counters are plain Relaxed atomics — the fault
+// path never blocks on them, and a torn read is a stale read, not
+// a wrong decision (the counters never gate an action).
+// ------------------------------------------------------------------
+
+static FAULTS: AtomicU64 = AtomicU64::new(0);
+static KILLS: AtomicU64 = AtomicU64::new(0);
+static SKIPS: AtomicU64 = AtomicU64::new(0);
+static PATCHES: AtomicU64 = AtomicU64::new(0);
+static UNSURVIVABLE: AtomicU64 = AtomicU64::new(0);
+
+pub fn note_fault() {
+    FAULTS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_kill() {
+    KILLS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_skip() {
+    SKIPS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_patch() {
+    PATCHES.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_unsurvivable() {
+    UNSURVIVABLE.fetch_add(1, Ordering::Relaxed);
+}
+
+/// (faults, kills, skips, patches, unsurvivable, dropped) — the
+/// /proc/sys/kernel/surgeon snapshot. `dropped` is the ring's
+/// overwrite count (REC_DROPPED), not a fault outcome.
+pub fn counters() -> (u64, u64, u64, u64, u64, u64) {
+    (
+        FAULTS.load(Ordering::Relaxed),
+        KILLS.load(Ordering::Relaxed),
+        SKIPS.load(Ordering::Relaxed),
+        PATCHES.load(Ordering::Relaxed),
+        UNSURVIVABLE.load(Ordering::Relaxed),
+        unsafe { *core::ptr::addr_of!(REC_DROPPED) },
+    )
+}
+
 /// Recovery action chosen for a survivable CPL0 fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -405,6 +497,62 @@ pub fn fmt_bytes<'a>(buf: &'a mut [u8; 64], bytes: &[u8; 15], len: usize) -> &'a
     core::str::from_utf8(&buf[..pos]).unwrap_or("")
 }
 
+/// Full register line for the crash log: `rax=0x.. rbx=0x.. ...` for
+/// the 16 GPRs plus `rfl/cs/ss`. One line, so the serial crash log
+/// carries the same context the v2 CrashRecord publishes to the
+/// daemon — the "registro del contexto del fallo" in both surfaces.
+/// The line is 432 bytes at fixed width (19 regs); the buffer is
+/// 448 so truncation is impossible.
+pub fn fmt_regs<'a>(buf: &'a mut [u8; 448], regs: &FaultRegs) -> &'a str {
+    let names: [&str; 19] = [
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11",
+        "r12", "r13", "r14", "r15", "rfl", "cs", "ss",
+    ];
+    let vals: [u64; 19] = [
+        regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp, regs.rsp,
+        regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
+        regs.rflags, regs.cs, regs.ss,
+    ];
+    let mut pos = 0usize;
+    for (i, (nm, v)) in names.iter().zip(vals.iter()).enumerate() {
+        if i != 0 {
+            if pos + 1 >= buf.len() {
+                break;
+            }
+            buf[pos] = b' ';
+            pos += 1;
+        }
+        for &b in nm.as_bytes() {
+            if pos + 1 >= buf.len() {
+                break;
+            }
+            buf[pos] = b;
+            pos += 1;
+        }
+        if pos + 2 >= buf.len() {
+            break;
+        }
+        buf[pos] = b'=';
+        buf[pos + 1] = b'0';
+        buf[pos + 2] = b'x';
+        pos += 3;
+        // Fixed-width 16 hex digits: every register is comparable
+        // at a glance, and the line length is constant.
+        let h = |n: u64| -> u8 {
+            let n = (n & 0xf) as u8;
+            if n < 10 { b'0' + n } else { b'a' + n - 10 }
+        };
+        for s in (0..16).rev() {
+            if pos + 1 >= buf.len() {
+                break;
+            }
+            buf[pos] = h(v >> (s * 4));
+            pos += 1;
+        }
+    }
+    core::str::from_utf8(&buf[..pos]).unwrap_or("")
+}
+
 /// Enter the surgeon's critical section (recursion guard).
 pub fn enter() {
     IN_SURGEON.fetch_add(1, Ordering::Relaxed);
@@ -433,11 +581,11 @@ pub fn leave() {
 // blocking and zero new failure modes inside the exception path.
 // ------------------------------------------------------------------
 
-/// Fixed-size crash record, binary protocol version 1 (128 bytes).
+/// Fixed-size crash record, binary protocol version 2 (256 bytes).
 /// Layout (little-endian):
 ///   0  u32 magic 0x53555247 ("SURG")
-///   4  u16 version = 1
-///   6  u16 len = 128
+///   4  u16 version = 2
+///   6  u16 len = 256
 ///   8  u64 seq
 ///  16  u64 vec
 ///  24  u64 err
@@ -450,8 +598,20 @@ pub fn leave() {
 ///  59  u8  flags (bit0 lock, bit1 rip-relative)
 ///  60  [u8; 15] insn bytes
 ///  75  [u8; 16] comm (NUL-truncated task name)
-///  91..128 reserved zero
-pub const RECORD_LEN: usize = 128;
+///  91  u64 rflags
+///  99  u64 cs
+/// 107  u64 ss
+/// 115..128 reserved zero
+/// 128  [u64; 16] GPRs in order rax, rbx, rcx, rdx, rsi, rdi, rbp,
+///      rsp, r8, r9, r10, r11, r12, r13, r14, r15
+/// Bytes 0..91 are byte-identical to the v1 (128-byte) layout, so a
+/// v1 reader parsing only the header still finds every field where
+/// it expects it; the version/len fields are the v2 signal.
+/// The registers are Phase A's fault-context capture: the daemon
+/// reads the faulting site's registers without re-running the fault
+/// (e.g. the injection site's `mov [rax],imm` proves rax holds the
+/// poison address at fault time).
+pub const RECORD_LEN: usize = 256;
 pub const RECORD_MAGIC: u32 = 0x5355_5247;
 const RING: usize = 8;
 
@@ -475,6 +635,7 @@ pub fn publish(
     action: u8,
     rep: Option<&InsnReport>,
     comm: &str,
+    regs: &FaultRegs,
 ) {
     let f = crate::pio::irq_save();
     unsafe {
@@ -495,7 +656,7 @@ pub fn publish(
         let seq = *core::ptr::addr_of!(REC_SEQ) + 1;
         *core::ptr::addr_of_mut!(REC_SEQ) = seq;
         r[0..4].copy_from_slice(&RECORD_MAGIC.to_le_bytes());
-        r[4..6].copy_from_slice(&1u16.to_le_bytes());
+        r[4..6].copy_from_slice(&2u16.to_le_bytes());
         r[6..8].copy_from_slice(&(RECORD_LEN as u16).to_le_bytes());
         r[8..16].copy_from_slice(&seq.to_le_bytes());
         r[16..24].copy_from_slice(&vec.to_le_bytes());
@@ -514,6 +675,15 @@ pub fn publish(
         let cb = comm.as_bytes();
         let cn = cb.len().min(15);
         r[75..75 + cn].copy_from_slice(&cb[..cn]);
+        // v2 fault-context capture: frame regs + GPRs (see the
+        // layout doc above). The record was zero-filled first, so
+        // the 115..128 reserved bytes stay zero.
+        r[91..99].copy_from_slice(&regs.rflags.to_le_bytes());
+        r[99..107].copy_from_slice(&regs.cs.to_le_bytes());
+        r[107..115].copy_from_slice(&regs.ss.to_le_bytes());
+        for (i, g) in regs.gprs().iter().enumerate() {
+            r[128 + i * 8..128 + (i + 1) * 8].copy_from_slice(&g.to_le_bytes());
+        }
         *core::ptr::addr_of_mut!(REC_HEAD) = head.wrapping_add(1);
         crate::pio::irq_restore(f);
     }

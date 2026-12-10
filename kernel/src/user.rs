@@ -33883,7 +33883,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             }
             match v.rdev {
                 // /dev/surgeon — oldest unread CrashRecord, fixed
-                // 128-byte binary protocol (surgeon.rs).
+                // 256-byte v2 binary protocol (surgeon.rs).
                 0xafa => {
                     if len > 0 && !range_ok_w(buf, len) {
                         return EFAULT;
@@ -34486,8 +34486,8 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         }
         const ENOSPC_: u64 = (-28i64) as u64;
         return match v.rdev {
-            // /dev/surgeon — policy rule commands, fixed 16-byte
-            // binary protocol (surgeon.rs).
+            // /dev/surgeon — policy rule commands, fixed 32-byte
+            // v2 binary protocol (surgeon.rs).
             0xafa => {
                 if len > 0 && !range_ok(buf, len) {
                     return EFAULT;
@@ -36802,13 +36802,17 @@ const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
 /// (proc_dostring, maxlen 65), ostype/osrelease/version the fixed
 /// uname strings. Every other upstream entry (hostname's ~150
 /// neighbours: panic, pid_max, random, ...) has no backing in
-/// Rustux and stays ENOENT.
-const PROC_SYSK_FILES: [&[u8]; 5] = [
+/// Rustux and stays ENOENT. `surgeon` is the Rustux-native leaf
+/// (run-607 Phase A): the Ring 0 Surgeon counters, read-only 0444
+/// like the fixed strings — aggregate counts only, no rip/regs/comm
+/// (that context stays root-only on /dev/surgeon, 0600).
+const PROC_SYSK_FILES: [&[u8]; 6] = [
     b"hostname",
     b"domainname",
     b"ostype",
     b"osrelease",
     b"version",
+    b"surgeon",
 ];
 
 /// Synthetic top-level files under /proc/asound.
@@ -39148,6 +39152,26 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 b"ostype" => { s.puts(b"Rustux\n"); }
                 b"osrelease" => { s.puts(b"0.1.0\n"); }
                 b"version" => { s.puts(b"rustux kernel\n"); }
+                // /proc/sys/kernel/surgeon — the Phase A counters,
+                // one line each: one fault, one outcome bucket
+                // (faults == kills + skips + patches +
+                // unsurvivable); dropped counts ring overwrites,
+                // not faults.
+                b"surgeon" => {
+                    let (faults, kills, skips, patches, unsurvivable, dropped) =
+                        crate::surgeon::counters();
+                    s.printf(
+                        b"faults %u\nkills %u\nskips %u\npatches %u\nunsurvivable %u\ndropped %u\n",
+                        &[
+                            Arg::U(faults),
+                            Arg::U(kills),
+                            Arg::U(skips),
+                            Arg::U(patches),
+                            Arg::U(unsurvivable),
+                            Arg::U(dropped),
+                        ],
+                    );
+                }
                 _ => {}
             }
         },

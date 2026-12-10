@@ -10,6 +10,11 @@
 // plus policy validation: loads, locked stores and
 // instruction-fetch faults must REFUSE self-surgery even when armed.
 // Then a 50-iteration SKIP fuzz loop proving repeated recovery.
+// Phase A capture proofs: every CrashRecord is protocol v2 (256
+// bytes) carrying the full fault register context (the victim
+// record's rax must hold the poison address 0xdeadbeef0000 — the
+// faulting site is `mov [rax],0xdeadbeef`), and
+// /proc/sys/kernel/surgeon counters move by exact deltas.
 // check() convention, exit = failures.
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -92,6 +97,20 @@ static int child_dies_sigkill_a(long mode, long type, long arg) {
 static int child_dies_sigkill(long mode, long type) {
     return child_dies_sigkill_a(mode, type, 0);
 }
+// Phase A counters: parse /proc/sys/kernel/surgeon into
+// [faults, kills, skips, patches, unsurvivable, dropped].
+static int read_counters(unsigned long long c[6]) {
+    int fd = open("/proc/sys/kernel/surgeon", O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[256];
+    long n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    if (sscanf(buf, "faults %llu\nkills %llu\nskips %llu\npatches %llu\nunsurvivable %llu\ndropped %llu\n",
+               &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 6) return -1;
+    return 0;
+}
 static void cpuid7(uint32_t *ebx, uint32_t *ecx) {
     uint32_t maxl = 0, b = 0, c = 0, d = 0;
     __asm__ volatile("cpuid" : "=a"(maxl), "=b"(b), "=c"(c), "=d"(d) : "a"(0));
@@ -138,6 +157,20 @@ int main(void) {
         if (inject(1) == 0x5396) survived++;
     }
     check(survived == 50, "skip fuzz x50 all resumed");
+
+    // Phase A counters: /proc/sys/kernel/surgeon. Snapshot, fault
+    // once in kill mode (child) and once in skip mode (self), and
+    // require exact deltas — faults +2, kills +1, skips +1 — plus
+    // the one-fault-one-bucket invariant on absolute values.
+    unsigned long long c0[6] = {0}, c1[6] = {0};
+    check(read_counters(c0) == 0, "counters: /proc/sys/kernel/surgeon reads");
+    check(child_dies_sigkill(0, 0), "counters: kill-mode victim dies");
+    check(inject(1) == 0x5396, "counters: skip-mode fault survives");
+    check(read_counters(c1) == 0, "counters: re-read after faults");
+    check(c1[0] - c0[0] == 2 && c1[1] - c0[1] == 1 && c1[2] - c0[2] == 1,
+          "counters: faults +2, kills +1, skips +1");
+    check(c1[0] == c1[1] + c1[2] + c1[3] + c1[4],
+          "counters: faults == kills+skips+patches+unsurvivable");
 
     // Policy validation: dangerous fault classes must REFUSE
     // skip/patch even when armed — every one of these children must
@@ -213,21 +246,36 @@ int main(void) {
     check(fd >= 0, "channel: /dev/surgeon opens");
     if (fd >= 0) {
         check(child_dies_sigkill(0, 0), "channel: kill-mode victim publishes record");
-        uint8_t rec[128];
+        uint8_t rec[256];
         long rip = 0;
+        uint16_t rec_ver = 0, rec_len = 0;
+        uint64_t rec_rax = 0;
         for (;;) {
             long n = read(fd, rec, sizeof rec);
             if (n < 0) break; // EAGAIN — ring drained
-            check(n == 128, "channel: record is exactly 128 bytes");
+            check(n == 256, "channel: record is exactly 256 bytes");
             uint32_t magic;
             memcpy(&magic, rec, 4);
             check(magic == 0x53555247, "channel: SURG magic present");
             // insn bytes at offset 60; store site insn[0] == 0xc7
             if (rec[60] == 0xc7) {
                 memcpy(&rip, rec + 32, 8);
+                // v2 fault-context capture: version/len header plus
+                // the GPR block at 128 (GPRs[0] == rax — the site
+                // is `mov [rax],0xdeadbeef`, so rax must hold the
+                // poison address at fault time).
+                memcpy(&rec_ver, rec + 4, 2);
+                memcpy(&rec_len, rec + 6, 2);
+                memcpy(&rec_rax, rec + 128, 8);
             }
         }
         check(rip != 0, "channel: faulting rip recovered from CrashRecord");
+        check(rec_ver == 2, "channel: record is protocol v2");
+        check(rec_len == 256, "channel: record len field is 256");
+        printf("surgeontest: victim record rax=%#llx\n",
+               (unsigned long long)rec_rax);
+        check(rec_rax == 0x0000deadbeef0000ULL,
+              "channel: record rax holds the poison address");
         if (rip) {
             // v2 protocol: 32-byte commands carrying the expected
             // instruction bytes (copied straight from the record:
@@ -277,14 +325,14 @@ int main(void) {
         // `read(/dev/surgeon)` returns all 8 retained records with strictly
         // increasing sequence numbers (previously `% RING` on `REC_HEAD`
         // aliased `head == tail` at 8 unread records and returned EAGAIN!).
-        while (read(fd, rec, sizeof rec) == 128) {}
+        while (read(fd, rec, sizeof rec) == 256) {}
         for (int k = 0; k < 9; k++) {
             inject(1);
         }
         int got_wrap = 0;
         uint64_t prev_seq = 0;
         int seq_mono = 1;
-        while (read(fd, rec, sizeof rec) == 128) {
+        while (read(fd, rec, sizeof rec) == 256) {
             uint64_t sq = 0;
             memcpy(&sq, rec + 8, 8);
             if (prev_seq != 0 && sq != prev_seq + 1) seq_mono = 0;
@@ -316,11 +364,11 @@ int main(void) {
         // byte-exact SKIP rules for every decodable record, then keep
         // watching ~3s in case new faults arrive.
         for (int round = 0; round < 30; round++) {
-            uint8_t rec[128];
+            uint8_t rec[256];
             for (;;) {
                 long n = read(dfd, rec, sizeof rec);
                 if (n < 0) break;
-                if (n == 128 && rec[57] > 0 && rec[57] <= 15) {
+                if (n == 256 && rec[57] > 0 && rec[57] <= 15) {
                     uint8_t cmd[32] = {0};
                     long rip;
                     memcpy(&rip, rec + 32, 8);

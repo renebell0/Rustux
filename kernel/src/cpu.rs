@@ -655,9 +655,43 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     crate::surgeon::enter();
                     crate::surgeon::triage(f.vec, f.err)
                 };
+                // Phase A counter: every CPL0 fault that reaches the
+                // surgeon counts once, under exactly one outcome
+                // bucket (see surgeon::counters).
+                crate::surgeon::note_fault();
                 match triage {
                     Ok(()) => {
                         let tn = crate::user::cur_exe();
+                        // Phase A fault-context capture: the full
+                        // interrupted register set, from the dispatch
+                        // block (rcx/rbp ride above the TrapFrame —
+                        // same slots the user-fault path reads above).
+                        let r = unsafe { &*regs };
+                        let ir = f as *mut TrapFrame as *const u64;
+                        // SAFETY: dispatch pushed interrupted rbp at
+                        // f-16 and interrupted rcx at f-8.
+                        let (rbp, rcx) = unsafe { (*ir.sub(2), *ir.sub(1)) };
+                        let fregs = crate::surgeon::FaultRegs {
+                            rax: r.rax,
+                            rbx: r.rbx,
+                            rcx,
+                            rdx: r.rdx,
+                            rsi: r.rsi,
+                            rdi: r.rdi,
+                            rbp,
+                            rsp: f.rsp,
+                            r8: r.r8,
+                            r9: r.r9,
+                            r10: r.r10,
+                            r11: r.r11,
+                            r12: r.r12,
+                            r13: r.r13,
+                            r14: r.r14,
+                            r15: r.r15,
+                            rflags: f.rflags,
+                            cs: f.cs,
+                            ss: f.ss,
+                        };
                         let rep = crate::surgeon::decode_at(f.rip, f.vec, f.err);
                         let action = crate::surgeon::decide(rep.as_ref(), f.rip);
                         crate::surgeon::publish(
@@ -673,7 +707,18 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                             },
                             rep.as_ref(),
                             tn,
+                            &fregs,
                         );
+                        // The register line rides both consoles, next
+                        // to the action line — the serial crash log
+                        // carries the same context the v2 record
+                        // publishes to the daemon.
+                        let mut rb = [0u8; 448];
+                        let regs_line = crate::surgeon::fmt_regs(&mut rb, &fregs);
+                        let _ = writeln!(u, "rustux: surgeon: regs {regs_line}");
+                        crate::log::printk(format_args!(
+                            "rustux: surgeon: regs {regs_line}"
+                        ));
                         let mut hb = [0u8; 64];
                         let hexs = match &rep {
                             Some(r) => crate::surgeon::fmt_bytes(&mut hb, &r.bytes, r.len as usize),
@@ -692,6 +737,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                                     name, tn, f.rip, cr2, r.len, hexs
                                 ));
                                 crate::log::drain_task();
+                                crate::surgeon::note_skip();
                                 crate::surgeon::leave();
                                 // Resume past the faulting instruction —
                                 // same mechanism as the #UD boot proof.
@@ -711,6 +757,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                                         name, tn, f.rip, cr2, r.len, hexs
                                     ));
                                     crate::log::drain_task();
+                                    crate::surgeon::note_patch();
                                     crate::surgeon::leave();
                                     // Resume INTO the sled: rip unchanged,
                                     // execution slides through the NOPs.
@@ -749,6 +796,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                             }
                         }
                         crate::log::drain_task();
+                        crate::surgeon::note_kill();
                         crate::surgeon::leave();
                         // Diverges: the dead task never resumes, the
                         // scheduler picks the next one and the kernel
@@ -762,6 +810,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                             "rustux: surgeon: kernel fault vec={:#x} rip={:#x} UNSURVIVABLE ({:?}) -- halting",
                             f.vec, f.rip, deny
                         );
+                        crate::surgeon::note_unsurvivable();
                         crate::surgeon::leave();
                     }
                 }
