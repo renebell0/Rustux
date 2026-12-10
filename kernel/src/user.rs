@@ -20802,6 +20802,45 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 None => (-95i64) as u64,       // EOPNOTSUPP
             }
         }
+        0x127f => {
+            // BLKZEROOUT — arg points at u64[2] {start, len} in
+            // bytes, same window/alignment gating as BLKDISCARD.
+            // NVMe-only for now (Write Zeroes opcode 0x08); the
+            // other transports report EOPNOTSUPP like discard does.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            let Some(v) = vfile(*i) else { return ENOTTY_ };
+            if v.fmt != 0o60000 {
+                return ENOTTY_;
+            }
+            let Some((_, _, _, cap)) = blk_window(v.rdev) else {
+                return (-6i64) as u64; // ENXIO
+            };
+            if !range_ok_w(arg, 16) {
+                return EFAULT;
+            }
+            // SAFETY: validated user window under cur cr3.
+            let (start, len) = unsafe {
+                (
+                    (arg as *const u64).read(),
+                    (arg as *const u64).add(1).read(),
+                )
+            };
+            // The user's window is node-relative — a partition
+            // node's byte 0 is the partition base. start+len can
+            // overflow before the cap check, so check the pieces.
+            if len == 0 || start % 512 != 0 || len % 512 != 0 || start >= cap || len > cap - start {
+                return EINVAL;
+            }
+            let lba = start / 512;
+            let nsec = (len / 512) as usize;
+            match blk_write_zeroes(v.rdev, lba, nsec) {
+                Some(true) => 0,
+                Some(false) => (-5i64) as u64, // EIO
+                None => (-95i64) as u64,       // EOPNOTSUPP
+            }
+        }
         0x1261 => {
             // BLKFLSBUF — flush the device's write buffers, the
             // ioctl twin of fsync on the node. Same block-node
@@ -20957,7 +20996,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             0
         }
-        0x41B5 | 0x41B7 => {
+        0x41B5 | 0x41B7 | 0xC0484E41 | 0xC0484E43 => {
             // NVME_IOCTL_ADMIN_CMD / NVME_IOCTL_IO_CMD — the
             // passthrough ABI nvme-cli uses. Valid on /dev/nvme0
             // (char 243) and whole-disk nvme block nodes; partition
@@ -20966,6 +21005,11 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             // nvme_passthru_cmd is parsed by field offset; result
             // fields write back in place and the return value is the
             // NVMe status field (0 = success), matching Linux.
+            // Both numberings are accepted: the Linux-encoded
+            // _IOWR('N', 0x41/0x43, 72B) values 0xC0484E41 /
+            // 0xC0484E43 (what real nvme-cli passes) and the legacy
+            // Rustux spellings 0x41B5 / 0x41B7, which predate this
+            // rung and stay working for existing tests.
             let FdKind::Dev(i) = &o.kind else {
                 return ENOTTY_;
             };
@@ -20980,7 +21024,8 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if crate::nvme::disks() == 0 {
                 return (-6i64) as u64; // ENXIO
             }
-            if req == 0x41B7 && ctrl {
+            let is_admin = matches!(req, 0x41B5 | 0xC0484E41);
+            if !is_admin && ctrl {
                 return ENOTTY_; // IO commands need a namespace node
             }
             if let Some(d) = bns {
@@ -21035,24 +21080,107 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 } else {
                     &[]
                 };
-                let sf = if req == 0x41B5 {
+                let sf = if is_admin {
                     crate::nvme::admin_passthrough(&mut ent, din)
                 } else {
                     let d = bns.unwrap_or(0);
-                    crate::nvme::io_passthrough(&mut ent, (d + 1) as u32, din)
+                    // The real nsid for this disk, not d+1: a
+                    // skipped (inactive/non-512B) namespace makes
+                    // disk index != nsid-1, and forcing d+1 would
+                    // address a namespace that isn't this disk.
+                    crate::nvme::io_passthrough(&mut ent, crate::nvme::nsid_of(d), din)
                 };
                 if dlen > 0 {
                     let mut tmp = [0u8; 4096];
-                    if req == 0x41B5 {
+                    if is_admin {
                         crate::nvme::scratch_read(dlen, &mut tmp);
                     } else {
                         crate::nvme::data_read(dlen, &mut tmp);
                     }
                     core::ptr::copy_nonoverlapping(tmp.as_ptr(), addr as *mut u8, dlen);
                 }
-                (p as *mut u8).add(68).cast::<u32>().write(0); // result
+                // result = CQE dword 0 (Linux: *result =
+                // nvme_req(req)->result) — e.g. the Get Features
+                // value; 0 for plain read/write completions.
+                (p as *mut u8).add(68).cast::<u32>().write(crate::nvme::last_result());
                 sf as u64
             }
+        }
+        0x4E44 | 0x4E45 => {
+            // NVME_IOCTL_RESET / NVME_IOCTL_SUBSYS_RESET — one
+            // controller per subsystem here, so both spellings run
+            // the same disable -> enable cycle with the namespace
+            // re-bind (nvme::reset). Linux requires CAP_SYS_ADMIN;
+            // the writable-fd gate is the same analog as the
+            // passthrough arm. Valid on /dev/nvme0 and whole-disk
+            // nvme nodes; a partition node is ENOTTY.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            let Some(v) = vfile(*i) else { return ENOTTY_ };
+            let ok_node = match v.rdev >> 8 {
+                243 => true,
+                259 if v.fmt == 0o60000 && v.rdev & 0xf == 0 => true,
+                _ => false,
+            };
+            if !ok_node {
+                return ENOTTY_;
+            }
+            if crate::nvme::disks() == 0 {
+                return (-6i64) as u64; // ENXIO
+            }
+            if o.accmode == 0 {
+                return (-13i64) as u64; // EACCES
+            }
+            if crate::nvme::reset() {
+                0
+            } else {
+                (-5i64) as u64 // EIO — a step of the cycle refused
+            }
+        }
+        0x4E46 => {
+            // NVME_IOCTL_RESCAN — re-identify the controller and
+            // re-bind the namespaces without resetting anything.
+            // Same node + writable-fd gating as RESET.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            let Some(v) = vfile(*i) else { return ENOTTY_ };
+            let ok_node = match v.rdev >> 8 {
+                243 => true,
+                259 if v.fmt == 0o60000 && v.rdev & 0xf == 0 => true,
+                _ => false,
+            };
+            if !ok_node {
+                return ENOTTY_;
+            }
+            if crate::nvme::disks() == 0 {
+                return (-6i64) as u64; // ENXIO
+            }
+            if o.accmode == 0 {
+                return (-13i64) as u64; // EACCES
+            }
+            crate::nvme::rescan();
+            0
+        }
+        0x4E40 => {
+            // NVME_IOCTL_ID — Linux returns the namespace id as
+            // the ioctl's positive return value (with
+            // force_successful_syscall_return), no CAP_SYS_ADMIN
+            // needed. Whole-disk nvme nodes only; the controller
+            // node has no nsid, so it is ENOTTY there.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            let Some(v) = vfile(*i) else { return ENOTTY_ };
+            let d = match v.rdev >> 8 {
+                259 if v.fmt == 0o60000 && v.rdev & 0xf == 0 => (v.rdev as usize >> 4) & 0xf,
+                _ => return ENOTTY_,
+            };
+            if d >= crate::nvme::disks() as usize {
+                return (-6i64) as u64; // ENXIO
+            }
+            crate::nvme::nsid_of(d) as u64
         }
         0x400454CA => {
             // TUNSETIFF — ifreq {ifr_name[16], ifr_flags}: attach
@@ -30145,6 +30273,10 @@ pub fn sys_reboot(magic1: u64, magic2: u64, cmd: u64) -> u64 {
         0x01234567 | 0xcdef0123 | 0x4321fedc | 0xa1b2c3d4 => {
             // RB_AUTOBOOT/RESTART/HALT/POWER_OFF/RESTART2 — one real
             // 0xCF9 reset for all of them; under -no-reboot QEMU exits.
+            // NVMe shutdown notification first (§7.6.2): the
+            // controller is told the host is going away so it can
+            // finish in-flight work — best-effort and bounded.
+            let _ = crate::nvme::shutdown();
             // SAFETY: 0xCF9 is the standard x86 reset-control port;
             // if the machine somehow survives, fall through to success.
             unsafe {
@@ -33639,6 +33771,31 @@ fn blk_discard(rdev: u32, lba: u64, nsec: usize) -> Option<bool> {
             }
         }
         _ => None, // ata/ahci/scsi — no TRIM/UNMAP path
+    }
+}
+
+/// Write-zeroes `nsec` sectors at `lba` (device-relative sectors)
+/// on `rdev`'s transport. Same tri-state contract as blk_discard:
+/// Some(true) ok, Some(false) the transport rejected it (EIO),
+/// None unsupported (EOPNOTSUPP — only NVMe has a Write Zeroes
+/// path wired; ATA/AHCI/virtio/scsi report unsupported).
+fn blk_write_zeroes(rdev: u32, lba: u64, nsec: usize) -> Option<bool> {
+    let (t, d, base, cap) = blk_window(rdev)?;
+    let byte0 = base.checked_add(lba.checked_mul(512)?)?;
+    let byte1 = byte0.checked_add((nsec as u64).checked_mul(512)?)?;
+    if byte1 > base.checked_add(cap)? {
+        return Some(false); // past the window — EINVAL at the caller
+    }
+    let dlba = lba + base / 512;
+    match t {
+        259 => {
+            if crate::nvme::write_zeroes(d, dlba, nsec) {
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        _ => None,
     }
 }
 
