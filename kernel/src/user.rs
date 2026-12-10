@@ -4914,26 +4914,36 @@ fn ipctab_share(i: u8) {
     unsafe { (*core::ptr::addr_of_mut!(IPCTABS))[i as usize].users += 1 };
 }
 
-/// Network namespace identity table — same discipline as IPCTABS.
-/// No payload yet (no per-ns interface config exists in rustux);
-/// identity is what scoping needs: sockets stamp their creator's
-/// slot, bind conflicts and wire access filter on it. A fresh ns
-/// is genuinely networkless — rustux has no veth/loopback
-/// abstraction, so the honest Linux-fresh-netns semantics (only a
-/// down loopback, no routes) is no wire access at all.
+/// Network namespace identity table — same discipline as IPCTABS,
+/// plus the per-namespace loopback device state. A fresh netns has
+/// its loopback DOWN with no address (recorded on host Linux:
+/// `ip link` shows lo DOWN, `ip addr` shows no inet line, `ip
+/// route` is empty, /proc/net/route is 0 bytes, and UDP to
+/// 127.0.0.1 answers ENETUNREACH until `ip link set lo up` — after
+/// which lo is UP|LOWER_UP, 127.0.0.1/8 appears, and loopback
+/// traffic flows). There is no veth yet, so a fresh netns has no
+/// wire access at all — only its own loopback once it is up.
+/// `lo_up`: the loopback link state (IFF_UP). `lo_addr`: whether
+/// 127.0.0.1/8 was ever assigned — it appears on the FIRST up and
+/// stays across a later down, like the host oracle shows.
 struct NetTab {
     users: u8,
+    lo_up: bool,
+    lo_addr: bool,
 }
-const NET_EMPTY: NetTab = NetTab { users: 0 };
+const NET_EMPTY: NetTab = NetTab { users: 0, lo_up: false, lo_addr: false };
 const MAX_NETTABS: usize = MAX_TASKS;
 const NETI_NONE: u8 = u8::MAX;
 static mut NETTABS: [NetTab; MAX_NETTABS] = [NET_EMPTY; MAX_NETTABS];
 
-/// Boot namespace handle: pins slot 0 with a permanent user.
+/// Boot namespace handle: pins slot 0 with a permanent user; the
+/// root loopback is up with its address, like a booted host.
 fn net_root() -> u8 {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
     if ts[0].users == 0 {
         ts[0].users = 1;
+        ts[0].lo_up = true;
+        ts[0].lo_addr = true;
     }
     0
 }
@@ -4966,6 +4976,38 @@ fn nettab_release(i: u8) {
     tb.users -= 1;
     if tb.users == 0 {
         *tb = NET_EMPTY;
+    }
+}
+
+/// Loopback link state of a netns slot (false for an out-of-range
+/// slot — fail-closed, never a live interface). Called from the
+/// e1000 loopback transmit/drain paths too.
+pub fn net_lo_up(ns: u8) -> bool {
+    if (ns as usize) >= MAX_NETTABS {
+        return false;
+    }
+    unsafe { (*core::ptr::addr_of!(NETTABS))[ns as usize].lo_up }
+}
+
+/// Whether 127.0.0.1/8 is assigned on the namespace's loopback
+/// (appears on the first up, stays across a later down).
+fn net_lo_addr(ns: u8) -> bool {
+    if (ns as usize) >= MAX_NETTABS {
+        return false;
+    }
+    unsafe { (*core::ptr::addr_of!(NETTABS))[ns as usize].lo_addr }
+}
+
+/// RTM_NEWLINK set-flags on the namespace's loopback: set/clear
+/// IFF_UP; bringing it up for the first time assigns 127.0.0.1/8.
+fn net_lo_set(ns: u8, up: bool) {
+    if (ns as usize) >= MAX_NETTABS {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+    ts[ns as usize].lo_up = up;
+    if up {
+        ts[ns as usize].lo_addr = true;
     }
 }
 
@@ -36375,11 +36417,19 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // Upstream's two-line header then one row per
                 // iface; only packets/bytes are tracked — the
                 // error/drop/fifo/multicast columns are honest 0.
+                // Per-netns (slice 3): a non-root namespace sees
+                // only its own loopback, never root's eth0.
                 s.puts(
                     b"Inter-|   Receive                                                |  Transmit\n\
                        face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
                 );
-                for (nm, idx) in [(b"lo\0".as_slice(), 1u8), (b"eth0\0".as_slice(), 2u8)] {
+                let ns = net_cur();
+                let ifaces: &[( &[u8], u8)] = if ns == 0 {
+                    &[(b"lo\0".as_slice(), 1u8), (b"eth0\0".as_slice(), 2u8)]
+                } else {
+                    &[(b"lo\0".as_slice(), 1u8)]
+                };
+                for &(nm, idx) in ifaces {
                     let (rp, rb, tp, tb) = crate::e1000::dev_stats(idx);
                     s.printf(
                         b"%8s: %10u %10u %4u %4u %4u %6u %10u %9u %10u %10u %4u %4u %4u %6u %8u %10u\n",
@@ -36397,14 +36447,26 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // The same three routes the rtnetlink dump emits —
                 // hex fields are the little-endian u32 rendering
                 // upstream uses. No MTU model: honest 0.
-                s.puts(
-                    b"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n",
-                );
-                s.puts(
-                    b"eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+                // Per-netns (slice 3, host oracle): a fresh
+                // namespace's main table is empty — /proc/net/route
+                // is 0 bytes with lo down, header-only with lo up
+                // (its 127/8 entries live in the local table,
+                // which this kernel does not render).
+                let ns = net_cur();
+                if ns != 0 && !net_lo_up(ns) {
+                    // Empty file, not even the header.
+                } else {
+                    s.puts(
+                        b"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n",
+                    );
+                    if ns == 0 {
+                        s.puts(
+                            b"eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
                       eth0\t00000000\t0202000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n\
                       lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n",
-                );
+                        );
+                    }
+                }
             }
             b"arp" => {
                 // No neighbour table exists — the header only,
@@ -36429,11 +36491,14 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 let udp_in =
                     g(&crate::e1000::UDP_DEMUX).saturating_sub(g(&crate::e1000::UDP_CSUM_BAD));
                 let tcp_in_errs = g(&TCP_CSUM_BAD);
+                // CurrEstab counts only the caller's netns
+                // (slice 3); the MIB aggregates stay device-level
+                // (documented in the protocols arm).
                 let estab = unsafe {
                     (*core::ptr::addr_of!(TCPSOCKS))
                         .iter()
                         .flatten()
-                        .filter(|k| k.state == TcpState::Estab)
+                        .filter(|k| k.state == TcpState::Estab && k.ns == net_cur())
                         .count() as u64
                 };
                 s.puts(
@@ -36517,18 +36582,48 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 s.puts(b"UdpLite: 0 0 0 0 0 0 0 0 0\n");
             }
             b"sockstat" => {
-                // Live socket-table occupancy — "used" sums every
-                // socket kind; TCP/UDP inuse are the table counts.
+                // Live socket-table occupancy in the CALLER's
+                // netns (slice 3) — "used" sums every socket
+                // kind; TCP/UDP inuse are the table counts.
                 // alloc mirrors inuse (no high-water tracking).
-                let udp =
-                    unsafe { (*core::ptr::addr_of!(UDPSOCKS)).iter().flatten().count() as u64 };
-                let tcp =
-                    unsafe { (*core::ptr::addr_of!(TCPSOCKS)).iter().flatten().count() as u64 };
-                let unix =
-                    unsafe { (*core::ptr::addr_of!(UNIXSOCKS)).iter().flatten().count() as u64 };
-                let pkt =
-                    unsafe { (*core::ptr::addr_of!(PKTSOCKS)).iter().flatten().count() as u64 };
-                let nl = unsafe { (*core::ptr::addr_of!(NLSOCKS)).iter().flatten().count() as u64 };
+                let ns = net_cur();
+                let udp = unsafe {
+                    (*core::ptr::addr_of!(UDPSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
+                let tcp = unsafe {
+                    (*core::ptr::addr_of!(TCPSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
+                let unix = unsafe {
+                    (*core::ptr::addr_of!(UNIXSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
+                let pkt = unsafe {
+                    let socks = &*core::ptr::addr_of!(PKTSOCKS);
+                    let pns = &*core::ptr::addr_of!(PKT_NS);
+                    socks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, s)| s.is_some() && pns[*i] == ns)
+                        .count() as u64
+                };
+                let nl = unsafe {
+                    (*core::ptr::addr_of!(NLSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
                 let used = udp + tcp + unix + pkt + nl;
                 s.printf(
                     b"sockets: used %u\n\
@@ -36541,14 +36636,19 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 );
             }
             b"unix" => {
-                // Bound unix endpoints — Num is the slot id (no
-                // kernel pointer is exposed), RefCount counts the
-                // OFD fd refs, Inode is a synthetic slot id.
+                // Bound unix endpoints in the CALLER's netns
+                // (slice 3) — Num is the slot id (no kernel
+                // pointer is exposed), RefCount counts the OFD
+                // fd refs, Inode is a synthetic slot id.
                 s.puts(b"Num       RefCount Protocol Flags    Type St Inode Path\n");
                 let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
                 let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                let ns = net_cur();
                 for (i, sk) in socks.iter().enumerate() {
                     let Some(sk) = sk.as_ref() else { continue };
+                    if sk.ns != ns {
+                        continue;
+                    }
                     let mut refs = 0u64;
                     for o in ofds.iter().flatten() {
                         if matches!(o.kind, FdKind::Unix(j) if j == i) {
@@ -36595,24 +36695,27 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             b"netlink" => {
                 // net/netlink/af_netlink.c netlink_native_seq_show —
-                // the route-protocol table. NLSOCKS creation refuses
-                // non-root netns (EAFNOSUPPORT), so every entry is
-                // ns-0: a child-ns viewer sees the header only, like
-                // upstream's empty per-netns table. Eth is the
-                // protocol — NETLINK_ROUTE(0) is the only protocol
-                // this kernel speaks; Wmem is 0 (sends are
-                // synchronous, no tx queue); Dump is cb_running (no
-                // dump state) -> 0; Locks carries upstream's
-                // refcount-in-the-locks-column quirk verbatim.
+                // the route-protocol table. Per-netns (slice 3): a
+                // row lists only endpoints in the caller's
+                // namespace. Eth is the protocol — NETLINK_ROUTE(0)
+                // is the only protocol this kernel speaks; Wmem is
+                // 0 (sends are synchronous, no tx queue); Dump is
+                // cb_running (no dump state) -> 0; Locks carries
+                // upstream's refcount-in-the-locks-column quirk
+                // verbatim.
                 s.puts(
                     b"sk Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n",
                 );
-                if net_cur() == 0 {
+                {
                     let socks = unsafe { &*core::ptr::addr_of!(NLSOCKS) };
                     let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
                     let drops = unsafe { &*core::ptr::addr_of!(NL_DROPS) };
+                    let ns = net_cur();
                     for (i, k) in socks.iter().enumerate() {
                         let Some(k) = k.as_ref() else { continue };
+                        if k.ns != ns {
+                            continue;
+                        }
                         let mut refs = 0u64;
                         for o in ofds.iter().flatten() {
                             if matches!(o.kind, FdKind::Nl(j) if j == i) {
@@ -36693,22 +36796,36 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // kernel registers appear (upstream's absent-
                 // protocol zero rows would fabricate
                 // registrations). obj_size is the real struct
-                // size; inuse counts live slots across all
-                // netns like our sockstat arm; flag strings
-                // copy upstream's per-proto method tables —
+                // size; inuse counts live slots in the CALLER's
+                // netns (slice 3), like our sockstat arm; flag
+                // strings copy upstream's per-proto method tables —
                 // our unified socket layer approximates the
                 // same method surface (needs_validation).
                 s.puts(
                     b"protocol  size sockets  memory press maxhdr  slab module     cl co di ac io in de sh ss gs se re bi br ha uh gp em\n",
                 );
-                let tcp =
-                    unsafe { (*core::ptr::addr_of!(TCPSOCKS)).iter().flatten().count() as u64 };
-                let udp =
-                    unsafe { (*core::ptr::addr_of!(UDPSOCKS)).iter().flatten().count() as u64 };
+                let ns = net_cur();
+                let tcp = unsafe {
+                    (*core::ptr::addr_of!(TCPSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
+                let udp = unsafe {
+                    (*core::ptr::addr_of!(UDPSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
                 let (mut ustream, mut udgram) = (0u64, 0u64);
                 {
                     let us = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
                     for k in us.iter().flatten() {
+                        if k.ns != ns {
+                            continue;
+                        }
                         if matches!(k.kind, UnixKind::Dgram { .. }) {
                             udgram += 1;
                         } else {
@@ -36716,9 +36833,22 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         }
                     }
                 }
-                let nl = unsafe { (*core::ptr::addr_of!(NLSOCKS)).iter().flatten().count() as u64 };
-                let pkt =
-                    unsafe { (*core::ptr::addr_of!(PKTSOCKS)).iter().flatten().count() as u64 };
+                let nl = unsafe {
+                    (*core::ptr::addr_of!(NLSOCKS))
+                        .iter()
+                        .flatten()
+                        .filter(|k| k.ns == ns)
+                        .count() as u64
+                };
+                let pkt = unsafe {
+                    let socks = &*core::ptr::addr_of!(PKTSOCKS);
+                    let pns = &*core::ptr::addr_of!(PKT_NS);
+                    socks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, s)| s.is_some() && pns[*i] == ns)
+                        .count() as u64
+                };
                 proto_row(
                     s,
                     b"TCP",
@@ -43620,9 +43750,15 @@ fn ofd_release(oi: usize) {
         // Replies queued for the endpoint die with it; same
         // CLONE_FILES parked-recv sweep as UDP.
         nl_sweep_waiters(i);
+        let nns = unsafe { &*core::ptr::addr_of!(NLSOCKS) }[i]
+            .as_ref()
+            .map(|k| k.ns);
         unsafe { (*core::ptr::addr_of_mut!(NLSOCKS))[i] = None };
         for slot in nl_q(i).iter_mut() {
             *slot = None;
+        }
+        if let Some(x) = nns {
+            nettab_release(x);
         }
     }
     if let FdKind::Tun(i) = kind {
@@ -50778,10 +50914,12 @@ fn sock_is_v6(tab: u8, i: usize) -> bool {
     }
 }
 
-/// Lowest unbound local port >= EPHEM_BASE.
-fn ephemeral_port() -> Option<u16> {
+/// Lowest unbound local port >= EPHEM_BASE in namespace `ns` —
+/// the ephemeral range is per-netns upstream (two namespaces may
+/// auto-bind the same port, like they may bind it explicitly).
+fn ephemeral_port(ns: u8) -> Option<u16> {
     let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.port == p))
+    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.ns == ns && s.port == p))
 }
 
 /// RX-side demux, called from e1000::drain_desc on the live ring.
@@ -51157,17 +51295,23 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         });
         FdKind::Unix(si)
     } else if domain == 16 {
-        // NET-ns: netlink-route state is global (the one eth0/lo
-        // pair) — a fresh namespace has no honest interfaces to
-        // report, so confine the family rather than leak root's.
-        if net_cur() != 0 {
-            return EAFNOSUPPORT;
-        }
+        // NET-ns (slice 3): netlink is no longer confined to the
+        // root namespace — every netns gets its own rtnetlink
+        // endpoint, stamped with its slot like the other families.
+        // The dumps and the NEWLINK doit below render/act only in
+        // the socket's own namespace, so a fresh netns sees its
+        // own (empty) tables and can bring up its own loopback,
+        // and root's interfaces never leak across.
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(NLSOCKS) };
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
         socks[si] = Some(NlSock {
+            ns: {
+                let x = net_cur();
+                nettab_share(x);
+                x
+            },
             pid: 0,
             groups: 0,
             raw: base == 3,
@@ -51869,15 +52013,16 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
                 // nonzero port is a re-bind — EINVAL like Linux.
                 return EINVAL;
             }
+            // NET-ns: port conflicts are per-namespace — a port
+            // bound in another netns does not block this bind,
+            // and ephemeral allocation scans only this ns.
+            let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
             let p = if port == 0 {
-                let Some(e) = ephemeral_port() else {
+                let Some(e) = ephemeral_port(myns) else {
                     return EADDRNOTAVAIL;
                 };
                 e
             } else {
-                // NET-ns: port conflicts are per-namespace — a port
-                // bound in another netns does not block this bind.
-                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
                 if socks
                     .iter()
                     .flatten()
@@ -51906,13 +52051,16 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
             if socks[si].as_ref().is_none_or(|k| k.port != 0) {
                 return EINVAL;
             }
+            // NET-ns: port conflicts are per-namespace — a port
+            // bound in another netns does not block this bind,
+            // and ephemeral allocation scans only this ns.
+            let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
             let p = if port == 0 {
-                let Some(e) = tcp_ephemeral() else {
+                let Some(e) = tcp_ephemeral(myns) else {
                     return EADDRNOTAVAIL;
                 };
                 e
             } else {
-                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
                 if socks
                     .iter()
                     .flatten()
@@ -52452,12 +52600,19 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64, _nosig
         return (-32i64) as u64; // EPIPE
     }
     // NET-ns: a non-root namespace has no route to the wire —
-    // rustux has no veth. Loopback IS up per-namespace though
-    // (slice 2): 127/8 egress is the one reachable destination.
+    // rustux has no veth. Loopback IS reachable per-namespace
+    // (slice 2) — but only while its loopback is UP (slice 3):
+    // a fresh netns has lo down, so even 127/8 is ENETUNREACH
+    // until RTM_NEWLINK brings it up (host oracle, run-610).
     {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0) && dip[0] != 127 {
-            return (-101i64) as u64; // ENETUNREACH
+        if let Some(k) = socks[si].as_ref() {
+            if k.ns != 0 && dip[0] != 127 {
+                return (-101i64) as u64; // ENETUNREACH
+            }
+            if dip[0] == 127 && !net_lo_up(k.ns) {
+                return (-101i64) as u64; // ENETUNREACH — lo down
+            }
         }
     }
     if !crate::e1000::net_up() {
@@ -52470,7 +52625,7 @@ fn udp_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64, _nosig
             return EBADF;
         };
         if k.port == 0 {
-            let Some(e) = ephemeral_port() else {
+            let Some(e) = ephemeral_port(k.ns) else {
                 return EADDRNOTAVAIL;
             };
             k.port = e;
@@ -56803,6 +56958,13 @@ const NL_BLOB: usize = 4096;
 /// the multicast group mask (accept-all — we emit no multicasts).
 #[derive(Clone, Copy)]
 struct NlSock {
+    /// net namespace slot — stamped at socket() creation, like
+    /// every other socket family (slice 3 lifts the run-105
+    /// confinement: each netns has its own rtnetlink view — its
+    /// own loopback to bring up, its own link/addr/route dumps —
+    /// so a fresh namespace is no longer locked out of the tool
+    /// that configures it).
+    ns: u8,
     pid: u32,
     groups: u32,
     raw: bool,
@@ -56866,11 +57028,18 @@ fn nl_patch_len(out: &mut [u8], n: usize) {
 }
 
 /// Interface table: lo (ifindex 1) + eth0 (ifindex 2), the same
-/// pair AF_PACKET exposes.
-fn nl_put_link(out: &mut [u8], seq: u32, idx: usize, nl_flags: u16) -> usize {
+/// pair AF_PACKET exposes. The loopback row renders the caller's
+/// namespace state (slice 3): flags carry IFF_UP only while the
+/// namespace's lo is up, and operstate is UNKNOWN (5) up / DOWN
+/// (2) down — the host oracle's exact values.
+fn nl_put_link(out: &mut [u8], seq: u32, idx: usize, nl_flags: u16, ns: u8) -> usize {
     let p = nl_put_hdr(out, 16, nl_flags, seq); // RTM_NEWLINK
-    let (name, index, flags, mtu, mac): (&[u8], u32, u32, u32, [u8; 6]) = if idx == 0 {
-        (b"lo", 1, 0x1 | 0x8 | 0x40 | 0x10000, 65536, [0; 6])
+    let (name, index, flags, mtu, mac, oper): (&[u8], u32, u32, u32, [u8; 6], u8) = if idx == 0 {
+        if net_lo_up(ns) {
+            (b"lo", 1, 0x1 | 0x8 | 0x40 | 0x10000, 65536, [0; 6], 5)
+        } else {
+            (b"lo", 1, 0x8, 65536, [0; 6], 2)
+        }
     } else {
         (
             b"eth0",
@@ -56878,6 +57047,7 @@ fn nl_put_link(out: &mut [u8], seq: u32, idx: usize, nl_flags: u16) -> usize {
             0x1 | 0x2 | 0x40 | 0x1000 | 0x10000,
             1500,
             crate::e1000::our_mac(),
+            6,
         )
     };
     // ifinfomsg: family, pad, type, index, flags, change.
@@ -56894,7 +57064,7 @@ fn nl_put_link(out: &mut [u8], seq: u32, idx: usize, nl_flags: u16) -> usize {
     a += nl_put_rta(out, a, 4, &mtu.to_le_bytes()); // IFLA_MTU
     a += nl_put_rta(out, a, 1, &mac); // IFLA_ADDRESS
     a += nl_put_rta(out, a, 2, &mac); // IFLA_BROADCAST
-    a += nl_put_rta(out, a, 16, &[6u8]); // IFLA_OPERSTATE=UP
+    a += nl_put_rta(out, a, 16, &[oper]); // IFLA_OPERSTATE
     a += nl_put_rta(out, a, 13, &1000u32.to_le_bytes()); // TXQLEN
     nl_patch_len(out, a);
     (a + 3) & !3
@@ -56989,7 +57159,9 @@ fn nl_put_error(out: &mut [u8], seq: u32, err: i32, req: &[u8]) -> usize {
 /// the NLM_F_DUMP split, the CAP_NET_ADMIN gate on non-GET kinds,
 /// single-get RTM_GETLINK, and ACK placement (a dump's ACK{0}
 /// precedes the member stream; a doit's follows its reply).
-fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
+/// `ns` is the requesting socket's netns — every dump renders
+/// only that namespace's interfaces/addresses/routes (slice 3).
+fn nl_route_reply(out: &mut [u8], req: &[u8], ns: u8) -> usize {
     const EOPNOTSUPP: i32 = -95;
     const ENODEV: i32 = -19;
     const EINVAL_: i32 = -22;
@@ -57024,7 +57196,16 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
     let get = (ty - 16) & 3 == 2;
     if !get {
         let uid = cur_mut().map(|t| t.uid).unwrap_or(u32::MAX);
-        return nl_put_error(out, seq, if uid == 0 { EOPNOTSUPP } else { EPERM_ }, req);
+        if uid != 0 {
+            return nl_put_error(out, seq, EPERM_, req);
+        }
+        // RTM_NEWLINK (16) is the one doit this kernel models:
+        // set/clear IFF_UP on the socket's own loopback (slice 3).
+        // Every other non-GET kind stays EOPNOTSUPP.
+        if ty != 16 {
+            return nl_put_error(out, seq, EOPNOTSUPP, req);
+        }
+        return nl_newlink(out, req, seq, ns);
     }
     let dump = flags & 0x300 != 0; // NLM_F_DUMP = ROOT|MATCH
     if dump {
@@ -57035,18 +57216,36 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
         }
         match ty {
             18 => {
-                for i in 0..2 {
-                    n += nl_put_link(&mut out[n..], seq, i, 2);
+                // GETLINK: the namespace's interfaces — lo always,
+                // eth0 only in the root namespace (it lives there).
+                n += nl_put_link(&mut out[n..], seq, 0, 2, ns);
+                if ns == 0 {
+                    n += nl_put_link(&mut out[n..], seq, 1, 2, ns);
                 }
             }
             22 => {
-                n += nl_put_addr(&mut out[n..], seq, 1, b"lo", [127, 0, 0, 1], 8, 0xfe);
-                n += nl_put_addr(&mut out[n..], seq, 2, b"eth0", [10, 0, 2, 15], 24, 0);
+                // GETADDR: the loopback address only once it was
+                // assigned (first up); eth0 only in root.
+                if net_lo_addr(ns) {
+                    n += nl_put_addr(&mut out[n..], seq, 1, b"lo", [127, 0, 0, 1], 8, 0xfe);
+                }
+                if ns == 0 {
+                    n += nl_put_addr(&mut out[n..], seq, 2, b"eth0", [10, 0, 2, 15], 24, 0);
+                }
             }
             26 => {
-                n += nl_put_route(&mut out[n..], seq, [10, 0, 2, 0], 24, None, 2, 253, 2);
-                n += nl_put_route(&mut out[n..], seq, [0; 4], 0, Some([10, 0, 2, 2]), 2, 0, 3);
-                n += nl_put_route(&mut out[n..], seq, [127, 0, 0, 0], 8, None, 1, 254, 2);
+                // GETROUTE (main table): the root model is
+                // unchanged; a non-root namespace has no routes
+                // in the main table — the host oracle's `ip route`
+                // is empty there even with lo up (the 127/8
+                // entries live in the local table, which this
+                // kernel does not render). The traffic gate is
+                // the loopback state, not a route row.
+                if ns == 0 {
+                    n += nl_put_route(&mut out[n..], seq, [10, 0, 2, 0], 24, None, 2, 253, 2);
+                    n += nl_put_route(&mut out[n..], seq, [0; 4], 0, Some([10, 0, 2, 2]), 2, 0, 3);
+                    n += nl_put_route(&mut out[n..], seq, [127, 0, 0, 0], 8, None, 1, 254, 2);
+                }
             }
             _ => {} // unmodelled GET tables answer an empty dump
         }
@@ -57067,7 +57266,14 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
     let lidx: i32 = if idx > 0 {
         match idx {
             1 => 0,
-            2 => 1,
+            // eth0 lives in the root namespace only.
+            2 => {
+                if ns == 0 {
+                    1
+                } else {
+                    -1
+                }
+            }
             _ => -1,
         }
     } else {
@@ -57097,7 +57303,11 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
         if nm == b"lo" {
             0
         } else if nm == b"eth0" {
-            1
+            if ns == 0 {
+                1
+            } else {
+                -1
+            }
         } else {
             -1
         }
@@ -57105,11 +57315,84 @@ fn nl_route_reply(out: &mut [u8], req: &[u8]) -> usize {
     if lidx < 0 {
         return nl_put_error(out, seq, ENODEV, req);
     }
-    let mut n = nl_put_link(out, seq, lidx as usize, 0);
+    let mut n = nl_put_link(out, seq, lidx as usize, 0, ns);
     if flags & 4 != 0 {
         n += nl_put_error(&mut out[n..], seq, 0, req);
     }
     n
+}
+
+/// RTM_NEWLINK set-flags doit (slice 3): bring the socket's own
+/// loopback up or down. Only IFF_UP in the change mask is
+/// modelled — other flag bits are accepted-noop, like the
+/// accepted-noop ioctl surface elsewhere in this kernel. eth0
+/// flag changes are EOPNOTSUPP (the e1000 link state is not
+/// rtnetlink-managed); a device that does not exist in this
+/// namespace is ENODEV. Success answers ACK{0} when NLM_F_ACK
+/// is set, silence otherwise — the doit ACK convention.
+fn nl_newlink(out: &mut [u8], req: &[u8], seq: u32, ns: u8) -> usize {
+    const EOPNOTSUPP: i32 = -95;
+    const ENODEV: i32 = -19;
+    const EINVAL_: i32 = -22;
+    // ifinfomsg (16B) is mandatory.
+    if req.len() - 16 < 16 {
+        return nl_put_error(out, seq, EINVAL_, req);
+    }
+    let idx = i32::from_le_bytes([req[20], req[21], req[22], req[23]]);
+    let iflags = u32::from_le_bytes([req[24], req[25], req[26], req[27]]);
+    let change = u32::from_le_bytes([req[28], req[29], req[30], req[31]]);
+    let dev: i32 = if idx > 0 {
+        idx
+    } else {
+        // IFLA_IFNAME attr walk over the attrs after ifinfomsg.
+        let mut name: Option<&[u8]> = None;
+        let mut a = 32usize;
+        while a + 4 <= req.len() {
+            let al = u16::from_le_bytes([req[a], req[a + 1]]) as usize;
+            if al < 4 || a + al > req.len() {
+                break;
+            }
+            let at = u16::from_le_bytes([req[a + 2], req[a + 3]]);
+            if at == 3 {
+                name = Some(&req[a + 4..a + al]);
+                break;
+            }
+            a += (al + 3) & !3;
+        }
+        let Some(nm) = name else {
+            return nl_put_error(out, seq, EINVAL_, req);
+        };
+        let nm = if nm.last() == Some(&0) { &nm[..nm.len() - 1] } else { nm };
+        if nm == b"lo" {
+            1
+        } else if nm == b"eth0" {
+            2
+        } else {
+            -1
+        }
+    };
+    match dev {
+        1 => {
+            // The change mask selects which flag bits move; only
+            // IFF_UP is modelled, other bits are accepted-noop.
+            if change & 0x1 != 0 {
+                net_lo_set(ns, iflags & 0x1 != 0);
+            }
+        }
+        2 => {
+            if ns != 0 {
+                return nl_put_error(out, seq, ENODEV, req);
+            }
+            return nl_put_error(out, seq, EOPNOTSUPP, req);
+        }
+        _ => return nl_put_error(out, seq, ENODEV, req),
+    }
+    let flags = u16::from_le_bytes([req[6], req[7]]);
+    if flags & 4 != 0 {
+        nl_put_error(out, seq, 0, req)
+    } else {
+        0
+    }
 }
 
 /// Deliver a reply blob: a blocked receiver takes it straight
@@ -57174,7 +57457,13 @@ fn nl_route_req(si: usize, pay: &[u8]) -> u64 {
         if len < 16 || off + len > pay.len() {
             break;
         }
-        let n = nl_route_reply(&mut out, &pay[off..off + len]);
+        // Replies render in the socket's own netns (slice 3).
+        let ns = unsafe { &*core::ptr::addr_of!(NLSOCKS) }
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .map(|s| s.ns)
+            .unwrap_or(0);
+        let n = nl_route_reply(&mut out, &pay[off..off + len], ns);
         if n == 0 {
             // Silently consumed (non-REQUEST, control type, or
             // sub-rtgenmsg payload) — upstream drops it whole.
@@ -58746,10 +59035,10 @@ pub fn tcp_isn6(src: [u8; 16], dip: [u8; 16], sport: u16, dport: u16) -> u32 {
 }
 
 /// Lowest unbound local TCP port >= EPHEM_BASE (separate namespace
-/// from UDP, like Linux).
-fn tcp_ephemeral() -> Option<u16> {
+/// from UDP, like Linux) — and per-netns, like ephemeral_port.
+fn tcp_ephemeral(ns: u8) -> Option<u16> {
     let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.port == p))
+    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.ns == ns && s.port == p))
 }
 
 /// Emit one segment for a connection slot.
@@ -61056,6 +61345,21 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         if dport == 0 || dip == [0; 4] {
             return EDESTADDRREQ;
         }
+        // NET-ns: the run-105 residual — UDP connect() had no
+        // ENETUNREACH gate at all though send is gated. Non-root
+        // namespaces reach nothing off-loopback, and 127/8 needs
+        // the namespace's loopback UP (slice 3, host oracle).
+        {
+            let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+            if let Some(k) = socks[*ui].as_ref() {
+                if k.ns != 0 && dip[0] != 127 {
+                    return (-101i64) as u64; // ENETUNREACH
+                }
+                if dip[0] == 127 && !net_lo_up(k.ns) {
+                    return (-101i64) as u64; // ENETUNREACH — lo down
+                }
+            }
+        }
         if !crate::e1000::net_up() {
             return EHOSTUNREACH;
         }
@@ -61070,7 +61374,7 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             if !ll_net_allow(t, 0, LL_NET_BIND_UDP) {
                 return (-13i64) as u64; // EACCES
             }
-            let Some(e) = ephemeral_port() else {
+            let Some(e) = ephemeral_port(k.ns) else {
                 return EADDRNOTAVAIL;
             };
             k.port = e;
@@ -61111,11 +61415,18 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         return (-13i64) as u64; // EACCES
     }
     // NET-ns: a non-root namespace has no wire route — but its
-    // loopback is up, so 127/8 peers connect per-namespace.
+    // loopback reaches 127/8 peers per-namespace, and only while
+    // it is UP (slice 3): a fresh netns has lo down, so even
+    // 127/8 is ENETUNREACH until RTM_NEWLINK brings it up.
     {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0) && dip[0] != 127 {
-            return (-101i64) as u64; // ENETUNREACH
+        if let Some(k) = socks[si].as_ref() {
+            if k.ns != 0 && dip[0] != 127 {
+                return (-101i64) as u64; // ENETUNREACH
+            }
+            if dip[0] == 127 && !net_lo_up(k.ns) {
+                return (-101i64) as u64; // ENETUNREACH — lo down
+            }
         }
     }
     if !crate::e1000::net_up() {
@@ -61141,7 +61452,7 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             return EISCONN; // already connected/connecting
         }
         if k.port == 0 {
-            let Some(e) = tcp_ephemeral() else {
+            let Some(e) = tcp_ephemeral(k.ns) else {
                 return EADDRNOTAVAIL;
             };
             k.port = e;
@@ -61431,7 +61742,7 @@ pub fn fd_listen(fd: u64, backlog: u64) -> u64 {
         _ => return EINVAL, // listened after connecting — EINVAL
     }
     if k.port == 0 {
-        let Some(e) = tcp_ephemeral() else {
+        let Some(e) = tcp_ephemeral(k.ns) else {
             return EADDRNOTAVAIL;
         };
         k.port = e;
@@ -62214,13 +62525,20 @@ fn tcp_send(si: usize, buf: u64, len: u64, nosig: bool) -> u64 {
         return sigpipe_ret(nosig);
     }
     // NET-ns: non-root sockets may only reach loopback peers —
-    // the peer canonicalizes to our own address at connect time.
+    // the peer canonicalizes to our own address at connect time —
+    // and loopback peers need the namespace's loopback UP
+    // (slice 3): a down lo answers ENETUNREACH even for an
+    // already-established loopback connection.
     {
         let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        if socks[si].as_ref().is_some_and(|k| {
-            k.ns != 0 && k.peer_ip[0] != 127 && k.peer_ip != crate::e1000::our_ip()
-        }) {
-            return (-101i64) as u64; // ENETUNREACH
+        if let Some(k) = socks[si].as_ref() {
+            let loopback = k.peer_ip[0] == 127 || k.peer_ip == crate::e1000::our_ip();
+            if k.ns != 0 && !loopback {
+                return (-101i64) as u64; // ENETUNREACH
+            }
+            if loopback && !net_lo_up(k.ns) {
+                return (-101i64) as u64; // ENETUNREACH — lo down
+            }
         }
     }
     if !matches!(state, TcpState::Estab | TcpState::CloseWait) {
