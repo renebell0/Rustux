@@ -3736,6 +3736,33 @@ fn kill_permitted(
     my.0 == 0 || my.2 == t.tgid || my.0 == t.uid as u64 || (sig == SIGCONT as u64 && my.1 == t.sid)
 }
 
+/// PID-ns init signal protection (upstream SIGNAL_UNKILLABLE,
+/// slice-5): the init of a pid namespace only receives a signal it
+/// has a handler for. `sender_pidni` is the sending task's
+/// namespace — root (0) is an ancestor of every namespace, so a
+/// root-ns sender may SIGKILL/SIGSTOP a container's init (the host
+/// must be able to kill it) while a same-namespace sender may not:
+/// kill(1)/kill(-1) from inside the container can never collapse
+/// it. Every other DFL signal to an init is dropped at send time,
+/// whatever the sender. Non-inits never drop.
+fn ns_init_drops(t: &Task, sig: u64, sender_pidni: u8) -> bool {
+    if t.pidni == 0 || t.vpid != 1 || sig == 0 || sig > 31 {
+        return false;
+    }
+    let h = sigt(t)
+        .handlers
+        .get(sig as usize - 1)
+        .copied()
+        .unwrap_or(SIG_DFL);
+    if h != SIG_DFL {
+        return false;
+    }
+    if (sig as usize == SIGKILL || sig as usize == SIGSTOP) && sender_pidni == 0 {
+        return false;
+    }
+    true
+}
+
 /// kill(pid, sig) + a tgid constraint for tgkill: pend a signal on
 /// the target set. pid > 0 is one task (optionally gated to the
 /// group `tg`); pid == 0 the caller's own group; pid == -1 every
@@ -3749,6 +3776,16 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     if sig > 31 {
         return EINVAL;
     }
+    // PID-ns slice-5: a negative group selector names the group by
+    // its leader's CALLER-NS vpid — resolve it to the global pgid
+    // once, BEFORE the TASKS borrow below (vpid_in re-borrows the
+    // table through cur_mut); an invisible leader matches nothing
+    // (ESRCH below).
+    let grp: Option<u64> = if pid < -1 {
+        vpid_in(-pid).filter(|g| *g > 0).map(|g| g as u64)
+    } else {
+        None
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     // No caller slot fails closed rather than handing out the
@@ -3783,7 +3820,7 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
             // skipping the caller's whole thread group and init.
             t.tgid != my_tgid && t.pid > 1
         } else {
-            t.pgid == (-pid) as u64
+            grp.is_some_and(|g| t.pgid == g)
         }
     };
     let mut found = false;
@@ -3837,7 +3874,7 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
         } else if ret == ESRCH {
             ret = EPERM_;
         }
-        if sig != 0 && perm {
+        if sig != 0 && perm && !ns_init_drops(t, sig, my_pidni) {
             if let Some(c) = pend_one(t, sig, src) {
                 conts[ncont] = c;
                 ncont += 1;
@@ -18036,8 +18073,7 @@ pub fn fd_process_madvise(
     // CAP_SYS_PTRACE snapshot — process_madvise on a foreign-uid
     // task exercises it (upstream → ptrace_may_access); taken
     // before the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
-    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -18051,8 +18087,7 @@ pub fn fd_process_madvise(
     };
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
-    {
-        return EPERM_;
+    {        return EPERM_;
     }
     let mut advised = 0u64;
     for i in 0..iovcnt {
@@ -22419,6 +22454,8 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
     }) else {
         return ESRCH;
     };
+    // PID-ns slice-5: the sender's namespace for the init-drop gate.
+    let my_pidni = cur_mut().map(|t| t.pidni).unwrap_or(0);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     static mut SIGQ_CONTS: [(u64, u64, u64); MAX_TASKS] = [(0, 0, 0); MAX_TASKS];
     let hits = |t: &Task| t.pid == pid32 as u64 && (!has_tg || t.tgid == tg32 as u64);
@@ -22434,18 +22471,22 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
             // including the same-thread-group exemption.
             if kill_permitted(me, t, sig) && (t.tgid == me.2 || !ll_signal_denied(&cdom, t)) {
                 allowed = true;
-                if let Some(c) = pend_one(
-                    t,
-                    sig,
-                    SigSrc {
-                        code,
-                        pid: si_pid,
-                        uid: si_uid,
-                        aux: val,
-                    },
-                ) {
-                    conts[ncont] = c;
-                    ncont += 1;
+                // PID-ns slice-5: a namespace init drops DFL signals
+                // at send (same gate as kill_impl).
+                if !ns_init_drops(t, sig, my_pidni) {
+                    if let Some(c) = pend_one(
+                        t,
+                        sig,
+                        SigSrc {
+                            code,
+                            pid: si_pid,
+                            uid: si_uid,
+                            aux: val,
+                        },
+                    ) {
+                        conts[ncont] = c;
+                        ncont += 1;
+                    }
                 }
             }
         }
@@ -47518,8 +47559,7 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     // CAP_SYS_PTRACE snapshot — pidfd_getfd on a foreign-uid task
     // exercises it (upstream → ptrace_may_access); taken before
     // the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
-    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -47534,8 +47574,7 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     };
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
-    {
-        return EPERM_;
+    {        return EPERM_;
     }
     let Some(oi) = fdt(tgt).fds[targetfd as usize] else {
         return EBADF;
@@ -47602,8 +47641,7 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     // CAP_SYS_PTRACE snapshot — process_mrelease on a foreign-uid
     // task exercises it (upstream → ptrace_may_access); taken
     // before the TASKS borrow below.
-    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
-    let Some(o) = ofd(t, fd) else { return EBADF };
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);    let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
     };
@@ -47613,8 +47651,7 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     };
     if (my_uid != 0 && my_uid != tt.uid)
         || (my_uid == 0 && tt.uid != 0 && !cap_ptrace_ok)
-    {
-        return EPERM_;
+    {        return EPERM_;
     }
     // mm_busy: another walker (reap/wait4/mrelease) is mid-teardown
     // on this pml4 — a second walk double-frees the PRESENT-stale
@@ -67197,11 +67234,19 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
             .map(|t| (t.tgid, t.pgid, t.pidni))
             .unwrap_or((0, 0, 0))
     };
-    // Namespace input translation: a positive pid is the caller-ns
-    // vpid — invisible pids become an impossible selector so the
-    // scan below ECHILDs naturally.
-    let pid = if pid > 0 && pidni != 0 {
-        vpid_in(pid).filter(|g| *g > 0).unwrap_or(i64::MAX)
+    // Namespace input translation: a positive pid and a negative
+    // group selector are caller-ns vpids — invisible ids become an
+    // impossible selector so the scan below ECHILDs naturally.
+    // (-1/0 are selectors, not ids, and pass through.)
+    let pid = if pidni != 0 && pid != 0 && pid != -1 {
+        if pid > 0 {
+            vpid_in(pid).filter(|g| *g > 0).unwrap_or(i64::MAX)
+        } else {
+            vpid_in(-pid)
+                .filter(|g| *g > 0)
+                .map(|g| -g)
+                .unwrap_or(i64::MAX)
+        }
     } else {
         pid
     };
@@ -67424,11 +67469,31 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64, comp
     // -> +id, P_PGID -> -pgid. P_PIDFD resolves its fd once here —
     // EBADF for a bad fd, EINVAL for a non-pidfd like Linux. P_PID
     // and P_PGID EINVAL a nonpositive id (kernel_waitid's upid<=0).
+    // PID-ns slice-5: P_PID/P_PGID ids arrive in the caller's
+    // namespace — resolve them to global ids; an invisible id
+    // becomes an impossible selector (ECHILD below), never a wrong
+    // task. P_PIDFD's payload is already a global pid.
+    let my_pidni = cur_mut().map(|t| t.pidni).unwrap_or(0);
     let sel: i64 = match idtype {
         0 => -1,
         1 | 2 if id == 0 || id >= 0x0800_00000 => return EINVAL,
-        1 => id as i64,
-        2 => -(id as i64),
+        1 => {
+            if my_pidni == 0 {
+                id as i64
+            } else {
+                vpid_in(id as i64).filter(|g| *g > 0).unwrap_or(i64::MAX)
+            }
+        }
+        2 => {
+            if my_pidni == 0 {
+                -(id as i64)
+            } else {
+                vpid_in(id as i64)
+                    .filter(|g| *g > 0)
+                    .map(|g| -g)
+                    .unwrap_or(i64::MAX)
+            }
+        }
         3 => {
             let Some(t) = cur_mut() else { return EINVAL };
             let Some(o) = ofd(t, id) else { return EBADF };
@@ -67533,40 +67598,68 @@ pub fn getppid() -> u64 {
         .unwrap_or(0)
 }
 
-/// getpgrp() -> the caller's own process-group id.
+/// getpgrp() -> the caller's own process-group id, rendered in
+/// the caller's pid namespace (0 when the group leader lives
+/// outside it — Linux's pid_vnr of a foreign leader).
 pub fn sys_getpgrp() -> u64 {
-    cur_mut().map(|t| t.pgid).unwrap_or(0)
+    cur_mut()
+        .map(|t| pid_val_in_viewer(t.pgid, t.pidni) as u64)
+        .unwrap_or(0)
 }
 
 /// getpgid(pid) -> pid's process-group id (pid 0 = self); ESRCH
-/// when no such task exists.
+/// when no such task exists. The pid argument is in the caller's
+/// namespace and the result is rendered in it too (slice-5).
 pub fn sys_getpgid(pid: u64) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if pid == 0 {
-        return cur_mut().map(|t| t.pgid).unwrap_or(ESRCH);
-    }
+    let (my_pid, my_pidni) = {
+        let Some(me) = cur_mut() else {
+            return ESRCH;
+        };
+        (me.pid, me.pidni)
+    };
+    let g = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     tasks
         .iter()
         .flatten()
-        .find(|t| t.pid == pid)
-        .map(|t| t.pgid)
+        .find(|t| t.pid == g)
+        .map(|t| pid_val_in_viewer(t.pgid, my_pidni) as u64)
         .unwrap_or(ESRCH)
 }
 
 /// getsid(pid) -> pid's session id (pid 0 = self); ESRCH when no
-/// such task exists.
+/// such task exists. Same caller-namespace input/output rule as
+/// getpgid (slice-5).
 pub fn sys_getsid(pid: u64) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if pid == 0 {
-        return cur_mut().map(|t| t.sid).unwrap_or(ESRCH);
-    }
+    let (my_pid, my_pidni) = {
+        let Some(me) = cur_mut() else {
+            return ESRCH;
+        };
+        (me.pid, me.pidni)
+    };
+    let g = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     tasks
         .iter()
         .flatten()
-        .find(|t| t.pid == pid)
-        .map(|t| t.sid)
+        .find(|t| t.pid == g)
+        .map(|t| pid_val_in_viewer(t.sid, my_pidni) as u64)
         .unwrap_or(ESRCH)
 }
 
@@ -67585,7 +67678,13 @@ pub fn sys_setsid() -> u64 {
     t.pgid = t.pid;
     // Losing the ctty is implicit: the console's owner session no
     // longer matches, so tcgetpgrp/read gates stop applying.
-    t.pid
+    // The return is the session id in the CALLER's namespace — a
+    // namespaced caller sees its vpid, not the global pid.
+    if t.pidni == 0 {
+        t.pid
+    } else {
+        t.vpid
+    }
 }
 
 /// setpgid(pid, pgid): move a task into a process group within its
@@ -67600,12 +67699,30 @@ pub fn sys_setpgid(pid: u64, pgid: u64) -> u64 {
     if pid > i32::MAX as u64 || pgid > i32::MAX as u64 {
         return EINVAL;
     }
-    let Some(me) = cur_mut() else {
-        return EINVAL;
+    let (my_pid, my_sid, my_tgid) = {
+        let Some(me) = cur_mut() else {
+            return EINVAL;
+        };
+        (me.pid, me.sid, me.tgid)
     };
-    let (my_pid, my_sid, my_tgid) = (me.pid, me.sid, me.tgid);
-    let target_pid = if pid == 0 { my_pid } else { pid };
-    let new_pgid = if pgid == 0 { target_pid } else { pgid };
+    // PID-ns slice-5: both ids arrive in the caller's namespace —
+    // resolve them to global pids. An invisible group id can never
+    // name an existing group, so it becomes a sentinel that
+    // matches nothing and the session/group checks below EPERM;
+    // an invisible target pid ESRCHs like any missing task.
+    let target_pid = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let new_pgid = if pgid == 0 {
+        target_pid
+    } else {
+        vpid_resolve(pgid).unwrap_or(u64::MAX)
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(i) = tasks
         .iter()
