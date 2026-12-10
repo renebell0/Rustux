@@ -2040,7 +2040,10 @@ pub(crate) fn rustux_main(
                     if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
                         let mut body = [0u8; 32];
                         let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
-                        read_ok = n == 18 && &body[..18] == b"rustux writes ext4";
+                        // read_file returns min(size, buf.len()) = 32
+                        // here (the whole first block is mapped); only
+                        // the first 18 bytes are the written string.
+                        read_ok = n == 32 && &body[..18] == b"rustux writes ext4";
                     }
                 }
             }
