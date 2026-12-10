@@ -425,6 +425,7 @@ int main(void) {
         int rfd = open("/motd.txt", O_RDONLY);
         check(rfd >= 0, "batchE: open motd");
         char path[] = "/motd.txt";
+        char relpath[] = "motd.txt"; // relative: dirfd is consulted
         unsigned char stx[256];
         unsigned char stx2[256];
         memset(stx, 0, sizeof stx);
@@ -437,7 +438,7 @@ int main(void) {
         check(page != MAP_FAILED, "batchE: mmap page");
         put_sqe(sqes, 0, 24, rfd, 0, 0, 0, 6, 0xe00);          // FADVISE advice 6 -> -EINVAL
         put_sqe(sqes, 1, 21, -100, (uint64_t)stx, (uint64_t)path, 0xfff, 0, 0xe01); // STATX -> 0
-        put_sqe(sqes, 2, 21, 99, (uint64_t)stx2, (uint64_t)path, 0xfff, 0, 0xe02);  // STATX bad dfd -> -EBADF
+        put_sqe(sqes, 2, 21, 99, (uint64_t)stx2, (uint64_t)relpath, 0xfff, 0, 0xe02);  // STATX bad dfd -> -EBADF
         put_sqe(sqes, 3, 28, -100, (uint64_t)&how, (uint64_t)path, 24, 0, 0xe03);  // OPENAT2 -> fd
         put_sqe(sqes, 4, 28, -100, (uint64_t)&how, (uint64_t)path, 16, 0, 0xe04);  // OPENAT2 len 16 -> -EINVAL
         put_sqe(sqes, 5, 25, -1, 0, (uint64_t)page, 4096, 0, 0xe05);   // MADVISE normal -> 0
