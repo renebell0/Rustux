@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**848 unique CVEs recorded.**
 
 ## klib ports
 
@@ -356,6 +356,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-47044 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2021-47123 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-47130 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
+| CVE-2021-47130 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2021-47283 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2021-47292 | run-492 | fixed in-tree — 24 arms wired (fadvise64_64 272 already had a pre-existing arm, split from 250: fadvise64 keeps 32-bit off_t a1..a4, _64 variant pos64-packs loff_t offset ecx:edx… |
 | CVE-2021-47364 | ia32 compat foundation: ELFCLASS32/EM_386 static ELF32 loading + IA-32e compat-mode execu… |  |
@@ -446,6 +447,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49349 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
+| CVE-2022-49623 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2022-49623 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2022-49700 | ports-slub | full/partial/empty transitions + retention policy faithful to master 28a23309c; documented scope: no sheaves/barn/cmpxchg-fastpath/debug/random/NUMA |
 | CVE-2022-49700 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2022-49810 | ports-repin-drift | xas_find shifted-node offset correction + xas_shrink parent-null order verified faithful to master via re-recorded digest corpora (891/891, 819/819, 666/666); maple-tree zero-chan… |
@@ -455,6 +458,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49892 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
 | CVE-2022-49892 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2022-49973 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
+| CVE-2022-50025 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2022-50025 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2022-50057 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2022-50059 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2022-50062 | ports-dql | verbatim POSDIFF/AFTER_EQ signed-diff idioms, u32 wrapping arithmetic, jiffies modeled as u64, 4-word stall-history ring, C-order clamp (min(max(v,lo),hi)) and cast-first max_t fi… |
@@ -522,6 +527,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53329 | ports-workqueue | queue-ordering/throttle state machine faithful to master 28a23309c incl. inactive-backlog ordering rule; documented scope: single pool/pwq, no flush colors/unbound/BH/hotplug — co… |
 | CVE-2023-53344 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2023-53344 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
+| CVE-2023-53376 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2023-53376 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2023-53463 | ports-dql | verbatim POSDIFF/AFTER_EQ signed-diff idioms, u32 wrapping arithmetic, jiffies modeled as u64, 4-word stall-history ring, C-order clamp (min(max(v,lo),hi)) and cast-first max_t fi… |
 | CVE-2023-53578 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2023-53614 | run-465 | every level clears its entry BEFORE the free: leaf PTEs (both loops), PD/PDPT entries before table frees, PML4 slot before the PDPT free (was backwards — cleared after); TEARDOWN_… |
@@ -892,6 +899,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
+| CVE-2026-142843 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142897 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142897 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142947 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142947 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
@@ -1107,6 +1119,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64460 | nvdriver-m2-regio | implemented in-tree — Bar0Io requires the validated sized NVIDIA BAR0 type, enforces dword alignment and end bounds before volatile physmap access, uses checked base arithmetic, C… |
 | CVE-2026-64460 | nvdriver-m2-timer | implemented in-tree — HostClock calibrated TSC monotonic_ns + round-up div_ceil delay_us busywait (degenerate <1MHz calibration rejected); GspSequencerIo implements nv_rs_core Seq… |
 | CVE-2026-64496 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
+| CVE-2026-64498 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-64498 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-64560 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
