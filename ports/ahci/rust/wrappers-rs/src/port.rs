@@ -56,7 +56,7 @@ pub fn prdt_dbc(count_sectors: u32) -> u32 {
     if count_sectors == 0 {
         0
     } else {
-        (count_sectors * 512 - 1) & 0x3f_ffff
+        count_sectors.wrapping_mul(512).wrapping_sub(1) & 0x3f_ffff
     }
 }
 

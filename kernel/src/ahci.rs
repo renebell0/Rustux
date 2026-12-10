@@ -343,7 +343,9 @@ fn bios_handoff() {
         }
         core::hint::spin_loop();
     }
-    crate::log::printk(format_args!("rustux: ahci: BIOS handoff timeout, continuing"));
+    crate::log::printk(format_args!(
+        "rustux: ahci: BIOS handoff timeout, continuing"
+    ));
 }
 
 /// COMRESET error recovery (libata `sata_link_hardreset`): stop the
@@ -500,7 +502,8 @@ fn issue_once(p: usize, m: &PortMem, cmd: u8, lba: u64, count: u16, write: bool)
             prdt.write_volatile(m.buf as u32);
             prdt.add(1).write_volatile((m.buf >> 32) as u32);
             prdt.add(2).write_volatile(0);
-            prdt.add(3).write_volatile(klib::ahci_parse::prdt_dbc(count as u32));
+            prdt.add(3)
+                .write_volatile(klib::ahci_parse::prdt_dbc(count as u32));
         }
     }
 

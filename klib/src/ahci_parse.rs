@@ -74,11 +74,12 @@ pub fn parse_identify(ident: &[u8; 512]) -> Option<u64> {
 /// PRDT byte-count field for a data transfer of `count_sectors`
 /// sectors: `(bytes - 1)` masked to the 22-bit DBC field (AHCI
 /// §4.2.3.3). `count_sectors == 0` is a non-data command: no PRDT.
+/// Wrapping arithmetic matches the C reference's `uint32_t`.
 pub fn prdt_dbc(count_sectors: u32) -> u32 {
     if count_sectors == 0 {
         0
     } else {
-        (count_sectors * 512 - 1) & 0x3f_ffff
+        count_sectors.wrapping_mul(512).wrapping_sub(1) & 0x3f_ffff
     }
 }
 
@@ -153,10 +154,7 @@ mod tests {
             (102, 0x1111),
             (103, 0x2222),
         ]);
-        assert_eq!(
-            parse_identify(&b),
-            Some(0x2222_1111_def0_9abc)
-        );
+        assert_eq!(parse_identify(&b), Some(0x2222_1111_def0_9abc));
     }
 
     #[test]
