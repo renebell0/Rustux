@@ -346,13 +346,30 @@ int main(void) {
             int e0; memcpy(&e0, (char *)blob + 16, 4);
             check(e0 == 0, "dump+ACK err==0");
         }
-        // Non-GET kind: uid0 -> EOPNOTSUPP (no handlers), else EPERM.
+        // run-610: RTM_NEWLINK is now a real doit (per-netns
+        // loopback set-flags); a zeroed ifinfomsg with no device
+        // selector is EINVAL, like the single-GETLINK case above.
+        // A non-root uid still gets EPERM from the doit gate.
         n = nl_req(fd, RTM_NEWLINK, NLM_F_REQUEST, 18, &g, sizeof g,
                    blob, sizeof(blob));
         struct done E5 = {0, 0};
         nl_walk(blob, n > 0 ? n : 0, done_cb, &E5);
-        check(E5.err == -EOPNOTSUPP || E5.err == -EPERM,
-              "newlink non-get -> EOPNOTSUPP/EPERM");
+        check(E5.err == -EINVAL || E5.err == -EPERM,
+              "newlink no selector -> EINVAL/EPERM");
+        // run-610: positive doit — lo up by index in the root ns
+        // is a no-op ACK{0} (root lo is already up).
+        {
+            struct ifinfomsg up;
+            memset(&up, 0, sizeof up);
+            up.ifi_index = 1;
+            up.ifi_flags = 1; /* IFF_UP */
+            up.ifi_change = 1;
+            n = nl_req(fd, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 20,
+                       &up, sizeof up, blob, sizeof(blob));
+            struct done E7 = {0, 0};
+            nl_walk(blob, n > 0 ? n : 0, done_cb, &E7);
+            check(E7.err == 0, "newlink lo up -> ACK{0}");
+        }
         // ty > RTM_MAX -> EOPNOTSUPP even with empty payload.
         n = nl_req(fd, 200, NLM_F_REQUEST, 19, NULL, 0,
                    blob, sizeof(blob));
