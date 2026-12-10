@@ -6,6 +6,7 @@ that covers it and the verdict. GENERATED from
 by hand; append to the matrix and regenerate.
 
 **924 unique CVEs recorded.**
+**804 unique CVEs recorded.**
 
 ## klib ports
 
@@ -488,6 +489,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49623 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2022-49623 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2022-49488 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2022-49488 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2022-49700 | ports-slub | full/partial/empty transitions + retention policy faithful to master 28a23309c; documented scope: no sheaves/barn/cmpxchg-fastpath/debug/random/NUMA |
 | CVE-2022-49700 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2022-49810 | ports-repin-drift | xas_find shifted-node offset correction + xas_shrink parent-null order verified faithful to master via re-recorded digest corpora (891/891, 819/819, 666/666); maple-tree zero-chan… |
@@ -730,6 +733,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-46786 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2024-46830 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
 | CVE-2024-46830 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
+| CVE-2024-46851 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2024-46851 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2024-47680 | block-flush rung (write-cache durability): transport flush across all three write-capable… |  |
 | CVE-2024-47680 | block-flush rung (write-cache durability): transport flush across all three write-capable… |  |
 | CVE-2024-47740 | run-501 | fixed in-tree — OpenFile.ll_allowed records ll_path_allowed() mask at mint (16 sites; fd_open/opath_mint evaluate the resolved open path = upstream f_path; synthetic kinds LL_MASK… |
@@ -739,6 +744,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-47745 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2024-49886 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
 | CVE-2024-49886 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
+| CVE-2024-49992 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2024-49992 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2024-50066 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
@@ -1146,6 +1153,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43075 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2026-43075 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2026-43258 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
+| CVE-2026-43269 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2026-43269 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
@@ -1239,6 +1248,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53275 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-53275 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-53322 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
+| CVE-2026-53347 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2026-53347 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-53352 | run-369 |  |
 | CVE-2026-53352 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-53402 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
@@ -1519,6 +1530,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-90082 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-90138 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-90138 | run-397 | fixed in-tree — `err: i32` on `TcpSock` with `tcp_reset()`'s three-way errno split + `Closed` skip; `ETIMEDOUT` latch at both SYN bounds (`poll_expire` internal + `tcp_retx` `MAX_… |
+| CVE-2026-90289 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2026-90289 | run-561 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-90305 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
