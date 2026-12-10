@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**926 unique CVEs recorded.**
 
 ## klib ports
 
@@ -345,6 +345,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-9579 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2019-9857 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2020-10713 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
+| CVE-2020-10713 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
 | CVE-2020-25221 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2020-25221 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2020-25284 | ATA PIO block driver + /dev/sda + live/install ISO: ata.rs polled LBA28 on the PIIX3 prim… |  |
@@ -977,6 +978,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-12365 | wall clock + NT time/system services: rtc.rs CMOS/RTC reader (BCD/binary, UIP-bounded, ce… |  |
 | CVE-2026-12365 | wall clock + NT time/system services: rtc.rs CMOS/RTC reader (BCD/binary, UIP-bounded, ce… |  |
 | CVE-2026-12366 | real NT threads + per-thread TLS: NT_THREADS ledger (16, handle-refed, exit-status surviv… |  |
+| CVE-2026-128422 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
 | CVE-2026-13216 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
 | CVE-2026-13216 | modern-virtio-transport rung (non-transitional virtio-net): virtio.rs gains a second tran… | cap-parse class (CVE-2026-13216 device cap data -> OOB access — hardened in-run: no cap_len-driven copies exist, vendor caps parsed only at off<=0xe8 keeping field reads inside th… |
 | CVE-2026-13216 | modern-virtio-transport rung (non-transitional virtio-net): virtio.rs gains a second tran… | cap-parse class (CVE-2026-13216 device cap data -> OOB access — hardened in-run: no cap_len-driven copies exist, vendor caps parsed only at off<=0xe8 keeping field reads inside th… |
@@ -1049,6 +1051,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
+| CVE-2026-143295 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
+| CVE-2026-143295 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
