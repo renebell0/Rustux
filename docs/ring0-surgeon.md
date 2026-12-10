@@ -125,6 +125,16 @@ needed at all.
   user code can't fault the kernel directly, so we need a test hook).
   Gate: `make run`, a faulted task dies and the suite still prints
   PASS.
+  Status: **complete as of run-607** (runs 88–90 built triage/decode/
+  KILL_TASK; run-607 closed the last two gaps — full register
+  context in CrashRecord v2 + the serial crash log, and the counters
+  at `/proc/sys/kernel/surgeon`). Two design-doc items are N/A by
+  construction, not missing: the lock-held refuse (the BKL is
+  task-scoped and released by the kill teardown, so refusing on it
+  would void KILL_TASK for every syscall-context fault) and the
+  stack-corrupt refuse (the kill diverges to the scheduler and never
+  resumes through the faulting stack). The injection hook is syscall
+  400, not a sysctl — same triple-gated (uid0 + double magic) shape.
 - **B — true self-surgery:** the x86-64 length decoder + `SKIP`/
   `PATCH` on whitelisted sites; fault-injection suite proves resume
   continuity (uptime and sibling tasks unchanged).
