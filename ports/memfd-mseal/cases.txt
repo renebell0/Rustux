@@ -1,0 +1,252 @@
+mseal-000 mseal 0 0 0 0 0 0 0
+mseal-001 mseal 0 0 0 0 0 0 1
+mseal-002 mseal 0 0 0 0 0 1 0
+mseal-003 mseal 0 0 0 0 0 1 1
+mseal-004 mseal 0 0 0 0 1 0 0
+mseal-005 mseal 0 0 0 0 1 0 1
+mseal-006 mseal 0 0 0 0 1 1 0
+mseal-007 mseal 0 0 0 0 1 1 1
+mseal-008 mseal 0 0 0 1 0 0 0
+mseal-009 mseal 0 0 0 1 0 0 1
+mseal-010 mseal 0 0 0 1 0 1 0
+mseal-011 mseal 0 0 0 1 0 1 1
+mseal-012 mseal 0 0 0 1 1 0 0
+mseal-013 mseal 0 0 0 1 1 0 1
+mseal-014 mseal 0 0 0 1 1 1 0
+mseal-015 mseal 0 0 0 1 1 1 1
+mseal-016 mseal 0 0 1 0 0 0 0
+mseal-017 mseal 0 0 1 0 0 0 1
+mseal-018 mseal 0 0 1 0 0 1 0
+mseal-019 mseal 0 0 1 0 0 1 1
+mseal-020 mseal 0 0 1 0 1 0 0
+mseal-021 mseal 0 0 1 0 1 0 1
+mseal-022 mseal 0 0 1 0 1 1 0
+mseal-023 mseal 0 0 1 0 1 1 1
+mseal-024 mseal 0 0 1 1 0 0 0
+mseal-025 mseal 0 0 1 1 0 0 1
+mseal-026 mseal 0 0 1 1 0 1 0
+mseal-027 mseal 0 0 1 1 0 1 1
+mseal-028 mseal 0 0 1 1 1 0 0
+mseal-029 mseal 0 0 1 1 1 0 1
+mseal-030 mseal 0 0 1 1 1 1 0
+mseal-031 mseal 0 0 1 1 1 1 1
+mseal-032 mseal 0 1 0 0 0 0 0
+mseal-033 mseal 0 1 0 0 0 0 1
+mseal-034 mseal 0 1 0 0 0 1 0
+mseal-035 mseal 0 1 0 0 0 1 1
+mseal-036 mseal 0 1 0 0 1 0 0
+mseal-037 mseal 0 1 0 0 1 0 1
+mseal-038 mseal 0 1 0 0 1 1 0
+mseal-039 mseal 0 1 0 0 1 1 1
+mseal-040 mseal 0 1 0 1 0 0 0
+mseal-041 mseal 0 1 0 1 0 0 1
+mseal-042 mseal 0 1 0 1 0 1 0
+mseal-043 mseal 0 1 0 1 0 1 1
+mseal-044 mseal 0 1 0 1 1 0 0
+mseal-045 mseal 0 1 0 1 1 0 1
+mseal-046 mseal 0 1 0 1 1 1 0
+mseal-047 mseal 0 1 0 1 1 1 1
+mseal-048 mseal 0 1 1 0 0 0 0
+mseal-049 mseal 0 1 1 0 0 0 1
+mseal-050 mseal 0 1 1 0 0 1 0
+mseal-051 mseal 0 1 1 0 0 1 1
+mseal-052 mseal 0 1 1 0 1 0 0
+mseal-053 mseal 0 1 1 0 1 0 1
+mseal-054 mseal 0 1 1 0 1 1 0
+mseal-055 mseal 0 1 1 0 1 1 1
+mseal-056 mseal 0 1 1 1 0 0 0
+mseal-057 mseal 0 1 1 1 0 0 1
+mseal-058 mseal 0 1 1 1 0 1 0
+mseal-059 mseal 0 1 1 1 0 1 1
+mseal-060 mseal 0 1 1 1 1 0 0
+mseal-061 mseal 0 1 1 1 1 0 1
+mseal-062 mseal 0 1 1 1 1 1 0
+mseal-063 mseal 0 1 1 1 1 1 1
+mseal-064 mseal 1 0 0 0 0 0 0
+mseal-065 mseal 1 0 0 0 0 0 1
+mseal-066 mseal 1 0 0 0 0 1 0
+mseal-067 mseal 1 0 0 0 0 1 1
+mseal-068 mseal 1 0 0 0 1 0 0
+mseal-069 mseal 1 0 0 0 1 0 1
+mseal-070 mseal 1 0 0 0 1 1 0
+mseal-071 mseal 1 0 0 0 1 1 1
+mseal-072 mseal 1 0 0 1 0 0 0
+mseal-073 mseal 1 0 0 1 0 0 1
+mseal-074 mseal 1 0 0 1 0 1 0
+mseal-075 mseal 1 0 0 1 0 1 1
+mseal-076 mseal 1 0 0 1 1 0 0
+mseal-077 mseal 1 0 0 1 1 0 1
+mseal-078 mseal 1 0 0 1 1 1 0
+mseal-079 mseal 1 0 0 1 1 1 1
+mseal-080 mseal 1 0 1 0 0 0 0
+mseal-081 mseal 1 0 1 0 0 0 1
+mseal-082 mseal 1 0 1 0 0 1 0
+mseal-083 mseal 1 0 1 0 0 1 1
+mseal-084 mseal 1 0 1 0 1 0 0
+mseal-085 mseal 1 0 1 0 1 0 1
+mseal-086 mseal 1 0 1 0 1 1 0
+mseal-087 mseal 1 0 1 0 1 1 1
+mseal-088 mseal 1 0 1 1 0 0 0
+mseal-089 mseal 1 0 1 1 0 0 1
+mseal-090 mseal 1 0 1 1 0 1 0
+mseal-091 mseal 1 0 1 1 0 1 1
+mseal-092 mseal 1 0 1 1 1 0 0
+mseal-093 mseal 1 0 1 1 1 0 1
+mseal-094 mseal 1 0 1 1 1 1 0
+mseal-095 mseal 1 0 1 1 1 1 1
+mseal-096 mseal 1 1 0 0 0 0 0
+mseal-097 mseal 1 1 0 0 0 0 1
+mseal-098 mseal 1 1 0 0 0 1 0
+mseal-099 mseal 1 1 0 0 0 1 1
+mseal-100 mseal 1 1 0 0 1 0 0
+mseal-101 mseal 1 1 0 0 1 0 1
+mseal-102 mseal 1 1 0 0 1 1 0
+mseal-103 mseal 1 1 0 0 1 1 1
+mseal-104 mseal 1 1 0 1 0 0 0
+mseal-105 mseal 1 1 0 1 0 0 1
+mseal-106 mseal 1 1 0 1 0 1 0
+mseal-107 mseal 1 1 0 1 0 1 1
+mseal-108 mseal 1 1 0 1 1 0 0
+mseal-109 mseal 1 1 0 1 1 0 1
+mseal-110 mseal 1 1 0 1 1 1 0
+mseal-111 mseal 1 1 0 1 1 1 1
+mseal-112 mseal 1 1 1 0 0 0 0
+mseal-113 mseal 1 1 1 0 0 0 1
+mseal-114 mseal 1 1 1 0 0 1 0
+mseal-115 mseal 1 1 1 0 0 1 1
+mseal-116 mseal 1 1 1 0 1 0 0
+mseal-117 mseal 1 1 1 0 1 0 1
+mseal-118 mseal 1 1 1 0 1 1 0
+mseal-119 mseal 1 1 1 0 1 1 1
+mseal-120 mseal 1 1 1 1 0 0 0
+mseal-121 mseal 1 1 1 1 0 0 1
+mseal-122 mseal 1 1 1 1 0 1 0
+mseal-123 mseal 1 1 1 1 0 1 1
+mseal-124 mseal 1 1 1 1 1 0 0
+mseal-125 mseal 1 1 1 1 1 0 1
+mseal-126 mseal 1 1 1 1 1 1 0
+mseal-127 mseal 1 1 1 1 1 1 1
+secret-00 secret read
+secret-01 secret write
+secret-02 secret read0
+secret-03 secret write0
+secret-04 secret pread
+secret-05 secret pwrite
+secret-06 secret lseek
+secret-07 secret ftruncate_grow
+secret-08 secret ftruncate_same
+secret-09 secret ftruncate_shrink
+secret-10 secret fallocate
+secret-11 secret readahead
+secret-12 secret sendfile
+secret-13 secret splice_in
+secret-14 secret splice_out
+secret-15 secret copy_in
+secret-16 secret copy_out
+secret-17 secret get_seals
+secret-18 secret add_seals
+secret-19 secret mmap_priv_r
+secret-20 secret mmap_priv_rx
+secret-21 secret mmap_shared_r
+secret-22 secret mmap_shared_rx
+madvise-00 madvise 0 0 0
+madvise-01 madvise 0 0 1
+madvise-02 madvise 0 1 0
+madvise-03 madvise 0 1 1
+madvise-04 madvise 4 0 0
+madvise-05 madvise 4 0 1
+madvise-06 madvise 4 1 0
+madvise-07 madvise 4 1 1
+madvise-08 madvise 8 0 0
+madvise-09 madvise 8 0 1
+madvise-10 madvise 8 1 0
+madvise-11 madvise 8 1 1
+madvise-12 madvise 9 0 0
+madvise-13 madvise 9 0 1
+madvise-14 madvise 9 1 0
+madvise-15 madvise 9 1 1
+madvise-16 madvise 10 0 0
+madvise-17 madvise 10 0 1
+madvise-18 madvise 10 1 0
+madvise-19 madvise 10 1 1
+madvise-20 madvise 18 0 0
+madvise-21 madvise 18 0 1
+madvise-22 madvise 18 1 0
+madvise-23 madvise 18 1 1
+mfdcreate-00 mfdcreate 0
+mfdcreate-01 mfdcreate 1
+mfdcreate-02 mfdcreate 2
+mfdcreate-03 mfdcreate 3
+mfdcreate-04 mfdcreate 4
+mfdcreate-05 mfdcreate 8
+mfdcreate-06 mfdcreate 10
+mfdcreate-07 mfdcreate 16
+mfdcreate-08 mfdcreate 18
+mfdcreate-09 mfdcreate 24
+mfdcreate-10 mfdcreate 65535
+addseals-00 addseals 0 1
+addseals-01 addseals 0 2
+addseals-02 addseals 0 8
+addseals-03 addseals 0 16
+addseals-04 addseals 0 32
+addseals-05 addseals 0 64
+addseals-06 addseals 0 33
+addseals-07 addseals 1 1
+addseals-08 addseals 1 2
+addseals-09 addseals 1 8
+addseals-10 addseals 1 16
+addseals-11 addseals 1 32
+addseals-12 addseals 1 64
+addseals-13 addseals 1 33
+addseals-14 addseals 15 1
+addseals-15 addseals 15 2
+addseals-16 addseals 15 8
+addseals-17 addseals 15 16
+addseals-18 addseals 15 32
+addseals-19 addseals 15 64
+addseals-20 addseals 15 33
+chmod-00 chmod 0 438 384
+chmod-01 chmod 0 438 420
+chmod-02 chmod 0 438 448
+chmod-03 chmod 0 438 493
+chmod-04 chmod 0 438 511
+chmod-05 chmod 0 511 384
+chmod-06 chmod 0 511 420
+chmod-07 chmod 0 511 448
+chmod-08 chmod 0 511 493
+chmod-09 chmod 0 511 511
+chmod-10 chmod 0 384 384
+chmod-11 chmod 0 384 420
+chmod-12 chmod 0 384 448
+chmod-13 chmod 0 384 493
+chmod-14 chmod 0 384 511
+chmod-15 chmod 32 438 384
+chmod-16 chmod 32 438 420
+chmod-17 chmod 32 438 448
+chmod-18 chmod 32 438 493
+chmod-19 chmod 32 438 511
+chmod-20 chmod 32 511 384
+chmod-21 chmod 32 511 420
+chmod-22 chmod 32 511 448
+chmod-23 chmod 32 511 493
+chmod-24 chmod 32 511 511
+chmod-25 chmod 32 384 384
+chmod-26 chmod 32 384 420
+chmod-27 chmod 32 384 448
+chmod-28 chmod 32 384 493
+chmod-29 chmod 32 384 511
+chmod-30 chmod 62 438 384
+chmod-31 chmod 62 438 420
+chmod-32 chmod 62 438 448
+chmod-33 chmod 62 438 493
+chmod-34 chmod 62 438 511
+chmod-35 chmod 62 511 384
+chmod-36 chmod 62 511 420
+chmod-37 chmod 62 511 448
+chmod-38 chmod 62 511 493
+chmod-39 chmod 62 511 511
+chmod-40 chmod 62 384 384
+chmod-41 chmod 62 384 420
+chmod-42 chmod 62 384 448
+chmod-43 chmod 62 384 493
+chmod-44 chmod 62 384 511
