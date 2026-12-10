@@ -2019,7 +2019,7 @@ fn sys_fstatat64(dirfd: u64, path: u64, statbuf: u64, flags: u64) -> u64 {
 /// resolves through statx_dirfd_stat (FDCWD -> cwd, fd -> fstat).
 /// Unknown AT_* flag bits are EINVAL like Linux; the STATX sync and
 /// automount/removedir bits are accepted but inert on a flat VFS.
-fn sys_statx(dirfd: u64, path: u64, flags: u64, mask: u64, statxbuf: u64) -> u64 {
+pub(crate) fn sys_statx(dirfd: u64, path: u64, flags: u64, mask: u64, statxbuf: u64) -> u64 {
     const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
     const AT_REMOVEDIR: u64 = 0x200;
     const AT_SYMLINK_FOLLOW: u64 = 0x400;
@@ -2140,7 +2140,7 @@ pub(crate) fn sys_openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> u64 {
 /// and a longer struct must carry an all-zero tail (the same
 /// forward-compat rule clone3 applies). Everything after the
 /// struct read is fd_openat2's resolve-scoped walk in user.rs.
-fn sys_openat2(dirfd: u64, path: u64, how: u64, size: u64) -> u64 {
+pub(crate) fn sys_openat2(dirfd: u64, path: u64, how: u64, size: u64) -> u64 {
     const E2BIG_: u64 = (-7i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     if size < 24 {
@@ -2569,7 +2569,7 @@ fn sys_access(dirfd: u64, path: u64, mode: u64) -> u64 {
 /// linkat(olddirfd, old, newdirfd, new, flags): each side
 /// canonicalizes against its own dirfd like renameat2; flags pass
 /// through for AT_SYMLINK_FOLLOW validation in the fs layer.
-fn sys_linkat(odfd: u64, old: u64, ndfd: u64, new: u64, flags: u64) -> u64 {
+pub(crate) fn sys_linkat(odfd: u64, old: u64, ndfd: u64, new: u64, flags: u64) -> u64 {
     let mut op = [0u8; 257];
     let on = match copy_user_path(old, &mut op) {
         Ok(n) => n,
@@ -2591,7 +2591,7 @@ fn sys_linkat(odfd: u64, old: u64, ndfd: u64, new: u64, flags: u64) -> u64 {
     user::fs_linkat(&ob[..ocn], &nb[..ncn], flags)
 }
 
-fn sys_unlinkat(dirfd: u64, path: u64, flags: u64) -> u64 {
+pub(crate) fn sys_unlinkat(dirfd: u64, path: u64, flags: u64) -> u64 {
     const AT_REMOVEDIR: u64 = 0x200;
     if flags & !(AT_REMOVEDIR) != 0 {
         return EINVAL;
@@ -2616,7 +2616,7 @@ fn sys_unlinkat(dirfd: u64, path: u64, flags: u64) -> u64 {
 /// (RENAME_EXCHANGE/NOREPLACE/WHITEOUT) are EINVAL, renameat passes 0.
 /// renameat2(olddirfd, old, newdirfd, new, flags): each path
 /// canonicalizes against its own dirfd; nonzero flags EINVAL.
-fn sys_renameat2(odfd: u64, old: u64, ndfd: u64, new: u64, flags: u64) -> u64 {
+pub(crate) fn sys_renameat2(odfd: u64, old: u64, ndfd: u64, new: u64, flags: u64) -> u64 {
     // RENAME_NOREPLACE(1) is honored; EXCHANGE/WHITEOUT need fs
     // machinery that doesn't exist — honest EINVAL like Linux's
     // unsupported-flag answer.
@@ -3001,7 +3001,7 @@ fn sys_name_to_handle_at(dirfd: u64, path: u64, handle: u64, mount_id: u64, flag
 
 /// mkdir/mkdirat(dirfd, path, mode): mode is the new dir's stored
 /// permission bits after the caller's umask.
-fn sys_mkdirat(dirfd: u64, path: u64, mode: u64) -> u64 {
+pub(crate) fn sys_mkdirat(dirfd: u64, path: u64, mode: u64) -> u64 {
     let mut name = [0u8; 257];
     let n = match copy_user_path(path, &mut name) {
         Ok(n) => n,
@@ -3077,7 +3077,7 @@ fn sys_symlink(target: u64, linkpath: u64) -> u64 {
 }
 
 /// symlinkat(target, dirfd, linkpath): dirfd canon inside fs_symlink.
-fn sys_symlinkat(target: u64, dirfd: u64, linkpath: u64) -> u64 {
+pub(crate) fn sys_symlinkat(target: u64, dirfd: u64, linkpath: u64) -> u64 {
     let mut tp = [0u8; 257];
     let tn = match copy_user_path(target, &mut tp) {
         Ok(n) => n,

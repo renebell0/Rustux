@@ -63435,6 +63435,11 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
 /// ever in flight, so GETEVENTS never blocks and io_uring_register's
 /// fixed-table ops answer ENXIO honestly). Single-mapper model:
 /// rings belong to the mapping task's address space.
+/// Op set (run-596): 44 opcodes in 0..=62 — the sync-completable
+/// file/net/path/xattr/timeout family. Fixed-buffer/file ops (4, 5,
+/// 20, 31, 32, 54), MSG_RING (40), URING_CMD (46), zero-copy (47,
+/// 48), multishot (49), WAITID/FUTEX_* (50-53) and undefined 58-61
+/// stay EINVAL: no async wait, no fixed tables, no buffer rings.
 const MAX_URINGS: usize = 8;
 struct Uring {
     pml4: u64,    // owning address space
@@ -63526,9 +63531,38 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
     fd
 }
 
+/// Validate a TIMEOUT/LINK_TIMEOUT timespec pointer the way
+/// io_timeout_prep does: bad VA -> -EFAULT, out-of-range sec/nsec
+/// -> -EINVAL, NULL timespec with count 0 -> -EINVAL. Returns
+/// Some(errno) on failure, None when the op may run.
+fn uring_timeout_check(t: &Task, addr: u64, count: u32) -> Option<i64> {
+    if addr == 0 {
+        return if count == 0 {
+            Some(EINVAL as i64)
+        } else {
+            None
+        };
+    }
+    if !range_ok(addr, 16) {
+        return Some(EFAULT as i64);
+    }
+    let mut ts = [0u8; 16];
+    if !read_task_bytes(t.pml4, addr, &mut ts) {
+        return Some(EFAULT as i64);
+    }
+    let sec = i64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
+    let nsec = i64::from_le_bytes([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]);
+    if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+        Some(EINVAL as i64)
+    } else {
+        None
+    }
+}
+
 /// Run one SQE through the fd layer — the synchronous model means a
-/// cqe lands immediately with the op's result.
-fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
+/// cqe lands immediately with the op's result. `posted` is how many
+/// CQEs this enter drain already posted (TIMEOUT's count>0 rule).
+fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
     let (op, fd, ioprio, off, addr, len, rwf, ud, bufidx, fidx, a3) = unsafe {
         (
             s[0],
@@ -63556,6 +63590,16 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
         3 => fd_fsync(fd as u64) as i64,                                     // FSYNC
         6 => poll_revents(t, fd, rwf as u16) as i64,                         // POLL_ADD
         7 | 14 => -2, // POLL_REMOVE/ASYNC_CANCEL: nothing parks — -ENOENT
+        15 => {
+            // LINK_TIMEOUT — the linked op already completed (the
+            // drain is sequential), so the timeout is disarmed and
+            // completes -ECANCELED. Same timespec validation as
+            // TIMEOUT; NULL timespec with count 0 is EINVAL.
+            match uring_timeout_check(t, addr, len) {
+                Some(e) => e,
+                None => -125, // -ECANCELED
+            }
+        }
         8 => {
             // SYNC_FILE_RANGE
             if addr != 0 || bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
@@ -63566,6 +63610,32 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
         }
         9 => fd_sendmsg(ctx, fd as u64, addr, rwf as u64) as i64, // SENDMSG
         10 => fd_recvmsg(ctx, fd as u64, addr, rwf as u64) as i64, // RECVMSG
+        11 => {
+            // TIMEOUT — the synchronous engine has no async wait, so
+            // a timeout can only be observed as elapsed: a bare
+            // timer fires -ETIME. With count>0 it fires early once
+            // `count` completions are already posted in this drain.
+            match uring_timeout_check(t, addr, len) {
+                Some(e) => e,
+                None => {
+                    if len > 0 && posted >= len {
+                        0
+                    } else {
+                        -62 // -ETIME
+                    }
+                }
+            }
+        }
+        12 => {
+            // TIMEOUT_REMOVE — nothing ever parks, so the named
+            // timeout is never found: -ENOENT like POLL_REMOVE.
+            // Only IORING_TIMEOUT_REMOVE_ALL (1) is a defined flag.
+            if rwf & !1 != 0 {
+                EINVAL as i64
+            } else {
+                -2 // -ENOENT
+            }
+        }
         13 => {
             // ACCEPT
             if len != 0 || bufidx != 0 || fidx != 0 {
@@ -63610,6 +63680,16 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 fd_close(fd as u64) as i64
             }
         }
+        21 => {
+            // STATX — fd=dirfd, addr=path, off/addr2=statxbuf,
+            // len=mask, rw_flags=AT_* flags.
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_statx((fd as u32) as u64, addr, rwf as u64, len as u64, off)
+                    as i64
+            }
+        }
         22 => {
             if off == -1 {
                 fd_read(ctx, fd as u64, addr, len as u64) as i64
@@ -63624,6 +63704,25 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 fd_pwrite(fd as u64, addr, len as u64, off) as i64
             }
         } // WRITE
+        24 => {
+            // FADVISE — negative offsets are EINVAL upstream;
+            // advice range + ESPIPE come from sys_fadvise64.
+            if off < 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                sys_fadvise64(fd as u64, off as u64, len as u64, rwf as u64) as i64
+            }
+        }
+        25 => {
+            // MADVISE — addr/len/advice straight through; alignment
+            // + advice range + committed-range checks live in
+            // sys_madvise.
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                sys_madvise(addr, len as u64, rwf as u64) as i64
+            }
+        }
         26 => {
             // SEND
             // fidx@44 = addr_len u16@44 + __pad3 u16@46 — upstream
@@ -63650,6 +63749,44 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 fd_recvfrom(ctx, fd as u64, addr, len as u64, rwf as u64, 0, 0) as i64
             }
         }
+        28 => {
+            // OPENAT2 — fd=dirfd, addr=path, off=how*, len=how size;
+            // the how struct (flags/mode/resolve) is parsed by
+            // sys_openat2 (size<24 EINVAL, >4096 E2BIG).
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_openat2((fd as u32) as u64, addr, off, len as u64) as i64
+            }
+        }
+        29 => {
+            // EPOLL_CTL — fd=epfd, off=target fd, len=op, addr=event.
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_epoll_ctl(fd as u64, len as u64, off as u64, addr) as i64
+            }
+        }
+        30 => {
+            // SPLICE — fd=fd_out, off=off_out, addr=splice_off_in,
+            // len, splice_fd_in@44=fd_in. Explicit file offsets need
+            // a kernel-side loff_t, which sys_splice cannot take
+            // (its off_* are user pointers): only -1 (use the file
+            // position) is supported, anything else EINVAL.
+            if bufidx != 0 || off != -1 || addr != u64::MAX {
+                EINVAL as i64
+            } else {
+                sys_splice(fidx as u64, 0, fd as u64, 0, len as u64, rwf as u64) as i64
+            }
+        }
+        33 => {
+            // TEE — fd=fd_out, splice_fd_in@44=fd_in, len, flags.
+            if bufidx != 0 || off != 0 || addr != 0 {
+                EINVAL as i64
+            } else {
+                sys_tee(fidx as u64, fd as u64, len as u64, rwf as u64) as i64
+            }
+        }
         34 => {
             // SHUTDOWN
             if off != 0 || addr != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
@@ -63658,12 +63795,67 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64]) -> i64 {
                 fd_shutdown(fd as u64, len as u64) as i64
             }
         }
+        35 => {
+            // RENAMEAT — fd=old_dfd, addr=oldpath, off=newpath,
+            // len=new_dfd, rw_flags=rename flags (NOREPLACE 1,
+            // EXCHANGE 2, WHITEOUT 4).
+            if bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_renameat2((fd as u32) as u64, addr, len as u64, off, rwf as u64)
+                    as i64
+            }
+        }
+        36 => {
+            // UNLINKAT — fd=dirfd, addr=path, rw_flags=unlink flags
+            // (AT_REMOVEDIR only; the syscall enforces it).
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_unlinkat((fd as u32) as u64, addr, rwf as u64) as i64
+            }
+        }
+        37 => {
+            // MKDIRAT — fd=dirfd, addr=path, len=mode.
+            if bufidx != 0 || fidx != 0 || off != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_mkdirat((fd as u32) as u64, addr, len as u64) as i64
+            }
+        }
+        38 => {
+            // SYMLINKAT — fd=new_dfd, addr=target, off=linkpath.
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_symlinkat(addr, (fd as u32) as u64, off) as i64
+            }
+        }
+        39 => {
+            // LINKAT — fd=old_dfd, addr=oldpath, off=newpath,
+            // len=new_dfd, rw_flags=hardlink flags.
+            if bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                crate::syscall::sys_linkat((fd as u32) as u64, addr, len as u64, off, rwf as u64)
+                    as i64
+            }
+        }
         45 => {
             // SOCKET
             if addr != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
                 EINVAL as i64
             } else {
                 fd_socket(fd as u64, off as u64, len as u64) as i64
+            }
+        }
+        55 => {
+            // FTRUNCATE — fd, off=new length; every other field
+            // must be zero (Linux EINVALs nonzero len/flags).
+            if addr != 0 || len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL as i64
+            } else {
+                fd_ftruncate(fd as u64, off as u64) as i64
             }
         }
         41 => {
@@ -63804,7 +63996,7 @@ pub fn sys_io_uring_enter(
         read_task_bytes(upml4, sqes_va + idx as u64 * 64, &mut sqe);
         let ud = unsafe { (sqe.as_ptr().add(32) as *const u64).read_unaligned() };
         let Some(t_cur) = cur_mut() else { break };
-        let res = uring_run(t_cur, ctx, &sqe);
+        let res = uring_run(t_cur, ctx, &sqe, posted);
         // Guard CQ ring against overwriting unread CQEs (`CVE-2023-52903`
         // overflow class): if full, bump `cq.overflow` (`cq_va + 16`).
         let cq_head = rd32_pa(cq_va);
@@ -63888,6 +64080,13 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             // REGISTER_PROBE (`CVE-2026-46315` zero-init class): zero the
             // entire output struct first, allow `nr_args <= 256` (liburing's
             // standard probe count), and return `EFAULT` on bad user VA.
+            // last_op is the highest opcode this engine defines (62,
+            // PIPE); ops_len covers 0..=last_op. POLL_REMOVE (7),
+            // ASYNC_CANCEL (14), TIMEOUT_REMOVE (12) and LINK_TIMEOUT
+            // (15) list as supported even though they always complete
+            // -ENOENT/-ECANCELED in the synchronous engine — they are
+            // real ops whose Linux answer for "nothing pending" is
+            // exactly that.
             if nr_args > 256 {
                 return EINVAL;
             }
@@ -63895,23 +64094,22 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             if !range_ok_w(arg, total_bytes) {
                 return EFAULT;
             }
-            let clamp_n = (nr_args as usize).min(24);
+            let ops_len = (nr_args as usize).min(63);
             unsafe {
                 core::ptr::write_bytes(arg as *mut u8, 0, total_bytes as usize);
-                (arg as *mut u8).write(23); // last_op=23 (WRITE)
-                (arg as *mut u8).add(1).write(clamp_n as u8); // ops_len
+                (arg as *mut u8).write(62); // last_op=62 (PIPE)
+                (arg as *mut u8).add(1).write(ops_len as u8); // ops_len
             }
-            let sup: [u8; 24] = [
-                1, 1, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+            // Supported-op bitmap, index == opcode: 44 of 0..=62.
+            let sup: [u8; 63] = [
+                1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1,
+                1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                1, 1, 0, 0, 0, 0, 1,
             ];
-            for i in 0..nr_args as usize {
-                let f: u16 = if sup.get(i).copied().unwrap_or(0) != 0 {
-                    1
-                } else {
-                    0
-                };
+            for i in 0..ops_len {
+                let f: u16 = if sup[i] != 0 { 1 } else { 0 };
                 unsafe {
-                    ((arg + 8 + i as u64 * 8) as *mut u8).write((i & 0xff) as u8);
+                    ((arg + 8 + i as u64 * 8) as *mut u8).write(i as u8);
                     ((arg + 8 + i as u64 * 8 + 2) as *mut u16).write_unaligned(f);
                 };
             }
