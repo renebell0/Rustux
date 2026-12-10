@@ -12974,6 +12974,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     const MAP_ANON: u64 = 0x20;
     const MAP_SHARED: u64 = 0x01;
     let Some(t) = cur_mut() else { return ENOMEM };
+    let mut perf_slot: Option<(usize, u32)> = None;
     if flags & MAP_SHARED != 0 {
         // Shared anonymous: real support via SHMSEGS — the frames are
         // segment-owned, so every fork aliases the same pages. Still
@@ -12993,14 +12994,31 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                     return (-1i64) as u64; // EPERM
                 }
             }
-            return ENODEV;
+            // The one file-backed exception is a perf ring: a Perf fd
+            // maps its metadata page + 2^n data pages as a shared ring.
+            if mm_is_shared(t.pml4) {
+                return ENODEV;
+            }
+            let Some(o) = ofd(t, fd) else { return EBADF };
+            if o.accmode == 1 {
+                return EACCES; // fd not open for reading
+            }
+            let FdKind::Perf(i) = &o.kind else {
+                return ENODEV;
+            };
+            match perf_mmap_validate(*i, len, prot, off) {
+                Ok(pages) => perf_slot = Some((*i, pages)),
+                Err(e) => return e,
+            }
+        } else {
+            if mm_is_shared(t.pml4) {
+                return ENODEV;
+            }
+            return shm_mmap(t, addr, len, prot, flags);
         }
-        if mm_is_shared(t.pml4) {
-            return ENODEV;
         }
-        return shm_mmap(t, addr, len, prot, flags);
     }
-    if len == 0 || prot > 7 || flags & MAP_PRIVATE == 0 {
+    if len == 0 || prot > 7 || (flags & MAP_PRIVATE == 0 && perf_slot.is_none()) {
         return EINVAL;
     }
     // File-backed MAP_PRIVATE: pages are private copies eager-filled
@@ -13044,6 +13062,12 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                     }
                     _ => return ENODEV,
                 }
+            }
+            FdKind::Perf(_) => {
+                // The ring pages are the task's own fresh frames —
+                // zero-length backing => zero fill; perf_mmap_finish
+                // records where the ring landed after range_add.
+                (core::ptr::null(), 0)
             }
             _ => return ENODEV, // non-regular: pipes/sockets/dirs
         });
@@ -13194,6 +13218,9 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
         }
     }
     range_add(t, va, va + len, prot_rng(prot));
+    if let Some((pi, pages)) = perf_slot {
+        perf_mmap_finish(t, pi, va, pages);
+    }
     va
 }
 
@@ -17694,6 +17721,7 @@ pub fn sys_munmap(addr: u64, len: u64) -> u64 {
         }
     }
     shm_unmap_range(t, lo, hi);
+    perf_munmap_range(t.pml4, lo, hi);
     range_clip(t, lo, hi);
     // A registered range that loses its pages loses its registration
     // too (upstream posts UFFD_EVENT_UNMAP) — otherwise a recycled
@@ -29411,6 +29439,7 @@ fn nt_kill_group_members(target_tgid: u64, skip_pid: u64, code: u64) {
             }
         }
         perf_task_died(vpid);
+        perf_owner_died(vpid);
         exit_bookkeeping(vi);
     }
 }
@@ -29484,6 +29513,7 @@ pub fn nt_terminate_thread(h: u64, status: u64) -> u64 {
         };
         if valid {
             perf_task_died(tid);
+            perf_owner_died(tid);
             exit_bookkeeping(vi);
         }
     }
@@ -44301,6 +44331,9 @@ fn fasync_capable(k: &FdKind) -> bool {
         | FdKind::Packet(_)
         | FdKind::Nl(_)
         | FdKind::Tun(_)
+        // perf fds: overflow samples raise SIGIO to the armed owner
+        // (wakeup_events/watermark crossing, via perf_wake_drain).
+        | FdKind::Perf(_)
         // tty-class fds: fd 0's Stdin, the write-only Console OFD,
         // and /dev/tty + /dev/console Dev nodes (major 5) all read
         // or own the shared ldisc queue — Linux fasync's them.
@@ -44954,12 +44987,27 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
                 }
             }
         }
-        // perf: a count is always read()able in counting mode.
+        // perf: a count is always read()able in counting mode; a
+        // sampling event is readable only when its ring holds
+        // unread records (data_head != data_tail).
         FdKind::Perf(i) => {
             let ps = unsafe { &*core::ptr::addr_of!(PERFS) };
             match ps.get(*i).and_then(|s| s.as_ref()) {
                 None => POLLNVAL,
-                Some(_) => POLLIN,
+                Some(p) => {
+                    if !p.sampling {
+                        POLLIN
+                    } else {
+                        match &p.ring {
+                            Some(r) => {
+                                let tail = read_task_u64(r.pml4, r.va + 1032)
+                                    .unwrap_or(r.head);
+                                if r.head != tail { POLLIN } else { 0 }
+                            }
+                            None => 0,
+                        }
+                    }
+                }
             }
         }
         // inotify: readable with a queued event (or a pending
@@ -47069,7 +47117,8 @@ fn epoll_edge(k: &FdKind) {
             | (FdKind::Fano(x), FdKind::Fano(y))
             | (FdKind::Timerfd(x), FdKind::Timerfd(y))
             | (FdKind::Signalfd(x), FdKind::Signalfd(y))
-            | (FdKind::MQueue(x), FdKind::MQueue(y)) => x == y,
+            | (FdKind::MQueue(x), FdKind::MQueue(y))
+            | (FdKind::Perf(x), FdKind::Perf(y)) => x == y,
             (FdKind::Pidfd(x), FdKind::Pidfd(y)) => x == y,
             _ => false,
         }
@@ -64267,6 +64316,7 @@ pub fn task_exit(code: u64) -> ! {
         }
         t.exit_status = (code & 0xff) << 8;
         perf_task_died(t.pid);
+        perf_owner_died(t.pid);
     }
     task_exit_inner()
 }
@@ -65500,6 +65550,7 @@ fn tick_services() {
     wakeq_drain(); // deferred pkt/nl/tun readiness wakes + SIGIO
     tcp_retx(); // SYN retransmit on the initial-RTO schedule
     stdin_pump(); // feed the tty input queue from the scancode ring
+    perf_tick(); // perf_event sampling: period crossings -> ring records
 }
 
 /// One outstanding deferred-service post per cpu — bounds the
@@ -73821,14 +73872,37 @@ fn uffd_fork_rollback(minted: &[(usize, u64)]) {
     }
 }
 
-/// perf_event_open(298): counting-mode subset — a perf fd reads a
-/// u64 count. Software events count real per-task state (page
-/// faults, context switches, task clock); PERF_TYPE_HARDWARE
-/// CPU_CYCLES is an rdtsc delta. Sampling (sample_type/freq/mmap
-/// rings) EINVALs — there is no ring. DISABLE freezes, RESET
+/// perf_event_open(298): counting mode plus sampling — a perf fd
+/// reads a u64 count, and a sampling event (sample_period/freq)
+/// writes PERF_RECORD_SAMPLE records into an mmap'd ring when its
+/// counter crosses each period multiple. Software events count
+/// real per-task state (page faults, context switches, task
+/// clock); PERF_TYPE_HARDWARE CPU_CYCLES is an rdtsc delta.
+/// Sampling is driven by the 100 Hz tick (perf_tick) plus a
+/// synchronous hook on page faults (perf_note_pfault); the
+/// sampled IP is the target's saved ctx rip (one tick stale —
+/// statistical sampling tolerates it). DISABLE freezes, RESET
 /// re-bases; a dead target freezes at task_exit via perf_task_died.
 /// cpu==-1 per-task (pid>=0) or cpu==0 system-wide (pid==-1 — sums
 /// over live tasks); NUMA/multi-cpu configs ENODEV.
+/// Sampling-mode ring: the mmap'd perf ring lives in the owner's
+/// user pages (metadata page + 2^n data pages); the kernel writes
+/// records through the owner's pml4 and mirrors data_head into
+/// the page. head is the kernel write position (monotonic);
+/// data_tail is read back from the page on every write (the
+/// reader's consumption). lost counts samples dropped while the
+/// ring was full or unmapped, flushed as PERF_RECORD_LOST.
+/// owner_pid detaches the ring when the mapping task dies.
+struct PerfRing {
+    pml4: u64,
+    owner_pid: u64,
+    va: u64,
+    pages: u32,
+    head: u64,
+    lost: u64,
+    since_wake: u64,
+}
+
 struct Perf {
     pid: u64,   // target pid (creator's for pid==0)
     ti: usize,  // task slot resolved at create — identity-checked
@@ -73838,6 +73912,31 @@ struct Perf {
     enabled: bool,
     acc: u64,  // accumulated while disabled
     base: u64, // live() snapshot at last enable/reset
+    id: u64,   // unique event id (PERF_EVENT_IOC_ID / sample ID)
+    sampling: bool, // sample_period != 0 or freq: overflow samples
+    sample_period: u64, // event units between samples (ns for clocks)
+    freq: bool, // attr.freq: period derived from Hz at open
+    sample_type: u64, // PERF_SAMPLE_* subset (0 = counting)
+    sample_id_all: bool, // trailing ID on every record
+    watermark: bool, // attr.watermark: wakeup is a byte watermark
+    wakeup: u32, // wakeup_events (or wakeup_watermark when watermark)
+    next_sample: u64, // absolute live() value of the next overflow
+    refresh_left: u64, // 0 = no limit; else overflows left before disable
+    paused: bool, // IOC_PAUSE_OUTPUT: count, don't emit
+    need_wake: bool, // samples landed: tick wakes poll/epoll/SIGIO
+    ring: Option<PerfRing>,
+}
+
+/// Monotonic event-id allocator (PERF_EVENT_IOC_ID / sample ID
+/// fields). 0 is never handed out; wraps past u64::MAX to 1.
+static mut NEXT_PERF_ID: u64 = 1;
+fn next_perf_id() -> u64 {
+    let id = unsafe { *core::ptr::addr_of!(NEXT_PERF_ID) };
+    let next = id.wrapping_add(1);
+    unsafe {
+        *core::ptr::addr_of_mut!(NEXT_PERF_ID) = if next == 0 { 1 } else { next };
+    }
+    id
 }
 static mut PERFS: [Option<Perf>; 8] = [None, None, None, None, None, None, None, None];
 fn perfs() -> &'static mut [Option<Perf>; 8] {
@@ -73939,7 +74038,8 @@ fn perf_live(p: &Perf) -> u64 {
 
 /// perf_event_open(attr, pid, cpu, group_fd, flags): attr is the
 /// real perf_event_attr layout — type@0,size@4,config@8,sample_*
-/// @16-24,read_format@32,bitfield@40. Counting mode only.
+/// @16-24,read_format@32,bitfield@40,wakeup_events@48. Counting
+/// plus sampling (sample_period/freq + PERF_SAMPLE_* subset).
 pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u64) -> u64 {
     const ENOMEM_: u64 = (-12i64) as u64;
     const ENODEV_: u64 = (-19i64) as u64;
@@ -73978,17 +74078,47 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
             (arg as *const u64).add(5).read_unaligned(),
         )
     };
-    // Linux `perf_copy_attr`: unknown/extended trailing bytes past offset
-    // 48 must be zero (`E2BIG` if non-zero).
-    for off in 48..size as usize {
+    // Linux `perf_copy_attr`: bytes past the 136-byte struct must be
+    // zero (`E2BIG` if non-zero). Inside the struct, the known
+    // fields we do not implement (breakpoints, branch stack,
+    // regs/stack sampling, aux, clockid, config3) must be zero too
+    // (`EINVAL`); wakeup_events@48 and sig_data@120 are read.
+    for off in 136..size as usize {
         if unsafe { *(arg as *const u8).add(off) } != 0 {
             return E2BIG_;
         }
     }
-    if sample_period != 0 || sample_type != 0 || read_format != 0 {
+    let kend = (size as usize).min(136);
+    for off in 48..kend {
+        // wakeup_events@48..52 and sig_data@120..128 are live fields.
+        if (48..52).contains(&off) || (120..128).contains(&off) {
+            continue;
+        }
+        if unsafe { *(arg as *const u8).add(off) } != 0 {
+            return EINVAL;
+        }
+    }
+    let wakeup = if size >= 52 {
+        unsafe { (arg as *const u32).add(12).read_unaligned() }
+    } else {
+        0
+    };
+    // sig_data@120: parsed, stored nowhere — the sigtrap bit that
+    // would deliver it is rejected below, so it can never fire.
+    let _sig_data = if size >= 128 {
+        unsafe { (arg as *const u64).add(15).read_unaligned() }
+    } else {
+        0
+    };
+    if read_format != 0 {
         return EINVAL;
     }
-    if bits & !1 != 0 {
+    // Attr bitfield@40: disabled(0), freq(10), watermark(14),
+    // sample_id_all(18). Everything else (mmap/comm/task/inherit/
+    // pinned/exclusive/exclude_*/precise_ip/mmap2/...) EINVALs —
+    // no MMAP/COMM/FORK/EXIT records are emitted, no inheritance.
+    const BITS_ALLOWED: u64 = 1 | (1 << 10) | (1 << 14) | (1 << 18);
+    if bits & !BITS_ALLOWED != 0 {
         return EINVAL;
     }
     let (sw, ok) = match ty {
@@ -73998,6 +74128,32 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
     };
     if !ok {
         return ENODEV_;
+    }
+    // Sampling: sample_period (or freq) arms it; sample_type picks
+    // the record fields. freq is only exact for time-based events
+    // (CPU_CLOCK/TASK_CLOCK/CYCLES): period = 1e9/Hz ns of event
+    // time. Count events with freq, or a sample_type with no
+    // period, EINVAL — there is no dynamic period adjustment.
+    let freq = bits & (1 << 10) != 0;
+    let sampling = sample_period != 0 || freq;
+    if sample_type != 0 && !sampling {
+        return EINVAL;
+    }
+    let mut period = 0u64;
+    if sampling {
+        if sample_type & !PERF_SAMPLE_SUPPORTED != 0 {
+            return EINVAL;
+        }
+        if freq {
+            let time_based = (sw && (cfg == 0 || cfg == PERF_SW_TASK_CLOCK))
+                || (!sw && cfg == PERF_HW_CYCLES);
+            if !time_based || sample_period == 0 || sample_period > 1_000_000_000 {
+                return EINVAL;
+            }
+            period = 1_000_000_000 / sample_period;
+        } else {
+            period = sample_period;
+        }
     }
     let Some((my_pid, my_uid)) = cur_mut().map(|t| (t.pid, t.uid)) else {
         return EBADF;
@@ -74052,9 +74208,28 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
         enabled: bits & 1 == 0,
         acc: 0,
         base: 0,
+        id: next_perf_id(),
+        sampling,
+        sample_period: period,
+        freq,
+        sample_type,
+        sample_id_all: bits & (1 << 18) != 0,
+        watermark: bits & (1 << 14) != 0,
+        wakeup,
+        next_sample: 0,
+        refresh_left: 0,
+        paused: false,
+        need_wake: false,
+        ring: None,
     };
+    let live0 = perf_live(&p);
     ps[i] = Some(Perf {
-        base: perf_live(&p),
+        base: live0,
+        next_sample: if sampling {
+            live0.saturating_add(period)
+        } else {
+            0
+        },
         ..p
     });
     let fd = anon_fd(FdKind::Perf(i), flags & PERF_FLAG_FD_CLOEXEC != 0);
@@ -74093,12 +74268,20 @@ fn perf_read(_ctx: &mut UCtx, i: usize, buf: u64, len: u64) -> u64 {
 }
 
 /// PERF_EVENT_IOC_* — '$'(0x24) type: ENABLE/DISABLE/RESET/REFRESH
-/// are the honest counting-mode verbs.
-pub fn perf_ioctl(i: usize, req: u64, _arg: u64) -> u64 {
+/// are the counting-mode verbs; PERIOD/ID/PAUSE_OUTPUT are the
+/// sampling verbs. SET_OUTPUT/SET_FILTER/SET_BPF/QUERY_BPF/
+/// MODIFY_ATTRIBUTES are not implemented (EINVAL) — no groups,
+/// no filters, no BPF.
+pub fn perf_ioctl(i: usize, req: u64, arg: u64) -> u64 {
     const IOC_ENABLE: u64 = 0x2400;
     const IOC_DISABLE: u64 = 0x2401;
     const IOC_REFRESH: u64 = 0x2402;
     const IOC_RESET: u64 = 0x2403;
+    // _IOW/_IOR numbers carry direction+size bits — compare the
+    // full request value glibc passes, not the bare 0x24xx.
+    const IOC_PERIOD: u64 = 0x40082404;
+    const IOC_ID: u64 = 0x80082407;
+    const IOC_PAUSE_OUTPUT: u64 = 0x40042409;
     let ps = perfs();
     let Some(p) = ps.get_mut(i).and_then(|s| s.as_mut()) else {
         return EBADF;
@@ -74107,6 +74290,9 @@ pub fn perf_ioctl(i: usize, req: u64, _arg: u64) -> u64 {
         IOC_ENABLE => {
             if !p.enabled {
                 p.base = perf_live(p);
+                if p.sampling {
+                    p.next_sample = p.base.saturating_add(p.sample_period);
+                }
                 p.enabled = true;
             }
             0
@@ -74121,9 +74307,66 @@ pub fn perf_ioctl(i: usize, req: u64, _arg: u64) -> u64 {
         IOC_RESET => {
             p.acc = 0;
             p.base = perf_live(p);
+            if p.sampling {
+                p.next_sample = p.base.saturating_add(p.sample_period);
+            }
             0
         }
-        IOC_REFRESH => 0, // no groups — refresh is a no-op
+        IOC_REFRESH => {
+            // Re-enable (the re-arm after an overflow disable) and,
+            // with a nonzero arg, arm the overflow countdown: the
+            // event disables itself after that many samples.
+            if !p.enabled {
+                p.base = perf_live(p);
+                if p.sampling {
+                    p.next_sample = p.base.saturating_add(p.sample_period);
+                }
+                p.enabled = true;
+            }
+            if arg != 0 {
+                p.refresh_left = arg;
+            }
+            0
+        }
+        IOC_PERIOD => {
+            // arg is a user pointer to the new u64 period.
+            if !p.sampling {
+                return EINVAL;
+            }
+            if !range_ok(arg, 8) {
+                return EFAULT;
+            }
+            // SAFETY: validated readable window under the current cr3.
+            let period = unsafe { (arg as *const u64).read_unaligned() };
+            if period == 0 {
+                return EINVAL;
+            }
+            p.sample_period = period;
+            p.next_sample = perf_live(p).saturating_add(period);
+            0
+        }
+        IOC_ID => {
+            // arg is a user pointer to a u64 that receives the id.
+            if !range_ok_w(arg, 8) {
+                return EFAULT;
+            }
+            let id = p.id;
+            // SAFETY: validated writable window under the current cr3.
+            unsafe { (arg as *mut u64).write(id) };
+            0
+        }
+        IOC_PAUSE_OUTPUT => {
+            // arg is the pause flag itself (0/1), not a pointer —
+            // the perf tool passes the value straight through.
+            // Unpausing re-arms next_sample: the overflows missed
+            // while paused are lost, not burst-emitted on resume.
+            let was = p.paused;
+            p.paused = arg != 0;
+            if was && !p.paused && p.sampling {
+                p.next_sample = perf_live(p).saturating_add(p.sample_period);
+            }
+            0
+        }
         _ => EINVAL,
     }
 }
@@ -74134,6 +74377,511 @@ pub fn perf_task_died(pid: u64) {
         if !p.wide && p.pid == pid && p.enabled {
             p.acc += perf_live(p).saturating_sub(p.base);
             p.enabled = false;
+        }
+    }
+}
+
+/// Supported PERF_SAMPLE_* bits (uapi) — the record fields the
+/// kernel can emit. Everything else EINVALs at open.
+const PERF_SAMPLE_SUPPORTED: u64 = 1 | 2 | 4 | 8 | 64 | 512 | 128 | 256;
+
+/// Size of a PERF_RECORD_SAMPLE for sample_type (0 = unsupported
+/// bits). Mirrors ports/perf-sampling perf_sample_size.
+fn perf_sample_size(sample_type: u64, sample_id_all: bool) -> u32 {
+    if sample_type & !PERF_SAMPLE_SUPPORTED != 0 {
+        return 0;
+    }
+    let mut n = 8u32;
+    if sample_type & 1 != 0 {
+        n += 8; // IP
+    }
+    if sample_type & 2 != 0 {
+        n += 8; // TID
+    }
+    if sample_type & 4 != 0 {
+        n += 8; // TIME
+    }
+    if sample_type & 8 != 0 {
+        n += 8; // ADDR
+    }
+    if sample_type & 64 != 0 {
+        n += 8; // ID
+    }
+    if sample_type & 512 != 0 {
+        n += 8; // STREAM_ID
+    }
+    if sample_type & 128 != 0 {
+        n += 8; // CPU
+    }
+    if sample_type & 256 != 0 {
+        n += 8; // PERIOD
+    }
+    if sample_id_all {
+        n += 8;
+    }
+    n
+}
+
+/// Encode one sample record into buf; returns bytes written or 0.
+/// Field order is the uapi order (IP, TID, TIME, ADDR, ID,
+/// STREAM_ID, CPU, PERIOD, trailing ID when sample_id_all).
+/// ADDR is always 0 — software events carry no fault address —
+/// and STREAM_ID equals ID (no groups).
+fn perf_encode_sample(
+    buf: &mut [u8; 96],
+    sample_type: u64,
+    sample_id_all: bool,
+    ip: u64,
+    pid: u32,
+    tid: u32,
+    time: u64,
+    id: u64,
+    cpu: u32,
+    period: u64,
+    misc: u16,
+) -> u32 {
+    let n = perf_sample_size(sample_type, sample_id_all);
+    if n == 0 || n as usize > buf.len() {
+        return 0;
+    }
+    buf[0..4].copy_from_slice(&9u32.to_le_bytes());
+    buf[4..6].copy_from_slice(&misc.to_le_bytes());
+    buf[6..8].copy_from_slice(&(n as u16).to_le_bytes());
+    let mut off = 8usize;
+    if sample_type & 1 != 0 {
+        buf[off..off + 8].copy_from_slice(&ip.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 2 != 0 {
+        buf[off..off + 4].copy_from_slice(&pid.to_le_bytes());
+        buf[off + 4..off + 8].copy_from_slice(&tid.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 4 != 0 {
+        buf[off..off + 8].copy_from_slice(&time.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 8 != 0 {
+        buf[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 64 != 0 {
+        buf[off..off + 8].copy_from_slice(&id.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 512 != 0 {
+        buf[off..off + 8].copy_from_slice(&id.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 128 != 0 {
+        buf[off..off + 4].copy_from_slice(&cpu.to_le_bytes());
+        buf[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
+        off += 8;
+    }
+    if sample_type & 256 != 0 {
+        buf[off..off + 8].copy_from_slice(&period.to_le_bytes());
+        off += 8;
+    }
+    if sample_id_all {
+        buf[off..off + 8].copy_from_slice(&id.to_le_bytes());
+        off += 8;
+    }
+    n
+}
+
+/// Encode a PERF_RECORD_LOST into buf; returns 24.
+fn perf_encode_lost(buf: &mut [u8; 96], id: u64, lost: u64) -> u32 {
+    buf[0..4].copy_from_slice(&2u32.to_le_bytes());
+    buf[4..6].copy_from_slice(&0u16.to_le_bytes());
+    buf[6..8].copy_from_slice(&24u16.to_le_bytes());
+    buf[8..16].copy_from_slice(&id.to_le_bytes());
+    buf[16..24].copy_from_slice(&lost.to_le_bytes());
+    24
+}
+
+/// Ring placement (ports/perf-sampling): Some((new_head, gap))
+/// when a record of rec_len bytes fits with
+/// head + rec_len - tail <= data_size after wrapping past the
+/// ring end if needed; None = ring full, drop and count lost.
+fn perf_ring_reserve(
+    head: u64,
+    tail: u64,
+    data_size: u64,
+    rec_len: u32,
+) -> Option<(u64, u32)> {
+    if data_size == 0 || data_size & (data_size - 1) != 0 {
+        return None;
+    }
+    if rec_len == 0 || u64::from(rec_len) > data_size {
+        return None;
+    }
+    if head < tail {
+        return None;
+    }
+    let off = head & (data_size - 1);
+    let mut gap = 0u64;
+    let mut base = head;
+    if off + u64::from(rec_len) > data_size {
+        // Wrap: skip the tail-end gap (perf_ring_write zeroes it)
+        // so the record starts at offset 0. Without the wrap the
+        // ring would wedge: a head parked at an offset where the
+        // next record straddles could never advance again.
+        gap = data_size - off;
+        base = head + gap;
+    }
+    if base - tail + u64::from(rec_len) > data_size {
+        return None;
+    }
+    Some((base + u64::from(rec_len), gap as u32))
+}
+
+/// Zero [va, va+len) in pml4's user space, page by page.
+/// Returns false on the first unmapped page.
+fn perf_zero_user_range(pml4: u64, va: u64, len: u64) -> bool {
+    let mut at = va;
+    let end = va + len;
+    while at < end {
+        let Some(pa) = translate_r(pml4, at) else {
+            return false;
+        };
+        // pa is page-aligned when at is; zero the rest of the page.
+        let chunk = (4096 - (at & 4095)).min(end - at);
+        // SAFETY: pa is a present user frame in pml4.
+        unsafe {
+            core::ptr::write_bytes(crate::mm::pmap(pa) as *mut u8, 0, chunk as usize);
+        }
+        at += chunk;
+    }
+    true
+}
+
+/// Write rec into the ring at the head offset, zeroing the wrap
+/// gap when gap > 0. Returns false when any user page is
+/// unmapped (the caller detaches the ring).
+fn perf_ring_write(r: &PerfRing, head: u64, gap: u32, rec: &[u8]) -> bool {
+    let data_size = u64::from(r.pages) * 4096;
+    let data_va = r.va + 4096;
+    let mut off = head & (data_size - 1);
+    if gap > 0 {
+        // off + gap == data_size by construction of reserve.
+        if !perf_zero_user_range(r.pml4, data_va + off, u64::from(gap)) {
+            return false;
+        }
+        off = 0;
+    }
+    write_task_bytes_force(r.pml4, data_va + off, rec)
+}
+
+/// Wakeup condition for a ring that just took a sample:
+/// watermark mode wakes when the pending bytes reach
+/// wakeup_watermark; events mode wakes every wakeup_events
+/// samples (0 means the Linux default of 1).
+fn perf_wake_due(watermark: bool, wakeup: u32, head: u64, tail: u64, since_wake: u64) -> bool {
+    let want = if wakeup == 0 { 1 } else { u64::from(wakeup) };
+    if watermark {
+        head.saturating_sub(tail) >= want
+    } else {
+        since_wake >= want
+    }
+}
+
+/// Emit one sample into the event's ring (or count it lost).
+/// The ring is taken out for the write and put back, so a dead
+/// mapping detaches itself instead of wedging the event.
+fn perf_emit(
+    p: &mut Perf,
+    ip: u64,
+    pid: u32,
+    tid: u32,
+    time: u64,
+    cpu: u32,
+    misc: u16,
+) {
+    let Some(mut r) = p.ring.take() else {
+        return; // no ring mapped: samples have nowhere to go
+    };
+    let data_size = u64::from(r.pages) * 4096;
+    // Reader's tail — a stale read only over-counts fullness.
+    let tail = read_task_u64(r.pml4, r.va + 1032).unwrap_or(r.head);
+    // Flush a pending LOST first.
+    if r.lost > 0 {
+        let mut lb = [0u8; 96];
+        let ln = perf_encode_lost(&mut lb, p.id, r.lost);
+        if let Some((nh, gap)) = perf_ring_reserve(r.head, tail, data_size, ln) {
+            if perf_ring_write(&r, r.head, gap, &lb[..ln as usize]) {
+                r.head = nh;
+                r.lost = 0;
+                write_task_u64(r.pml4, r.va + 1024, r.head);
+            } else {
+                p.ring = None;
+                return;
+            }
+        }
+        // If the LOST doesn't fit, it stays pending for next time.
+    }
+    let mut sb = [0u8; 96];
+    let sn = perf_encode_sample(
+        &mut sb,
+        p.sample_type,
+        p.sample_id_all,
+        ip,
+        pid,
+        tid,
+        time,
+        p.id,
+        cpu,
+        p.sample_period,
+        misc,
+    );
+    if sn == 0 {
+        p.ring = Some(r);
+        return;
+    }
+    if let Some((nh, gap)) = perf_ring_reserve(r.head, tail, data_size, sn) {
+        if perf_ring_write(&r, r.head, gap, &sb[..sn as usize]) {
+            r.head = nh;
+            // Publish data_head after the record bytes (x86 TSO
+            // keeps the store order visible to the reader).
+            write_task_u64(r.pml4, r.va + 1024, r.head);
+            r.since_wake += 1;
+            if perf_wake_due(p.watermark, p.wakeup, r.head, tail, r.since_wake) {
+                r.since_wake = 0;
+                p.need_wake = true;
+            }
+            p.ring = Some(r);
+        } else {
+            // Mapping died under us — detach, keep counting.
+            p.ring = None;
+        }
+    } else {
+        r.lost += 1;
+        p.ring = Some(r);
+    }
+}
+
+/// One event's overflow check: emit a sample for every period
+/// crossing since the last check (bounded to 16 per call; the
+/// rest fast-forward and count as lost). `at` is an explicit
+/// sample IP (page-fault hook) or None to derive it from the
+/// target's saved ctx — the explicit IP only applies when the
+/// sample context is the faulting task itself. `only` restricts
+/// the check to one (sw, cfg) pair (page-fault hook).
+fn perf_check_one(i: usize, at: Option<(u64, u16)>, only: Option<(bool, u64)>) {
+    let now_ns =
+        crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) * 10_000_000;
+    let cpu = cpu::cpu_slot() as u32;
+    let ps = perfs();
+    let Some(p) = ps.get_mut(i).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    if !p.sampling || !p.enabled || p.paused || p.sample_period == 0 {
+        return;
+    }
+    if let Some((sw, cfg)) = only {
+        if p.sw != sw || p.cfg != cfg {
+            return;
+        }
+    }
+    // Sample context: the target task (per-task) or the running
+    // task (wide). A dead/recycled target takes no samples.
+    let cur_i = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let (pid, tid, ip, misc) = if p.wide {
+        if cur_i == usize::MAX {
+            return;
+        }
+        let Some(t) = tasks.get(cur_i).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if t.state == TaskState::Exited {
+            return;
+        }
+        let (rip, m) = match at {
+            Some((rip, m)) => (rip, m),
+            None => (
+                t.ctx.rip,
+                if t.ctx.cs & 3 == 3 { 2 } else { 1 },
+            ),
+        };
+        (t.pid as u32, t.pid as u32, rip, m)
+    } else {
+        let Some(t) = tasks.get(p.ti).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if t.pid != p.pid || t.state == TaskState::Exited {
+            return;
+        }
+        // The explicit IP is the faulting task's — it only applies
+        // when the target IS the faulting (current) task.
+        let use_at = p.ti == cur_i;
+        let (rip, m) = match at {
+            Some((rip, m)) if use_at => (rip, m),
+            _ => (
+                t.ctx.rip,
+                if t.ctx.cs & 3 == 3 { 2 } else { 1 },
+            ),
+        };
+        (t.pid as u32, t.pid as u32, rip, m)
+    };
+    let live = perf_live(p);
+    if live < p.next_sample {
+        return;
+    }
+    let mut n = 0u32;
+    while p.next_sample <= live && n < 16 {
+        perf_emit(&mut *p, ip, pid, tid, now_ns, cpu, misc);
+        p.next_sample = p.next_sample.saturating_add(p.sample_period);
+        n += 1;
+        if p.refresh_left > 0 {
+            p.refresh_left -= 1;
+            if p.refresh_left == 0 {
+                // Overflow budget spent: freeze like DISABLE.
+                p.acc += live.saturating_sub(p.base);
+                p.enabled = false;
+                return;
+            }
+        }
+    }
+    if p.next_sample <= live {
+        // Pathological period (e.g. 1 ns on a 10 ms tick): the
+        // crossings we could not emit count as lost, and the next
+        // sample re-arms from now instead of lagging forever.
+        let skipped = (live - p.next_sample) / p.sample_period + 1;
+        if let Some(r) = p.ring.as_mut() {
+            r.lost += skipped;
+        }
+        p.next_sample = live.saturating_add(p.sample_period);
+    }
+}
+
+/// Per-tick sampling drive, from tick_services: check every
+/// sampling event for period crossings, then perform any
+/// pending wakeups (poll/epoll readiness + SIGIO) in tick
+/// context — the same context wakeq_drain uses for its SIGIO.
+pub fn perf_tick() {
+    for i in 0..8 {
+        perf_check_one(i, None, None);
+    }
+    perf_wake_drain();
+}
+
+/// Wake every event that flagged need_wake. The indices are
+/// collected first and the PERFS borrow released before any
+/// signal delivery — a fatal-default SIGIO reaps through
+/// perf_task_died, which needs PERFS itself (run-435 class).
+fn perf_wake_drain() {
+    let mut idx = [0usize; 8];
+    let mut n = 0usize;
+    for (i, p) in perfs().iter().enumerate() {
+        if p.as_ref().is_some_and(|p| p.need_wake) {
+            idx[n] = i;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    wake_pollers();
+    for &i in &idx[..n] {
+        epoll_edge(&FdKind::Perf(i));
+        sigio_scan(|k| matches!(k, FdKind::Perf(x) if *x == i));
+    }
+    for &i in &idx[..n] {
+        if let Some(p) = perfs().get_mut(i).and_then(|s| s.as_mut()) {
+            p.need_wake = false;
+        }
+    }
+}
+
+/// Page-fault sampling hook (cpu.rs #PF site, after note_pfault):
+/// check PAGE_FAULTS sampling events for the faulting task (or
+/// wide events) with the faulting IP. Wakeups are deferred to
+/// the next tick via need_wake (the trap path must not deliver
+/// a fatal-default SIGIO under its live borrows).
+pub fn perf_note_pfault(rip: u64, cs: u64) {
+    let misc = if cs & 3 == 3 { 2u16 } else { 1u16 };
+    for i in 0..8 {
+        perf_check_one(i, Some((rip, misc)), Some((true, PERF_SW_PAGE_FAULTS)));
+    }
+}
+
+/// Validate a perf ring mmap: MAP_SHARED, off 0, prot R+W,
+/// len (1 + 2^n) * 4096 with 1..=256 data pages, no existing
+/// ring on the event. Returns the data page count or an errno.
+fn perf_mmap_validate(i: usize, len: u64, prot: u64, off: u64) -> Result<u32, u64> {
+    if off != 0 {
+        return Err(EINVAL);
+    }
+    if prot != 3 {
+        // PROT_READ|PROT_WRITE — the ring is a shared read/write window.
+        return Err(EINVAL);
+    }
+    if len == 0 || len & (4096 - 1) != 0 {
+        return Err(EINVAL);
+    }
+    let pages = len / 4096;
+    if !(2..=257).contains(&pages) {
+        return Err(EINVAL);
+    }
+    let data = pages - 1;
+    if data & (data - 1) != 0 {
+        return Err(EINVAL);
+    }
+    let ps = perfs();
+    if ps
+        .get(i)
+        .and_then(|s| s.as_ref())
+        .is_some_and(|p| p.ring.is_some())
+    {
+        return Err(EINVAL); // already mapped — one ring per event
+    }
+    Ok(data as u32)
+}
+
+/// Finish a perf ring mmap after the generic path mapped the
+/// pages: zero + init the metadata page and attach the ring.
+fn perf_mmap_finish(t: &Task, i: usize, va: u64, pages: u32) {
+    perf_zero_user_range(t.pml4, va, 4096);
+    write_task_u64(t.pml4, va, 1); // version (+compat_version 0)
+    write_task_u64(t.pml4, va + 72, 4096); // size (+reserved 0)
+    write_task_u64(t.pml4, va + 1040, 4096); // data_offset
+    write_task_u64(t.pml4, va + 1048, u64::from(pages) * 4096); // data_size
+    // data_head/data_tail stay 0 (zeroed above).
+    let ps = perfs();
+    if let Some(p) = ps.get_mut(i).and_then(|s| s.as_mut()) {
+        p.ring = Some(PerfRing {
+            pml4: t.pml4,
+            owner_pid: t.pid,
+            va,
+            pages,
+            head: 0,
+            lost: 0,
+            since_wake: 0,
+        });
+    }
+}
+
+/// Detach rings overlapping [lo, hi) in pml4's space (munmap).
+fn perf_munmap_range(pml4: u64, lo: u64, hi: u64) {
+    for p in perfs().iter_mut().flatten() {
+        if let Some(r) = &p.ring {
+            let rlo = r.va;
+            let rhi = r.va + (1 + u64::from(r.pages)) * 4096;
+            if r.pml4 == pml4 && rlo < hi && rhi > lo {
+                p.ring = None;
+            }
+        }
+    }
+}
+
+/// Detach rings owned by a dying task (its pages are going away).
+/// Called beside every perf_task_died site.
+fn perf_owner_died(pid: u64) {
+    for p in perfs().iter_mut().flatten() {
+        if let Some(r) = &p.ring {
+            if r.owner_pid == pid {
+                p.ring = None;
+            }
         }
     }
 }

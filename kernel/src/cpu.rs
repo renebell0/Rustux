@@ -604,6 +604,7 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     };
                     if v == 14 {
                         crate::user::note_pfault();
+                        crate::user::perf_note_pfault(f.rip, f.cs);
                     }
                     // One-shot ptrace single-step: the CPU NEVER clears
                     // TF — the trap frame and the saved ctx both carry
