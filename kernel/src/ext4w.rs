@@ -810,8 +810,22 @@ fn ext_read(b: &[u8], i: usize) -> Option<ExtEnt> {
     })
 }
 
+/// Longest run one extent may hold: 32768 blocks written, but
+/// only 32767 unwritten — the unwritten encoding stores
+/// `len + 32768` in a u16, so 32768 would wrap to 0 on disk.
+fn ext_max_len(unwritten: bool) -> u32 {
+    if unwritten {
+        MAX_EXT_LEN - 1
+    } else {
+        MAX_EXT_LEN
+    }
+}
+
 fn ext_write(b: &mut [u8], i: usize, e: &ExtEnt) -> Option<()> {
     let at = 12 + i.checked_mul(12)?;
+    if e.len == 0 || e.len > ext_max_len(e.unwritten) {
+        return None;
+    }
     let raw_len = if e.unwritten {
         e.len + MAX_EXT_LEN
     } else {
@@ -1132,7 +1146,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             if prev.unwritten == unwritten
                 && prev.blk + prev.len == lb
                 && prev.phys + prev.len as u64 == phys
-                && prev.len < MAX_EXT_LEN
+                && prev.len < ext_max_len(unwritten)
             {
                 let mut e = prev;
                 e.len += 1;
@@ -1143,7 +1157,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                     if next.unwritten == unwritten
                         && e.blk + e.len == next.blk
                         && e.phys + e.len as u64 == next.phys
-                        && e.len + next.len <= MAX_EXT_LEN
+                        && e.len + next.len <= ext_max_len(unwritten)
                     {
                         e.len += next.len;
                         ext_write(buf, pos - 1, &e)?;
@@ -1164,7 +1178,7 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             if next.unwritten == unwritten
                 && next.blk == lb + 1
                 && next.phys == phys + 1
-                && next.len < MAX_EXT_LEN
+                && next.len < ext_max_len(unwritten)
             {
                 let mut e = next;
                 e.blk = lb;
@@ -1201,6 +1215,46 @@ impl<I: BlockIoMut> Ext4Fs<I> {
     /// root grows instead: the left half moves to a second fresh
     /// block and the root becomes a depth-1 index with two entries.
     /// Otherwise the new index entry propagates up the path.
+    /// Current free-block count from the superblock (kept current
+    /// by the allocator through the cache).
+    fn free_blocks_count(&mut self) -> Option<u32> {
+        let (blk, off) = self.sb_loc();
+        let s = self.slot_for(blk)?;
+        let b = self.blk(s)?;
+        rd32(b, off + 12)
+    }
+
+    /// How many blocks a split cascade starting at `leaf` would
+    /// allocate: 1 for the leaf split itself (+1 when the leaf is
+    /// the root: the left half needs its own block), then one per
+    /// full ancestor until the first non-full one; a full root
+    /// costs one more for the grow. The caller checks this against
+    /// the free count BEFORE mutating anything, so an ENOSPC split
+    /// fails clean instead of stranding a half-split tree with
+    /// orphaned blocks (the CVE-2026-31448 class: a failed insert
+    /// leaving residual/orphaned extent state behind).
+    fn split_needs(&mut self, ino: u32, path: &[PathEnt; 6], plen: usize, leaf: NodeLoc) -> Option<u32> {
+        let mut needs = 1u32;
+        if leaf == NodeLoc::Root {
+            needs += 1;
+        }
+        let mut buf = [0u8; MAX_BLOCK];
+        for level in (0..plen).rev() {
+            let loc = path[level].loc;
+            let len = self.read_node(ino, loc, &mut buf)?;
+            let entries = eh_entries(&buf[..len])? as usize;
+            let max = eh_max(&buf[..len])? as usize;
+            if entries < max {
+                return Some(needs);
+            }
+            needs += 1; // this ancestor splits (or the root grows)
+            if loc == NodeLoc::Root {
+                return Some(needs);
+            }
+        }
+        Some(needs)
+    }
+
     fn split_leaf_only(
         &mut self,
         ino: u32,
@@ -1210,6 +1264,11 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         buf: &mut [u8; MAX_BLOCK],
         len: usize,
     ) -> Option<()> {
+        // Fail clean on ENOSPC before touching the tree.
+        let needs = self.split_needs(ino, path, plen, leaf)?;
+        if self.free_blocks_count()? < needs {
+            return None;
+        }
         let entries = eh_entries(&buf[..len])? as usize;
         let mid = entries / 2;
         let new_blk = self.alloc_block()?;
@@ -1944,7 +2003,13 @@ impl<I: BlockIoMut> Ext4Fs<I> {
         } else {
             self.alloc_block()?
         };
-        self.extent_insert(ino, lblock, data, false)?;
+        if self.extent_insert(ino, lblock, data, false).is_none() {
+            // The insert failed (ENOSPC in a split, or a corrupt
+            // tree): hand the block back instead of stranding an
+            // allocated-but-unreferenced block e2fsck would flag.
+            let _ = self.free_block(data);
+            return None;
+        }
         self.bump_blocks(ino, self.bs() as i64 / 512)?;
         Some(data)
     }
@@ -2301,16 +2366,18 @@ impl<I: BlockIoMut> Ext4Fs<I> {
             done += take;
         }
         let end = offset + done as u64;
+        // A write always stamps mtime/ctime, even when it only
+        // overwrites inside the file and the size does not move.
+        let mut raw = self.read_inode_raw(ino)?;
         if end > node.size {
-            let mut raw = self.read_inode_raw(ino)?;
             wr32(&mut raw, 4, end as u32);
             if node.mode & 0xf000 == 0x8000 {
                 wr32(&mut raw, 108, (end >> 32) as u32);
             }
-            wr32(&mut raw, 16, self.now); // mtime
-            wr32(&mut raw, 12, self.now); // ctime
-            self.write_inode_raw(ino, &raw)?;
         }
+        wr32(&mut raw, 16, self.now); // mtime
+        wr32(&mut raw, 12, self.now); // ctime
+        self.write_inode_raw(ino, &raw)?;
         Some(done)
     }
 
@@ -2433,7 +2500,10 @@ impl<I: BlockIoMut> Ext4Fs<I> {
                     self.alloc_block()?
                 };
                 goal = data + 1;
-                self.extent_insert(ino, lb, data, true)?;
+                if self.extent_insert(ino, lb, data, true).is_none() {
+                    let _ = self.free_block(data);
+                    return None;
+                }
                 self.bump_blocks(ino, bs as i64 / 512)?;
             }
             if mode & FALLOC_FL_KEEP_SIZE == 0 && end > node.size {
