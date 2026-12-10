@@ -2005,10 +2005,11 @@ pub(crate) fn rustux_main(
                 if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
                     created = ino;
                     wrote = fs.write_file(ino, 0, b"rustux writes ext4").unwrap_or(0);
-                    // Scattered writes: 5 extents > root's 4 slots,
-                    // so the tree must grow to depth 1: 1 block for
-                    // w.txt's first block + 5 scattered + 2 tree
-                    // blocks (leaf + grown-root left half).
+                    // Scattered writes: 6 extents (block 0 plus
+                    // blocks 2,4,6,8,10) > root's 4 slots, so the
+                    // tree must grow to depth 1: 1 block for w.txt's
+                    // first block + 5 scattered + 2 tree blocks
+                    // (leaf + grown-root left half).
                     let mut scattered = true;
                     for lb in 1..6u32 {
                         if fs

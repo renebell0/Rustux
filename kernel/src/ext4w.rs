@@ -2787,10 +2787,12 @@ mod tests {
             fs.unlink(2, name.as_bytes()).expect("frag unlink");
         }
         let ino = fs.create_file(2, b"frag.bin", 0o644).expect("create");
-        // Write 8 scattered logical blocks: 8 extents, more than
-        // the root's 4 -> the tree must grow to depth 1.
+        // Write 8 consecutive logical blocks: the physical blocks
+        // cannot be contiguous (the surviving fragment files sit
+        // between the free ones), so no merge happens — 8 extents,
+        // more than the root's 4 -> the tree must grow to depth 1.
         for lb in 0..8u32 {
-            let off = lb as u64 * 4096;
+            let off = lb as u64 * 1024;
             fs.write_file(ino, off, &[lb as u8; 1024])
                 .expect("scattered write");
         }
@@ -2805,7 +2807,7 @@ mod tests {
         let sb = ext2::parse_super(&mio).expect("parse");
         let got = ext2::lookup(&mio, &sb, 2, b"frag.bin").expect("lookup");
         let node = ext2::inode(&mio, &sb, got).expect("inode");
-        assert_eq!(node.size, 8 * 4096 - 3072);
+        assert_eq!(node.size, 8 * 1024);
         for lb in 0..8u32 {
             let phys = ext2::block_map(&mio, &sb, &node, lb).expect("map");
             assert_ne!(phys, 0, "lb {lb} mapped");
