@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**847 unique CVEs recorded.**
 
 ## klib ports
 
@@ -85,6 +85,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2009-1385 | UDP sockets: socket/bind/sendto/recvfrom + live RX path | sockaddr_in is fully zeroed before fields (47597 uninit-struct class structurally absent); synchronous endpoint teardown at last-fd-close — no deferred-cleanup UAF (56642 n/a); rx… |
 | CVE-2009-1385 | `e1000` RX | **mitigated** — device-written `sta`/`len` now validated (EOP required, `14 <= len <= RX_BUF`) before any buffer read; repost-and-drop on violation |
 | CVE-2009-1385 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
+| CVE-2009-1385 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2009-1385 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2009-1385 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2009-1388 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… |  |
 | CVE-2009-1527 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… |  |
 | CVE-2009-1527 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… |  |
@@ -94,6 +97,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2009-2848 | process lifecycle: clone(56) fork-subset + SETTID writes, rt_sigprocmask(14) real sigmask… | RUN-TIME BUG CAUGHT BY REVIEW: translate/translate_r walked ANY va through the task pml4 -- which shares kernel upper-half slots by reference -- so a user-controlled VA reached ke… |
 | CVE-2009-3624 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
 | CVE-2009-3624 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
+| CVE-2009-4536 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2009-4536 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2009-4538 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2009-4538 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2010-0741 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
 | CVE-2010-0741 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
 | CVE-2010-1437 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
@@ -222,6 +229,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2016-10044 | acct(163) + personality(135) + adjtimex(159) + clock_adjtime(305): BSD process accounting… |  |
 | CVE-2016-10229 | udp/dhcp (ipv4) | csum field zeroed before csum4 (CVE-2025-38432 fix shape); no MSG_PEEK/socket layer — 2016-10229 n/a; malformed csums dropped-and-reposted not error-looped (2015-5364/66 class abs… |
+| CVE-2016-1981 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2016-1981 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2016-2053 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2016-5195 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2016-6753 | process groups + sessions + job control: Task.pgid/sid/did_exec, TaskState::Stopped, Wait… | run-63 scoped audit: 4 confirmed all fixed — (c1) no-runnable teardown/hang: Stopped made "no runnable != run over" false, and hlt-idle kernel frames skipped poll_expire/rx_drain/… |
@@ -814,6 +823,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-39770 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2025-39813 | real shell + oversized-read clamp: rsh static-pie binary (prompt/parse/fork/execve/waitpi… | CONFIRMED-BY-TEST userspace-visible divergence, not a ref bug: rshtest read(out[0], buf, 8191) crossed the 4096 MAX_COPY gate and got EINVAL -> break -> close(out[0]) -> the out-p… |
 | CVE-2025-39881 | epoll: create(213)/create1(291)/ctl(233)/wait(232)/pwait(281) — interest pins OFD index (… | all n/a by construction: single-threaded kernel so no refcount-under-lock; interests pin OFD indices validated per scan and purged at OFD teardown (no dangling epitem); fixed-slot… |
+| CVE-2025-39898 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2025-39898 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2025-39944 | run-546 | fixed in-tree — IRQ_APTIMER 0xf7 + stub/gate + irq_dispatch arm -> smp::ap_timer_tick (bounded AP_TICKS count, no scheduler touch); apic::ap_timer_arm on the AP post-load_ap_table… |
 | CVE-2025-39966 | exit-time fd release (exit_files ordering) + shell-pipeline proof | CONFIRMED-BY-TEST kernel bug: task fds were only released in reap(), so a dying pipe writer OFD stayed alive and blocked readers starved for EOF forever -- the shell-shaped test (… |
 | CVE-2025-39977 | CLOCK_REALTIME absolute-deadline semantics — four ABI sites accepted CLOCK_REALTIME then… |  |
@@ -903,6 +914,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
+| CVE-2026-143400 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
+| CVE-2026-143400 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2026-143401 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-19669 | run-364 |  |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
