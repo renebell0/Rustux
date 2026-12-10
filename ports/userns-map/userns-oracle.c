@@ -14,21 +14,35 @@
 //  R2  fresh ns: no map -> euid/egid read as overflow 65534;
 //      uid_map/gid_map read EMPTY (0 bytes); setgroups reads "allow"
 //  R3  capget pre-map: eff=prm=0 (creator holds NO caps unmapped)
-//  R4  self-write uid_map -> EPERM (any writer, incl. root-in-parent)
+//  R4  self-write uid_map -> EPERM, with one refinement (2026-12-10):
+//      the block is file_ns_capable(file, target, CAP_SYS_ADMIN) on
+//      the OPENER's creds, not on the writer's ns: a root creator
+//      that opens its own map AFTER entering the ns writes OK
+//      (single-extent own-euid path); the same writer with the file
+//      opened BEFORE the unshare gets EPERM; a nobody opener gets
+//      EPERM either way. Parent-write (R5) is the normal path.
 //  R5  parent writes child uid_map "0 <own-euid> 1" -> OK;
 //      double write -> EPERM; readback "%10u %10u %10u"
 //  R6  gid_map w/o setgroups=deny -> EPERM (unprivileged writer);
 //      setgroups deny -> OK, reads "deny"; then gid_map -> OK
-//  R7  setgroups(2) after gid_map written -> EPERM
+//  R7  setgroups(2) after gid_map written -> EPERM. RESOLVED
+//      2026-12-10 (was OPEN): the gate is userns_may_setgroups =
+//      gid_map-written && USERNS_SETGROUPS_ALLOWED; see R15.
 //  R8  capget post-map: the sets are INHERITED creds, NOT granted by
 //      the map (nobody-parent's child: eff=prm=0 even as euid 0 in
 //      its ns; a root-parent's child: full). Exercisable caps follow
 //      capget, not /proc status: the nobody-child's sethostname and
-//      unshare(NEWUTS) both EPERM. NOTE (needs_validation): host
-//      /proc/<pid>/status shows CapEff/CapPrm FULL for the same
-//      nobody-child whose capget reads 0 — status and capget
-//      disagree on this host; the Rustux model follows capget +
-//      exercisable behavior (caps are inherited creds, K1's scope).
+//      unshare(NEWUTS) both EPERM. REFINED 2026-12-10: clone-born
+//      and unshare-born children behave the SAME (capget follows the
+//      creator in both cases; verified post-map, same child).
+//      /proc/<pid>/status still shows CapEff/CapPrm FULL for the
+//      nobody-child whose capget reads 0 — status shows the cred's
+//      sets as assigned by set_cred_user_ns, capget/exercisable show
+//      the inherited view; the internal masking mechanism is
+//      needs_validation. Rustux model: per-task cap_prm/cap_eff
+//      (inherited at ns creation/fork, updated only by setuid-family
+//      and exec); status Cap* stays FULL (collapsed model, K1 owns
+//      real cap sets).
 //  R9  /proc/<pid>/status in mapped ns: Uid/Gid 0 0 0 0, CapBnd full
 //  R10 ns ioctls (correct numbers, nsfs.h): NS_GET_USERNS=0xb701 -> fd,
 //      NS_GET_PARENT=0xb702 -> fd, NS_GET_NSTYPE=0xb703 -> 0x10000000,
@@ -36,11 +50,59 @@
 //      the CALLER's ns (from_kuid_munged: unmapped -> 65534)
 //  R11 inside-uid-0 is NOT root outside: inner-0 open() of a 0600
 //      file owned by the outer uid -> EACCES
-//  R12 nested creation needs a MAPPED euid: from an unmapped ns,
+//  R12 nested creation needs a MAPPED euid AND egid in the parent ns
+//      (kuid_has_mapping + kgid_has_mapping): from an unmapped ns,
 //      clone/unshare CLONE_NEWUSER -> EPERM; from a mapped ns -> OK
-//      and the new child starts unmapped (euid 65534)
+//      and the new child starts unmapped (euid 65534). A root-child
+//      with uid_map but NO gid_map gets EPERM on nested creation
+//      (egid unmapped) — verified 2026-12-10.
 //  R13 opening /proc/self/ns/user from inside an unmapped ns ->
 //      EACCES (mechanism not derived; recorded as divergence watch)
+//  R14 parent-write to an UNSHARE-born child -> EPERM (open OK,
+//      write EPERM); parent-write to a CLONE-born child -> OK.
+//      Same parent, same map, same everything — the only difference
+//      is how the child got its ns. Mechanism needs_validation
+//      (suspected: unshare clears dumpable, 7.0 map write requires
+//      ptrace access; NOT confirmed — the dumpable capture itself
+//      raced). Rustux U1 follows the 5.15 map_write rules and does
+//      NOT reproduce R14: known divergence, K2 follow-up. The kernel
+//      test uses CLONE-born children for parent-write cases.
+//  R15 setgroups gate, RESOLVED 2026-12-10 (upstream
+//      user_namespace.c, 5.15, matches all host observations):
+//      userns_may_setgroups(ns) = gid_map-written &&
+//      (ns->flags & USERNS_SETGROUPS_ALLOWED). The flag is inherited
+//      from the parent at creation (init ns has it set); "deny"
+//      clears it one-way (deny after gid_map -> EPERM; "allow" after
+//      deny -> EPERM). A privileged gid_map write without deny keeps
+//      the flag set, so setgroups stays allowed. sys_setgroups
+//      needs CAP_SETGID in the own ns + userns_may_setgroups; each
+//      gid must map via the caller's gid_map (unmapped -> EINVAL).
+//  R16 map_write order (5.15, matches host): single-write EPERM,
+//      then file_ns_capable EPERM, then parse EINVAL (count >=
+//      PAGE_SIZE or ppos != 0 -> EINVAL), then permission EPERM,
+//      then lower-translation EPERM (every lower range must be
+//      contained in the parent map).
+//  R17 file_ns_capable double-walk (derived 2026-12-10, fits all
+//      probe cells): the file's opener creds must have CAP_SYS_ADMIN
+//      in the target ns — walk target ns up to the opener's ns
+//      (must reach), then walk the opener's ns up to the WRITER's
+//      ns (must reach), then the opener's effective caps must hold
+//      the cap. Plus the seq_ns rule: the opener's ns must be the
+//      target ns or the target's parent (grandparent write -> EPERM).
+//  R18 map readback: the `lower` column is translated in the
+//      PARENT ns's coords when the reader is in the target ns
+//      itself, else in the reader's ns coords (from_kuid: unmapped
+//      prints 4294967295).
+//  R19 setns(USER) install: EINVAL if target == current ns; EINVAL
+//      if threaded (mm_users > 1) or shared fs; EPERM unless
+//      CAP_SYS_ADMIN in the TARGET ns (walk-up); entering keeps the
+//      caller's caps (no grant beyond what the caller had).
+//  R20 setuid-family inside a ns: the argument is an id IN the
+//      caller's ns -> translated to a kuid (unmapped -> EINVAL);
+//      a successful euid change recomputes effective caps from
+//      permitted (euid 0 in own ns -> effective = permitted, else
+//      effective = 0). exec recomputes both sets from euid-in-own-ns
+//      (0 -> full, else empty) — collapsed file-caps model.
 // Compile: gcc -O2 -Wall -o userns-oracle userns-oracle.c
 // Run: ./userns-oracle ; exit code = failures.
 #define _GNU_SOURCE
