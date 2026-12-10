@@ -1,0 +1,31 @@
+{"fn": "e1000_ivar", "args": [0, 0]}
+{"fn": "e1000_ivar", "args": [4, 4]}
+{"fn": "e1000_ivar", "args": [5, 5]}
+{"fn": "e1000_ivar", "args": [7, 7]}
+{"fn": "e1000_ivar", "args": [8, 8]}
+{"fn": "e1000_ivar", "args": [-1, -1]}
+{"fn": "e1000_msix_addr_lo", "args": [0]}
+{"fn": "e1000_msix_addr_lo", "args": [255]}
+{"fn": "e1000_msix_addr_lo", "args": [256]}
+{"fn": "e1000_msix_addr_lo", "args": [-1]}
+{"fn": "e1000_msix_data", "args": [0]}
+{"fn": "e1000_msix_data", "args": [243]}
+{"fn": "e1000_msix_data", "args": [255]}
+{"fn": "e1000_msix_data", "args": [256]}
+{"fn": "e1000_msix_data", "args": [-1]}
+{"fn": "e1000_rx_ok", "args": [0, 14]}
+{"fn": "e1000_rx_ok", "args": [2, 13]}
+{"fn": "e1000_rx_ok", "args": [2, 14]}
+{"fn": "e1000_rx_ok", "args": [2, 2048]}
+{"fn": "e1000_rx_ok", "args": [2, 2049]}
+{"fn": "e1000_rx_ok", "args": [3, 60]}
+{"fn": "e1000_rx_ok", "args": [0, 2048]}
+{"fn": "e1000_rx_ok", "args": [2, -1]}
+{"fn": "e1000_ring_next", "args": [0, 8]}
+{"fn": "e1000_ring_next", "args": [7, 8]}
+{"fn": "e1000_ring_next", "args": [63, 64]}
+{"fn": "e1000_ring_next", "args": [0, 1]}
+{"fn": "e1000_ring_next", "args": [8, 8]}
+{"fn": "e1000_ring_next", "args": [-1, 8]}
+{"fn": "e1000_ring_next", "args": [0, 0]}
+{"fn": "e1000_ring_next", "args": [0, -3]}

@@ -60,6 +60,9 @@ const RCTL_MPE: u32 = 1 << 4; // multicast promiscuous
 const RCTL_BAM: u32 = 1 << 15; // broadcast accept
 const RXD_STA_DD: u8 = 0x01;
 const RXD_STA_EOP: u8 = 0x02;
+const RCTL_SECRC: u32 = 1 << 26; // strip Ethernet CRC (datasheet §10.2.5.1)
+const TXDCTL: usize = 0x3828; // transmit descriptor control
+const TXDCTL_RSV22: u32 = 1 << 22; // datasheet §10.2.6.11: must be 1b
 
 // ICR/IMS interrupt-cause bits we use (82574).
 const ICR_RXDMT0: u32 = 1 << 4; // rx desc minimum threshold hit
@@ -134,6 +137,47 @@ unsafe fn wr(base: usize, off: usize, v: u32) {
     unsafe { ((crate::mm::pmap(base as u64) as usize + off) as *mut u32).write_volatile(v) }
 }
 
+/// Pure conformance helpers — the same formulas the port in
+/// ports/e1000-conformance/ records against the datasheet-derived
+/// C reference (run-585). Branch-free so the C reference, the Rust
+/// port and this kernel agree bit-for-bit.
+/// RCTL: EN + promiscuous unicast/multicast + broadcast accept +
+/// SECRC — the FCS is stripped by hardware (§10.2.5.1), so the
+/// descriptor length is the frame length, not frame+4.
+pub fn rctl_val() -> u32 {
+    RCTL_EN | RCTL_UPE | RCTL_MPE | RCTL_BAM | RCTL_SECRC
+}
+/// TCTL: enable + pad short packets + collision/backoff defaults.
+pub fn tctl_val() -> u32 {
+    TCTL_EN | TCTL_PSP | TCTL_CT | TCTL_COLD
+}
+/// TIPG: spec defaults (IPGT 10, IPGR1 8, IPGR2 6).
+pub fn tipg_val() -> u32 {
+    TIPG_DEF
+}
+/// IVAR (§10.2.4.9): entry 0 maps RxQ0 to `rx_vec` (bit 3 valid),
+/// entry 4 maps Other to `other_vec` (bit 19 valid); vectors are
+/// 3-bit (0..=4 in MSI-X mode).
+pub fn ivar_val(rx_vec: u32, other_vec: u32) -> u32 {
+    (rx_vec & 7) | 0x8 | ((other_vec & 7) << 16) | (1 << 19)
+}
+/// Device-written RX descriptor validation (CVE-2009-1385 class):
+/// complete (EOP), minimally-sized, fits the posted buffer.
+pub fn rx_desc_ok(sta: u8, len: u16) -> bool {
+    sta & RXD_STA_EOP != 0 && len >= 14 && len as usize <= RX_BUF
+}
+/// MSI-X message (addr_lo, addr_hi, data) for a vector — PCI spec:
+/// 0xFEE00000 | dest<<12, data = vector. The vector-control word
+/// (masked) is written last by pci::msix_set, so a half-written
+/// entry can never fire.
+pub fn msix_msg(dest: u8, vec: u8) -> (u32, u32, u32) {
+    (0xfee0_0000 | (dest as u32) << 12, 0, vec as u32)
+}
+/// Legacy TX descriptor command: EOP + insert FCS + report status.
+pub fn tx_cmd() -> u8 {
+    TXD_EOP | TXD_IFCS | TXD_RS
+}
+
 /// Probe for the NIC. `is_mmio` must confirm the claimed BAR does not
 /// overlap RAM before we touch it. On success returns (MMIO base, MAC).
 pub fn probe(is_mmio: impl Fn(u64, u64) -> bool) -> Option<(usize, [u8; 6])> {
@@ -201,6 +245,9 @@ pub fn probe(is_mmio: impl Fn(u64, u64) -> bool) -> Option<(usize, [u8; 6])> {
 
 /// Reset the NIC: CTRL.RST self-clears when the core comes back.
 fn reset(base: usize) -> bool {
+    // A reset drops the RX base programming too, so the next rx_init
+    // must re-arm the base registers (see RX_ARMED).
+    RX_ARMED.store(false, Ordering::Relaxed);
     // SAFETY: base is our bound MMIO window.
     unsafe {
         wr(base, CTRL, rd(base, CTRL) | CTRL_RST);
@@ -218,6 +265,12 @@ fn reset(base: usize) -> bool {
 /// page is correct and closes the per-frame kmalloc leak.
 static TX_PAGE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// RX base registers programmed — set by the first rx_init, cleared
+/// by reset(): RDH/RDBAL/RDLEN may only be written after a reset and
+/// before RCTL.EN (datasheet §10.2.5.8), so later rx_init calls must
+/// not rewrite them while the receiver is enabled.
+static RX_ARMED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Transmit one frame through the legacy TX ring. `frame` is the raw
 /// Ethernet frame. Returns true when the NIC reports DD (done).
@@ -258,14 +311,24 @@ pub fn tx_once(base: usize, frame: &[u8]) -> bool {
     // clobber an IMS unmask done before the transmit (MSI-X path).
     unsafe {
         let _ = rd(base, ICR); // drain pending causes
+        // Datasheet §10.2.6.7: TDH may only be written after a reset
+        // and before TCTL.EN — writing it with the transmitter
+        // enabled can invalidate the on-chip descriptor buffers and
+        // destabilise the hardware. Every frame used to reprogram
+        // TDH=0 with EN already set from the previous frame; clear
+        // EN first, program the base, then re-enable. No frame is
+        // ever in flight here: the previous tx_once polled its
+        // descriptor to DD before returning.
+        wr(base, TCTL, rd(base, TCTL) & !TCTL_EN);
         let rphys = crate::mm::unpmap(ring as u64);
         wr(base, TDBAL, rphys as u32);
         wr(base, TDBAH, (rphys >> 32) as u32);
         wr(base, TDLEN, (N_TX * 16) as u32);
         wr(base, TDH, 0);
         wr(base, TDT, 0);
-        wr(base, TIPG, TIPG_DEF);
-        wr(base, TCTL, TCTL_EN | TCTL_PSP | TCTL_CT | TCTL_COLD);
+        wr(base, TIPG, tipg_val());
+        wr(base, TXDCTL, TXDCTL_RSV22);
+        wr(base, TCTL, tctl_val());
     }
 
     // Program descriptor 0; TDT = 1 rings the doorbell.
@@ -275,7 +338,7 @@ pub fn tx_once(base: usize, frame: &[u8]) -> bool {
         d.addr = crate::mm::unpmap(buf as u64);
         d.len = frame.len() as u16;
         d.cso = 0;
-        d.cmd = TXD_EOP | TXD_IFCS | TXD_RS;
+        d.cmd = tx_cmd();
         d.sta = 0;
         d.special = 0;
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -450,11 +513,14 @@ pub fn irq_selftest(base: usize, mac: [u8; 6]) -> bool {
     let Some((ring, bufs)) = rx_init(base) else {
         return false;
     };
-    // IVAR maps causes to vectors: RXQ0 -> entry 0 = MSI-X vector 0
-    // (valid bit set). Then unmask RXQ0 + OTHER in IMS.
+    // IVAR maps causes to vectors (§10.2.4.9): RXQ0 -> entry 0 =
+    // MSI-X vector 0 (valid bit set), Other -> entry 4 -> vector 0
+    // (valid). Before this rung only entry 0 was mapped, so the
+    // OTHER causes unmasked in IMS below could never raise an MSI.
+    // Then unmask RXQ0 + OTHER in IMS.
     // SAFETY: bound window, architected registers.
     unsafe {
-        wr(base, IVAR, 0x8);
+        wr(base, IVAR, ivar_val(0, 0));
         wr(base, IMS, ICR_RXQ0 | ICR_OTHER);
         let _ = rd(base, ICR); // clear stale causes
     }
@@ -506,7 +572,7 @@ pub fn irq_selftest(base: usize, mac: [u8; 6]) -> bool {
     delivered > 0 && got_reply
 }
 
-/// Bring up the RX ring: 8 descriptors, each pointing at its own 2 KiB
+/// Bring up the RX ring: N_RX descriptors, each pointing at its own 2 KiB
 /// buffer. Returns (ring, buffers) — both buddy pages, kept for the
 /// device lifetime. Hardware receives into [RDH, RDT); reposting a
 /// consumed descriptor d writes RDT=d so the just-freed slot becomes
@@ -537,17 +603,43 @@ fn rx_init(base: usize) -> Option<(*mut RxDesc, *mut u8)> {
         for i in 0..N_RX {
             (*ring.add(i)).addr = crate::mm::unpmap(bufs.add(i * RX_BUF) as u64);
         }
-        let rphys = crate::mm::unpmap(ring as u64);
-        wr(base, RDBAL, rphys as u32);
-        wr(base, RDBAH, (rphys >> 32) as u32);
-        wr(base, RDLEN, (N_RX * 16) as u32);
-        wr(base, RDH, 0);
-        wr(base, RDT, 0);
-        // Accept everything for the proof: promiscuous + broadcast.
-        wr(base, RCTL, RCTL_EN | RCTL_UPE | RCTL_MPE | RCTL_BAM);
+        // Datasheet §10.2.5.8: RDH (like TDH) may only be written
+        // after a reset and before RCTL.EN. rx_init runs once per
+        // selftest, so only the first call programs the base
+        // registers; later calls just re-zero the descriptors and
+        // re-add them through RDT, the sanctioned path.
+        if !RX_ARMED.swap(true, Ordering::Relaxed) {
+            let rphys = crate::mm::unpmap(ring as u64);
+            wr(base, RDBAL, rphys as u32);
+            wr(base, RDBAH, (rphys >> 32) as u32);
+            wr(base, RDLEN, (N_RX * 16) as u32);
+            wr(base, RDH, 0);
+            wr(base, RDT, 0);
+            // Accept everything for the proof: promiscuous +
+            // broadcast, CRC stripped (§10.2.5.1 SECRC: the FCS is
+            // not DMA'd and not counted in the descriptor length).
+            wr(base, RCTL, rctl_val());
+        } else {
+            wr(base, RDT, 0);
+        }
         wr(base, RDT, (N_RX - 1) as u32);
     }
     Some((ring, bufs))
+}
+
+/// Repost a consumed RX descriptor: clear its DD status first, then
+/// fence so the clear is visible to the device before the RDT
+/// advance that hands the slot back — the RX mirror of the SeqCst
+/// fence tx_once already puts before the TDT doorbell. Without the
+/// fence the compiler could hoist the RDT write above the status
+/// clear and the NIC could DMA into a descriptor still marked done.
+fn rx_repost(base: usize, ring: *mut RxDesc, d: usize) {
+    // SAFETY: ring names our N_RX descriptors; callers pass d < N_RX.
+    unsafe {
+        (*ring.add(d)).sta = 0;
+        core::sync::atomic::fence(Ordering::SeqCst);
+        wr(base, RDT, d as u32);
+    }
 }
 
 /// Round-trip proof: broadcast an ARP who-has for QEMU's slirp gateway
@@ -588,17 +680,11 @@ pub fn arp_selftest(base: usize, mac: [u8; 6]) -> bool {
             // buffer (CVE-2009-1385 class): len is untrusted — it must
             // describe a complete (EOP), minimally-sized frame that fits
             // the posted buffer. Anything else is reposted, not parsed.
-            if sta & RXD_STA_EOP == 0
-                || len < 14
-                || len as usize > RX_BUF
-            {
+            if !rx_desc_ok(sta, len) {
                 printk(format_args!(
                     "rustux: e1000: rx {len}B sta{sta:#04x} invalid, dropping"
                 ));
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+                rx_repost(base, ring, d);
                 continue;
             }
             let p = unsafe { bufs.add(d * RX_BUF) };
@@ -640,10 +726,7 @@ pub fn arp_selftest(base: usize, mac: [u8; 6]) -> bool {
             // RDT=d: the consumed slot becomes the new one-descriptor
             // gap; all other posted buffers stay inside [RDH, RDT).
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         i += 1;
         if i == 20_000_000 {
@@ -697,11 +780,8 @@ pub fn ping_selftest(base: usize, mac: [u8; 6]) -> bool {
             if sta & RXD_STA_DD == 0 {
                 continue;
             }
-            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+            if !rx_desc_ok(sta, len) {
+                rx_repost(base, ring, d);
                 continue;
             }
             let buf = unsafe {
@@ -744,10 +824,7 @@ pub fn ping_selftest(base: usize, mac: [u8; 6]) -> bool {
             }
             // Not our reply — repost and keep waiting.
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         i += 1;
         if i == 20_000_000 {
@@ -804,11 +881,8 @@ pub fn ipv8_demo(base: usize, mac: [u8; 6], con: &mut crate::Console) {
                 if sta & RXD_STA_DD == 0 {
                     continue;
                 }
-                if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
-                    unsafe {
-                        (*ring.add(d)).sta = 0;
-                        wr(base, RDT, d as u32);
-                    }
+                if !rx_desc_ok(sta, len) {
+                    rx_repost(base, ring, d);
                     continue;
                 }
                 let buf = unsafe {
@@ -847,10 +921,7 @@ pub fn ipv8_demo(base: usize, mac: [u8; 6], con: &mut crate::Console) {
                     }
                 }
                 // SAFETY: reposting a consumed descriptor.
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+                rx_repost(base, ring, d);
             }
             rounds += 1;
             if rounds.is_multiple_of(64_000_000) {
@@ -882,11 +953,8 @@ pub fn ipv8_demo(base: usize, mac: [u8; 6], con: &mut crate::Console) {
             if sta & RXD_STA_DD == 0 {
                 continue;
             }
-            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+            if !rx_desc_ok(sta, len) {
+                rx_repost(base, ring, d);
                 continue;
             }
             let buf = unsafe {
@@ -932,10 +1000,7 @@ pub fn ipv8_demo(base: usize, mac: [u8; 6], con: &mut crate::Console) {
                 }
             }
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         i += 1;
         if i.is_multiple_of(64_000_000) {
@@ -992,11 +1057,8 @@ pub fn ipv6_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
             if sta & RXD_STA_DD == 0 {
                 continue;
             }
-            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+            if !rx_desc_ok(sta, len) {
+                rx_repost(base, ring, d);
                 continue;
             }
             let buf = unsafe {
@@ -1109,10 +1171,7 @@ pub fn ipv6_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
                 }
             }
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         i += 1;
         if role == 0x01 {
@@ -1292,11 +1351,8 @@ pub fn dhcp_selftest(base: usize, mac: [u8; 6]) -> bool {
             if sta & RXD_STA_DD == 0 {
                 continue;
             }
-            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+            if !rx_desc_ok(sta, len) {
+                rx_repost(base, ring, d);
                 continue;
             }
             let buf = unsafe {
@@ -1366,10 +1422,7 @@ pub fn dhcp_selftest(base: usize, mac: [u8; 6]) -> bool {
                 }
             }
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         rounds += 1;
         if rounds % 4_000_000 == 1 {
@@ -1451,12 +1504,8 @@ pub fn tcp_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
             if sta & RXD_STA_DD == 0 {
                 continue;
             }
-            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF
-            {
-                unsafe {
-                    (*ring.add(d)).sta = 0;
-                    wr(base, RDT, d as u32);
-                }
+            if !rx_desc_ok(sta, len) {
+                rx_repost(base, ring, d);
                 continue;
             }
             let buf = unsafe {
@@ -1826,10 +1875,7 @@ pub fn tcp_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
                 }
             }
             // SAFETY: reposting a consumed descriptor.
-            unsafe {
-                (*ring.add(d)).sta = 0;
-                wr(base, RDT, d as u32);
-            }
+            rx_repost(base, ring, d);
         }
         i = i.wrapping_add(1);
         if role == 0x01 {
@@ -2590,7 +2636,7 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
     DEV_STATS[2][0].fetch_add(1, Ordering::Relaxed);
     DEV_STATS[2][1].fetch_add(len as u64, Ordering::Relaxed);
     let mut out = None;
-    if sta & RXD_STA_EOP != 0 && len >= 14 && len as usize <= RX_BUF {
+    if rx_desc_ok(sta, len) {
         let p = unsafe { bufs.add(d * RX_BUF) };
         crate::user::pkt_tap(
             unsafe { core::slice::from_raw_parts(p, len as usize) },
@@ -2655,10 +2701,7 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
     }
     // Repost: the consumed slot becomes the new one-descriptor gap.
     // SAFETY: reposting a consumed descriptor.
-    unsafe {
-        (*(ring as *mut RxDesc).add(d)).sta = 0;
-        wr(base, RDT, d as u32);
-    }
+    rx_repost(base, ring as *mut RxDesc, d);
     out
 }
 
