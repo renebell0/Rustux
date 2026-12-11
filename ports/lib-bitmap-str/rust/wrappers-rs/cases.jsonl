@@ -1,0 +1,1782 @@
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [0, -2147483648, 7], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [-100, -2147483648, 7], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [0, 2, 255], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [1, 2, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 7, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 42, 2], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [0, 1, 9223372036854775807], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2, 0], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [2, 7, -1], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [100, 2, 100], "ok": 16042931279356593545}
+{"fn": "wrap_bitmap_parse", "args": [100, 255, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-1, 0, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [1, 42, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [1, 2, -100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse", "args": [100, -1, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 255, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, -1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [-100, -1, 9223372036854775807], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [0, 2, 7], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [-1, -100, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, -1, 100], "ok": 11090239370383076500}
+{"fn": "wrap_bitmap_parse", "args": [100, -100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, 100, -1], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse", "args": [42, 2, 9223372036854775807], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [-1, 7, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [7, 100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 9223372036854775807, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 255, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-1, 255, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 255, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [1, 255, 100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2, -2147483648, 100], "ok": 16225229583785310976}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 2147483647, 2147483647], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [255, 2147483647, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 2147483647, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-1, 0, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [100, 7, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 42, -2147483648], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [42, 1, 100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse", "args": [-1, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [42, 100, -100], "ok": 17037200493003864349}
+{"fn": "wrap_bitmap_parse", "args": [1, 100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 0, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, 255], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [255, -100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 9223372036854775807, 255], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 2147483647, 9223372036854775807], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [2, 2, 100], "ok": 16210333756757821290}
+{"fn": "wrap_bitmap_parse", "args": [100, 2, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, 100, -1], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [-100, -1, -100], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2147483647, -100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [255, 1, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, 2147483647], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [100, 255, 100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [7, 9223372036854775807, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [7, 1, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 9223372036854775807, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 0, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 7, 9223372036854775807], "ok": 3043459346283721503}
+{"fn": "wrap_bitmap_parse", "args": [0, 9223372036854775807, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -100, -1], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse", "args": [1, 42, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -100, 0], "ok": 14068127772735088282}
+{"fn": "wrap_bitmap_parse", "args": [2, 2, -100], "ok": 16210333756757821290}
+{"fn": "wrap_bitmap_parse", "args": [255, 42, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 7, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, -2147483648, 42], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse", "args": [0, 42, -1], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [255, 2, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 100, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 7, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, -1, 1], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 2, 42], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 7, -100], "ok": 16708438689997256450}
+{"fn": "wrap_bitmap_parse", "args": [1, -1, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [7, 7, 100], "ok": 10506805911406576164}
+{"fn": "wrap_bitmap_parse", "args": [1, -100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 2147483647, 2], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [-100, -2147483648, 100], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [-1, -100, -100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, 255, -100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [-100, 100, 255], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [7, 0, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [7, 9223372036854775807, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 0, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -2147483648, 255], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse", "args": [-100, 9223372036854775807, 2], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [-1, 255, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [0, 100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse", "args": [7, 100, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 1, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 7, 100], "ok": 16708438689997256450}
+{"fn": "wrap_bitmap_parse", "args": [0, 0, 9223372036854775807], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [100, 7, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, 9223372036854775807], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [100, 100, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 2, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 2147483647, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 2147483647], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, -100, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -1, -2147483648], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse", "args": [42, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [7, 42, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [1, 2, 100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 255, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [0, -2147483648, 100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [7, -100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, -1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, 2, 2147483647], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [0, -1, -2147483648], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 100, -100], "ok": 13601732196234700574}
+{"fn": "wrap_bitmap_parse", "args": [-1, 0, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [255, 2147483647, 100], "ok": 1980388666977352875}
+{"fn": "wrap_bitmap_parse", "args": [100, -1, 100], "ok": 16042931279356593545}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 9223372036854775807, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 7, -100], "ok": 16448711238451284019}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 1, -100], "ok": 11090239370383076500}
+{"fn": "wrap_bitmap_parse", "args": [0, 255, 1], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [2, -1, -100], "ok": 16210333756757821290}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 9223372036854775807, -2147483648], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [1, -1, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 100, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, 1, 1], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [-1, 7, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 0, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -1, 9223372036854775807], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse", "args": [1, 100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 2, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, 7, 42], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [42, 1, -2147483648], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [2, 42, -100], "ok": 9131326552086571648}
+{"fn": "wrap_bitmap_parse", "args": [1, -1, 100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 1, 7], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -2147483648, 2147483647], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse", "args": [7, -1, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -100, 9223372036854775807], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse", "args": [255, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 9223372036854775807, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, -100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 100, 2147483647], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse", "args": [42, 2, 1], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [-1, 1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, 2, -2147483648], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 1, 2147483647], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 1, 2], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [-1, 1, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [100, 2147483647, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, 42, 7], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [0, 7, -1], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse", "args": [100, -2147483648, 2], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse", "args": [-1, 9223372036854775807, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, -1, 7], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [255, 255, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 0, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2, 100, 1], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse", "args": [1, 1, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 2147483647, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 255, 100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [1, 7, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, -1, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 2, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, -100, -100], "ok": 17037200493003864349}
+{"fn": "wrap_bitmap_parse", "args": [255, 7, 100], "ok": 5657114027585803158}
+{"fn": "wrap_bitmap_parse", "args": [100, -2147483648, -100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [255, 255, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [100, 255, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [1, 7, -100], "ok": 17950220005846183088}
+{"fn": "wrap_bitmap_parse", "args": [100, 1, -100], "ok": 16042931279356593545}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 2147483647, -1], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 9223372036854775807, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -1, 1], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse", "args": [255, 2147483647, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 1, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, 100], "ok": 528832197911059445}
+{"fn": "wrap_bitmap_parse", "args": [2, 9223372036854775807, 255], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [1, 2147483647, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2, 42], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [2, 9223372036854775807, 0], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [2, 9223372036854775807, 9223372036854775807], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [0, 255, 100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [-1, -100, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 100, -2147483648], "ok": 14068127772735088282}
+{"fn": "wrap_bitmap_parse", "args": [7, 42, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 100, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2147483647, 9223372036854775807], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, -1, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, -2147483648, -1], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -2147483648, 42], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 2147483647, 2], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 100], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 1, 255], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 255], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [1, 100, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [7, 9223372036854775807, 100], "ok": 1306053307073638953}
+{"fn": "wrap_bitmap_parse", "args": [1, 42, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-1, 2, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 42, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 9223372036854775807, -1], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [255, -100, 100], "ok": 4430085314626894611}
+{"fn": "wrap_bitmap_parse", "args": [2, -100, 1], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 0, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-100, 7, -2147483648], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [42, -100, 9223372036854775807], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 2147483647, 2147483647], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [0, 2147483647, 7], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 9223372036854775807, 42], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2, 2147483647], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 42, 2147483647], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [1, 100, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 2, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 9223372036854775807, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [1, -1, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [1, 255, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 100, -1], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse", "args": [100, 7, -100], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse", "args": [42, 2, 0], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, -100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [1, -2147483648, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, -100], "ok": 17950220005846183088}
+{"fn": "wrap_bitmap_parse", "args": [1, -100, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [7, 1, -100], "ok": 4251381203017528515}
+{"fn": "wrap_bitmap_parse", "args": [1, 7, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, 255, 9223372036854775807], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [7, -100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, -2147483648, 2147483647], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 9223372036854775807], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [-1, 7, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 7, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [7, -2147483648, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, -1, 255], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [255, -1, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-1, 2147483647, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [1, -1, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-1, 0, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-100, -100, 2], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 7], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [7, -100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 42, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [2, -100, 255], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse", "args": [-100, 9223372036854775807, 100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [42, 0, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-100, 42, -100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse", "args": [255, 2147483647, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, -100, -2147483648], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, 100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [-1, 9223372036854775807, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [-100, -2147483648, 9223372036854775807], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [1, 100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [255, 0, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -2147483648, -2147483648], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, -100], "ok": 528832197911059445}
+{"fn": "wrap_bitmap_parse", "args": [-100, 2147483647, 0], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [42, 42, 9223372036854775807], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 1, 9223372036854775807], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [1, -100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 0, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [7, 9223372036854775807, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, -2147483648, 2], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [-100, 7, 2], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, -2147483648, -1], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse", "args": [100, 9223372036854775807, 2], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse", "args": [7, 2147483647, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 100, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [2, 7, -2147483648], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 9223372036854775807, 1], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [100, -100, 42], "ok": 14895293183354236967}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, 42], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse", "args": [42, 7, -2147483648], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 9223372036854775807, 255], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [-1, 1, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [42, 2147483647, 9223372036854775807], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [100, 42, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 100, 0], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse", "args": [42, 1, 2147483647], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [7, 2147483647, 100], "ok": 1306053307073638953}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, -1, -100], "ok": 11090239370383076500}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, 255, 100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 255, -100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 100, 9223372036854775807], "ok": 14068127772735088282}
+{"fn": "wrap_bitmap_parse", "args": [42, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [-2147483648, 42, 7], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse", "args": [-1, -100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [2, -1, 0], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse", "args": [2147483647, 9223372036854775807, -100], "ok": 5982025394490953990}
+{"fn": "wrap_bitmap_parse", "args": [-7, -2147483648, 0], "ok": 8542759631515898061}
+{"fn": "wrap_bitmap_parse", "args": [-1, -2147483648, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [0, -2147483648, 0], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse", "args": [2147483648, -2147483648, 0], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse", "args": [-2147483649, -2147483648, 0], "ok": 15847740187177623977}
+{"fn": "wrap_bitmap_parse", "args": [9007199254740993, -2147483648, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse", "args": [9223372036854775807, -2147483648, 0], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse", "args": [-9223372036854775808, -2147483648, 0], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parse", "args": [42, -7, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -1, 0], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse", "args": [42, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse", "args": [42, 2147483648, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483649, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, 9007199254740993, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, 9223372036854775807, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -9223372036854775808, 0], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, -7], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, -1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, 2147483648], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, -2147483649], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, 9007199254740993], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, 9223372036854775807], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse", "args": [42, -2147483648, -9223372036854775808], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parselist", "args": [2, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-100, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [100, -1], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [7, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [100, -100], "ok": 17136533846742261312}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-1, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [100, 1], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [1, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [1, 100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [7, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [2, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [100, 0], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist", "args": [42, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [42, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [2, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 255], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 2147483647], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [1, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [1, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [1, -100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, -100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [0, 2], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [42, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [42, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [0, 100], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [1, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [7, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [1, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [0, 1], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [7, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [255, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [100, 255], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 9223372036854775807], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [2, -100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [-100, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [1, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [255, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [7, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [7, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [42, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [255, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [100, 100], "ok": 17136533846742261312}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [0, -100], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist", "args": [7, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [42, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [2, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 0], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [2, 100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [7, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [255, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [1, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [0, 7], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [100, 2147483647], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [7, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [255, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [42, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [0, 2147483647], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [100, -2147483648], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [42, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [7, 100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [100, 2], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [255, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [-1, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [42, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-1, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [255, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [0, 0], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist", "args": [1, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [255, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, -100], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist", "args": [100, 7], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [7, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [255, 255], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist", "args": [0, 9223372036854775807], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 100], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist", "args": [42, -100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [255, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [255, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 255], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-100, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [100, 9223372036854775807], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [255, 100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 2], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, -1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, -2147483648], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [100, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist", "args": [7, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [0, -1], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [1, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-1, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 42], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [1, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483648, 7], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist", "args": [42, 100], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist", "args": [2147483647, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [0, -2147483648], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [9223372036854775807, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [0, 42], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist", "args": [42, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-100, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-7, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [2147483648, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [-2147483649, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [9007199254740993, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist", "args": [-9223372036854775808, 7], "ok": 13492476735082914302}
+{"fn": "wrap_bitmap_parselist", "args": [2, -7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2, 2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist", "args": [2, -2147483649], "ok": 9695405249524287019}
+{"fn": "wrap_bitmap_parselist", "args": [2, 9007199254740993], "ok": 15228823570898869563}
+{"fn": "wrap_bitmap_parselist", "args": [2, -9223372036854775808], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 100], "ok": 1980388666977352875}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 9223372036854775807, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 100, -1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 2147483647, 9223372036854775807], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 9223372036854775807, 100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 9223372036854775807, 1], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 9223372036854775807, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2147483647, 100], "ok": 5982025394490953990}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2147483647, -100], "ok": 2710777712405669749}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 2, -100], "ok": 4251381203017528515}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 2147483647, 2147483647], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse_user", "args": [2, -2147483648, -100], "ok": 16225229583785310976}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 2147483647, -100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 100, -100], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 1, 1], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 2147483647, -2147483648], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 7, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -2147483648, 42], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -1, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2147483647, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 9223372036854775807, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 9223372036854775807, 2147483647], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 100, 1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 1, 1], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 1, 1], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 1, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 2147483647, -2147483648], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 1, 255], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 100, -100], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 1, 1], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 1, 255], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, 255], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 42, 9223372036854775807], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, -100, 100], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 7, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -1, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -1, -1], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 7, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 42, -100], "ok": 1306053307073638953}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 255, 2], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 42, -1], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse_user", "args": [1, -100, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -1, 0], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 2147483647, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 100, 42], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 7, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -2147483648, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 9223372036854775807, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 2147483647, -1], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 0, 2147483647], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 0, -100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -2147483648, 7], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 9223372036854775807, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 42, -2147483648], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 9223372036854775807, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 0, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -1, 100], "ok": 11090239370383076500}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 7, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 42, 9223372036854775807], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -100, 7], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -2147483648, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -2147483648, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 1, -1], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -1, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -100, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 42, 7], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 255, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -2147483648, 1], "ok": 6514948681821882882}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -100, -1], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [1, -2147483648, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 100, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 1, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 42, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 1, 255], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 7, -100], "ok": 17234611202061503437}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2147483647, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 2147483647, 42], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 9223372036854775807, 1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -2147483648, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 255, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 100, 0], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 7, -2147483648], "ok": 7696795438212184352}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 9223372036854775807, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2147483647, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 1, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -2147483648, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 42, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 2, 42], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 42, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 0, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 9223372036854775807, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 7, 0], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 255, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 0, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -2147483648, 2], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -100, -2147483648], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [100, -2147483648, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 42, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -100, -100], "ok": 4430085314626894611}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 9223372036854775807, -100], "ok": 5982025394490953990}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -100, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -1, 100], "ok": 4251381203017528515}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -2147483648, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 42, 100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 0, 7], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 0, 100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 0, 100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -2147483648, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 100, -2147483648], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 1, 2147483647], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 1, 7], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 0, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 9223372036854775807, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 0, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -1, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, -100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 7, 255], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, -100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 0, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 255, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 1, 100], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 0, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 2147483647, 1], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -100, 2], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 0, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 7, -100], "ok": 5657114027585803158}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 7, 2], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -1, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -2147483648, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 42, 1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 1, -100], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -2147483648, -2147483648], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 100, 42], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 255, 2147483647], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 0, -100], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [1, -1, 100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 255, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -100, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, -100, 100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 0, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -1, 2147483647], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 7, 1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [2, -100, 42], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -1, -1], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 1, -1], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -2147483648, -100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 7, 7], "ok": 3043459346283721503}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, -1, 2147483647], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 9223372036854775807, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 2, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -1, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 100, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 9223372036854775807, -2147483648], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 2147483647, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 42, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 2147483647, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 9223372036854775807, 7], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 255, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -1, -100], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [100, -100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -100, -100], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 42, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 100, 100], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 255, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 0, 100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 1, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 1, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -1, 1], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -2147483648, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 255, 1], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 2147483647, -1], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 42, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 1, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 7, 100], "ok": 16708438689997256450}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -2147483648, 1], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -100, 0], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -100, 42], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 7, 100], "ok": 17950220005846183088}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 7, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -1, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -1, -100], "ok": 11090239370383076500}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 0, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2147483647, 1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 100, 100], "ok": 1943434982031324433}
+{"fn": "wrap_bitmap_parse_user", "args": [1, -100, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 42, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 0, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2147483647, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 100, -100], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 1, -100], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 42, -100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 42, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -1, 7], "ok": 9332376839601607512}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 42, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, -100, 9223372036854775807], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 9223372036854775807, 42], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 2147483647, 7], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 1, 100], "ok": 1562171668423197607}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 7, 2147483647], "ok": 18233153171083265650}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 42, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 2, 9223372036854775807], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 255, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 1, -100], "ok": 9537103270245746036}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 9223372036854775807, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 42, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 2, 0], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 7, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, -100, 1], "ok": 3876703726402884639}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 9223372036854775807, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 0, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 2, -100], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 255, 100], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 2, -100], "ok": 16042931279356593545}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 9223372036854775807, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -2147483648, 2], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 9223372036854775807, -2147483648], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 7, -100], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -2147483648, 42], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 100, -1], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [42, -1, 0], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, -2147483648, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 9223372036854775807, 2], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 42, 100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -100, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 9223372036854775807, 100], "ok": 1306053307073638953}
+{"fn": "wrap_bitmap_parse_user", "args": [100, -1, 2], "ok": 16801134941661128149}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 9223372036854775807, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 42, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 2147483647, 42], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 100, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 2147483647, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 9223372036854775807, 255], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [7, 2147483647, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, -100, 7], "ok": 1356408578344053637}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, 42, 1], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -100, 1], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 9223372036854775807, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 1, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 7, 255], "ok": 16892760013233977640}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 2147483647, 0], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 1, 1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -2147483648, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, -2147483648, -100], "ok": 18159621721649718519}
+{"fn": "wrap_bitmap_parse_user", "args": [100, -1, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [2, 255, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483648, -100, 1], "ok": 14068127772735088282}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 0, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [7, -100, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 9223372036854775807, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [1, 2, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 7, 2], "ok": 16708438689997256450}
+{"fn": "wrap_bitmap_parse_user", "args": [100, 2147483647, 100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 9223372036854775807, -1], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 1, 100], "ok": 14916404719820615377}
+{"fn": "wrap_bitmap_parse_user", "args": [0, -100, 2], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parse_user", "args": [-100, 2147483647, 7], "ok": 18380149466860125626}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 255, -1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 100, 2147483647], "ok": 3687021389479308836}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 255, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [42, 2, 42], "ok": 6070567636772245243}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483647, 2147483647, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 0, -1], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parse_user", "args": [-7, 2147483647, 100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [-1, 2147483647, 100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [0, 2147483647, 100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [2147483648, 2147483647, 100], "ok": 17183500134135882882}
+{"fn": "wrap_bitmap_parse_user", "args": [-2147483649, 2147483647, 100], "ok": 1306053307073638953}
+{"fn": "wrap_bitmap_parse_user", "args": [9007199254740993, 2147483647, 100], "ok": 1980388666977352875}
+{"fn": "wrap_bitmap_parse_user", "args": [9223372036854775807, 2147483647, 100], "ok": 8805060754626969719}
+{"fn": "wrap_bitmap_parse_user", "args": [-9223372036854775808, 2147483647, 100], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -7, 100], "ok": 5657114027585803158}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -1, 100], "ok": 14916404719820615377}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483648, 100], "ok": 18126522569433187883}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -2147483649, 100], "ok": 16771462112704940058}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 9007199254740993, 100], "ok": 14771482111330056691}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 9223372036854775807, 100], "ok": 1980388666977352875}
+{"fn": "wrap_bitmap_parse_user", "args": [255, -9223372036854775808, 100], "ok": 18126522569433187883}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, -7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, -2147483649], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 9007199254740993], "ok": 127157425593419757}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, 9223372036854775807], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parse_user", "args": [255, 2147483647, -9223372036854775808], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 42, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 9223372036854775807, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -1, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -1, 7], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 7, 0], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -1, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 100, 2], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 2, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 42, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 0, 42], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, -100, 2147483647], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 2147483647, 100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 1, -2147483648], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 2147483647, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 255, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 42, 100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 255, 2], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 0, -2147483648], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 2147483647, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 9223372036854775807, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, 100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -2147483648, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 42, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -2147483648, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 42, 2147483647], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, -2147483648, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, -2147483648, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 100, 1], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, -2147483648, -1], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, -2147483648, 100], "ok": 13563305744360733175}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 1, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 7, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 7, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 1, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 0, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 7, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 100, 0], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 0, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 2147483647, 100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 1, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 2147483647, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 1, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -1, 2], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, -1, 2147483647], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 100, 2147483647], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 255, 0], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -100, 2147483647], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 7, 100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, -100, -1], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -2147483648, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 7, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 2, -100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 9223372036854775807, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -100, 0], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 0, 7], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 0, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 255, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -2147483648, -100], "ok": 17076312391379792109}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 2, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -100, 42], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, -100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 9223372036854775807, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2, 2147483647], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 1, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 7, -1], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 42, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 100, 0], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 9223372036854775807, 0], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 7, -1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -100, -1], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -100, 42], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -2147483648, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 1, 1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 2, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 255, 100], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 0, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 2147483647, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -100, -2147483648], "ok": 17136533846742261312}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 0, 1], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -1, -1], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -2147483648, 9223372036854775807], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 2, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 0, 7], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 1, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 9223372036854775807, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -100, -100], "ok": 13557581599583088023}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 42, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, -1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 2147483647, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, -1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 255, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -1, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2, -100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 7, 100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, -100, 42], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 9223372036854775807, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, -1, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, -2147483648, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -1, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 100, 7], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 42, 42], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -2147483648, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 42, 2], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -1, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 2147483647, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -1, -100], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -1, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 0, -2147483648], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2147483647, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -100, 9223372036854775807], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 0, 7], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 100, 7], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2, 2], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 255, 100], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -2147483648, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 2, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 9223372036854775807, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 7, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 42, -1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 0, 2], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -1, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 9223372036854775807, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 1, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -2147483648, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 100, 2147483647], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 42, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -1, 0], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 2147483647, -2147483648], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 2147483647, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 2147483647, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 0, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -100, 42], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 255, 42], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -100, 2147483647], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, -100, 0], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, -1, 100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 1, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2147483647, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 0, 0], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 0, 42], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, -100, 42], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -1, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 9223372036854775807, 100], "ok": 13563305744360733175}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 100, 2], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -1, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 100, 7], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 7, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 42, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 2147483647, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 0, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 42, 100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 2, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 255, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 2147483647, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 0, 100], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 255, -1], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 2147483647, -2147483648], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 9223372036854775807, 2], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -2147483648, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -100, 255], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 255, 1], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 255, -2147483648], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -2147483648, 100], "ok": 16512051079892772573}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 2, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 9223372036854775807, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2147483647, 42], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -100, -100], "ok": 5289402942954461461}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -100, -2147483648], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 7, 100], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -100, 7], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 2, 9223372036854775807], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 255, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, -2147483648, -100], "ok": 16512051079892772573}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 42, 100], "ok": 16512051079892772573}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, -2147483648, 100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 7, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -100, 0], "ok": 10503304643328329563}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 7, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -1, 0], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 9223372036854775807, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 255, -100], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 7, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, -1, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 100, 0], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 2, 0], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 2, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 2, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 2147483647, 0], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 1, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 255, 2], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2, 100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 1, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 42, -1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 9223372036854775807, 100], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 2, 1], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 42, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 1, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 9223372036854775807, 100], "ok": 16512051079892772573}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -100, 100], "ok": 13557581599583088023}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 2147483647, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 255, 7], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -1, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 9223372036854775807, 2147483647], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 255, -2147483648], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 42, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 1, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 2147483647, -1], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -100, -100], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 100, 0], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 42, 100], "ok": 18210553895506433357}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, -1, 100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 9223372036854775807, 2147483647], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -1, -100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 42, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, -100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 1, 9223372036854775807], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, -2147483648, -100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, -2147483648, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 100, -2147483648], "ok": 17136533846742261312}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 255, 2], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 2, -100], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 2147483647, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2147483647, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -1, 42], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 2147483647, 0], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 9223372036854775807, 100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 9223372036854775807, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 9223372036854775807, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, -100, 1], "ok": 11255847078918253973}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -1, 2], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 7, 7], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 255, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 7, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 42, -100], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 0, 0], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, -2147483648, 2], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 0, 9223372036854775807], "ok": 18438476012032240315}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 2, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -2147483648, 0], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, -1, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 0, 7], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, -2147483648, 100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, -2147483648, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 0, 2147483647], "ok": 251237667975573260}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 2, 2], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -100, 1], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 9223372036854775807, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -1, 9223372036854775807], "ok": 18139246820581955836}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, -100, 100], "ok": 5289402942954461461}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 9223372036854775807, -2147483648], "ok": 887042719386914856}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 2147483647, -100], "ok": 18210553895506433357}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, -2147483648, 1], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, -1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, 2, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 2, 7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [0, 7, -100], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 100, -1], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 42, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [9223372036854775807, 7, -2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483648, 100, -1], "ok": 14189344726525610388}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483647, 2147483647, 9223372036854775807], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [100, 42, -100], "ok": 5273436608995419311}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 0, -2147483648], "ok": 3750849367802867744}
+{"fn": "wrap_bitmap_parselist_user", "args": [-100, 100, -1], "ok": 2410875565175280556}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 42], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 100, 100], "ok": 17727131822823450911}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 42, 1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 0], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [42, -1, 2147483647], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [2, 2147483647, -2147483648], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [1, 7, 42], "ok": 8456314986279742963}
+{"fn": "wrap_bitmap_parselist_user", "args": [255, 9223372036854775807, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 2, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [-7, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-1, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [2147483648, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-2147483649, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [9007199254740993, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [-9223372036854775808, 1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -7, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -1, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 0, 255], "ok": 16072864479716406133}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 2147483648, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -2147483649, 255], "ok": 6053109363311962277}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 9007199254740993, 255], "ok": 12792987984627662325}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 9223372036854775807, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, -9223372036854775808, 255], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, -7], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, -1], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 2147483648], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, -2147483649], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 9007199254740993], "ok": 10709802748483461485}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, 9223372036854775807], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_parselist_user", "args": [7, 1, -9223372036854775808], "ok": 1205212846723875668}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -2147483648, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, -100, -1, 100], "ok": 2884151166163013068}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 9223372036854775807, 0, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -100, 100, 7], "ok": 10382328490070988018}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -100, -1, 255], "ok": 3724725573247099769}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 255, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -2147483648, -1, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 2, -100, 255], "ok": 8607212128124289591}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 1, 100, 7], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -100, 2, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -1, -2147483648, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 1, 9223372036854775807, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 2147483647, 9223372036854775807, 2], "ok": 11223097622155877581}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 2147483647, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 42, 7, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, -1, 100, 255], "ok": 8607212128124289591}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 7, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -100, 1, 255], "ok": 3724725573247099769}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 42, 7, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 42, 7, 7], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, 7, 2], "ok": 11263311160438119245}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 255, 42, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 100, 7, 7], "ok": 12558771968021084270}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 100, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 7, 0, 9223372036854775807], "ok": 4390010786368907895}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 255, 0, 42], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 2, 2, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 42, 0, 255], "ok": 921485088846508275}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 9223372036854775807, -1, 2147483647], "ok": 15824733082458202186}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2, 2147483647, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -2147483648, 2147483647, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 7, 100, 7], "ok": 4390010786368907895}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 255, -1, 7], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 0, -1, -1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 2, 7, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 9223372036854775807, 9223372036854775807, 1], "ok": 5952099392133862678}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 2147483647, 9223372036854775807, 2], "ok": 11222136648993010392}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 2147483647, -1, 255], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 255, 9223372036854775807, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2, 255, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 2, -1, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 255, -1, 9223372036854775807], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 255, 2147483647, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -1, 7, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -2147483648, 2147483647, -100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 100, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -100, 7, 2147483647], "ok": 16720206440554639123}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 0, 7, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -100, 100, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, -1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -100, 2147483647, -2147483648], "ok": 16287815781752560118}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 7, -1, 255], "ok": 2413675903492015948}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 0, 2, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -1, 9223372036854775807, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 0, 100, 42], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 0, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -100, -2147483648, -100], "ok": 9514799730699836093}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 9223372036854775807, 255, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -100, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, -2147483648, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 2, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 9223372036854775807, -100, 100], "ok": 921485088846508275}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 0, -1, 2], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, 0, 7], "ok": 18107212018449279530}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 1, 42, 2147483647], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 0, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 0, -100, -100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -1, -100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 255, -1, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -2147483648, -100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -2147483648, 100, 9223372036854775807], "ok": 6494761320529096964}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 42, 42, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 9223372036854775807, 42, 9223372036854775807], "ok": 8389666994268147206}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -1, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -100, -1, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -1, 100, 100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -1, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 100, -1, 255], "ok": 3724725573247099769}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -100, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 255, 255, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 7, 255, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 100, 9223372036854775807, -2147483648], "ok": 2115114914500682452}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -2147483648, 7, 42], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -1, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, -100, 2147483647, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -100, 7, -100], "ok": 16720206440554639123}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 0, 42, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 2147483647, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 42, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -2147483648, -2147483648, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 2, 100, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2147483647, 9223372036854775807, 2147483647], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -100, 100, 7], "ok": 10382328490070988018}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 0, 0, 100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 2, -2147483648, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 7, 0, 255], "ok": 4390010786368907895}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -100, 0, 100], "ok": 6763652462483563378}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -2147483648, 1, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 42, 100, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 1, 0, -100], "ok": 8607212128124289591}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 0, 0, 2147483647], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2, 100, -100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -100, -1, 100], "ok": 14421843982055958061}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 42, -1, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 9223372036854775807, -1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 255, 255, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 9223372036854775807, 2147483647, 42], "ok": 8607212128124289591}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 42, 2, 255], "ok": 8389666994268147206}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2, 1, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 2147483647, -1, 9223372036854775807], "ok": 8905105166957079862}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 9223372036854775807, 2, -100], "ok": 8389666994268147206}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 0, -100, 100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 2147483647, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -2147483648, 7, 2147483647], "ok": 9645066435188274714}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 1, -100, 42], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, -2147483648, -1, 2147483647], "ok": 15824733082458202186}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 42, 0, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -2147483648, -1, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, -1, 100, -100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2147483647, 42, 2147483647], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 255, -2147483648, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 42, 0, 2], "ok": 11216502751411192578}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 2147483647, 2, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 7, 0, 255], "ok": 3762019222523436840}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 9223372036854775807, 7, 100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 2, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 9223372036854775807, 9223372036854775807, 2], "ok": 11263269378996247227}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 100, 255, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 0, -100, 100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -1, 7, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 9223372036854775807, 0, 100], "ok": 4581343031381213036}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 2, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 2147483647, 7, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 7, -1, 100], "ok": 2413675903492015948}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2147483647, 1, 9223372036854775807], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 2, 2, 7], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 2147483647, 2, 2147483647], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 42, 2, 2147483647], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 1, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 2147483647, 2, 255], "ok": 8389666994268147206}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 1, 7, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, 7, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 255, 100, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, -2147483648, 100, 7], "ok": 12536347779352258939}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 7, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -1, 7, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -2147483648, -2147483648, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 100, -2147483648, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 1, 0, -1], "ok": 5952102690668747311}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 2147483647, 100, -2147483648], "ok": 7138058086236237539}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 0, -100, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 0, 9223372036854775807, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -100, 100, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 100, -2147483648, 2], "ok": 11263229796577631631}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 1, -2147483648, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -2147483648, 0, -100], "ok": 6494761320529096964}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 7, 100, 100], "ok": 3762019222523436840}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 100, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -2147483648, 1, 100], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 0, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 42, 0, 2147483647], "ok": 7138058086236237539}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 255, -2147483648, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 255, 100, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 9223372036854775807, -1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2, 42, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -2147483648, 9223372036854775807, 100], "ok": 9645066435188274714}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 42, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 7, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 1, -100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 100, -2147483648, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 2147483647, -1, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -1, 9223372036854775807, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 2, 2147483647, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -1, 2147483647, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 2, 2, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 0, 1, -100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 100, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -1, 2147483647, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 42, -1, 9223372036854775807], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -2147483648, -100, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 255, 2147483647, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 9223372036854775807, 2147483647, 1], "ok": 5952102690668747311}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 255, -100, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 7, 1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, -2147483648, 2, 255], "ok": 15392835955080508569}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 1, -1, 42], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 2147483647, -2147483648, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 2147483647, 2147483647, 7], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 255, -1, 100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 255, 2147483647, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 100, 9223372036854775807, 42], "ok": 7954402387811759694}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 100, -1, -2147483648], "ok": 3496837528146814603}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 0, 2147483647, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2147483647, 0, -2147483648], "ok": 6494761320529096964}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 1, 2147483647, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, 42, 2], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, -1, -100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2147483647, 42, 9223372036854775807], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -1, 42, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -100, 100, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 42, 42, 2], "ok": 11263229796577631631}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 42, 2147483647, 2147483647], "ok": 4238055284463913866}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 2, 255, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 0, -1, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 42, 2, 100], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 42, 7, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 1, 1, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 42, -2147483648, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 100, 0, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 7, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 2147483647, 255, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, -2147483648, 100], "ok": 8549402887569570173}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -2147483648, 1, -100], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 7, 1, -2147483648], "ok": 2413675903492015948}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 1, 2147483647, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2, 100, 7], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -2147483648, -100, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, 42, 9223372036854775807], "ok": 6840810423337389741}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2, 2147483647, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 9223372036854775807, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, 9223372036854775807, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 0, -100, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 42, -100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -2147483648, 2147483647, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -1, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 2, -2147483648, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -2147483648, 0, 2147483647], "ok": 6494761320529096964}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 9223372036854775807, 2147483647, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 7, 0, 7], "ok": 6484059972230409714}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 9223372036854775807, -2147483648, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -2147483648, 7, 2147483647], "ok": 9645066435188274714}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -1, 2147483647, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 100, 9223372036854775807, 9223372036854775807], "ok": 12558771968021084270}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 42, 0, 1], "ok": 5952100491645490889}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 2147483647, 0, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, -2147483648, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, -100, 255, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 100, 2, 2147483647], "ok": 17894084167994811104}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 9223372036854775807, -2147483648, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 255, -2147483648, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 2, 100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 2147483647, -1, -100], "ok": 16445072045372838481}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, -2147483648, 255, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 42, 0, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, -1, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 2, -1, 1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 7, 9223372036854775807, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 255, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 100, 42], "ok": 7954402387811759694}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, -1, 0, -2147483648], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 42, 2, -2147483648], "ok": 14772496992165872274}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -1, 2, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, 255, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 100, 2, 9223372036854775807], "ok": 1485913224447773850}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 0, 42, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 0, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 42, 42, -2147483648], "ok": 15392835955080508569}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, -1, -100, 2], "ok": 11223097622155877581}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 7, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -2147483648, 2, -2147483648], "ok": 8389666994268147206}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 7, 1, 42], "ok": 436641165481480415}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, 100, 255], "ok": 3846187634300819399}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 2, -2147483648, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 42, 0, 255], "ok": 6494761320529096964}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 7, 42, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, -1, 9223372036854775807, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 2147483647, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -100, 1, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 2, 42, 7], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 42, 100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 0, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 100, 9223372036854775807, 255], "ok": 16839830078998221141}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, 7, 9223372036854775807, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 9223372036854775807, 42, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [42, 9223372036854775807, 2147483647, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 2147483647, 42, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483648, 255, -2147483648, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 0, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, -100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 2, 1, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 1, 2147483647, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, 7, 42, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -2147483648, 2147483647, 7], "ok": 9645066435188274714}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [7, 42, 100, 42], "ok": 7958193503905074322}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2, -2147483648, 1, -100], "ok": 15824733082458202186}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, -100, -2147483648, 7], "ok": 15728720112550083690}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-100, -100, 100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, -100, 42, 7], "ok": 13294456380180672306}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, -100, 7, 255], "ok": 16839830078998221141}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, -100, 0, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [100, 7, -1, 7], "ok": 2413675903492015948}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [1, 1, 100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483647, 42, 2, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-7, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-1, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [0, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [2147483648, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-2147483649, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9007199254740993, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [9223372036854775807, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [-9223372036854775808, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -7, 0, 2], "ok": 11223055840714005563}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -1, 0, 2], "ok": 11223097622155877581}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 0, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 2147483648, 0, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -2147483649, 0, 2], "ok": 11223055840714005563}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 9007199254740993, 0, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 9223372036854775807, 0, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, -9223372036854775808, 0, 2], "ok": 11223033850481441343}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, -7, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, -1, 2], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 2147483648, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, -2147483649, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 9007199254740993, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 9223372036854775807, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, -9223372036854775808, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, -7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, -1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, 2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, -2147483649], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, 9007199254740993], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_bitmask_to_buf", "args": [255, 255, 0, -9223372036854775808], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -1, 7, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 7, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2, 1, -2147483648], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 2, 0, 1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 9223372036854775807, 2, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -1, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 100, 2, 2], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 2, 1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -100, 9223372036854775807, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 255, 2147483647, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -1, -1, 2147483647], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2147483647, 2, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 255, 1, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 100, -2147483648, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -100, 42, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 255, -1, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 2147483647, 1, 42], "ok": 1067471668350424597}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 1, 100, 2], "ok": 11223097622155877581}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 0, 7, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 9223372036854775807, 2147483647, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 2147483647, 1, 100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 255, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -1, 2, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -100, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 2, 2147483647, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 7, 0, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 100, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -1, 2, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 2147483647, 42, 255], "ok": 12675326287315363143}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -2147483648, 2, 7], "ok": 3393027374995455852}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, -100, 42, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 7, -1, -1], "ok": 5952089496529208779}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, -2147483648, 2147483647, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2, 2147483647, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -1, 2, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 7, 1, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 255, 100, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 255, 1, -2147483648], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 0, 42, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 0, 2, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2147483647, 2147483647, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, -1, 100, 2147483647], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 42, 0, 255], "ok": 6728232793206534602}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -1, 9223372036854775807, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 100, 0, -100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 0, -1, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 42, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -2147483648, 2, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 100, -2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -1, 7, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 2, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 255, 100, -100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -1, 7, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 2, 100, -2147483648], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 9223372036854775807, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 9223372036854775807, 7, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2, 0, 2147483647], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -100, -1, 2], "ok": 11210666543689783940}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 100, 9223372036854775807, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 255, 2147483647, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 1, 255, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 1, 7, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 255, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -100, 42, -2147483648], "ok": 10763884947560144606}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 255, 2, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 2147483647, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 0, -2147483648, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 1, 100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -1, -2147483648, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 0, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2, 1, 42], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -100, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 100, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -2147483648, 2, -100], "ok": 12047334723469892088}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -100, 9223372036854775807, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -100, 100, 100], "ok": 7810784446447656611}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2147483647, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 100, 1, 1], "ok": 5952089496529208779}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, 9223372036854775807, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 100, 7, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 7, 9223372036854775807, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 7, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 255, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -1, 255, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -2147483648, 1, -100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2, -100, 9223372036854775807], "ok": 8607212128124289591}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 1, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 9223372036854775807, 9223372036854775807, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 42, 1, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 42, 0, 7], "ok": 15600908239485916063}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 7, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 42, 7, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 100, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 2147483647, 7, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -1, -2147483648, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2, -1, 7], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 42, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 1, 42, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2, 2147483647, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 42, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -100, -1, 9223372036854775807], "ok": 2315939548301133068}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 1, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 100, 1, -2147483648], "ok": 2097014414527854012}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 42, 100, 2147483647], "ok": 6889739000784714478}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 255, -2147483648, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 42, 2147483647, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -2147483648, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -2147483648, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 2147483647, 2, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 255, -100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 100, 0, -100], "ok": 2356215986952371969}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2147483647, 2, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 2147483647, -1, 7], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 42, -1, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 100, 9223372036854775807, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 7, 7, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 7, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 2147483647, -100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -1, 1, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, -2147483648, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 9223372036854775807, 2, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 1, 2147483647, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -100, 1, 7], "ok": 2097014414527854012}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 2, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 9223372036854775807, 42, -1], "ok": 5952099392133862678}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -100, 7, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, -100, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -1, 100, 1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 0, 1, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -100, 2147483647, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -100, 0, -1], "ok": 5952102690668747311}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 9223372036854775807, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 1, 2147483647, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 42, 42, -1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -100, 1, 2147483647], "ok": 12410034023774740760}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 0, 1, 9223372036854775807], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 100, -2147483648, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2147483647, 0, -100], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 0, -1, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 100, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -2147483648, -2147483648, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 1, 42, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 7, 42, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 0, 1, -2147483648], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 1, 0, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 255, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 0, -100, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 0, 0, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 42, 2147483647, 2147483647], "ok": 3131669392307920789}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -1, -1, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -1, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 0, 7, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 2147483647, 2147483647, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -2147483648, 255, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -1, 0, 2147483647], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 2, 7, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 2, 42, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 7, 255, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2, 1, -1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, 2, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -1, -2147483648, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -2147483648, 2, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -1, 100, 1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -2147483648, 2, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -100, -1, 9223372036854775807], "ok": 2097014414527854012}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -2147483648, 100, -100], "ok": 7510077963699350773}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -1, 2147483647, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 100, 2, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 100, 42, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 7, -1, 2147483647], "ok": 7077544806138782320}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 2, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 7, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 2147483647, 9223372036854775807, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 100, 9223372036854775807, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 0, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 2, 1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -1, 7, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 9223372036854775807, 255, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -1, 2, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, -1, 255, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, -2147483648, -100, 7], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 1, 9223372036854775807, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -2147483648, 0, -1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 42, 9223372036854775807, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 7, 0, -1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 7, -1, 9223372036854775807], "ok": 7077544806138782320}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 1, -2147483648, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 100, 42, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -2147483648, 1, 100], "ok": 7812736449394018298}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 255, 2, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 100, 2147483647], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 100, 100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 100, -100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 255, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -2147483648, 42, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 0, 100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, 7, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 1, 2, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2147483647, -2147483648, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 7, 42, -100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 9223372036854775807, 42, -2147483648], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2147483647, 42, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 100, 2147483647, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 42, -100, 255], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 100, 2, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 1, -1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, 9223372036854775807, 2, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -100, 100, 7], "ok": 2356215986952371969}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 42, 9223372036854775807, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 7, -1, 9223372036854775807], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -1, 7, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -100, 9223372036854775807, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, -2147483648, 100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 100, 1, 255], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2147483647, -100, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -2147483648, 2147483647, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 7, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 42, 42, 100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 7, 42, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 7, -100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 0, 2147483647, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -2147483648, 255, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, 0, 1, 2147483647], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -100, 42, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -1, -2147483648, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -2147483648, 1, -2147483648], "ok": 7812736449394018298}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 7, 255, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 1, 2, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 42, 9223372036854775807, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 100, 2, -2147483648], "ok": 8903249063684112617}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 9223372036854775807, 2, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 100, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 100, 0, 1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 9223372036854775807, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -100, 0, -1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -100, 0, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 9223372036854775807, 2147483647, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 42, -2147483648, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 7, -1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 9223372036854775807, 100, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 1, 2147483647, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 42, -1, 2147483647], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -2147483648, 2, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -2147483648, -100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, -1, 100, -2147483648], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -1, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 42, 2, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2, 2147483647, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 0, 2, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 2147483647, -100, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 0, 2147483647, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 1, 0, 42], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 1, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 100, 7, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2147483647, 9223372036854775807, 255], "ok": 2129514294669240723}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 2147483647, 100, 9223372036854775807], "ok": 15600908239485916063}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, -100, 255, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 42, 1, 255], "ok": 8433075412308654593}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, 2, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483648, 100, 1, 42], "ok": 1063691547373392079}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 255, 1, -100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 2, 1, -1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 1, 0, -100], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -2147483648, 100, -1], "ok": 5952101591157119100}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 100, 100, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -100, 0, 2], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 100, 9223372036854775807, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 9223372036854775807, 42, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 100, 1, 9223372036854775807], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, -2147483648, 42, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 100, -1, 1], "ok": 5952130178459452586}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -2147483648, -1, 1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 42, 255, 1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 7, 1, -2147483648], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 1, 7, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 42, 100, 2147483647], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, 255, 1, -1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 0, 9223372036854775807, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 9223372036854775807, 7, -2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2147483647, -1, 100], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, -1, 0, 255], "ok": 7979220564278818536}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 7, 1, 9223372036854775807], "ok": 7077544806138782320}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [255, 2, 100, -2147483648], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 255, -2147483648, 255], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2, 2147483647, 255, 7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-100, 255, 0, 9223372036854775807], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, 9223372036854775807, 7, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, -100, 1, -1], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, -1, 2, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [1, -1, 9223372036854775807, 100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483647, 0, 42, -100], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -100, -100, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [100, 0, -100, 7], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [42, -2147483648, -2147483648, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 42, 255, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [7, 7, 255, 2], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -2147483648, -2147483648, 2147483647], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2, 1, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-7, -100, 9223372036854775807, 42], "ok": 12932346725223057648}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [0, -100, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [2147483648, -100, 9223372036854775807, 42], "ok": 7307243037755470776}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-2147483649, -100, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9007199254740993, -100, 9223372036854775807, 42], "ok": 435651605016279740}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [9223372036854775807, -100, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-9223372036854775808, -100, 9223372036854775807, 42], "ok": 1060849309815034319}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -7, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -1, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 0, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 2147483648, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -2147483649, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9007199254740993, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, 9223372036854775807, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -9223372036854775808, 9223372036854775807, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, -7, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, -1, 42], "ok": 5952119183343170476}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 0, 42], "ok": 11182910472152712981}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 2147483648, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, -2147483649, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9007199254740993, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, -9223372036854775808, 42], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, -7], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, -1], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, 0], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, 2147483648], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, -2147483649], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, 9007199254740993], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, 9223372036854775807], "ok": 12161962213042174405}
+{"fn": "wrap_bitmap_print_list_to_buf", "args": [-1, -100, 9223372036854775807, -9223372036854775808], "ok": 12161962213042174405}
