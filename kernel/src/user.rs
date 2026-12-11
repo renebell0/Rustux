@@ -18380,6 +18380,13 @@ fn stdin_flush_line() {
 /// pushes straight to the ready queue. ISIG turns VINTR/VQUIT into
 /// signals for the blocked reader — echo honors ECHO/ECHOE.
 fn stdin_key(c: u8) {
+    // Debug trigger: 0x1E (RS) dumps the task/socket table. Reachable
+    // from serial and keyboard, fires even under a live desktop where
+    // the stall watchdog's 'nothing runnable' never holds.
+    if c == 0x1e {
+        stall_task_dump(0);
+        return;
+    }
     // kill_fasync analogue — every byte the ldisc receives signals
     // armed owners, canonical mid-line bytes included (Linux's
     // flip-buffer commit fires per receive batch, not per readable
@@ -60038,6 +60045,183 @@ extern "C" fn tick_svc_deferred(_a: u64) -> u64 {
     0
 }
 
+/// Task/socket dump extracted from the stall watchdog — also called
+/// on the debug byte (stdin_key) so a wedge under a live desktop,
+/// where 'nothing runnable' never holds, can still be inspected.
+pub fn stall_task_dump(idle_ticks: u64) {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    crate::log::printk(format_args!(
+        "rustux: task-dump (idle {} ticks)",
+        idle_ticks
+    ));
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s else { continue };
+        if t.state == TaskState::Exited {
+            continue;
+        }
+        let nend = t.name.iter().position(|&b| b == 0).unwrap_or(16);
+        let nm = core::str::from_utf8(&t.name[..nend]).unwrap_or("?");
+        crate::log::printk(format_args!(
+            "  [{i}] pid={} {} {:?} {:?} dl={} pend={:#x} mask={:#x}",
+            t.pid, nm, t.state, t.wait_on, t.wait_deadline, t.pending, t.sigmask
+        ));
+        crate::log::printk(format_args!(
+            "    wptr={:#x} wlen={:#x} wptr2={:#x} wptr3={:#x} itimer0={:?}",
+            t.wait_ptr, t.wait_len, t.wait_ptr2, t.wait_ptr3, t.itimers[0]
+        ));
+        // Per-fd kind tags — what the waiter's table names.
+        // fdi==FDI_NONE (mid-reap) has no table.
+        if t.fdi == FDI_NONE {
+            continue;
+        }
+        for fd in 0..MAX_FDS {
+            let Some(oi) = fdt(t).fds[fd] else { continue };
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            if let Some(Some(o)) = ofds.get(oi as usize) {
+                if let FdKind::Unix(ui) = &o.kind {
+                    match unsafe { &*core::ptr::addr_of!(UNIXSOCKS) }
+                        .get(*ui)
+                        .and_then(|s| s.as_ref())
+                        .map(|k| &k.kind)
+                    {
+                        Some(&UnixKind::Stream { conn, side }) => {
+                            let q = unsafe { &*core::ptr::addr_of!(UNIXCONNS) }[conn]
+                                .as_ref()
+                                .map(|c| {
+                                    (
+                                        c.seq,
+                                        c.r[0].tail - c.r[0].head,
+                                        c.r[1].tail - c.r[1].head,
+                                    )
+                                });
+                            match q {
+                                Some((seq, a, b)) => crate::log::printk(format_args!(
+                                    "    fd[{}]=Unix s{} conn{} side{} seq={} r0q={} r1q={}",
+                                    fd, ui, conn, side, seq, a, b
+                                )),
+                                None => crate::log::printk(format_args!(
+                                    "    fd[{}]=Unix s{} conn{} side{} dead",
+                                    fd, ui, conn, side
+                                )),
+                            }
+                        }
+                        _ => crate::log::printk(format_args!(
+                            "    fd[{}]=Unix s{}",
+                            fd, ui
+                        )),
+                    }
+                } else {
+                    crate::log::printk(format_args!(
+                        "    fd[{}]={}",
+                        fd,
+                        kind_tag(&o.kind)
+                    ));
+                }
+            }
+        }
+        // Poll/Pselect waiters: decode the pollfd array —
+        // which fds it's armed on settles "reply lost"
+        // vs "wrong fd" vs "never sent".
+        if t.state == TaskState::Blocked
+            && matches!(t.wait_on, WaitOn::Poll | WaitOn::Pselect)
+        {
+            if matches!(t.wait_on, WaitOn::Poll) {
+                for j in 0..t.wait_len {
+                    let mut b = [0u8; 8];
+                    if read_task_bytes(t.pml4, t.wait_ptr + j * 8, &mut b) {
+                        let fdi = i32::from_ne_bytes(b[..4].try_into().unwrap());
+                        let ev = u16::from_ne_bytes(b[4..6].try_into().unwrap());
+                        crate::log::printk(format_args!(
+                            "    pollfd[{}] fd={} ev={:#x}",
+                            j, fdi, ev
+                        ));
+                    }
+                }
+            } else {
+                crate::log::printk(format_args!(
+                    "    psel rfd={:#x} wfd={:#x} xfd={:#x} n={}",
+                    t.wait_ptr, t.wait_ptr2, t.wait_ptr3, t.wait_len
+                ));
+            }
+        }
+    }
+    let conns = unsafe { &*core::ptr::addr_of!(UNIXCONNS) };
+    for (i, c) in conns.iter().enumerate() {
+        let Some(c) = c else { continue };
+        for s in 0..2 {
+            let n = c.r[s].tail - c.r[s].head;
+            if n == 0 {
+                continue;
+            }
+            let mut hex = [0u8; 96];
+            let mut hl = 0usize;
+            let k = n.min(31);
+            for j in 0..k {
+                let b = c.r[s].data[(c.r[s].head + j) % UNIX_BUF];
+                hex[hl] = b"0123456789abcdef"[(b >> 4) as usize];
+                hex[hl + 1] = b"0123456789abcdef"[(b & 15) as usize];
+                hex[hl + 2] = b' ';
+                hl += 3;
+            }
+            let txt = core::str::from_utf8(&hex[..hl]).unwrap_or("?");
+            crate::log::printk(format_args!(
+                "  conn{} r{} q={} seq={} :: {}",
+                i, s, n, c.seq, txt
+            ));
+        }
+    }
+    let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+    for (i, s) in pipes.iter().enumerate() {
+        if let Some(p) = s {
+            crate::log::printk(format_args!(
+                "  pipe[{}] r={} w={} avail={}",
+                i,
+                p.readers,
+                p.writers,
+                p.tail - p.head
+            ));
+        }
+    }
+    let tcps = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+    for (i, s) in tcps.iter().enumerate() {
+        if let Some(sk) = s {
+            crate::log::printk(format_args!(
+                "  tcp[{}] lport={} peer={}.{}.{}.{}:{} st={:?} rxl={} finrx={} dead={} orph={} ctl_at={} tries={} snd_nxt={} rcv_nxt={}",
+                i, sk.port, sk.peer_ip[0], sk.peer_ip[1],
+                sk.peer_ip[2], sk.peer_ip[3], sk.peer_port,
+                sk.state, sk.rxl, sk.fin_rx, sk.dead,
+                sk.orphan, sk.ctl_at, sk.ctl_tries,
+                sk.snd_nxt, sk.rcv_nxt
+            ));
+        }
+    }
+    let udps = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+    for (i, s) in udps.iter().enumerate() {
+        if let Some(sk) = s {
+            crate::log::printk(format_args!(
+                "  udp[{}] port={} peer={:?} q={}",
+                i,
+                sk.port,
+                sk.peer,
+                sk.q.is_some()
+            ));
+        }
+    }
+    crate::log::printk(format_args!(
+        "  e1000 irqs={} rx_irqs={} frames={} udemux={} ubad={} utx={} utxf={} urx={} udrop={}",
+        crate::e1000::IRQS.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::RX_IRQS.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::RX_FRAMES.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::UDP_DEMUX.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::UDP_CSUM_BAD.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::UDP_TX_OK.load(core::sync::atomic::Ordering::Relaxed),
+        crate::e1000::UDP_TX_FAIL.load(core::sync::atomic::Ordering::Relaxed),
+        UDP_RX_HIT.load(core::sync::atomic::Ordering::Relaxed),
+        UDP_RX_DROP.load(core::sync::atomic::Ordering::Relaxed),
+    ));
+    crate::log::drain_task();
+}
+
 pub fn tick(img: &mut UCtx) -> *const UCtx {
     // Heartbeat every 5s: a frozen boot screen still tells us which
     // IRQs fire and which task was current — distinguishes "CPU dead"
@@ -60131,122 +60315,15 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                                 | WaitOn::Kmsg(_)
                         )
                 });
-                if !wedged {
-                    if *it == 300 || *it % 3000 == 0 {
+                if !wedged && *it != 300 {
+                    if *it % 3000 == 0 {
                         crate::log::printk(format_args!(
                             "rustux: stall-watch: nothing runnable {} ticks (all waits benign — idle)",
                             *it
                         ));
                     }
                 } else {
-                crate::log::printk(format_args!(
-                    "rustux: stall-watch: nothing runnable {} ticks",
-                    *it
-                ));
-                for (i, s) in tasks.iter().enumerate() {
-                    let Some(t) = s else { continue };
-                    if t.state == TaskState::Exited {
-                        continue;
-                    }
-                    let nend = t.name.iter().position(|&b| b == 0).unwrap_or(16);
-                    let nm = core::str::from_utf8(&t.name[..nend]).unwrap_or("?");
-                    crate::log::printk(format_args!(
-                        "  [{i}] pid={} {} {:?} {:?} dl={} pend={:#x} mask={:#x}",
-                        t.pid, nm, t.state, t.wait_on, t.wait_deadline, t.pending, t.sigmask
-                    ));
-                    crate::log::printk(format_args!("    itimer0={:?}", t.itimers[0]));
-                    // Per-fd kind tags — what the waiter's table names.
-                    // fdi==FDI_NONE (mid-reap) has no table.
-                    if t.fdi == FDI_NONE {
-                        continue;
-                    }
-                    for fd in 0..MAX_FDS {
-                        let Some(oi) = fdt(t).fds[fd] else { continue };
-                        let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
-                        if let Some(Some(o)) = ofds.get(oi as usize) {
-                            crate::log::printk(format_args!(
-                                "    fd[{}]={}",
-                                fd,
-                                kind_tag(&o.kind)
-                            ));
-                        }
-                    }
-                    // Poll/Pselect waiters: decode the pollfd array —
-                    // which fds it's armed on settles "reply lost"
-                    // vs "wrong fd" vs "never sent".
-                    if t.state == TaskState::Blocked
-                        && matches!(t.wait_on, WaitOn::Poll | WaitOn::Pselect)
-                    {
-                        if matches!(t.wait_on, WaitOn::Poll) {
-                            for j in 0..t.wait_len {
-                                let mut b = [0u8; 8];
-                                if read_task_bytes(t.pml4, t.wait_ptr + j * 8, &mut b) {
-                                    let fdi = i32::from_ne_bytes(b[..4].try_into().unwrap());
-                                    let ev = u16::from_ne_bytes(b[4..6].try_into().unwrap());
-                                    crate::log::printk(format_args!(
-                                        "    pollfd[{}] fd={} ev={:#x}",
-                                        j, fdi, ev
-                                    ));
-                                }
-                            }
-                        } else {
-                            crate::log::printk(format_args!(
-                                "    psel rfd={:#x} wfd={:#x} xfd={:#x} n={}",
-                                t.wait_ptr, t.wait_ptr2, t.wait_ptr3, t.wait_len
-                            ));
-                        }
-                    }
-                }
-                let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
-                for (i, s) in pipes.iter().enumerate() {
-                    if let Some(p) = s {
-                        crate::log::printk(format_args!(
-                            "  pipe[{}] r={} w={} avail={}",
-                            i,
-                            p.readers,
-                            p.writers,
-                            p.tail - p.head
-                        ));
-                    }
-                }
-                let tcps = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-                for (i, s) in tcps.iter().enumerate() {
-                    if let Some(sk) = s {
-                        crate::log::printk(format_args!(
-                            "  tcp[{}] lport={} peer={}.{}.{}.{}:{} st={:?} rxl={} finrx={} dead={} orph={} ctl_at={} tries={} snd_nxt={} rcv_nxt={}",
-                            i, sk.port, sk.peer_ip[0], sk.peer_ip[1],
-                            sk.peer_ip[2], sk.peer_ip[3], sk.peer_port,
-                            sk.state, sk.rxl, sk.fin_rx, sk.dead,
-                            sk.orphan, sk.ctl_at, sk.ctl_tries,
-                            sk.snd_nxt, sk.rcv_nxt
-                        ));
-                    }
-                }
-                let udps = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-                for (i, s) in udps.iter().enumerate() {
-                    if let Some(sk) = s {
-                        crate::log::printk(format_args!(
-                            "  udp[{}] port={} peer={:?} q={}",
-                            i,
-                            sk.port,
-                            sk.peer,
-                            sk.q.is_some()
-                        ));
-                    }
-                }
-                crate::log::printk(format_args!(
-                    "  e1000 irqs={} rx_irqs={} frames={} udemux={} ubad={} utx={} utxf={} urx={} udrop={}",
-                    crate::e1000::IRQS.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::RX_IRQS.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::RX_FRAMES.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::UDP_DEMUX.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::UDP_CSUM_BAD.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::UDP_TX_OK.load(core::sync::atomic::Ordering::Relaxed),
-                    crate::e1000::UDP_TX_FAIL.load(core::sync::atomic::Ordering::Relaxed),
-                    UDP_RX_HIT.load(core::sync::atomic::Ordering::Relaxed),
-                    UDP_RX_DROP.load(core::sync::atomic::Ordering::Relaxed),
-                ));
-                crate::log::drain_task();
+                    stall_task_dump(*it as u64);
                 }
             }
         }
