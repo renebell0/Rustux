@@ -54,6 +54,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2005-3271 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2005-3783 | ptrace(101): the classic tracer subset — TRACEME, ATTACH(+reparent)/SEIZE, DETACH, CONT/K… |  |
 | CVE-2005-3805 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
+| CVE-2006-0454 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2006-0454 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2006-0744 | execve image replacement | user rip round-trips SAVED_UIP so sysret can be redirected; canonicality holds — only stub (CPU-saved rip) and exec_return (elf-bounded entry) write it; ZERO_CTX gives exec'd imag… |
 | CVE-2006-0744 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2006-0744 | run-391 | fixed in-tree — unified `fix_user_rflags` (`IF \ |
@@ -246,6 +248,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2016-7914 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2016-8399 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2016-8399 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2016-8399 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2016-8655 | real Debian apt-get install end-to-end: aptprobe run() children now execve with PATH envp… |  |
@@ -355,6 +360,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2020-29534 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
 | CVE-2020-29661 | unconditional SIGTTOU gate on background TIOCSPGRP: run-91 gate core factored into shared… | 29661 n/a by construction: the Linux bug is a missing lock around a refcounted tty freed mid-jobctl-op; Rustux's console is a static singleton and pgrp/sid/FG_PGID are plain integ… |
 | CVE-2021-0230 | run-539 | fixed in-tree — PROC_NFILES+snmp with upstream's six-section header+values layout; real AtomicU64 MIB counters at choke points (connect/passive-open/segment/retrans/rst/csum sites… |
+| CVE-2021-20322 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2021-20322 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2021-22555 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2021-22600 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2021-22600 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
@@ -1100,6 +1107,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23371 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-23374 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2026-23394 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
+| CVE-2026-23398 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2026-23398 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2026-23450 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
@@ -1167,6 +1176,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-45975 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2026-45990 | run-381 | fixed in-tree — ChaCha20-seeded `SLAB_SECRET` (`next ^ secret ^ slot.swap_bytes()`), `PHYSMAP`+32B freelist head/next validation with corrupted-tail detachment, 64-bit `TAG_LIVE_S… |
 | CVE-2026-46022 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
+| CVE-2026-46037 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2026-46037 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2026-46040 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-46057 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-46057 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
@@ -1595,6 +1606,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98300 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-98545 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
+| CVE-2026-98595 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
+| CVE-2026-98595 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2026-98621 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
 | CVE-2026-98640 | nvdriver-m1 | implemented in-tree — scan selects only vendor 0x10de base-class 0x03 display functions; probe rejects I/O/64-bit/zero BAR0, requires memory decode, checked-adds [base,base+0xa04)… |
