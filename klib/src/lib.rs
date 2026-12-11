@@ -15,6 +15,7 @@ pub mod ahci_parse;
 pub mod assoc_array;
 pub mod bcd;
 pub mod bitmap;
+pub mod bitmap_str;
 pub mod bitops;
 pub mod crc;
 pub mod dl_math;

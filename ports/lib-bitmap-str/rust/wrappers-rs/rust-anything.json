@@ -1,0 +1,229 @@
+{
+ "schema": "rust-anything/bridge@1",
+ "root": "/home/hatch/workspace/rustux-team/bitmap-str/ports/lib-bitmap-str",
+ "unit": "wrappers.c",
+ "language": "c",
+ "kind": "c-abi",
+ "crate_name": "wrappers-rs",
+ "exports": [
+  {
+   "name": "wrap_bitmap_parse",
+   "file": "wrappers.c",
+   "line": 315,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "buflen_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_parse(uint64_t seed, int64_t nbits_sel, int64_t buflen_sel)"
+  },
+  {
+   "name": "wrap_bitmap_parselist",
+   "file": "wrappers.c",
+   "line": 327,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_parselist(uint64_t seed, int64_t nbits_sel)"
+  },
+  {
+   "name": "wrap_bitmap_parse_user",
+   "file": "wrappers.c",
+   "line": 339,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "ulen_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_parse_user(uint64_t seed, int64_t nbits_sel, int64_t ulen_sel)"
+  },
+  {
+   "name": "wrap_bitmap_parselist_user",
+   "file": "wrappers.c",
+   "line": 351,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "ulen_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_parselist_user(uint64_t seed, int64_t nbits_sel, int64_t ulen_sel)"
+  },
+  {
+   "name": "wrap_bitmap_print_bitmask_to_buf",
+   "file": "wrappers.c",
+   "line": 363,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "off_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "count_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_print_bitmask_to_buf(uint64_t seed, int64_t nbits_sel, int64_t off_sel, int64_t count_sel)"
+  },
+  {
+   "name": "wrap_bitmap_print_list_to_buf",
+   "file": "wrappers.c",
+   "line": 378,
+   "params": [
+    {
+     "name": "seed",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "uint64_t"
+    },
+    {
+     "name": "nbits_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "off_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    },
+    {
+     "name": "count_sel",
+     "ts_type": "int",
+     "optional": false,
+     "rest": false,
+     "native_type": "int64_t"
+    }
+   ],
+   "returns": "int",
+   "is_async": false,
+   "is_generator": false,
+   "type_params": [],
+   "uses_instanceof": false,
+   "native_return": "uint64_t",
+   "prototype": "uint64_t wrap_bitmap_print_list_to_buf(uint64_t seed, int64_t nbits_sel, int64_t off_sel, int64_t count_sel)"
+  }
+ ],
+ "classes": [],
+ "js_only": []
+}
