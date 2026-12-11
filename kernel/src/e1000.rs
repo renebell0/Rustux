@@ -477,6 +477,18 @@ pub fn dev_tx(ifindex: u8, len: usize) {
     DEV_STATS[i][3].fetch_add(len as u64, Ordering::Relaxed);
 }
 
+/// IpExt OutOctets for one egress Ethernet frame: the IPv4 total
+/// length, eth header excluded. Called at the socket-path egress
+/// points (tx_eth for the wire/tun, the tcp_tx/udp_tx loopback
+/// enqueue) — boot selftests drive tx_once directly and are not
+/// counted.
+fn count_ip_tx(f: &[u8]) {
+    if f.len() >= 18 && f[12] == 0x08 && f[13] == 0x00 {
+        crate::user::IP_OUT_OCTETS
+            .fetch_add(u16::from_be_bytes([f[16], f[17]]) as u64, Ordering::Relaxed);
+    }
+}
+
 /// Interrupt-driven receive: enable MSI-X (per-vector message writes
 /// to the LAPIC instead of an IOAPIC line), IVAR-map the RXQ0 cause to
 /// table vector 0, unmask it in IMS, transmit the ARP request, then
@@ -774,6 +786,9 @@ pub fn ping_selftest(base: usize, mac: [u8; 6]) -> bool {
     if !tx_once(base, &f[..flen.max(60)]) {
         return false;
     }
+    // The one echo request out — OutMsgs/OutEchos for the Icmp MIB.
+    crate::user::ICMP_OUT_MSGS.fetch_add(1, Ordering::Relaxed);
+    crate::user::ICMP_OUT_ECHOS.fetch_add(1, Ordering::Relaxed);
 
     let mut i = 0u32;
     loop {
@@ -796,7 +811,7 @@ pub fn ping_selftest(base: usize, mac: [u8; 6]) -> bool {
             if et == 0x0800 {
                 if let Some(ip) = crate::net::parse_ipv4(&buf[14..]) {
                     if ip.proto == 1 && ip.src == gw_ip && ip.dst == our_ip {
-                        if let Some(m) = crate::net::parse_icmp(ip.payload) {
+                        if let Some(m) = icmp_counted(ip.payload) {
                             if m.ty == 0 && m.code == 0
                                 && m.id == ID && m.seq == SEQ
                             {
@@ -2598,6 +2613,11 @@ pub fn gw_mac() -> Option<[u8; 6]> {
     }
 }
 
+/// The cached gateway IPv4 ([0; 4] until DHCP seeds it) — the
+/// /proc/net/arp row's address half; gw_mac() is the other half.
+pub fn gw_ip() -> [u8; 4] {
+    GW_IP.load(Ordering::Relaxed).to_be_bytes()
+}
 
 /// Is `dst` addressed to us: our address, limited broadcast, or the
 /// subnet's directed broadcast.
@@ -2714,6 +2734,9 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
 /// and the ARP body's sender hardware address — must be the virtio
 /// NIC's, or slirp's replies go to a MAC the device filters out.
 pub fn tx_eth(f: &mut [u8]) -> bool {
+    // IpExt OutOctets before the tun shortcut: a tun-queued frame
+    // is still a transmitted IP packet.
+    count_ip_tx(f);
     // A configured /dev/net/tun iface owns the 10.200.i.0/24
     // subnets — IPv4 frames bound there queue to the tun fd
     // instead of the wire.
@@ -2815,6 +2838,33 @@ pub fn rx_drain() {
     lo_drain();
 }
 
+/// Parse one received ICMP message and count it for the snmp Icmp
+/// MIB — InMsgs plus the echo request/reply split; a parse failure
+/// (short or bad checksum) counts as an input error instead. Used
+/// by the live demux and the ping selftest; the IPv8 demo parses
+/// ICMP without counting (not the IPv4 MIB).
+fn icmp_counted(buf: &[u8]) -> Option<crate::net::Icmp<'_>> {
+    match crate::net::parse_icmp(buf) {
+        Some(m) => {
+            crate::user::ICMP_IN_MSGS.fetch_add(1, Ordering::Relaxed);
+            match m.ty {
+                8 => {
+                    crate::user::ICMP_IN_ECHOS.fetch_add(1, Ordering::Relaxed);
+                }
+                0 => {
+                    crate::user::ICMP_IN_ECHOREPS.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            Some(m)
+        }
+        None => {
+            crate::user::ICMP_IN_ERRORS.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
 /// IPv4 demux shared by the live ring and the loopback injector:
 /// `pkt` is the IP packet (eth already stripped), `src_mac` the
 /// sender's link address — replies and accepted children keep it
@@ -2823,6 +2873,12 @@ pub fn rx_drain() {
 /// the sender's tag for loopback. Demux matches sockets in it only.
 pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
     let Some(ip) = crate::net::parse_ipv4(pkt) else { return };
+    // IpExt InOctets: the IPv4 total length of every valid datagram
+    // received, loopback included (lo_drain feeds this demux too).
+    crate::user::IP_IN_OCTETS.fetch_add(
+        u16::from_be_bytes([pkt[2], pkt[3]]) as u64,
+        Ordering::Relaxed,
+    );
     let our = our_ip();
     if ip.proto == crate::net::NH_UDP
         && (for_us(ip.dst, our, our_mask()) || ip.dst[0] == 127)
@@ -2906,6 +2962,11 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
         } else {
             crate::user::TCP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
         }
+    } else if ip.proto == 1 && (for_us(ip.dst, our, our_mask()) || ip.dst[0] == 127) {
+        // ICMP for us: counted for /proc/net/snmp's Icmp section,
+        // then dropped — there is no ICMP responder in the main
+        // path (echo service lives only in the ping selftest).
+        let _ = icmp_counted(ip.payload);
     }
 }
 
@@ -3050,6 +3111,7 @@ pub fn tcp_tx(
                 q[len].2 = txns;
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
                 dev_tx(1, n);
+                count_ip_tx(&f[..n]);
             }
         }
         lo_drain();
@@ -3545,6 +3607,7 @@ pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload
                 q[len].2 = txns;
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
                 dev_tx(1, n);
+                count_ip_tx(&f[..n]);
             }
         }
         lo_drain();
