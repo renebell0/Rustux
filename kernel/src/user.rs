@@ -706,7 +706,17 @@ enum FdKind {
     /// it describes exits before the last read. `mode` carries the
     /// proc inode's st_mode (0400 for slabinfo/fdinfo, else 0444)
     /// so fstat on the fd matches the path stat like Linux.
-    Proc { buf: u64, len: usize, mode: u32 },
+    Proc {
+        buf: u64,
+        len: usize,
+        mode: u32,
+        /// Errno write(2) returns for this snapshot file (0 = the
+        /// generic snapshot answer, EBADF via the fd_write fall-through).
+        /// /proc/<pid>/{uid_map,gid_map,setgroups} carry EPERM: the
+        /// init-userns identity map is fixed and no user namespace
+        /// exists to write a map into.
+        werr: u64,
+    },
     /// /proc/<pid>/mem — a live seekable window into the target
     /// task's address space, NOT a snapshot: reads/writes translate
     /// through the target's pml4 at the OFD position. Carries the
@@ -21384,7 +21394,7 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         // proc files stat as read-only regulars; the rendered
         // length is the honest size of this snapshot. `mode` is
         // the proc inode's own st_mode captured at open.
-        FdKind::Proc { buf, len, mode } => (*mode as u64, *len as u64, buf / 4096),
+        FdKind::Proc { buf, len, mode, .. } => (*mode as u64, *len as u64, buf / 4096),
         // /proc/<pid>/mem stats 0600 like Linux — owner-only even in
         // the metadata, size 0 (the window is unbounded).
         FdKind::ProcMem(_) => (0o100600, 0, 0),
@@ -26216,6 +26226,13 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
     0
 }
 
+/// The full capability mask: bits 0..=CAP_LAST_CAP (40) — every
+/// task runs with this set in the collapsed capability model
+/// (capget's answer, /proc/<pid>/status CapPrm/CapEff/CapBnd).
+/// A real-capability rung will replace the single mask with
+/// per-task effective/permitted/inheritable/bounding/ambient sets.
+const CAP_FULL_MASK: u64 = 0x1ff_ffff_ffff;
+
 /// capget(125)/capset(126): every task runs with the full root
 /// capability set — get reports effective/permitted =
 /// CAP_LAST_CAP's full mask (bits 0..40 -> {0xffffffff,0x1ff})
@@ -30536,6 +30553,20 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         o.pos = pos;
         return r;
     }
+    if let FdKind::Proc { werr, .. } = &o.kind {
+        // Snapshot proc files are read-only — except the three
+        // identity-map files, whose write handler is EPERM (the
+        // init-userns map is fixed; there is no user namespace to
+        // write into). O_RDONLY still answers EBADF first, like
+        // every other write arm.
+        if o.accmode == 0 {
+            return EBADF; // O_RDONLY
+        }
+        if *werr != 0 {
+            return *werr;
+        }
+        return EBADF;
+    }
     if let FdKind::Tcp(i) = &o.kind {
         return tcp_send(*i, buf, len, false);
     }
@@ -31266,7 +31297,14 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
                 st[3] = 0o40755;
             } else {
                 st[2] = 1;
-                st[3] = 0o100444; // S_IFREG | 0444 — proc files are ro
+                // S_IFREG | 0444 — proc files are ro, except the
+                // identity-map trio, which upstream carries 0644
+                // (host-verified) so the write handler is reachable.
+                st[3] = if leaf == b"uid_map" || leaf == b"gid_map" || leaf == b"setgroups" {
+                    0o100644
+                } else {
+                    0o100444
+                };
             }
         } else if let ProcEnt::TaskFd(slot, n) = pe {
             // stat follows the fd link: the target OFD's own shape.
@@ -32738,7 +32776,7 @@ fn dir_exists(p: &[u8]) -> bool {
 /// Leaf entries a per-task dir exports. "exe"/"cwd"/"root" aren't
 /// rendered text — they resolve like symlinks; "fd"/"fdinfo" are
 /// directories of the task's live fd table.
-const PROC_TFILES: [&[u8]; 17] = [
+const PROC_TFILES: [&[u8]; 20] = [
     b"stat",
     b"status",
     b"comm",
@@ -32756,6 +32794,9 @@ const PROC_TFILES: [&[u8]; 17] = [
     b"mem",
     b"ns",
     b"mountinfo",
+    b"uid_map",
+    b"gid_map",
+    b"setgroups",
 ];
 /// Synthetic system files under /proc itself.
 const PROC_GFILES: [&[u8]; 18] = [
@@ -34999,17 +35040,58 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     );
                 }
                 b"status" => {
+                    // Uid/Gid are the task's REAL triples (fsuid =
+                    // euid, fsgid = egid — no setfsuid/setfsgid
+                    // exists to diverge them). Cap* reports the
+                    // collapsed capability model: every task runs
+                    // with the full set (capget's answer), so
+                    // Inh/Amb are 0 and Prm/Eff/Bnd are the full
+                    // bits-0..40 mask. A future real-capability
+                    // rung reads these from the task instead.
                     s.printf(
                         b"Name:\t%s\nState:\t%c\nTgid:\t%d\nPid:\t%d\n\
-                          PPid:\t%d\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n",
+                          PPid:\t%d\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n\
+                          CapInh:\t%016x\nCapPrm:\t%016x\nCapEff:\t%016x\n\
+                          CapBnd:\t%016x\nCapAmb:\t%016x\n",
                         &[
                             Arg::S(name),
                             Arg::C(state as i64),
                             Arg::I(t.tgid as i64),
                             Arg::I(t.pid as i64),
                             Arg::I(t.ppid as i64),
+                            Arg::U(t.ruid as u64),
+                            Arg::U(t.uid as u64),
+                            Arg::U(t.suid as u64),
+                            Arg::U(t.uid as u64),
+                            Arg::U(t.rgid as u64),
+                            Arg::U(t.egid as u64),
+                            Arg::U(t.sgid as u64),
+                            Arg::U(t.egid as u64),
+                            Arg::U(0),
+                            Arg::U(CAP_FULL_MASK),
+                            Arg::U(CAP_FULL_MASK),
+                            Arg::U(CAP_FULL_MASK),
+                            Arg::U(0),
                         ],
                     );
+                }
+                b"uid_map" | b"gid_map" => {
+                    // Init-userns identity map — upstream provides
+                    // these as dummy files for the initial namespace
+                    // (user_namespaces(7)): "0 0 4294967295" in the
+                    // kernel's %10u field layout. No user namespace
+                    // exists yet, so the map is fixed; writes EPERM
+                    // (see the Proc werr arm in fd_write).
+                    s.printf(
+                        b"%10u %10u %10u\n",
+                        &[Arg::U(0), Arg::U(0), Arg::U(4294967295)],
+                    );
+                }
+                b"setgroups" => {
+                    // No user namespace exists, so setgroups(2) is
+                    // never gated by a gid_map write — upstream's
+                    // initial-namespace read value is "allow".
+                    s.puts(b"allow\n");
                 }
                 b"comm" => {
                     s.printf(b"%s\n", &[Arg::S(name)]);
@@ -35248,13 +35330,18 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
     };
     // The fd's fstat reports the proc inode's own mode — fdinfo
     // files are 0400 upstream and slabinfo carries
-    // SLABINFO_RIGHTS=0400; everything else is the usual 0444.
-    let mode: u32 = match ent {
-        ProcEnt::TaskFdi(..) => 0o100400,
-        ProcEnt::Global(gi) if PROC_GFILES[gi] == &b"slabinfo"[..] => 0o100400,
-        _ => 0o100444,
+    // SLABINFO_RIGHTS=0400; uid_map/gid_map/setgroups are 0644
+    // upstream (host-verified) so an O_WRONLY open can reach the
+    // write handler; everything else is the usual 0444.
+    let (mode, werr): (u32, u64) = match ent {
+        ProcEnt::TaskFdi(..) => (0o100400, 0),
+        ProcEnt::Global(gi) if PROC_GFILES[gi] == &b"slabinfo"[..] => (0o100400, 0),
+        ProcEnt::Task(_, b"uid_map" | b"gid_map" | b"setgroups") => {
+            (0o100644, (-1i64) as u64)
+        }
+        _ => (0o100444, 0),
     };
-    Some(FdKind::Proc { buf, len, mode })
+    Some(FdKind::Proc { buf, len, mode, werr })
 }
 
 /// The name a proc link resolves to — exe's "/"+image, cwd/root's
@@ -37019,8 +37106,18 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // /proc/<pid>/mem is the one writable proc leaf — Linux's
         // procfs is rw-mounted with per-file write denial, so the
         // mount-level veto must not reach it; the per-leaf EROFS
-        // wall in the proc arm below governs everything else.
-        && !matches!(proc_parse(path), Some(ProcEnt::Task(_, leaf)) if leaf == b"mem")
+        // wall in the proc arm below governs everything else. The
+        // identity-map trio (uid_map/gid_map/setgroups) rides the
+        // same exemption: their O_WRONLY open must reach the proc
+        // arm's EPERM handler, not die here with EROFS.
+        && !matches!(
+            proc_parse(path),
+            Some(ProcEnt::Task(_, leaf))
+                if leaf == b"mem"
+                    || leaf == b"uid_map"
+                    || leaf == b"gid_map"
+                    || leaf == b"setgroups"
+        )
     {
         return EROFS;
     }
@@ -37294,8 +37391,18 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // is a directory — it falls through to dir_exists. The mem
         // leaf is the one writable proc file — Linux carries it 0600
         // for the owner (the sensitive-class gate above already
-        // EACCES'd every foreign opener before this line).
-        if writing && !matches!(proc_parse(path), Some(ProcEnt::Task(_, b"mem"))) {
+        // EACCES'd every foreign opener before this line) — plus the
+        // three identity-map files, whose O_WRONLY open must reach
+        // the write handler (EPERM on the fixed init-userns map)
+        // instead of dying here with EROFS.
+        let proc_writable = matches!(
+            proc_parse(path),
+            Some(ProcEnt::Task(_, b"mem"))
+                | Some(ProcEnt::Task(_, b"uid_map"))
+                | Some(ProcEnt::Task(_, b"gid_map"))
+                | Some(ProcEnt::Task(_, b"setgroups"))
+        );
+        if writing && !proc_writable {
             return EROFS;
         }
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
@@ -39674,6 +39781,16 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     }
     match &o.kind {
         FdKind::File(_) => EBADF,
+        FdKind::Proc { werr, .. } => {
+            // Same write handler as write(2): the identity-map
+            // files EPERM, every other snapshot file ESPIPEs like
+            // the catch-all below.
+            if *werr != 0 {
+                *werr
+            } else {
+                ESPIPE_
+            }
+        }
         FdKind::Ram(i) => {
             let i = *i;
             if len == 0 {
