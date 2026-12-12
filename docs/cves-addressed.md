@@ -6,6 +6,7 @@ that covers it and the verdict. GENERATED from
 by hand; append to the matrix and regenerate.
 
 **924 unique CVEs recorded.**
+**844 unique CVEs recorded.**
 
 ## klib ports
 
