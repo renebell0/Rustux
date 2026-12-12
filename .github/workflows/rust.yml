@@ -65,7 +65,9 @@ jobs:
   boot:
     name: QEMU boot test (make run)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # worst case: deps+build ~8 min, a 25-min TCG run, plus one full
+    # retry after an ahci assert — the old 30-min cap couldn't hold it.
+    timeout-minutes: 55
     permissions:
       contents: read
       actions: write
@@ -83,7 +85,19 @@ jobs:
       run: rustup target add x86_64-unknown-uefi
     - name: Build and boot
       run: |
-        timeout 900 make run 2>&1 | tee boot.log || true
+        # Pure TCG on the shared 2-core runners runs ~2% real-time —
+        # the 157-task suite needs ~25 min of it. Use KVM when the
+        # runner exposes /dev/kvm (ubuntu-latest does on 4-core SKUs)
+        # and widen the wall budget either way: make's RUN_TIMEOUT is
+        # the inner qemu guard, the shell timeout wraps build+qemu.
+        ACCEL=""
+        if [ -w /dev/kvm ]; then
+          ACCEL="-accel kvm"
+          echo "::notice::/dev/kvm available — booting with KVM accel"
+        else
+          echo "::notice::no /dev/kvm — falling back to TCG"
+        fi
+        timeout 1500 make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=1400 2>&1 | tee boot.log || true
         # QEMU's TCG ahci emulation has a timing-sensitive assert
         # (ide_dma_cb prep_size check) that sporadically kills the
         # emulator on loaded runners — retry once if QEMU itself
@@ -95,7 +109,7 @@ jobs:
              grep -qE "qemu exit (1[2-9][0-9]|2[0-9][0-9])" boot.log; } && \
            ! grep -q "^boot test: PASS" boot.log; then
           echo "::warning::QEMU aborted (flaky TCG ahci assert) — retrying once"
-          timeout 900 make run 2>&1 | tee boot.log || true
+          timeout 1500 make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=1400 2>&1 | tee boot.log || true
         fi
     - name: Check boot log
       if: always()
