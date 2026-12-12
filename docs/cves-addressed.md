@@ -635,6 +635,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-42318 | run-508 | fixed in-tree — VERSION→10, LL_NET_KNOWN widened to bits 0..=4 (BIND_UDP bit2, CONNECT_SEND_UDP bit3); udp connect arm gates CONNECT_SEND_UDP post-parse + BIND_UDP-0 at autobind;… |
 | CVE-2024-42318 | run-509 | fixed in-tree — VERSION→11 (v10 quiet masks + v11 NNP flag both complete); create_ruleset: flags require NULL attr/size, size 8..=4096 (E2BIG >PAGE, EINVAL <8), word-wise zero-tai… |
 | CVE-2024-42318 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
+| CVE-2024-42318 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
+| CVE-2024-42318 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2024-43897 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2024-45013 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2024-45013 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
@@ -817,6 +819,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-68263 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2025-68736 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2025-68736 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
+| CVE-2025-68736 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
+| CVE-2025-68736 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2025-68756 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
@@ -1177,6 +1181,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89560 | run-508 | fixed in-tree — VERSION→10, LL_NET_KNOWN widened to bits 0..=4 (BIND_UDP bit2, CONNECT_SEND_UDP bit3); udp connect arm gates CONNECT_SEND_UDP post-parse + BIND_UDP-0 at autobind;… |
 | CVE-2026-89560 | run-509 | fixed in-tree — VERSION→11 (v10 quiet masks + v11 NNP flag both complete); create_ruleset: flags require NULL attr/size, size 8..=4096 (E2BIG >PAGE, EINVAL <8), word-wise zero-tai… |
 | CVE-2026-89560 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
+| CVE-2026-89560 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
+| CVE-2026-89560 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-89595 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2026-89595 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-89596 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
@@ -1231,6 +1237,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-9494 | run-430 |  |
 | CVE-2026-97594 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-97594 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
+| CVE-2026-97594 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
+| CVE-2026-97594 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
@@ -1340,6 +1348,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99473 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-99498 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
 | CVE-2026-99514 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
+| CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
+| CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
+| CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-99563 | run-372 | fixed in-tree — broadcast-while-possible in both wakers (dead/fin resolve ALL, rxl drains per-task disjoint ranges), `wait_deadline` clear parity with unix_wake_accept, `len==0→0`… |
 | CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
