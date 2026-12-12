@@ -110,7 +110,12 @@ search helpers, and the full `rb_augment_callbacks` surface (subtree-max
 verified). Adopted as `klib::rbtree` over caller-owned `&mut [RbNode]` pools
 with `Link{Root,Left(i),Right(i)}` modeling C's `struct rb_node **` and
 `impl Fn` comparators capturing user payload. RCU variants alias the plain
-paths (no RCU semantics in klib yet). Remaining thin surface for a later
+paths for the publication half (a plain store in the index model); the
+grace-period half now lives in `klib::rcu` (run-580: read-side critical
+sections, `call_rcu`/`kfree_rcu` deferred free, `synchronize_rcu`,
+`rcu_barrier`, `get_state`/`cond_synchronize` — `ports/rcu/`). Wiring
+the data-structure frees through a shared `RcuState` is the follow-up.
+Remaining thin surface for a later
 pass: `rbtree_postorder_for_each_entry_safe`/`rb_entry_safe` macros,
 `RB_EMPTY_ROOT` inline (trivial), multi-field `RB_DECLARE_CALLBACKS`.
 
