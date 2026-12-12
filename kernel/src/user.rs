@@ -448,6 +448,10 @@ enum WaitOn {
     /// The generation tags the sock slot like TcpConn — a
     /// shared-table close can't strand us on a reused index.
     UdpRecv(usize, u64),
+    /// recvfrom() on an empty AF_INET6 UDP socket — same shape as
+    /// UdpRecv, but the sockaddr out is a 28-byte sockaddr_in6 and
+    /// the slot lives in UDPSOCKS6, so it needs its own variant.
+    Udp6Recv(usize, u64),
     /// recvfrom() on an empty packet-capture socket — same
     /// buffer/sockaddr-out shape as UdpRecv; same generation tag.
     PktRecv(usize, u64),
@@ -494,10 +498,21 @@ enum WaitOn {
     /// wait_deadline bounds it. The generation tags the sock
     /// slot like TcpConn.
     TcpAccept(usize, u64),
+    /// accept() awaiting an established child on an AF_INET6
+    /// listener — same shape as TcpAccept, TCPSOCKS6 slot.
+    Tcp6Accept(usize, u64),
     /// recv/read on an empty TCP stream: `wait_ptr/len` the buffer,
     /// `wait_ptr2` the optional peer sockaddr out ptr; the
     /// generation tags the sock slot like TcpConn.
     TcpRecv(usize, u64),
+    /// recv/read on an empty AF_INET6 TCP stream — same shape as
+    /// TcpRecv, TCPSOCKS6 slot; `wait_len` bit 63 carries MSG_PEEK.
+    Tcp6Recv(usize, u64),
+    /// send() on an AF_INET6 TCP stream whose peer RXBUF6 ring is
+    /// full — `wait_ptr/len` is the user buffer, the waker copies
+    /// through the sleeper's tables when room frees, like the
+    /// blocked-receiver-first UDP demux shape.
+    Tcp6Send(usize, u64),
     /// read() on an empty tty input queue: `wait_ptr/len` is the
     /// user buffer — the waker copies through the sleeper's tables
     /// and deposits the count in ctx.rax, like PipeRead.
@@ -659,6 +674,18 @@ enum FdKind {
     /// An AF_INET/SOCK_STREAM endpoint — listener or connection —
     /// the state machine lives in TCPSOCKS[id].
     Tcp(usize),
+    /// An AF_INET6/SOCK_DGRAM socket — the state lives in
+    /// UDPSOCKS6[id]. Wire UDPv6 is not implemented yet: only
+    /// loopback (::1 / our link-local) delivery exists, so the
+    /// datagram path is entirely in-kernel like the v4 loopback arm.
+    Udp6(usize),
+    /// An AF_INET6/SOCK_STREAM endpoint — listener or connection —
+    /// the state machine lives in TCPSOCKS6[id]. Loopback-only:
+    /// connect() to ::1 completes inline against a listener and the
+    /// pair exchanges bytes through per-slot RXBUF6 rings; there is
+    /// no IPv6 TCP wire path yet (no NDP-gated tcp_tx, no SYN
+    /// retransmit), so non-loopback destinations answer ENETUNREACH.
+    Tcp6(usize),
     /// An AF_PACKET capture socket — SOCK_RAW frames or SOCK_DGRAM
     /// cooked; the ring lives in PKTSOCKS[id].
     Packet(usize),
@@ -1279,10 +1306,31 @@ const LL_SCOPE_SIGNAL: u64 = 1 << 1;
 const LL_SCOPES_KNOWN: u64 = 0x3;
 /// Permission rights (ruleset_attr.handled_permissions, ABI v12):
 /// NAMESPACE_USE gates CLONE_NEW* creation/entry. CAPABILITY_USE
-/// (bit 1) is ABI v12 too but unimplemented — this kernel has no
-/// capable() model to enforce it against, so claiming it EINVALs.
+/// (bit 1, ABI v13) gates the exercise of Linux capabilities —
+/// upstream's hook_capable / landlock_capable — at every site this
+/// kernel models capable() as uid==0 (chroot, mount, ns creation,
+/// setuid/setgid, kill, ptrace, nice, clock, reboot, acct, syslog).
 const LL_PERM_NAMESPACE_USE: u64 = 1;
-const LL_PERM_KNOWN: u64 = 1;
+const LL_PERM_CAPABILITY_USE: u64 = 1 << 1;
+const LL_PERM_KNOWN: u64 = 0x3;
+/// Linux capability numbers (capabilities(7)) exercised at the
+/// ll_cap_allow gates. CAP_LAST_CAP is 40 — rule bits above it are
+/// silently ignored for forward compatibility, like upstream.
+const LL_CAP_KNOWN: u64 = (1u64 << 41) - 1;
+const CAP_SETGID: u32 = 6;
+const CAP_SETUID: u32 = 7;
+const CAP_KILL: u32 = 5;
+const CAP_DAC_READ_SEARCH: u32 = 2;
+const CAP_NET_ADMIN: u32 = 12;
+const CAP_NET_RAW: u32 = 13;
+const CAP_SYS_CHROOT: u32 = 18;
+const CAP_SYS_PTRACE: u32 = 19;
+const CAP_SYS_PACCT: u32 = 20;
+const CAP_SYS_ADMIN: u32 = 21;
+const CAP_SYS_BOOT: u32 = 22;
+const CAP_SYS_NICE: u32 = 23;
+const CAP_SYS_TIME: u32 = 25;
+const CAP_SYSLOG: u32 = 34;
 /// CLONE_NEW* mask covering every upstream namespace type
 /// (FOR_EACH_NS_TYPE order: cgroup, ipc, mnt, net, pid, time,
 /// user, uts) — add_rule_namespace silently drops unknown bits.
@@ -1333,12 +1381,18 @@ struct LandlockRs {
     /// Stored for ABI completeness — no scope-audit consumer yet.
     #[allow(dead_code)]
     quiet_scoped: u64,
-    /// ABI v12: handled_permissions mask (NAMESPACE_USE only).
+    /// ABI v12: handled_permissions mask (NAMESPACE_USE +
+    /// CAPABILITY_USE since ABI v13).
     handled_perms: u64,
     /// ABI v12 RULE_NAMESPACE: OR-aggregate of allowed CLONE_NEW*
     /// type bits across this ruleset's namespace rules — upstream's
     /// ruleset->layer.allowed.ns_types equivalent.
     ns_allowed: u64,
+    /// ABI v13 RULE_CAPABILITY: OR-aggregate of allowed capability
+    /// bits (1ULL << CAP_*) across this ruleset's capability rules
+    /// — upstream's ruleset->layer.allowed.capabilities equivalent.
+    /// Bits above CAP_LAST_CAP are masked off at add time.
+    cap_allowed: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
     net_rules: [Option<LlNetRule>; MAX_LL_RULES],
@@ -1767,11 +1821,13 @@ fn wait_restartable(w: &WaitOn) -> bool {
         | WaitOn::Inotify(_) | WaitOn::Fano(_) | WaitOn::UffdRead(_)
         | WaitOn::EventfdR(_) | WaitOn::EventfdW(_) | WaitOn::Timerfd(_)
         | WaitOn::UdpRecv(..) | WaitOn::PktRecv(..) | WaitOn::UnixAccept(_)
+        | WaitOn::Udp6Recv(..)
         | WaitOn::UnixDgram(_) | WaitOn::UnixDgramM(_)
         | WaitOn::UnixRecvM(..) | WaitOn::UnixRecv(..)
         | WaitOn::UnixSend(..) | WaitOn::UnixSendK(..)
         | WaitOn::NlRecv(..) | WaitOn::NlRecvM(..)
         | WaitOn::TcpAccept(..) | WaitOn::TcpRecv(..)
+        | WaitOn::Tcp6Accept(..) | WaitOn::Tcp6Recv(..) | WaitOn::Tcp6Send(..)
         | WaitOn::MqRcv(_) | WaitOn::MqSnd(_)
         | WaitOn::FLock | WaitOn::Kmsg(_)
         // Host-verified: untimed __futex_wait answers -ERESTARTSYS
@@ -2489,8 +2545,8 @@ pub fn sys_sigpending32(set: u64) -> u64 {
 pub fn sys_nice32(inc: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let niceval = (inc as u32 as i32 as i64).clamp(-20, 19);
-    if niceval < 0 && cur_mut().is_none_or(|t| t.uid != 0) {
-        return EPERM_;
+    if niceval < 0 && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_NICE)) {
+        return EPERM_; // CAP_SYS_NICE
     }
     0
 }
@@ -2506,7 +2562,7 @@ pub fn sys_stime32(t: u64) -> u64 {
         return EFAULT_;
     }
     let Some(cur) = cur_mut() else { return EINVAL_ };
-    if cur.uid != 0 {
+    if cur.uid != 0 || !ll_cap_allow(cur, CAP_SYS_TIME) {
         return EPERM_; // CAP_SYS_TIME
     }
     let Some(s) = read_task_u32(cur.pml4, t) else {
@@ -2545,7 +2601,17 @@ fn maybe_deliver(t: &mut Task, ctx: &mut UCtx) {
             t.state = TaskState::Stopped;
             t.stop_sig = sig as u8;
             let (cp, cg, cpp) = (t.pid, t.pgid, t.ppid);
-            child_change(cp, cg, cpp, ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            // PTRACE_INTERRUPT's pending group-stop: the delivery-stop
+            // reports PTRACE_EVENT_STOP (host-verified: status
+            // (128<<16)|(SIGTRAP<<8)|0x7f, si_code (128<<8)|SIGTRAP).
+            if t.ptr_stop_event != 0 {
+                let ev = t.ptr_stop_event as u64;
+                t.ptr_stop_event = 0;
+                t.si_code = ((ev << 8) | sig as u64) as i64;
+                child_change(cp, cg, cpp, (ev << 16) | ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            } else {
+                child_change(cp, cg, cpp, ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            }
             return;
         }
         t.pending &= !(1u32 << (sig - 1));
@@ -2725,6 +2791,8 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Pipe { .. } => "Pipe",
         FdKind::Udp(_) => "Udp",
         FdKind::Tcp(_) => "Tcp",
+        FdKind::Udp6(_) => "Udp6",
+        FdKind::Tcp6(_) => "Tcp6",
         FdKind::Packet(_) => "Packet",
         FdKind::Unix(_) => "Unix",
         FdKind::Nl(_) => "Nl",
@@ -2851,6 +2919,15 @@ fn deliver_for(n: usize) -> bool {
                 nt_thread_dead(t.pid, code);
                 nt_proc_dead(t.tgid, t.pid, code);
             }
+        }
+        // PTRACE_O_TRACEEXIT: the death was found at pick time, where
+        // the frame belongs to the scheduler — the dying task can't
+        // park here, so the death defers: stop with
+        // PTRACE_EVENT_EXIT and let the tracer's resume path run the
+        // bookkeeping (ptrace_finish_exit). The NT ledger above is
+        // pure bookkeeping, so it still runs for deferred deaths.
+        if ptrace_exit_defer(n) {
+            return false;
         }
         exit_bookkeeping(n);
         return false;
@@ -3395,6 +3472,49 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             t.state = TaskState::Runnable;
         }
     }
+    // run-634: a fatal-default signal to a Runnable target that is
+    // not running on any cpu, not mid-switch, and not suspended in
+    // a kernel frame dies inline. The pick-time delivery
+    // (deliver_for) can starve such a target for hundreds of ticks
+    // under a dense runqueue — pick_next returns the first eligible
+    // task after cur, and with ~150 Runnable tasks the scan keeps
+    // finding another task first (oa2test: a SIGKILLed child took
+    // 614-835 ticks to die, poll(5000) timing out; pick-audit showed
+    // it Runnable, affine, unheld and unpicked the whole time).
+    // The target has no live ctx anywhere, so inline maybe_deliver
+    // is exactly the pick-time outcome, just prompt. A running/held/
+    // kf-suspended target keeps the pick path (its ctx or kstack is
+    // live on some cpu), as does a ptraced one (delivery-stop
+    // choreography) and any non-fatal, masked or ignored disposition.
+    if t.state == TaskState::Runnable && t.tracer == 0 && t.kf_sp == 0 && !ignored {
+        let h = sigt(t)
+            .handlers
+            .get(sig as usize - 1)
+            .copied()
+            .unwrap_or(SIG_DFL);
+        let fatal = h == SIG_DFL
+            && !sig_default_stop(sig as usize)
+            && !sig_default_ignore(sig as usize);
+        if fatal && deliverable_now {
+            let tasks_tbl = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let on_cpu = |pid: u64, slots: &[usize; crate::smp::WORK_SLOTS]| {
+                slots.iter().any(|&ci| {
+                    ci != usize::MAX
+                        && tasks_tbl
+                            .get(ci)
+                            .and_then(|s| s.as_ref())
+                            .is_some_and(|x| x.pid == pid)
+                })
+            };
+            let running = on_cpu(t.pid, unsafe { &*core::ptr::addr_of!(CUR_I) });
+            let held = on_cpu(t.pid, unsafe { &*core::ptr::addr_of!(HELD_PREV) });
+            if !running && !held {
+                let mut c = t.ctx;
+                maybe_deliver(t, &mut c);
+                t.ctx = c;
+            }
+        }
+    }
     // A default-fatal delivery inside a maybe_deliver above (the
     // wake-block's or sigwait_end's on a stopped task) can take the
     // task straight to Exited — run the exit side now.
@@ -3586,6 +3706,11 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     // layer claiming the scope makes every cross-subtree target
     // EPERM, exactly like a failed kill_ok_by_cred.
     let mut cdom = LL_DOM_NONE;
+    // CAP_KILL gate snapshot — fail closed with no caller slot.
+    let cap_kill_ok = tasks
+        .get(cur)
+        .and_then(|s| s.as_ref())
+        .is_some_and(|t| ll_cap_allow(t, CAP_KILL));
     if let Some(t) = tasks.get(cur).and_then(|s| s.as_ref()) {
         ll_task_dom(t, &mut cdom);
     }
@@ -3626,13 +3751,22 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
             continue;
         }
         found = true;
-        // Cred permission first, then the ABI v6 scope gate —
-        // both deny with EPERM upstream (security_task_kill runs
-        // inside check_kill_permission after kill_ok_by_cred).
-        // Same-thread-group targets skip the scope gate like
-        // upstream's hook_task_kill early return (NPTL cred
-        // changes must keep working inside a confined group).
-        let perm = kill_permitted(me, t, sig) && (t.tgid == my_tgid || !ll_signal_denied(&cdom, t));
+        // Cred permission first, then the ABI v6 scope gate — both
+        // deny with EPERM upstream (security_task_kill runs inside
+        // check_kill_permission after kill_ok_by_cred). Same-thread-
+        // group targets skip the scope gate like upstream's
+        // hook_task_kill early return (NPTL cred changes must keep
+        // working inside a confined group). CAP_KILL is exercised
+        // only when the uid-0 arm is what grants the send: cross-uid,
+        // cross-thread-group, and not the SIGCONT same-session
+        // exemption (upstream kill_ok_by_cred → capable()).
+        let needs_cap = my_uid == 0
+            && t.uid as u64 != my_uid
+            && t.tgid != my_tgid
+            && !(sig == SIGCONT as u64 && my_sid == t.sid);
+        let perm = kill_permitted(me, t, sig)
+            && (!needs_cap || cap_kill_ok)
+            && (t.tgid == my_tgid || !ll_signal_denied(&cdom, t));
         if pid == -1 {
             // Linux's retval quirk: a -EPERM send doesn't move the
             // result, so any candidate existing at all answers 0.
@@ -4240,7 +4374,10 @@ pub struct Task {
     rppid: u64,
     /// PTRACE_SYSCALL armed (1 = entry/exit stops in the dispatch
     /// gates). sys_ph: inside a traced syscall — set by the
-    /// entry-stop, cleared by the exit-stop.
+    /// entry-stop, cleared by the exit-stop; 2 = seccomp-TRACE
+    /// re-entry (one-shot set by the TRACE arm, consumed by the
+    /// gate so the re-executed syscall proceeds instead of
+    /// stopping again).
     ptr_sys: u8,
     sys_ph: u8,
     /// Signal carried by a ptrace delivery-stop: CONT(0) suppresses
@@ -4258,6 +4395,36 @@ pub struct Task {
     ldt_n: u8,
     si_code: i64,
     si_addr: u64,
+    /// PTRACE_O_* options armed by PTRACE_SETOPTIONS (or PTRACE_SEIZE's
+    /// data) — run-568: TRACESYSGOOD/TRACEFORK/TRACEVFORK/TRACECLONE/
+    /// TRACEEXEC/TRACEVFORKDONE/TRACEEXIT/TRACESECCOMP/EXITKILL/
+    /// SUSPEND_SECCOMP. Fresh tasks start at 0 (fork/clone never inherit).
+    ptr_opts: u64,
+    /// Last ptrace event's message — PTRACE_GETEVENTMSG's answer: new
+    /// pid for FORK/VFORK/CLONE/VFORK_DONE, own pid for EXEC, wait
+    /// status for EXIT, RET_DATA for SECCOMP.
+    ptr_eventmsg: u64,
+    /// Queued ptrace event (VFORK_DONE arriving while the vfork parent
+    /// is still parked in its VFORK event stop) + its message — the
+    /// parent's sys_vfork delivers it right after the VFORK stop.
+    ptr_pend_event: u8,
+    ptr_pend_msg: u64,
+    /// PTRACE_INTERRUPT's pending event code (PTRACE_EVENT_STOP=128)
+    /// for the next delivery-stop — maybe_deliver's traced-stop arm
+    /// reports it in the wait status + si_code, then clears it.
+    ptr_stop_event: u8,
+    /// Exit-stop taken, death deferred: the task stopped with
+    /// PTRACE_EVENT_EXIT (deliver_for path — the death was found at
+    /// pick time, where the frame can't park — or the task_exit_inner
+    /// path, where the parked frame never runs again because a
+    /// block_switch resume lands on the stale user ctx) and the
+    /// tracer's resume path must run exit_bookkeeping for it instead
+    /// of resuming it.
+    ptr_exit_deferred: u8,
+    /// Attached via PTRACE_SEIZE (not ATTACH/TRACEME) — run-568:
+    /// PTRACE_INTERRUPT only works on seized tracees (host-verified:
+    /// ATTACH'd -> EIO). Set by SEIZE, cleared by DETACH/tracer death.
+    ptr_seized: u8,
     /// syscall nr captured at the entry-stop — GETREGS' orig_rax.
     orig_rax: u64,
     /// apic::TICKS at spawn — /proc/<pid>/stat's starttime (field 22)
@@ -5510,6 +5677,8 @@ unsafe fn sock_o_get(tab: u8, i: usize) -> Option<SockO> {
         1 => g!(tcp_socks()),
         2 => g!(&mut *core::ptr::addr_of_mut!(PKTSOCKS)),
         3 => g!(&mut *core::ptr::addr_of_mut!(UNIXSOCKS)),
+        5 => g!(&mut *core::ptr::addr_of_mut!(UDPSOCKS6)),
+        6 => g!(tcp6_socks()),
         _ => g!(&mut *core::ptr::addr_of_mut!(NLSOCKS)),
     }
 }
@@ -5540,6 +5709,8 @@ unsafe fn sock_o_mut(tab: u8, i: usize) -> Option<*mut SockO> {
         1 => m!(tcp_socks()),
         2 => m!(&mut *core::ptr::addr_of_mut!(PKTSOCKS)),
         3 => m!(&mut *core::ptr::addr_of_mut!(UNIXSOCKS)),
+        5 => m!(&mut *core::ptr::addr_of_mut!(UDPSOCKS6)),
+        6 => m!(tcp6_socks()),
         _ => m!(&mut *core::ptr::addr_of_mut!(NLSOCKS)),
     }
 }
@@ -5613,6 +5784,8 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
     match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Udp(_))
         | Some(FdKind::Tcp(_))
+        | Some(FdKind::Udp6(_))
+        | Some(FdKind::Tcp6(_))
         | Some(FdKind::Packet(_))
         | Some(FdKind::Unix(_))
         | Some(FdKind::Nl(_)) => {}
@@ -5791,6 +5964,15 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 .unwrap_or((0, false));
             (1, e, 1u8, *i, lis, 6u32, 2u32)
         }
+        Some(FdKind::Udp6(i)) => (2, 0, 5u8, *i, false, 17u32, 10u32),
+        Some(FdKind::Tcp6(i)) => {
+            let (e, lis) = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) }
+                .get(*i)
+                .and_then(|k| k.as_ref())
+                .map(|k| (k.err as i64, k.state == TcpState::Listen))
+                .unwrap_or((0, false));
+            (1, e, 6u8, *i, lis, 6u32, 10u32)
+        }
         Some(_) => return ENOTSOCK,
         None => return EBADF,
     };
@@ -5819,6 +6001,11 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                     .get_mut(si)
                     .and_then(|s| s.as_mut())
                 {
+                    k.err = 0;
+                }
+            }
+            if errv != 0 && tab == 6 {
+                if let Some(k) = tcp6_socks().get_mut(si).and_then(|s| s.as_mut()) {
                     k.err = 0;
                 }
             }
@@ -6179,6 +6366,44 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             }
             _ => return ENOPROTOOPT,
         },
+        // ---- IPPROTO_IPV6 (41) — AF_INET6 sockets only ----
+        // IPV6_V6ONLY(26) reads the per-endpoint flag; the
+        // default is 1 here (documented divergence: Linux
+        // defaults 0). The multicast getters (run-590) are
+        // UDP6-only: MULTICAST_IF(17) / HOPS(18) / LOOP(19).
+        // ADD/DROP_MEMBERSHIP are set-only like Linux (getsockopt
+        // answers ENOPROTOOPT); TCP6 answers ENOPROTOOPT for the
+        // multicast set.
+        (41, 26) if tab == 5 || tab == 6 => {
+            let v = if tab == 5 {
+                unsafe { &*core::ptr::addr_of!(UDPSOCKS6) }
+                    .get(si)
+                    .and_then(|s| s.as_ref())
+                    .map(|k| k.v6only)
+                    .unwrap_or(true)
+            } else {
+                tcp6_socks()
+                    .get(si)
+                    .and_then(|s| s.as_ref())
+                    .map(|k| k.v6only)
+                    .unwrap_or(true)
+            };
+            vb[..4].copy_from_slice(&(v as u32).to_le_bytes());
+            4
+        }
+        (41, 17) | (41, 18) | (41, 19) if tab == 5 => {
+            let v: u32 = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) }
+                .get(si)
+                .and_then(|s| s.as_ref())
+                .map(|k| match optname {
+                    17 => k.mcast_if,
+                    18 => k.mcast_hops as u32,
+                    _ => k.mcast_loop as u32,
+                })
+                .unwrap_or(0);
+            vb[..4].copy_from_slice(&v.to_le_bytes());
+            4
+        }
         _ => return ENOPROTOOPT,
     };
     // Linux copies min(optlen, size) bytes and reports the copied
@@ -6605,10 +6830,17 @@ fn reap_dead_threads() {
         // mm_busy: another reaper is mid-teardown on this pml4 —
         // re-walking double-frees the PRESENT-stale leaves
         // (run-464 audit). The in-flight reap finishes the job.
+        // A traced thread's zombie stays waitable by its tracer —
+        // reaping it here would free the status before the tracer's
+        // waitpid(tid) collects it. The lifecycle still closes:
+        // proc_dead treats a zombie with a dead ppid as dead, so
+        // tracer death (release_tracer re-keys ppid) frees it, and
+        // a collected zombie (ppid=0) reaps on the next sweep.
         let dead = matches!(
             s.as_ref(),
             Some(t) if t.state == TaskState::Exited
                 && t.tgid != t.pid
+                && t.tracer == 0
                 && !mm_busy(t.pml4)
         );
         if dead {
@@ -11782,6 +12014,13 @@ fn load(img: &[u8]) -> Option<Task> {
         ldt_n: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -14568,7 +14807,7 @@ pub fn sys_clock_settime(clk: u64, ts: u64, ts32: bool) -> u64 {
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return EINVAL;
     }
-    if cur_mut().is_none_or(|t| t.uid != 0) {
+    if !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_TIME)) {
         return EPERM_; // CAP_SYS_TIME
     }
     wall_set(sec as u64);
@@ -14634,6 +14873,10 @@ fn process_vm(
     let Some((local, my_uid)) = cur_mut().map(|t| (t.pml4, t.uid)) else {
         return EINVAL;
     };
+    // CAP_SYS_PTRACE snapshot — ptrace_may_access for a foreign-uid
+    // target exercises the capability (upstream __ptrace_may_access
+    // → ptrace_has_cap); taken before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_cur_ok(CAP_SYS_PTRACE);
     // PID-ns: caller-ns input, and `ptrace_may_access` (`my_uid == 0 || my_uid == target.uid`).
     let Some(gpid) = vpid_in(pid_i) else {
         return ESRCH_;
@@ -14652,7 +14895,9 @@ fn process_vm(
         else {
             return ESRCH_;
         };
-        if my_uid != 0 && my_uid != rt.uid {
+        if (my_uid != 0 && my_uid != rt.uid)
+            || (my_uid == 0 && rt.uid != 0 && !cap_ptrace_ok)
+        {
             return EPERM_;
         }
         rt.pml4
@@ -14972,11 +15217,24 @@ fn setaffinity_common(pid: u64, m: u64) -> u64 {
             .map(|t| t.uid)
             .unwrap_or(u32::MAX)
     };
+    // CAP_SYS_NICE snapshot alongside cuid — the target borrow below
+    // must not alias a second cur_mut() call.
+    let cap_nice_ok = unsafe {
+        (*core::ptr::addr_of!(TASKS))
+            .get((*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()])
+            .and_then(|s| s.as_ref())
+            .is_some_and(|t| ll_cap_allow(t, CAP_SYS_NICE))
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
         return ESRCH_;
     };
     if cuid != 0 && cuid != t.uid && cuid != t.ruid {
+        return EPERM_;
+    }
+    // A root caller reaching a foreign-uid task exercises CAP_SYS_NICE
+    // (upstream sched_setaffinity gates cross-task writes on capable()).
+    if cuid == 0 && t.uid != 0 && !cap_nice_ok {
         return EPERM_;
     }
     let m = m & crate::smp::online_mask();
@@ -15161,7 +15419,7 @@ pub fn sys_settimeofday(tv: u64, tz: u64, compat: bool) -> u64 {
     if tz != 0 && !range_ok(tz, 8) {
         return EFAULT;
     }
-    if cur_mut().is_none_or(|t| t.uid != 0) {
+    if !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_TIME)) {
         return EPERM_; // CAP_SYS_TIME
     }
     if tv == 0 {
@@ -15219,6 +15477,22 @@ pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
     if (g as i64) < 0 {
         return g;
     }
+    // Save the return image before the event stop: a CONT'd parent
+    // may resume via its user ctx (the IRQ path ignores kf_sp), so
+    // t.ctx must already carry the fork return (child pid in rax) —
+    // otherwise the resume lands on a stale ctx (run-568: rip=0
+    // faults + lost parent exits after the event).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(g);
+        }
+    }
+    // A traced parent with PTRACE_O_TRACEFORK stops with the FORK
+    // event (msg = new child's pid) before fork returns.
+    ptrace_child_event(g, PTRACE_EVENT_FORK);
     child_out(g)
 }
 
@@ -15267,7 +15541,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         return EINVAL;
     }
     // Non-user namespaces require CAP_SYS_ADMIN (uid 0).
-    if flags & CLONE_NS_MASK != 0 && t.uid != 0 {
+    if flags & CLONE_NS_MASK != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN)) {
         return EPERM_;
     }
     // Landlock NAMESPACE_USE (ABI v12): each requested CLONE_NEW*
@@ -15555,7 +15829,14 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
             }
             return EPERM_;
         }
-        if t.uid != 0 {
+        // CAP_SYS_ADMIN for every non-user namespace install (all
+        // five kinds here are non-user upstream), plus CAP_SYS_CHROOT
+        // for mount-namespace entry — upstream namespace_install
+        // checks both against the target namespace.
+        if t.uid != 0
+            || !ll_cap_allow(t, CAP_SYS_ADMIN)
+            || (k == NSK_MNT && !ll_cap_allow(t, CAP_SYS_CHROOT))
+        {
             for &(k2, i2) in &plan[..np] {
                 nsfd_release(k2, i2);
             }
@@ -16355,7 +16636,7 @@ pub fn sys_setpriority(which: u64, who: u64, prio: i64) -> u64 {
             }
         }
     }
-    if prio < 0 && my_uid != 0 {
+    if prio < 0 && (my_uid != 0 || !ll_cap_cur_ok(CAP_SYS_NICE)) {
         return EACCES_; // CAP_SYS_NICE required to lower nice value
     }
     let _ = prio.clamp(-20, 19);
@@ -16665,9 +16946,12 @@ pub fn sys_migrate_pages(pid: u64, maxnode: u64, old: u64, new: u64) -> u64 {
             return ESRCH_;
         };
         // Moving another task's pages is ptrace_may_access-gated in
-        // Linux — uid==0 or uid-match here like kcmp.
+        // Linux — uid==0 or uid-match here like kcmp; a root caller
+        // reaching a foreign-uid task exercises CAP_SYS_PTRACE.
         let Some(t) = cur_mut() else { return EINVAL };
-        if t.uid != 0 && t.uid != r.uid {
+        if (t.uid != 0 && t.uid != r.uid)
+            || (t.uid == 0 && r.uid != 0 && !ll_cap_allow(t, CAP_SYS_PTRACE))
+        {
             return EPERM_;
         }
     }
@@ -16722,8 +17006,8 @@ pub fn sys_move_pages(
     let Some(t) = cur_mut() else { return EINVAL };
     // MPOL_MF_MOVE_ALL (also move pages shared with other tasks)
     // is CAP_SYS_NICE-gated in Linux — uid==0 here.
-    if flags & (1 << 2) != 0 && t.uid != 0 {
-        return EPERM_;
+    if flags & (1 << 2) != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_NICE)) {
+        return EPERM_; // CAP_SYS_NICE
     }
     let tgt = if pid == 0 {
         t.pml4
@@ -16741,10 +17025,13 @@ pub fn sys_move_pages(
         else {
             return ESRCH_;
         };
-        // Linux gates page queries AND moves on
-        // ptrace_may_access(CAP_SYS_NICE) — the uid-model stand-in
-        // is uid==0 or uid-match like kcmp.
-        if t.uid != 0 && t.uid != r.uid {
+        // Linux gates page queries AND moves on ptrace_may_access
+        // — the uid-model stand-in is uid==0 or uid-match like
+        // kcmp; a root caller reaching a foreign-uid task exercises
+        // CAP_SYS_PTRACE.
+        if (t.uid != 0 && t.uid != r.uid)
+            || (t.uid == 0 && r.uid != 0 && !ll_cap_allow(t, CAP_SYS_PTRACE))
+        {
             return EPERM_;
         }
         r.pml4
@@ -17123,6 +17410,10 @@ pub fn fd_process_madvise(
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — process_madvise on a foreign-uid
+    // task exercises it (upstream → ptrace_may_access); taken
+    // before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -17135,7 +17426,9 @@ pub fn fd_process_madvise(
     else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tgt.uid {
+    if (my_uid != 0 && my_uid != tgt.uid)
+        || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     let mut advised = 0u64;
@@ -18036,7 +18329,7 @@ fn uts_set(dst: &mut [u8; 64], dstlen: &mut usize, name: u64, len: u64) -> u64 {
 pub fn sys_sethostname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return EPERM_; // CAP_SYS_ADMIN
     }
     let tb = utst(t);
@@ -18051,7 +18344,7 @@ pub fn sys_sethostname(name: u64, len: u64) -> u64 {
 pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return EPERM_; // CAP_SYS_ADMIN
     }
     let tb = utst(t);
@@ -19951,10 +20244,24 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                         .and_then(|s| s.as_ref())
                         .map_or(0, |k| k.rxl as u64)
                 }
+                FdKind::Tcp6(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+                    socks
+                        .get(*i)
+                        .and_then(|s| s.as_ref())
+                        .map_or(0, |k| k.rxl as u64)
+                }
                 // FIONREAD on a datagram socket is the next pending
                 // datagram's size (Linux semantics), 0 when empty.
                 FdKind::Udp(i) => {
                     let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+                    socks
+                        .get(*i)
+                        .and_then(|s| s.as_ref())
+                        .map_or(0, |k| k.q.as_ref().map_or(0, |d| d.len as u64))
+                }
+                FdKind::Udp6(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
                     socks
                         .get(*i)
                         .and_then(|s| s.as_ref())
@@ -20645,7 +20952,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
         }
     }
     if flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID) != 0
-        && cur_mut().is_some_and(|t| t.uid != 0)
+        && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_ADMIN))
     {
         return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
     }
@@ -20737,6 +21044,21 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             }
         }
     }
+    // Save the return image before the event stop (same reason as
+    // sys_fork_entry/sys_vfork: a user-ctx resume must land on the
+    // clone return, not a stale ctx).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(child);
+        }
+    }
+    // A traced parent with the matching PTRACE_O_TRACE* option stops
+    // with the child-creation event (kind from the flags, not the
+    // syscall — plain clone(SIGCHLD) reports FORK).
+    ptrace_child_event(child, ptrace_clone_kind(flags));
     child
 }
 
@@ -20788,16 +21110,39 @@ pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
     if (child as i64) < 0 {
         return child;
     }
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
-        // The saved ctx already carries the child pid in rax (the
-        // clone_vm return path) — the exec/exit waker resumes us.
-        t.wait_on = WaitOn::Vfork(child);
-        t.ctx = *ctx;
-        t.ctx.rax = child_out(child);
-        t.state = TaskState::Blocked;
-        block_switch()
+    // Arm the vfork wait FIRST: the child may exec/exit (and wake
+    // us) while the event stop parks us below — a wake that arrives
+    // before the wait is armed would be lost and the parent would
+    // hang in the wait forever.
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            // The saved ctx already carries the child pid in rax (the
+            // clone_vm return path) — the exec/exit waker resumes us.
+            t.wait_on = WaitOn::Vfork(child);
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(child);
+        }
+    }
+    // A traced parent with PTRACE_O_TRACEVFORK stops with the VFORK
+    // event (msg = child pid) before vfork returns.
+    ptrace_child_event(child, PTRACE_EVENT_VFORK);
+    // The child may have exec'd/exited during the event stop — the
+    // wake queued the VFORK_DONE event; deliver it now.
+    ptrace_deliver_pending();
+    // Block only if the wait is still armed — the wake may have
+    // consumed it while we were stopped (the child exec'd/exited
+    // and the tracer already CONT'd us past the DONE stop).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            if t.wait_on == WaitOn::Vfork(child) {
+                t.state = TaskState::Blocked;
+                block_switch();
+            }
+        }
     }
     child_out(child)
 }
@@ -20940,9 +21285,24 @@ fn wake_vfork_parent_of(child_pid: u64) {
         .unwrap_or(child_pid);
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
-        if p.state == TaskState::Blocked && p.wait_on == WaitOn::Vfork(child_pid) {
-            p.ctx.rax = if p.pidni == 0 { child_pid } else { cvpid };
-            p.wait_on = WaitOn::None;
+        if p.wait_on != WaitOn::Vfork(child_pid) {
+            continue;
+        }
+        // The wait is consumed either way — the child exec'd, so the
+        // parent's vfork is done. A parent parked in its VFORK event
+        // stop (Stopped, not Blocked) gets the DONE event queued for
+        // sys_vfork to deliver right after the VFORK stop; a Blocked
+        // parent takes the DONE stop now (or just wakes).
+        p.ctx.rax = if p.pidni == 0 { child_pid } else { cvpid };
+        p.wait_on = WaitOn::None;
+        if p.tracer != 0 && p.ptr_opts & PTRACE_O_TRACEVFORKDONE != 0 {
+            if p.state == TaskState::Stopped {
+                p.ptr_pend_event = PTRACE_EVENT_VFORK_DONE as u8;
+                p.ptr_pend_msg = child_pid;
+            } else {
+                ptrace_event_stop(p, PTRACE_EVENT_VFORK_DONE, child_pid);
+            }
+        } else if p.state == TaskState::Blocked {
             p.state = TaskState::Runnable;
         }
     }
@@ -21412,7 +21772,7 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         // size 0 — it's a live stream, not a snapshot.
         FdKind::Kmsg => (0o100400, 0, 0),
         FdKind::Pipe { .. } => (0o10644, 0, 0), // S_IFIFO
-        FdKind::Udp(_) | FdKind::Tcp(_) | FdKind::Packet(_) | FdKind::Unix(_) | FdKind::Nl(_) => {
+        FdKind::Udp(_) | FdKind::Tcp(_) | FdKind::Udp6(_) | FdKind::Tcp6(_) | FdKind::Packet(_) | FdKind::Unix(_) | FdKind::Nl(_) => {
             (0o140777, 0, 0)
         } // S_IFSOCK
         // The tun endpoint stats as its char node (10:200).
@@ -21685,6 +22045,10 @@ pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
     let Some(my_uid) = cur_mut().map(|t| t.uid) else {
         return EINVAL;
     };
+    // CAP_SYS_PTRACE snapshot — prlimit on a foreign-uid task
+    // exercises it (upstream → ptrace_may_access); taken before
+    // the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_cur_ok(CAP_SYS_PTRACE);
     if pid_i > 0 {
         let Some(gp) = vpid_resolve(pid_i as u64) else {
             return ESRCH_;
@@ -21696,7 +22060,11 @@ pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
         let Some(rt) = tasks[i].as_ref().filter(|r| r.state != TaskState::Exited) else {
             return ESRCH_;
         };
-        if my_uid != 0 && my_uid != rt.uid {
+        // prlimit on a foreign-uid task exercises CAP_SYS_PTRACE
+        // (upstream → ptrace_may_access).
+        if (my_uid != 0 && my_uid != rt.uid)
+            || (my_uid == 0 && rt.uid != 0 && !cap_ptrace_ok)
+        {
             return EPERM_;
         }
     }
@@ -21736,6 +22104,10 @@ pub fn sys_kcmp(pid1: u64, pid2: u64, typ: u64, idx1: u64, idx2: u64) -> u64 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
+    // CAP_SYS_PTRACE snapshot — kcmp on foreign-uid tasks exercises
+    // it (upstream → ptrace_may_access); taken before the TASKS
+    // borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(g1) = vpid_resolve(pid1) else {
         return ESRCH_;
     };
@@ -21753,7 +22125,12 @@ pub fn sys_kcmp(pid1: u64, pid2: u64, typ: u64, idx1: u64, idx2: u64) -> u64 {
         (Some(a), Some(b)) => (a, b),
         _ => return ESRCH_,
     };
-    if t.uid != 0 && (t1.uid != t.uid || t2.uid != t.uid) {
+    // kcmp compares two tasks' credentials — a root caller reaching
+    // a foreign-uid task exercises CAP_SYS_PTRACE (upstream kcmp →
+    // ptrace_may_access).
+    if (t.uid != 0 && (t1.uid != t.uid || t2.uid != t.uid))
+        || (t.uid == 0 && (t1.uid != 0 || t2.uid != 0) && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     fn ord(a: u64, b: u64) -> u64 {
@@ -21983,8 +22360,8 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
     const ESTALE_: u64 = (-116i64) as u64;
     const EISDIR_: u64 = (-21i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_DAC_READ_SEARCH) {
+        return EPERM_; // CAP_DAC_READ_SEARCH
     }
     let Some(mo) = ofd(t, mfd) else {
         return EBADF;
@@ -22320,8 +22697,8 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
         Ok(x) => x,
@@ -22394,8 +22771,8 @@ pub fn sys_umount2(tgt: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
         Ok(x) => x,
@@ -22681,7 +23058,7 @@ fn open_tree_resolve(dfd: u64, name: &[u8], flags: u64) -> Result<(usize, bool),
     let Some(t) = cur_mut() else {
         return Err(EINVAL_);
     };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return Err((-1i64) as u64); // CAP_SYS_ADMIN — a mount fd is privileged
     }
     // Resolve the covered path: EMPTY_PATH uses the dfd's own dir.
@@ -23118,7 +23495,7 @@ pub fn sys_move_mount(fdfd: u64, fpath: &[u8], tdfd: u64, tpath: &[u8], flags: u
         return EINVAL_; // no peer-group or stacking mechanics
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     // Resolve the from-mount.
@@ -23376,8 +23753,8 @@ pub fn sys_mount_setattr(dfd: u64, name: &[u8], flags: u64, attr: u64, size: u64
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let k = match mount_attr_kattr(attr, size) {
         Err(e) => return e,
@@ -23437,7 +23814,7 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, new_root) {
@@ -23524,8 +23901,11 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return (-1i64) as u64;
+    // Upstream fsopen is unprivileged — this kernel gates the
+    // fs_context mint on uid 0, so the gate is CAP_SYS_ADMIN in
+    // this kernel's own model.
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     if name != b"tmpfs" {
         return ENODEV_;
@@ -23588,7 +23968,7 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: &[u8], value: &[u8], aux: u64) -> u6
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
     }
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -23661,7 +24041,7 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
     }
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -24559,8 +24939,8 @@ pub fn sys_acct(path: &[u8]) -> u64 {
     const ENOENT_: u64 = (-2i64) as u64;
     const EISDIR_: u64 = (-21i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_PACCT) {
+        return EPERM_; // CAP_SYS_PACCT
     }
     if path.is_empty() {
         unsafe { *core::ptr::addr_of_mut!(ACCT_VF) = -1 };
@@ -24730,8 +25110,8 @@ fn adjtimex_core(buf: u64, t32: bool) -> u64 {
     if modes & !KNOWN_MODES != 0 {
         return EINVAL;
     }
-    if modes != 0 && t.uid != 0 {
-        return EPERM_;
+    if modes != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_TIME)) {
+        return EPERM_; // CAP_SYS_TIME — modes==0 is a plain read
     }
     if !range_ok_w(buf, sz as u64) {
         return EFAULT;
@@ -25007,8 +25387,8 @@ pub fn sys_syslog(ctx: &mut UCtx, typ: u64, buf: u64, len: u64) -> u64 {
     if typ > 10 {
         return EINVAL;
     }
-    if typ < 9 && t.uid != 0 {
-        return EPERM_;
+    if typ < 9 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYSLOG)) {
+        return EPERM_; // CAP_SYSLOG
     }
     match typ {
         // close/open: no per-reader state exists to flip.
@@ -25313,8 +25693,8 @@ pub fn sys_chroot(path: &[u8]) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOTDIR_: u64 = (-20i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_CHROOT) {
+        return EPERM_; // CAP_SYS_CHROOT
     }
     let (buf, n) = match canon_path(u64::MAX, path) {
         Ok(x) => x,
@@ -25390,8 +25770,8 @@ pub fn sys_fchroot(fd: u64, flags: u64) -> u64 {
     if !dir_exists(&pb[..pn]) {
         return ENOENT_;
     }
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_CHROOT) {
+        return EPERM_; // CAP_SYS_CHROOT
     }
     let f = fst(t);
     f.root[..pn].copy_from_slice(&pb[..pn]);
@@ -25892,7 +26272,13 @@ pub fn sys_setuid(uid: u64) -> u64 {
     let new = uid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid == 0 {
-        // CAP_SETUID: root's setuid rewrites all three slots.
+        // CAP_SETUID: root's setuid rewrites all three slots — but
+        // only when the new uid is outside the caller's own triple
+        // (upstream capable() is what lets root reach a foreign uid;
+        // a value already held needs no capability).
+        if new != t.ruid && new != t.uid && new != t.suid && !ll_cap_allow(t, CAP_SETUID) {
+            return EPERM_;
+        }
         t.uid = new;
         t.ruid = new;
         t.suid = new;
@@ -25916,7 +26302,12 @@ pub fn sys_setgid(gid: u64) -> u64 {
     let new = gid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid == 0 {
-        // CAP_SETGID: root's setgid rewrites all three slots.
+        // CAP_SETGID: root's setgid rewrites all three slots — but
+        // only when the new gid is outside the caller's own triple
+        // (upstream capable() is what lets root reach a foreign gid).
+        if new != t.rgid && new != t.egid && new != t.sgid && !ll_cap_allow(t, CAP_SETGID) {
+            return EPERM_;
+        }
         t.egid = new;
         t.rgid = new;
         t.sgid = new;
@@ -25951,6 +26342,12 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
+    } else if ((!kr && nr != or && nr != oe && nr != os)
+        || (!ke && ne != or && ne != oe && ne != os))
+        && !ll_cap_allow(t, CAP_SETUID)
+    {
+        // Root reaching a foreign uid exercises CAP_SETUID.
+        return EPERM_;
     }
     t.ruid = nr;
     t.uid = ne;
@@ -25978,6 +26375,12 @@ pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
+    } else if ((!kr && nr != or && nr != oe && nr != os)
+        || (!ke && ne != or && ne != oe && ne != os))
+        && !ll_cap_allow(t, CAP_SETGID)
+    {
+        // Root reaching a foreign gid exercises CAP_SETGID.
+        return EPERM_;
     }
     t.rgid = nr;
     t.egid = ne;
@@ -26004,6 +26407,13 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
                 return EPERM_;
             }
         }
+    } else if [nr, ne, ns]
+        .iter()
+        .any(|v| *v != or && *v != oe && *v != os)
+        && !ll_cap_allow(t, CAP_SETUID)
+    {
+        // Root reaching a foreign uid exercises CAP_SETUID.
+        return EPERM_;
     }
     t.ruid = nr;
     t.uid = ne;
@@ -26029,6 +26439,13 @@ pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
                 return EPERM_;
             }
         }
+    } else if [nr, ne, ns]
+        .iter()
+        .any(|v| *v != or && *v != oe && *v != os)
+        && !ll_cap_allow(t, CAP_SETGID)
+    {
+        // Root reaching a foreign gid exercises CAP_SETGID.
+        return EPERM_;
     }
     t.rgid = nr;
     t.egid = ne;
@@ -26080,7 +26497,7 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
         return EINVAL_; // the bounded NGROUPS_MAX
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
         return EPERM_; // CAP_SETGID — even the empty list
     }
     // upstream groups_from_user: the whole-list copy precedes the
@@ -26215,7 +26632,7 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
         return EPERM_; // CAP_SETGID — even the empty list
     }
     // upstream ordering: size -> capable -> copy -> per-element
@@ -26510,7 +26927,7 @@ pub fn sys_reboot(magic1: u64, magic2: u64, cmd: u64) -> u64 {
     // CAP_SYS_BOOT — an unprivileged task must not take the box down.
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_BOOT) {
         return EPERM_;
     }
     match cmd {
@@ -28707,6 +29124,13 @@ pub fn nt_thread_create(
         ldt_n: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -30366,6 +30790,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         FdKind::Inotify(i) => inotify_read(ctx, *i, buf, len),
         FdKind::Fano(i) => fano_read(ctx, *i, buf, len),
         FdKind::Udp(i) => udp_recv_or_block(ctx, *i, buf, len, 0, o.nonblock),
+        FdKind::Udp6(i) => udp6_recv_or_block(ctx, *i, buf, len, 0, o.nonblock),
         FdKind::Packet(i) => pkt_recv_or_block(ctx, *i, buf, len, 0, o.nonblock),
         FdKind::Nl(i) => nl_recv_buf(ctx, *i, buf, len, 0, o.nonblock),
         FdKind::Tun(i) => {
@@ -30401,6 +30826,7 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             }
         }
         FdKind::Tcp(i) => tcp_recv_or_block(ctx, *i, buf, len, 0, o.nonblock, 0),
+        FdKind::Tcp6(i) => tcp6_recv_or_block(ctx, *i, buf, len, 0, o.nonblock, 0),
         FdKind::File(data) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -30580,9 +31006,16 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     if let FdKind::Tcp(i) = &o.kind {
         return tcp_send(*i, buf, len, false);
     }
+    if let FdKind::Tcp6(i) = &o.kind {
+        return tcp6_send(ctx, *i, buf, len, false, o.nonblock);
+    }
     if let FdKind::Udp(_) = &o.kind {
         // write() on a datagram socket = send() — needs a
         // connect()ed peer, same path as sendto with no addr.
+        return fd_sendto(ctx, fd, buf, len, 0, 0, 0);
+    }
+    if let FdKind::Udp6(_) = &o.kind {
+        // write() on a v6 datagram socket = send() — same shape.
         return fd_sendto(ctx, fd, buf, len, 0, 0, 0);
     }
     if let FdKind::Packet(_) = &o.kind {
@@ -33680,9 +34113,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         continue;
                     }
                     let mut nm = [0u8; 7];
-                    nm[..5].copy_from_slice(b"loop");
-                    nm[5] = b'0' + i as u8;
-                    proc_part_row(s, 7, i as u32, i as u8, 0, &nm[..6], loop_capacity(i));
+                    nm[..4].copy_from_slice(b"loop");
+                    nm[4] = b'0' + i as u8;
+                    proc_part_row(s, 7, i as u32, i as u8, 0, &nm[..5], loop_capacity(i));
                 }
             }
             b"diskstats" => {
@@ -34692,6 +35125,127 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     );
                 }
             }
+            b"tcp6" => {
+                // net/ipv6/tcp_ipv6.c get_tcp6_sock — one row per
+                // live TCPSOCKS6 slot in the caller's netns.
+                // Addresses print as 32 hex digits: each 4-byte
+                // group as a u32 LE (Linux's host-order words), so
+                // ::1 reads 00000000000000000000000001000000.
+                // src is all-zero while wildcard-bound (Listen/
+                // Init) and our link-local once connect()
+                // auto-bound it; tx_queue has no model -> 0,
+                // rx_queue is the real buffered length rxl.
+                s.puts(
+                    b"  sl  local_address                         rem_address                         st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+                );
+                let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                let ns = net_cur();
+                let mut sl = 0u64;
+                for (i, k) in socks.iter().enumerate() {
+                    let Some(k) = k.as_ref() else { continue };
+                    if k.ns != ns {
+                        continue;
+                    }
+                    sl += 1;
+                    let st = match k.state {
+                        TcpState::Init => 0x07u64,
+                        TcpState::Listen => 0x0a,
+                        TcpState::SynSent => 0x02,
+                        TcpState::SynRecv => 0x03,
+                        TcpState::Estab => 0x01,
+                        TcpState::CloseWait => 0x08,
+                        TcpState::FinWait => 0x04,
+                        TcpState::LastAck => 0x09,
+                        TcpState::Closed => 0x07,
+                    };
+                    let bound = matches!(k.state, TcpState::Listen | TcpState::Init);
+                    let src = if bound { [0u8; 16] } else { our_ip6() };
+                    let mut refs = 1i64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Tcp6(j) if j == i) {
+                            refs += 1;
+                        }
+                    }
+                    let last = if matches!(k.state, TcpState::Listen) {
+                        0i64
+                    } else {
+                        -1
+                    };
+                    s.printf(
+                        b"%4d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X %02X %08X:%08X %02X:%08lX %08X %5u %8d %llu %d 0 %lu %lu %u %u %d\n",
+                        &[
+                            Arg::U(sl),
+                            Arg::U(u32::from_le_bytes(src[0..4].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[4..8].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[8..12].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[12..16].try_into().unwrap()) as u64),
+                            Arg::U(k.port as u64),
+                            Arg::U(u32::from_le_bytes(k.peer_ip[0..4].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(k.peer_ip[4..8].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(k.peer_ip[8..12].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(k.peer_ip[12..16].try_into().unwrap()) as u64),
+                            Arg::U(k.peer_port as u64), Arg::U(st),
+                            Arg::U(0), Arg::U(k.rxl as u64), Arg::U(0),
+                            Arg::U(0), Arg::U(0), // retrnsmt: no retransmit model on the loopback pair
+                            Arg::U(0), Arg::I(0), Arg::U(i as u64 + 1),
+                            Arg::I(refs), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::U(0), Arg::I(last),
+                        ],
+                    );
+                }
+            }
+            b"udp6" => {
+                // net/ipv6/udp.c udp6_format_sock — st always 07;
+                // src is all-zero unless connect() pinned a peer
+                // (auto-bound to our link-local); rx_queue is the
+                // queued datagram's length.
+                s.puts(
+                    b"   sl  local_address                         rem_address                         st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n",
+                );
+                let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                let ns = net_cur();
+                let mut sl = 0u64;
+                for (i, k) in socks.iter().enumerate() {
+                    let Some(k) = k.as_ref() else { continue };
+                    if k.ns != ns {
+                        continue;
+                    }
+                    sl += 1;
+                    let src = if k.peer.is_some() { our_ip6() } else { [0u8; 16] };
+                    let (dst, dstp) = k
+                        .peer
+                        .map(|(p, ip)| (ip, p))
+                        .unwrap_or(([0u8; 16], 0));
+                    let rx = k.q.as_ref().map(|d| d.len as u64).unwrap_or(0);
+                    let mut refs = 1i64;
+                    for o in ofds.iter().flatten() {
+                        if matches!(o.kind, FdKind::Udp6(j) if j == i) {
+                            refs += 1;
+                        }
+                    }
+                    s.printf(
+                        b"%5d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X %02X %08X:%08X %02X:%08lX %08X %5u %8d %llu %d 0 %u\n",
+                        &[
+                            Arg::U(sl),
+                            Arg::U(u32::from_le_bytes(src[0..4].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[4..8].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[8..12].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(src[12..16].try_into().unwrap()) as u64),
+                            Arg::U(k.port as u64),
+                            Arg::U(u32::from_le_bytes(dst[0..4].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(dst[4..8].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(dst[8..12].try_into().unwrap()) as u64),
+                            Arg::U(u32::from_le_bytes(dst[12..16].try_into().unwrap()) as u64),
+                            Arg::U(dstp as u64), Arg::U(7), Arg::U(0),
+                            Arg::U(rx), Arg::U(0), Arg::U(0), Arg::U(0),
+                            Arg::U(0), Arg::I(0), Arg::U(i as u64 + 1),
+                            Arg::I(refs), Arg::U(0),
+                        ],
+                    );
+                }
+            }
             _ => {}
         },
         ProcEnt::IpcFile(name) => match name {
@@ -35498,6 +36052,8 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         }
         FdKind::Udp(id)
         | FdKind::Tcp(id)
+        | FdKind::Udp6(id)
+        | FdKind::Tcp6(id)
         | FdKind::Packet(id)
         | FdKind::Unix(id)
         | FdKind::Nl(id) => {
@@ -36357,12 +36913,50 @@ fn ll_ns_allow(t: &Task, flag: u64) -> bool {
     true
 }
 
-/// landlock_create_ruleset(attr, size, flags): ABI v6 fs/net rights
-/// plus scope flags. flags: 0 create / VERSION(1) → return ABI
-/// version / ERRATA(2) → return errata mask (none for v6). attr is
-/// {handled_access_fs, handled_access_net, scoped} — size 8 (v1),
-/// 16 (v4) or 24 (v6); the net half accepts only the implemented
-/// TCP bind/connect bits, scoped only the two v6 scope flags.
+/// Capability check (ABI v13, upstream hook_capable /
+/// landlock_capable): every layer that handles CAPABILITY_USE must
+/// have the requested capability bit in its ruleset's cap_allowed
+/// aggregate; layers not handling it don't restrict. `cap` is a
+/// Linux capability number (0..=CAP_LAST_CAP). Landlock is purely
+/// restrictive — this never grants a capability the uid==0 model
+/// already denied, it only denies one it would have granted.
+/// A dangling layer index fails closed, like ll_ns_allow.
+fn ll_cap_allow(t: &Task, cap: u32) -> bool {
+    // Bits above CAP_LAST_CAP have no meaning upstream either —
+    // callers only pass real capability numbers.
+    debug_assert!(cap <= 40);
+    let bit = 1u64 << cap;
+    for le in t.llayers[..t.nll as usize].iter() {
+        let ri = le.rs as usize;
+        let Some(Some(rs)) = (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri) else {
+            // Fail CLOSED on a dangling layer index.
+            return false;
+        };
+        if rs.handled_perms & LL_PERM_CAPABILITY_USE == 0 {
+            continue;
+        }
+        if rs.cap_allowed & bit == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Current-task form of ll_cap_allow — the one-liner the uid==0
+/// gates use. Fails closed when there is no current task.
+fn ll_cap_cur_ok(cap: u32) -> bool {
+    cur_mut().is_some_and(|t| ll_cap_allow(t, cap))
+}
+
+/// landlock_create_ruleset(attr, size, flags): ABI v13 (fs/net
+/// rights, scopes, quiet masks, handled_permissions). flags: 0
+/// create / VERSION(1) → return ABI version / ERRATA(2) → return
+/// errata mask (none apply). attr is {handled_access_fs,
+/// handled_access_net, scoped, quiet_fs, quiet_net, quiet_scoped,
+/// handled_permissions} — size 8 (v1), 16 (v4), 24 (v6), 48 (v10)
+/// or 56 (v12); the net half accepts only the implemented TCP/UDP
+/// bits, scoped only the two v6 scope flags, handled_permissions
+/// only NAMESPACE_USE + CAPABILITY_USE.
 pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EFAULT: u64 = (-14i64) as u64;
@@ -36375,7 +36969,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
             return EINVAL;
         }
         if flags == 1 {
-            return 12; // LANDLOCK_CREATE_RULESET_VERSION → ABI v12
+            return 13; // LANDLOCK_CREATE_RULESET_VERSION → ABI v13
         }
         if flags == 2 {
             return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none apply
@@ -36442,9 +37036,9 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     if quiet_fs & !handled_fs != 0 || quiet_net & !handled_net != 0 || quiet_scoped & !scoped != 0 {
         return EINVAL;
     }
-    // ABI v12 permission mask — only NAMESPACE_USE is enforceable
-    // here; CAPABILITY_USE claims a right with no capable() model
-    // behind it, so it EINVALs like any unknown right.
+    // ABI v12/v13 permission mask — NAMESPACE_USE and
+    // CAPABILITY_USE are both enforceable here; unknown permission
+    // bits EINVAL like any unknown right.
     if handled_perms & !LL_PERM_KNOWN != 0 {
         return EINVAL;
     }
@@ -36468,6 +37062,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         quiet_scoped,
         handled_perms,
         ns_allowed: 0,
+        cap_allowed: 0,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
         net_rules: [const { None }; MAX_LL_RULES],
@@ -36486,10 +37081,11 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
 /// landlock_add_rule(rs_fd, rule_type, attr, flags): PATH_BENEATH
 /// (type 1, packed 12-byte {allowed_access u64, parent_fd i32}),
 /// NET_PORT (type 2, ABI v4, 16-byte {allowed_access u64, port u64}
-/// — port in host endianness) and NAMESPACE (type 3, ABI v12,
+/// — port in host endianness), NAMESPACE (type 3, ABI v12,
 /// 24-byte {permissions u64, allowed_namespace_types u64,
-/// quiet_namespace_types u64}). CAPABILITY/IOCTL_DEV rule types
-/// are newer ABIs → EINVAL.
+/// quiet_namespace_types u64}) and CAPABILITY (type 4, ABI v13,
+/// 24-byte {permissions u64, allowed_capabilities u64,
+/// quiet_capabilities u64}). IOCTL_DEV has no rule type → EINVAL.
 pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
@@ -36498,13 +37094,14 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
     const EBUSY: u64 = (-16i64) as u64;
     const QUIET: u64 = 1; // LANDLOCK_ADD_RULE_QUIET (ABI v10)
                           // Upstream validates flags before the ruleset lookup; only
-                          // bit 0 exists (CAPABILITY rule type is unimplemented ABI v12).
-    if flags & !QUIET != 0 || !(1..=3).contains(&rule_type) {
+                          // bit 0 exists (rule types 3/4 reject it outright below).
+    if flags & !QUIET != 0 || !(1..=4).contains(&rule_type) {
         return EINVAL;
     }
-    // NAMESPACE rules reject every add-rule flag — QUIET is
-    // filesystem/network only (upstream add_rule_namespace).
-    if rule_type == 3 && flags != 0 {
+    // NAMESPACE/CAPABILITY rules reject every add-rule flag — QUIET
+    // is filesystem/network only (upstream add_rule_namespace /
+    // add_rule_capability: quiet lives in the attr's quiet field).
+    if (rule_type == 3 || rule_type == 4) && flags != 0 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
@@ -36603,6 +37200,33 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
         rs.ns_allowed |= allowed_ns & LL_CLONE_NS_ALL;
         return 0;
     }
+    if rule_type == 4 {
+        // CAPABILITY (ABI v13): {permissions, allowed_capabilities,
+        // quiet_capabilities} — upstream add_rule_capability.
+        // permissions must be exactly CAPABILITY_USE; the ruleset
+        // must handle it; raw allowed|quiet nonzero else ENOMSG;
+        // capability bits above CAP_LAST_CAP are silently masked
+        // off for forward compatibility.
+        let perms = allowed;
+        let allowed_cap = u64::from_le_bytes(ab[8..16].try_into().unwrap());
+        let quiet_cap = u64::from_le_bytes(ab[16..24].try_into().unwrap());
+        if perms == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        if perms != LL_PERM_CAPABILITY_USE {
+            return EINVAL;
+        }
+        if rs.handled_perms & LL_PERM_CAPABILITY_USE == 0 {
+            return EINVAL;
+        }
+        if allowed_cap == 0 && quiet_cap == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        // quiet_capabilities has no consumer (no audit infra)
+        // but still participates in the nonzero check above.
+        rs.cap_allowed |= allowed_cap & LL_CAP_KNOWN;
+        return 0;
+    }
     // allowed_access ⊆ handled_access_fs; empty is a useless
     // deny-rule → ENOMSG like upstream's add_rule_path_beneath —
     // unless QUIET makes it a legal quiet-only rule.
@@ -36666,9 +37290,8 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
 /// converge every thread of the group on the caller's post-merge
 /// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
 /// nnp on success instead of requiring it upfront). VERSION reports
-/// 12 (v10 quiet masks, v11's NNP flag, v12's NAMESPACE rule type
-/// all landed; CAPABILITY_USE stays rejected — no capable() model
-/// exists to enforce it against).
+/// 13 (v10 quiet masks, v11's NNP flag, v12's NAMESPACE rule type
+/// and v13's CAPABILITY rule type all landed).
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
@@ -37430,8 +38053,8 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // check_syslog_permissions marks SYSLOG_ACTION_OPEN
         // restricted unconditionally, so uid 0 (this model's
         // capable() proxy) is required before any byte streams.
-        if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && t.uid != 0 {
-            return (-1i64) as u64; // EPERM
+        if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && (t.uid != 0 || !ll_cap_allow(t, CAP_SYSLOG)) {
+            return (-1i64) as u64; // EPERM — CAP_SYSLOG
         }
         // /proc/slabinfo is SLABINFO_RIGHTS=0400 upstream — a
         // mode-gated file, so a non-root opener gets EACCES like
@@ -41138,6 +41761,20 @@ fn ofd_release(oi: usize) {
             nettab_release(x);
         }
     }
+    if let FdKind::Udp6(i) = kind {
+        // Same last-fd teardown as UDP — the v6 twin.
+        udp6_sweep_waiters(i);
+        let uns = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) }[i]
+            .as_ref()
+            .map(|k| k.ns);
+        unsafe { (*core::ptr::addr_of_mut!(UDPSOCKS6))[i] = None };
+        if let Some(x) = uns {
+            nettab_release(x);
+        }
+    }
+    if let FdKind::Tcp6(i) = kind {
+        tcp6_sock_close(i);
+    }
     if let FdKind::Packet(i) = kind {
         // The capture dies with its last fd — queued frames free
         // with it; same CLONE_FILES parked-recv sweep as UDP.
@@ -42171,6 +42808,19 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
             }
             r
         }
+        // AF_INET6 UDP: same readiness shape as UDP, one-deep queue.
+        FdKind::Udp6(i) => {
+            let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+            let mut r = POLLOUT;
+            if socks
+                .get(*i)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|k| k.q.is_some() || k.shut & 1 != 0)
+            {
+                r |= POLLIN;
+            }
+            r
+        }
         // AF_PACKET: readable while frames queue; TX never blocks.
         FdKind::Packet(i) => {
             let socks = unsafe { &*core::ptr::addr_of!(PKTSOCKS) };
@@ -42299,6 +42949,41 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                     // tcp_poll's POLLRDHUP: peer FIN (fin_rx) or
                     // our own RCV shutdown — request-gated like
                     // Linux, never in the unconditional ERR/HUP set.
+                    if k.fin_rx || k.shut & 1 != 0 {
+                        r |= POLLRDHUP;
+                    }
+                    if matches!(k.state, TcpState::Estab | TcpState::CloseWait) {
+                        r |= POLLOUT;
+                    }
+                    if k.state == TcpState::Closed || k.shut == 3 {
+                        r |= POLLHUP;
+                    }
+                    r
+                }
+            }
+        }
+        // AF_INET6 TCP: the same readiness shape over the loopback
+        // pair (POLLIN on buffered bytes / FIN / shutdown, POLLOUT
+        // while established, POLLHUP on close).
+        FdKind::Tcp6(i) => {
+            let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+            match socks.get(*i).and_then(|s| s.as_ref()) {
+                None => POLLNVAL,
+                Some(k) if k.state == TcpState::Listen => {
+                    if k.blen > 0 {
+                        POLLIN
+                    } else {
+                        0
+                    }
+                }
+                Some(k) => {
+                    let mut r = 0;
+                    if k.err != 0 {
+                        r |= POLLERR;
+                    }
+                    if k.rxl > 0 || k.fin_rx || k.shut & 1 != 0 || k.state == TcpState::Closed {
+                        r |= POLLIN;
+                    }
                     if k.fin_rx || k.shut & 1 != 0 {
                         r |= POLLRDHUP;
                     }
@@ -43150,6 +43835,7 @@ fn poll_expire() {
                 // SO_RCVTIMEO/SO_SNDTIMEO expiry: every socket wait
                 // answers -EAGAIN like Linux's sock_wait_err.
                 WaitOn::UdpRecv(..)
+                | WaitOn::Udp6Recv(..)
                 | WaitOn::PktRecv(..)
                 | WaitOn::NlRecv(..)
                 | WaitOn::NlRecvM(..)
@@ -43160,7 +43846,9 @@ fn poll_expire() {
                 | WaitOn::UnixSend(..)
                 | WaitOn::UnixConn(..)
                 | WaitOn::UnixAccept(_)
-                | WaitOn::TcpAccept(..) => t.ctx.rax = (-11i64) as u64,
+                | WaitOn::TcpAccept(..)
+                | WaitOn::Tcp6Accept(..)
+                | WaitOn::Tcp6Send(..) => t.ctx.rax = (-11i64) as u64,
                 // SO_RCVTIMEO expiry: a WAITALL park answers its
                 // delivered total like Linux's copied>0 rule —
                 // EAGAIN only at zero progress.
@@ -43172,6 +43860,8 @@ fn poll_expire() {
                     };
                     t.ctx.rax = if got > 0 { got } else { (-11i64) as u64 };
                 }
+                // Tcp6Recv has no WAITALL packing — plain EAGAIN.
+                WaitOn::Tcp6Recv(..) => t.ctx.rax = (-11i64) as u64,
                 _ => continue,
             }
             t.wait_on = WaitOn::None;
@@ -44261,8 +44951,8 @@ pub fn fd_fanotify_init(flags: u64, event_flags: u64) -> u64 {
         | FAN_REPORT_TID
         | FAN_REPORT_FID;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     if flags & !KNOWN != 0 {
         return EINVAL;
@@ -44313,8 +45003,8 @@ pub fn fano_mark(fd: u64, mflags: u64, mask: u64, path: &[u8]) -> u64 {
     let FdKind::Fano(gi) = o.kind else {
         return EINVAL;
     };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     if mflags & !KNOWN_MF != 0 {
         return EINVAL;
@@ -44987,6 +45677,10 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — pidfd_getfd on a foreign-uid task
+    // exercises it (upstream → ptrace_may_access); taken before
+    // the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -45000,7 +45694,9 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tgt.uid {
+    if (my_uid != 0 && my_uid != tgt.uid)
+        || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     let Some(oi) = fdt(tgt).fds[targetfd as usize] else {
@@ -45065,6 +45761,10 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — process_mrelease on a foreign-uid
+    // task exercises it (upstream → ptrace_may_access); taken
+    // before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -45073,7 +45773,9 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     let Some(tt) = tasks.iter_mut().flatten().find(|x| x.pid == pid) else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tt.uid {
+    if (my_uid != 0 && my_uid != tt.uid)
+        || (my_uid == 0 && tt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     // mm_busy: another walker (reap/wait4/mrelease) is mid-teardown
@@ -48430,6 +49132,26 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         if _proto != 0 {
             return EPROTONOSUPPORT;
         }
+    } else if domain == 10 {
+        const ESOCKTNOSUPPORT: u64 = (-94i64) as u64;
+        const EPROTONOSUPPORT: u64 = (-93i64) as u64;
+        // Recorded on host Linux (cases.jsonl): SEQPACKET ->
+        // ESOCKTNOSUPPORT, DGRAM+IPPROTO_TCP / STREAM+IPPROTO_UDP
+        // -> EPROTONOSUPPORT, SOCK_RAW with proto 0 ->
+        // EPROTONOSUPPORT (raw needs a protocol). Raw with a
+        // protocol is ESOCKTNOSUPPORT here — no ICMPv6 raw path yet.
+        if base == 3 && _proto == 0 {
+            return EPROTONOSUPPORT;
+        }
+        if base != 1 && base != 2 {
+            return ESOCKTNOSUPPORT;
+        }
+        if base == 1 && _proto != 0 && _proto != 6 {
+            return EPROTONOSUPPORT;
+        }
+        if base == 2 && _proto != 0 && _proto != 17 {
+            return EPROTONOSUPPORT;
+        }
     } else if domain != 2 || !(base == 1 || base == 2) {
         return EAFNOSUPPORT;
     }
@@ -48524,6 +49246,63 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             (*core::ptr::addr_of_mut!(PKT_UID))[si] = t.uid;
         }
         FdKind::Packet(si)
+    } else if domain == 10 && base == 2 {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+        let Some(si) = socks.iter().position(Option::is_none) else {
+            return ENFILE_;
+        };
+        let sockns = net_cur();
+        nettab_share(sockns); // the socket pins its netns (Linux sock_net lifetime)
+        socks[si] = Some(Udp6Sock {
+            ns: sockns,
+            port: 0,
+            addr: ANY6,
+            peer: None,
+            peer_given: None,
+            q: None,
+            rcvtimeo: 0,
+            sndtimeo: 0,
+            shut: 0,
+            gen: sock_next_gen(),
+            v6only: true,
+            mcast: [None; 4],
+            mcast_loop: true,
+            mcast_hops: 1,
+            mcast_if: 0,
+            o: SockO::default(),
+        });
+        FdKind::Udp6(si)
+    } else if domain == 10 {
+        let socks = tcp6_socks();
+        let Some(si) = socks.iter().position(Option::is_none) else {
+            return ENFILE_;
+        };
+        let sockns = net_cur();
+        nettab_share(sockns);
+        socks[si] = Some(Tcp6Sock {
+            ns: sockns,
+            port: 0,
+            addr: ANY6,
+            peer_ip: [0; 16],
+            peer_port: 0,
+            peer_slot: usize::MAX,
+            state: TcpState::Init,
+            backlog: [usize::MAX; TCP_BACKLOG],
+            blen: 0,
+            parent: usize::MAX,
+            dead: false,
+            err: 0,
+            fin_rx: false,
+            shut: 0,
+            rxl: 0,
+            rcvtimeo: 0,
+            sndtimeo: 0,
+            gen: sock_next_gen(),
+            v6only: true,
+            o: SockO::default(),
+        });
+        tcp6_rxb(si).fill(0);
+        FdKind::Tcp6(si)
     } else if base == 2 {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
         let Some(si) = socks.iter().position(Option::is_none) else {
@@ -48827,6 +49606,8 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
         P(usize),
         X(usize),
         N(usize),
+        U6(usize),
+        T6(usize),
     }
     let Some(sid) = (match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Udp(i)) => Some(SockId::U(*i)),
@@ -48834,6 +49615,8 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
         Some(FdKind::Packet(i)) => Some(SockId::P(*i)),
         Some(FdKind::Unix(i)) => Some(SockId::X(*i)),
         Some(FdKind::Nl(i)) => Some(SockId::N(*i)),
+        Some(FdKind::Udp6(i)) => Some(SockId::U6(*i)),
+        Some(FdKind::Tcp6(i)) => Some(SockId::T6(*i)),
         _ => None,
     }) else {
         return EBADF;
@@ -48943,6 +49726,90 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
         k.ifindex = ifindex;
         return 0;
     }
+    if let SockId::U6(si) | SockId::T6(si) = sid {
+        // AF_INET6 bind: sockaddr_in6 is 28 bytes; a short len is
+        // EINVAL (recorded), a wrong family EAFNOSUPPORT, a
+        // non-local address EADDRNOTAVAIL. Port conflicts are
+        // per-namespace within the v6 table of the same protocol.
+        let is_udp = matches!(sid, SockId::U6(_));
+        if len < 28 {
+            return EINVAL;
+        }
+        if !range_ok(sa, 28) {
+            return EFAULT;
+        }
+        let Some((port, ip)) = parse_sockaddr6(t.pml4, sa) else {
+            return EAFNOSUPPORT;
+        };
+        if !v6_bindable(&ip) {
+            return EADDRNOTAVAIL;
+        }
+        if is_udp {
+            if !ll_net_allow(t, port, LL_NET_BIND_UDP) {
+                return EACCES_;
+            }
+            let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+            if socks[si].as_ref().is_none_or(|k| k.port != 0) {
+                return EINVAL; // re-bind
+            }
+            let p = if port == 0 {
+                let Some(e) = udp6_ephemeral() else {
+                    return EADDRNOTAVAIL;
+                };
+                e
+            } else {
+                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
+                // SO_REUSEADDR sharing (run-590): a second UDP6
+                // socket may bind the same port when BOTH sockets
+                // set SO_REUSEADDR — the standard multicast
+                // receiver pattern (every member binds the group
+                // port). Anything else keeps the strict conflict.
+                let reuse = socks[si]
+                    .as_ref()
+                    .map(|k| k.o.flags & OFL_REUSEADDR != 0)
+                    .unwrap_or(false);
+                if socks.iter().flatten().any(|s| {
+                    s.ns == myns && s.port == port && !(reuse && s.o.flags & OFL_REUSEADDR != 0)
+                }) {
+                    return EADDRINUSE;
+                }
+                port
+            };
+            if let Some(k) = socks[si].as_mut() {
+                k.port = p;
+                k.addr = ip;
+            }
+        } else {
+            if !ll_net_allow(t, port, LL_NET_BIND_TCP) {
+                return EACCES_;
+            }
+            let socks = tcp6_socks();
+            if socks[si].as_ref().is_none_or(|k| k.port != 0) {
+                return EINVAL; // re-bind
+            }
+            let p = if port == 0 {
+                let Some(e) = tcp6_ephemeral() else {
+                    return EADDRNOTAVAIL;
+                };
+                e
+            } else {
+                let myns = socks[si].as_ref().map(|k| k.ns).unwrap_or(0);
+                if socks
+                    .iter()
+                    .flatten()
+                    .any(|s| s.ns == myns && s.port == port)
+                {
+                    return EADDRINUSE;
+                }
+                port
+            };
+            if let Some(k) = socks[si].as_mut() {
+                k.port = p;
+                k.addr = ip;
+            }
+        }
+        return 0;
+    }
     let Some((port, _ip)) = parse_sockaddr(t.pml4, sa) else {
         return EAFNOSUPPORT;
     };
@@ -49016,7 +49883,7 @@ pub fn fd_bind(fd: u64, sa: u64, len: u64) -> u64 {
                 k.port = p;
             }
         }
-        SockId::P(_) | SockId::X(_) => {} // handled above — unreachable
+        SockId::P(_) | SockId::X(_) | SockId::U6(_) | SockId::T6(_) => {} // handled above — unreachable
     }
     0
 }
@@ -49108,6 +49975,59 @@ fn sock_addr_buf(t: &mut Task, fd: u64, peer: bool) -> Result<([u8; 128], usize)
         let u = sockaddr_nl(pid, 0);
         out[..12].copy_from_slice(&u);
         return Ok((out, 12));
+    }
+    // AF_INET6 answers sockaddr_in6 (28 bytes) — the bound
+    // address for getsockname, the connected peer for getpeername.
+    if let Some(FdKind::Udp6(i)) = ofd(t, fd).map(|o| &o.kind) {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+        let Some(k) = socks[*i].as_ref() else {
+            return Err(EBADF);
+        };
+        if peer {
+            match k.peer_given.or(k.peer) {
+                Some((pp, pip)) => {
+                    let s = sockaddr_in6(pp, pip);
+                    out[..28].copy_from_slice(&s);
+                    return Ok((out, 28));
+                }
+                None => return Err(ENOTCONN),
+            }
+        }
+        // Linux reports the source address selected for the peer
+        // on a connected socket bound to :: — ::1 for a loopback
+        // peer, our link-local otherwise (run-590: this is also
+        // how a test learns our link-local address to send to).
+        let src = if k.addr == ANY6 {
+            match k.peer {
+                Some((_, pip)) if pip == LOOPBACK6 => LOOPBACK6,
+                Some(_) => our_ip6(),
+                None => ANY6,
+            }
+        } else {
+            k.addr
+        };
+        let s = sockaddr_in6(k.port, src);
+        out[..28].copy_from_slice(&s);
+        return Ok((out, 28));
+    }
+    if let Some(FdKind::Tcp6(i)) = ofd(t, fd).map(|o| &o.kind) {
+        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+        let Some(k) = socks[*i].as_ref() else {
+            return Err(EBADF);
+        };
+        if peer {
+            match k.state {
+                TcpState::Estab | TcpState::CloseWait | TcpState::FinWait | TcpState::LastAck => {
+                    let s = sockaddr_in6(k.peer_port, k.peer_ip);
+                    out[..28].copy_from_slice(&s);
+                    return Ok((out, 28));
+                }
+                _ => return Err(ENOTCONN),
+            }
+        }
+        let s = sockaddr_in6(k.port, k.addr);
+        out[..28].copy_from_slice(&s);
+        return Ok((out, 28));
     }
     // The endpoint this socket is attached to, if it has one.
     // port/ip are already wire-order for sockaddr_in.
@@ -49236,7 +50156,32 @@ pub fn fd_sendto(
                 EISCONN
             };
         }
+        Some(FdKind::Tcp6(i)) => {
+            const EISCONN: u64 = (-106i64) as u64;
+            let dw = ofd(t, fd).map(|o| o.nonblock).unwrap_or(false) || _flags & 0x40 != 0; // MSG_DONTWAIT
+            return if sa == 0 {
+                tcp6_send(ctx, *i, buf, len, _flags & MSG_NOSIGNAL != 0, dw)
+            } else {
+                EISCONN
+            };
+        }
         Some(FdKind::Udp(i)) => Some(*i),
+        Some(FdKind::Udp6(i)) => {
+            if len > 1400 {
+                return EMSGSIZE;
+            }
+            if !range_ok(buf, len) {
+                return EFAULT;
+            }
+            // Stage the payload kernel-side — the user buffer is read once.
+            let mut pay = [0u8; 1400];
+            // SAFETY: buf validated readable for len bytes under the
+            // current page table.
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf as *const u8, pay.as_mut_ptr(), len as usize);
+            }
+            return udp6_send_core(t, *i, &pay[..len as usize], sa, alen, nosig);
+        }
         Some(FdKind::Packet(i)) => return pkt_send(t, *i, buf, len, sa, alen),
         Some(FdKind::Nl(i)) => {
             let mut pay = [0u8; NL_BLOB];
@@ -49638,6 +50583,81 @@ pub fn fd_recvmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             }
             r
         }
+        Some(&FdKind::Udp6(i)) => {
+            if flags & 0x102 != 0 {
+                return EINVAL;
+            }
+            let Some((base, l)) = umsg_iov_ent(t.pml4, &m, 0) else {
+                return EFAULT;
+            };
+            let r = udp6_recv_or_block(ctx, i, base, l, m.name, dw);
+            if (r as i64) >= 0 {
+                umsg_set_flags(t.pml4, msg, 0, m32);
+            }
+            r
+        }
+        Some(&FdKind::Tcp6(i)) => {
+            // Stream: feed each iovec until one shorts or the
+            // first error after progress. WAITALL loops with
+            // non-parking inner calls; on EAGAIN with no progress
+            // yet and a blocking caller, one blocking call parks.
+            let (peek, waitall) = (flags & 0x2 != 0, flags & 0x100 != 0);
+            let mut got = 0u64;
+            'outer6: for e in 0..m.iovlen {
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e) else {
+                    return EFAULT;
+                };
+                if l == 0 {
+                    continue;
+                }
+                let mut off = 0u64;
+                loop {
+                    let r = tcp6_recv_or_block(
+                        ctx,
+                        i,
+                        base + off,
+                        l - off,
+                        0,
+                        dw || waitall || got > 0,
+                        peek as u64,
+                    );
+                    if (r as i64) < 0 {
+                        if waitall && r == EAGAIN_ && !dw && got == 0 {
+                            let r2 =
+                                tcp6_recv_or_block(ctx, i, base + off, l - off, 0, false, peek as u64);
+                            if (r2 as i64) < 0 {
+                                return r2;
+                            }
+                            got += r2;
+                            off += r2;
+                            if r2 == 0 || off >= l {
+                                break 'outer6;
+                            }
+                            continue;
+                        }
+                        return if got > 0 { got } else { r };
+                    }
+                    if r == 0 {
+                        break 'outer6; // EOF ends the whole read
+                    }
+                    got += r;
+                    off += r;
+                    if off >= l {
+                        break; // iovec full — next one
+                    }
+                    if !waitall {
+                        break; // short read — done unless WAITALL
+                    }
+                }
+                if off < l {
+                    break; // EOF or short read ends the set
+                }
+            }
+            if (got as i64) >= 0 {
+                umsg_set_flags(t.pml4, msg, 0, m32);
+            }
+            got
+        }
         Some(&FdKind::Tcp(i)) => {
             // Stream: feed each iovec until one shorts or the
             // first error after progress. MSG_PEEK distributes a
@@ -49790,6 +50810,30 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
             }
             sent
         }
+        Some(FdKind::Tcp6(_)) => {
+            // Same per-segment loop as TCP — fd_sendto dispatches
+            // Tcp6 to tcp6_send, so the loop is kind-agnostic.
+            let mut sent = 0u64;
+            let sp0 = sigpipe_pending();
+            for e in 0..iovlen {
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e) else {
+                    return EFAULT;
+                };
+                if l == 0 {
+                    continue;
+                }
+                let r = fd_sendto(ctx, fd, base, l, flags, 0, 0);
+                if (r as i64) < 0 {
+                    if sent > 0 {
+                        sigpipe_restore(sp0);
+                        return sent;
+                    }
+                    return r;
+                }
+                sent += r;
+            }
+            sent
+        }
         Some(FdKind::Udp(i)) => {
             let mut pay = [0u8; 1400];
             let mut n = 0usize;
@@ -49815,6 +50859,32 @@ pub fn fd_sendmsg(ctx: &mut UCtx, fd: u64, msg: u64, flags: u64) -> u64 {
                 n += l as usize;
             }
             udp_send_core(t, *i, &pay[..n], name, namelen, flags & MSG_NOSIGNAL != 0)
+        }
+        Some(FdKind::Udp6(i)) => {
+            let mut pay = [0u8; 1400];
+            let mut n = 0usize;
+            for e in 0..iovlen {
+                let Some((base, l)) = umsg_iov_ent(t.pml4, &m, e) else {
+                    return EFAULT;
+                };
+                if !range_ok(base, l) {
+                    return EFAULT;
+                }
+                if n + l as usize > pay.len() {
+                    return (-90i64) as u64; // EMSGSIZE
+                }
+                // SAFETY: base validated readable for l bytes under
+                // the current page table; n+l fits the staging buf.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        base as *const u8,
+                        pay.as_mut_ptr().add(n),
+                        l as usize,
+                    );
+                }
+                n += l as usize;
+            }
+            udp6_send_core(t, *i, &pay[..n], name, namelen, flags & MSG_NOSIGNAL != 0)
         }
         Some(&FdKind::Nl(ni)) => {
             // Same gather shape as UDP; the staged datagram is a
@@ -50148,6 +51218,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
         Some(FdKind::Packet(i)) => (2, *i),
         Some(FdKind::Unix(i)) => (3, *i),
         Some(FdKind::Nl(i)) => (4, *i),
+        Some(FdKind::Udp6(i)) => (5, *i),
+        Some(FdKind::Tcp6(i)) => (6, *i),
         Some(_) => return ENOTSOCK,
         None => return EBADF,
     };
@@ -50216,6 +51288,25 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             3 => {
                 let k = unsafe { &mut *core::ptr::addr_of_mut!(UNIXSOCKS) };
                 if let Some(s) = k.get_mut(i).and_then(|s| s.as_mut()) {
+                    if snd {
+                        s.sndtimeo = us
+                    } else {
+                        s.rcvtimeo = us
+                    }
+                }
+            }
+            5 => {
+                let k = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+                if let Some(s) = k.get_mut(i).and_then(|s| s.as_mut()) {
+                    if snd {
+                        s.sndtimeo = us
+                    } else {
+                        s.rcvtimeo = us
+                    }
+                }
+            }
+            6 => {
+                if let Some(s) = tcp6_socks().get_mut(i).and_then(|s| s.as_mut()) {
                     if snd {
                         s.sndtimeo = us
                     } else {
@@ -50358,8 +51449,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 // (Linux's sock_setsockopt order: EINVAL/EFAULT
                 // before EPERM).
                 let v = rv!(4) as i32;
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_ADMIN) {
+                    return EPERM_; // CAP_NET_ADMIN
                 }
                 if optname == 32 {
                     o.sndbuf = v;
@@ -50422,8 +51513,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 // The name resolves to an ifindex in the shared
                 // sk_bound_dev_if store — get(62) then reports it.
                 const ENODEV_: u64 = (-19i64) as u64;
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_RAW) {
+                    return EPERM_; // CAP_NET_RAW
                 }
                 if optlen == 0 {
                     if o.bindtoif != 0 {
@@ -50588,8 +51679,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 if o.bindtoif != 0 {
                     return EPERM_;
                 }
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_RAW) {
+                    return EPERM_; // CAP_NET_RAW
                 }
                 o.bindtoif = v as u32;
             }
@@ -50600,7 +51691,7 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             }
             69 => {
                 // SO_PREFER_BUSY_POLL — CAP_NET_ADMIN gate.
-                if t.uid != 0 {
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_ADMIN) {
                     return EPERM_;
                 }
                 o.prefer_busy = rv!(4) as i32;
@@ -50760,6 +51851,120 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             }
             _ => return ENOPROTOOPT,
         },
+        // ---- IPPROTO_IPV6 (41) — AF_INET6 sockets only ----
+        // IPV6_V6ONLY(26) rides the socket struct, not SockO
+        // (dual-stack state is per-endpoint). The multicast model
+        // (run-590) is UDP6-only: MULTICAST_IF(17) / HOPS(18) /
+        // LOOP(19) / ADD_MEMBERSHIP(20) / DROP_MEMBERSHIP(21).
+        // TCP6 answers ENOPROTOOPT for the multicast set — a
+        // stream socket never joins a group.
+        41 if tab == 5 || tab == 6 => match optname {
+            26 => {
+                let on = rv!(4) != 0;
+                if tab == 5 {
+                    if let Some(k) = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) }
+                        .get_mut(i)
+                        .and_then(|s| s.as_mut())
+                    {
+                        k.v6only = on;
+                    }
+                } else if let Some(k) = tcp6_socks().get_mut(i).and_then(|s| s.as_mut()) {
+                    k.v6only = on;
+                }
+            }
+            17..=21 if tab == 5 => {
+                const EINVAL_: u64 = (-22i64) as u64;
+                const EADDRINUSE_: u64 = (-98i64) as u64;
+                const EADDRNOTAVAIL_: u64 = (-99i64) as u64;
+                const ENOBUFS_: u64 = (-105i64) as u64;
+                match optname {
+                    17 => {
+                        // IPV6_MULTICAST_IF — u32 ifindex, 0 =
+                        // default. Stored, not enforced: the
+                        // stack has a single v6 link.
+                        let v = rv!(4);
+                        if let Some(k) = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) }
+                            .get_mut(i)
+                            .and_then(|s| s.as_mut())
+                        {
+                            k.mcast_if = v;
+                        }
+                    }
+                    18 => {
+                        // IPV6_MULTICAST_HOPS — int in [-1, 255];
+                        // -1 is "route default" (sends 1 here).
+                        // Outside the range Linux answers EINVAL.
+                        let v = rv!(4) as i32;
+                        if !(-1..=255).contains(&v) {
+                            return EINVAL_;
+                        }
+                        if let Some(k) = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) }
+                            .get_mut(i)
+                            .and_then(|s| s.as_mut())
+                        {
+                            k.mcast_hops = v;
+                        }
+                    }
+                    19 => {
+                        // IPV6_MULTICAST_LOOP — nonzero loops our
+                        // own multicast sends back to local members.
+                        let on = rv!(4) != 0;
+                        if let Some(k) = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) }
+                            .get_mut(i)
+                            .and_then(|s| s.as_mut())
+                        {
+                            k.mcast_loop = on;
+                        }
+                    }
+                    20 | 21 => {
+                        // IPV6_ADD/DROP_MEMBERSHIP — struct
+                        // ipv6_mreq { in6_addr multiaddr; u32
+                        // ifindex } (20 bytes). The ifindex is
+                        // read and ignored: one link only.
+                        if optlen < 20 {
+                            return EINVAL_;
+                        }
+                        if !range_ok(optval, 20) {
+                            return EFAULT;
+                        }
+                        let mut mr = [0u8; 20];
+                        if !read_task_bytes(t.pml4, optval, &mut mr) {
+                            return EFAULT;
+                        }
+                        let mut grp = [0u8; 16];
+                        grp.copy_from_slice(&mr[..16]);
+                        if !crate::net::is_mcast6(&grp) {
+                            // Linux: joining a unicast address
+                            // is EINVAL (no multicast route for it).
+                            return EINVAL_;
+                        }
+                        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+                        let Some(k) = socks.get_mut(i).and_then(|s| s.as_mut()) else {
+                            return EBADF;
+                        };
+                        if optname == 20 {
+                            if k.mcast.iter().flatten().any(|g| *g == grp) {
+                                return EADDRINUSE_;
+                            }
+                            let Some(slot) = k.mcast.iter_mut().find(|s| s.is_none()) else {
+                                return ENOBUFS_;
+                            };
+                            *slot = Some(grp);
+                        } else if let Some(slot) = k
+                            .mcast
+                            .iter_mut()
+                            .find(|s| s.as_ref().is_some_and(|g| *g == grp))
+                        {
+                            *slot = None;
+                        } else {
+                            return EADDRNOTAVAIL_;
+                        }
+                    }
+                    _ => return ENOPROTOOPT,
+                }
+            }
+            _ => return ENOPROTOOPT,
+        },
         _ => return ENOPROTOOPT,
     }
     0
@@ -50784,6 +51989,7 @@ pub fn fd_recvfrom(
     let dw = o.nonblock || flags & MSG_DONTWAIT != 0;
     match &o.kind {
         FdKind::Udp(i) => udp_recv_or_block(ctx, *i, buf, len, sa, dw),
+        FdKind::Udp6(i) => udp6_recv_or_block(ctx, *i, buf, len, sa, dw),
         FdKind::Packet(i) => pkt_recv_or_block(ctx, *i, buf, len, sa, dw),
         FdKind::Nl(i) => nl_recv_buf(ctx, *i, buf, len, sa, dw),
         FdKind::Unix(i) => {
@@ -50849,6 +52055,45 @@ pub fn fd_recvfrom(
                             0,
                             sa,
                         );
+                    }
+                    return if got > 0 { got } else { r };
+                }
+                got += r;
+                if r == 0 || got >= len {
+                    return got;
+                }
+            }
+        }
+        FdKind::Tcp6(i) => {
+            // Loopback stream: no WAITALL packing on the v6 side —
+            // WAITALL loops with non-parking inner calls and
+            // returns the partial total, a documented simplification
+            // (the v4 WAITALL park machinery is TCPW_*-packed).
+            if flags & 0x100 == 0 {
+                return tcp6_recv_or_block(ctx, *i, buf, len, sa, dw, (flags >> 1) & 1);
+            }
+            let len = len.min(TCP6_RX_CAP as u64);
+            let peek = flags & 0x2 != 0;
+            let mut got = 0u64;
+            loop {
+                let r = tcp6_recv_or_block(
+                    ctx,
+                    *i,
+                    buf + got,
+                    len - got,
+                    sa,
+                    true,
+                    peek as u64,
+                );
+                if (r as i64) < 0 {
+                    if r == (-11i64) as u64 && !dw {
+                        // Park once for the rest; the wake deposits
+                        // the next chunk (or EOF/error) directly.
+                        let r2 = tcp6_recv_or_block(ctx, *i, buf + got, len - got, sa, false, peek as u64);
+                        if (r2 as i64) < 0 {
+                            return if got > 0 { got } else { r2 };
+                        }
+                        return got + r2;
                     }
                     return if got > 0 { got } else { r };
                 }
@@ -55347,6 +56592,31 @@ fn tcp_isn(dip: [u8; 4], sport: u16, dport: u16) -> u32 {
     ) as u32
 }
 
+/// Predictable-ISN rejection for IPv6: SipHash of the folded
+/// 4-tuple + a timestamp under the per-boot key — the v6 shape of
+/// tcp_isn (16-byte addrs fold to u32 by xoring their four words).
+/// `src` is the address the segment will carry on the wire (::1
+/// for loopback peers, our link-local otherwise) — the ISN must be
+/// computed over the real 4-tuple, never a guessed source.
+/// Seam for rung 01 (child ISNs) and tcp6_selftest (demo_net):
+/// unused in a plain build, where the selftest is compiled out.
+#[allow(dead_code)]
+pub fn tcp_isn6(src: [u8; 16], dip: [u8; 16], sport: u16, dport: u16) -> u32 {
+    let fold = |a: [u8; 16]| {
+        u32::from_be_bytes(a[0..4].try_into().unwrap())
+            ^ u32::from_be_bytes(a[4..8].try_into().unwrap())
+            ^ u32::from_be_bytes(a[8..12].try_into().unwrap())
+            ^ u32::from_be_bytes(a[12..16].try_into().unwrap())
+    };
+    let t = unsafe { core::arch::x86_64::_rdtsc() } as u32;
+    klib::hash::siphash_3u32(
+        fold(src) ^ fold(dip),
+        ((sport as u32) << 16) | dport as u32,
+        t,
+        crate::rand::isn_key(),
+    ) as u32
+}
+
 /// Lowest unbound local TCP port >= EPHEM_BASE (separate namespace
 /// from UDP, like Linux).
 fn tcp_ephemeral() -> Option<u16> {
@@ -55399,6 +56669,38 @@ fn tcp_rst(
         )
     };
     let _ = crate::e1000::tcp_tx(src_mac, src_ip, dport, sport, s, a, fl, &[], 1460, ins);
+}
+
+/// RST answering an IPv6 segment nobody owns — never RST an RST.
+/// The v6 twin of tcp_rst, via e1000::tcp_tx6.
+#[allow(clippy::too_many_arguments)]
+fn tcp_rst6(
+    src_ip: [u8; 16],
+    src_mac: [u8; 6],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    plen: usize,
+    ins: u8,
+) {
+    if flags & crate::net::TCP_RST != 0 {
+        return;
+    }
+    let (s, a, fl) = if flags & crate::net::TCP_ACK != 0 {
+        (ack, 0, crate::net::TCP_RST)
+    } else {
+        let used = plen as u32
+            + (flags & crate::net::TCP_SYN != 0) as u32
+            + (flags & crate::net::TCP_FIN != 0) as u32;
+        (
+            0,
+            seq.wrapping_add(used),
+            crate::net::TCP_RST | crate::net::TCP_ACK,
+        )
+    };
+    let _ = crate::e1000::tcp_tx6(src_mac, src_ip, dport, sport, s, a, fl, &[], 1460, ins);
 }
 
 /// Drop the first runnable task sleeping on `on`, hand it `ret`
@@ -55982,6 +57284,1283 @@ pub fn tcp_rx(
     );
 }
 
+/// TCP-over-IPv6 demux entry — wire path via e1000::ip6_demux,
+/// loopback via the same demux on injected frames.
+///
+/// INTEGRATION SEAM (rung 01): this tree has no v6 socket table —
+/// TCPSOCKS6 lives in rung 01's worktree (loopback-only, no wire
+/// fields: no snd_nxt/rcv_nxt/peer_mac/ctl clock). Until the tables
+/// merge, every segment lands here and the only correct answer is
+/// the closed-port RST, exactly like tcp_rx's fallback arm. When
+/// TCPSOCKS6 gains wire fields, the 4-tuple match + listener-SYN
+/// child mint from tcp_rx ports here verbatim, with peer_ip6 in
+/// place of peer_ip, tcp_tx6 in place of tcp_tx, and tcp_isn6 for
+/// the child ISN — the state machine itself (tcp_rx_conn) is
+/// address-width-agnostic past the endpoint fields.
+#[allow(clippy::too_many_arguments)]
+pub fn tcp_rx6(
+    src_ip: [u8; 16],
+    src_mac: [u8; 6],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+    ins: u8,
+) {
+    TCP_IN_SEGS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // No v6 socket table in this tree — RST like a closed port.
+    tcp_rst6(
+        src_ip,
+        src_mac,
+        sport,
+        dport,
+        seq,
+        ack,
+        flags,
+        payload.len(),
+        ins,
+    );
+}
+
+// Initiate a connection: SYN out, then block (with a ~10s
+// deadline) for the SYN-ACK — unless loopback completed it inline.
+// ---- AF_INET6 sockets -------------------------------------------------
+//
+// Loopback-only IPv6 sockets, mirroring the AF_INET tables one level
+// up: UDPSOCKS6/TCPSOCKS6 with the same fixed-table discipline, the
+// same generation-tagged wait keys, and the same Landlock gates.
+// What works: socket/bind/listen/accept/connect/getsockname/
+// getpeername/send/recv/poll/shutdown/close + IPV6_V6ONLY, all over
+// ::1 and our link-local address, entirely in-kernel (no wire).
+// What does not (documented, next rung): any non-loopback
+// destination (ENETUNREACH — no IPv6 routing/NDP-gated TX yet),
+// dual-stack v4-mapped acceptance (V6ONLY defaults to 1 here,
+// Linux defaults to 0), SOCK_RAW, and extension headers.
+
+/// Max AF_INET6 UDP / TCP sockets — same fixed-table discipline as
+/// MAX_SOCKS / MAX_TCPS, halved for the TCP side: loopback pairs
+/// are small and the RXBUF6 rings are 4 KiB each.
+const MAX_SOCKS6: usize = 8;
+const MAX_TCPS6: usize = 8;
+/// Per-connection loopback stream buffer — one MTU-ish ring per
+/// slot, small on purpose: the v4 TCP_RX_CAP is 64 KiB because the
+/// wire can deliver it; loopback v6 has no such producer.
+const TCP6_RX_CAP: usize = 4096;
+
+/// The IPv6 loopback address ::1.
+const LOOPBACK6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// The unspecified address ::.
+const ANY6: [u8; 16] = [0; 16];
+
+/// Our link-local address — EUI-64 from the NIC MAC, the same
+/// address the NDP selftest answers on.
+fn our_ip6() -> [u8; 16] {
+    crate::net::ll_addr(crate::e1000::our_mac())
+}
+
+/// True if `a` is an address this host may bind: :: (any), ::1, or
+/// our link-local. Anything else is EADDRNOTAVAIL — Linux binds
+/// only assigned addresses, and these are the only ones assigned.
+fn v6_bindable(a: &[u8; 16]) -> bool {
+    *a == ANY6 || *a == LOOPBACK6 || *a == our_ip6()
+}
+
+/// Linux struct sockaddr_in6, all 28 bytes initialized before the
+/// copy (the CVE-2021-47597 uninit-struct copy_to_user class).
+fn sockaddr_in6(port: u16, ip: [u8; 16]) -> [u8; 28] {
+    let mut s = [0u8; 28];
+    s[0..2].copy_from_slice(&10u16.to_ne_bytes()); // AF_INET6
+    s[2..4].copy_from_slice(&port.to_be_bytes());
+    // flowinfo @4..8 and scope_id @24..28 stay zero.
+    s[8..24].copy_from_slice(&ip);
+    s
+}
+
+/// Parse a sockaddr_in6 at `sa` in pml4's space: (port, addr).
+/// None on untranslatable or non-INET6 input.
+fn parse_sockaddr6(pml4: u64, sa: u64) -> Option<(u16, [u8; 16])> {
+    let v = read_task_u(pml4, sa, 8)?;
+    if v & 0xffff != 10 {
+        return None; // sin6_family must be AF_INET6
+    }
+    let port = u16::from_be(((v >> 16) & 0xffff) as u16);
+    let lo = read_task_u(pml4, sa + 8, 8)?;
+    let hi = read_task_u(pml4, sa + 16, 8)?;
+    let mut ip = [0u8; 16];
+    ip[..8].copy_from_slice(&lo.to_le_bytes());
+    ip[8..].copy_from_slice(&hi.to_le_bytes());
+    Some((port, ip))
+}
+
+/// One queued IPv6 datagram: payload + sender sockaddr for recvfrom.
+struct Dgram6 {
+    src: [u8; 16],
+    sport: u16,
+    len: u16,
+    data: [u8; MAX_DGRAM],
+}
+
+/// An AF_INET6 UDP endpoint — the UdpSock shape with 16-byte
+/// addresses and a bound-address field (getsockname reports the
+/// bound address, not always ::, unlike the v4 simplification).
+struct Udp6Sock {
+    ns: u8,
+    port: u16,
+    /// Bound address (:: if bound to any, ::1 / link-local else).
+    addr: [u8; 16],
+    peer: Option<(u16, [u8; 16])>,
+    peer_given: Option<(u16, [u8; 16])>,
+    q: Option<Dgram6>,
+    rcvtimeo: u64,
+    sndtimeo: u64,
+    shut: u8,
+    gen: u64,
+    /// IPV6_V6ONLY — default 1 (v6-only). Linux defaults to 0
+    /// (dual-stack), but v4-mapped acceptance is not implemented
+    /// yet, so the honest default here is 1; settable to 0, stored.
+    v6only: bool,
+    /// Joined link-local multicast groups (IPV6_ADD_MEMBERSHIP) —
+    /// fixed 4 slots, the same fixed-table discipline as the socket
+    /// tables (Linux allows many more; 4 covers the all-nodes /
+    /// solicited-node / service-discovery set a test peer joins).
+    /// A datagram to a joined group fans out to every member socket
+    /// on the port (see udp6_rx). Memberships die with the socket;
+    /// no MLD report/leave goes on the wire (link-local only).
+    mcast: [Option<[u8; 16]>; 4],
+    /// IPV6_MULTICAST_LOOP — default true (Linux default): our own
+    /// multicast sends loop back to local members, including us.
+    mcast_loop: bool,
+    /// IPV6_MULTICAST_HOPS — default 1 (Linux default), -1 means
+    /// "route default" and also sends 1. Stored as i32 so -1
+    /// survives a getsockopt round-trip.
+    mcast_hops: i32,
+    /// IPV6_MULTICAST_IF — outgoing interface index, 0 = default.
+    /// Stored, not enforced: the stack has a single v6 link.
+    mcast_if: u32,
+    o: SockO,
+}
+
+static mut UDPSOCKS6: [Option<Udp6Sock>; MAX_SOCKS6] = [const { None }; MAX_SOCKS6];
+
+/// An AF_INET6 TCP endpoint — the TcpSock shape over loopback:
+/// `peer_slot` links the two ends of an inline-completed pair
+/// (usize::MAX = none), `rxl` counts RXBUF6 bytes, and there is no
+/// snd_nxt/rcv_nxt/ctl clock — no wire, no retransmit.
+struct Tcp6Sock {
+    ns: u8,
+    port: u16,
+    /// Bound address (:: if bound to any, else the bound addr).
+    addr: [u8; 16],
+    peer_ip: [u8; 16],
+    peer_port: u16,
+    peer_slot: usize,
+    state: TcpState,
+    backlog: [usize; TCP_BACKLOG],
+    blen: usize,
+    parent: usize,
+    dead: bool,
+    err: i32,
+    fin_rx: bool,
+    shut: u8,
+    rxl: usize,
+    rcvtimeo: u64,
+    sndtimeo: u64,
+    gen: u64,
+    v6only: bool,
+    o: SockO,
+}
+
+/// Per-connection loopback stream buffers, separate from the socket
+/// struct so the `Tcp6Sock` literals at connect/accept time don't
+/// materialize TCP6_RX_CAP bytes on the kstack.
+static mut RXBUF6: [[u8; TCP6_RX_CAP]; MAX_TCPS6] = [[0; TCP6_RX_CAP]; MAX_TCPS6];
+
+fn tcp6_rxb(i: usize) -> &'static mut [u8; TCP6_RX_CAP] {
+    unsafe { &mut (*core::ptr::addr_of_mut!(RXBUF6))[i] }
+}
+
+static mut TCPSOCKS6: [Option<Tcp6Sock>; MAX_TCPS6] = [const { None }; MAX_TCPS6];
+
+fn udp6_socks() -> &'static mut [Option<Udp6Sock>; MAX_SOCKS6] {
+    unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) }
+}
+
+fn tcp6_socks() -> &'static mut [Option<Tcp6Sock>; MAX_TCPS6] {
+    unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCKS6) }
+}
+
+fn udp6_gen(si: usize) -> u64 {
+    udp6_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0)
+}
+
+/// Lowest unbound local port >= EPHEM_BASE for the v6 UDP table.
+fn udp6_ephemeral() -> Option<u16> {
+    let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.port == p))
+}
+
+/// Lowest unbound local port >= EPHEM_BASE for the v6 TCP table.
+fn tcp6_ephemeral() -> Option<u16> {
+    let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.port == p))
+}
+
+fn udp6_timeo(si: usize, snd: bool) -> u64 {
+    unsafe { &*core::ptr::addr_of!(UDPSOCKS6) }
+        .get(si)
+        .and_then(|s| s.as_ref())
+        .map(|k| if snd { k.sndtimeo } else { k.rcvtimeo })
+        .unwrap_or(0)
+}
+
+fn tcp6_timeo(si: usize, snd: bool) -> u64 {
+    tcp6_socks()
+        .get(si)
+        .and_then(|s| s.as_ref())
+        .map(|k| if snd { k.sndtimeo } else { k.rcvtimeo })
+        .unwrap_or(0)
+}
+
+/// A slot free sweeps every waiter armed on this UDP6 index — the
+/// v6 twin of udp_sweep_waiters (same CLONE_FILES false-pin class).
+fn udp6_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        if matches!(t.wait_on, WaitOn::Udp6Recv(i, _) if i == si) {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// A slot free sweeps every waiter armed on this TCP6 index — the
+/// v6 twin of tcp_sweep_waiters.
+fn tcp6_sweep_waiters(si: usize) {
+    const EBADF_: u64 = (-9i64) as u64;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        if matches!(t.wait_on,
+            WaitOn::Tcp6Accept(i, _)
+            | WaitOn::Tcp6Recv(i, _)
+            | WaitOn::Tcp6Send(i, _)
+            if i == si)
+        {
+            t.ctx.rax = EBADF_;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// Wire + loopback RX demux for UDP6 — called from
+/// e1000::ip6_demux on the live ring / loopback drain and from
+/// udp6_send_core's loopback paths. Same shape as udp_rx, with
+/// one difference that matters: multicast fans out. A unicast
+/// datagram matches the first socket bound to the port for that
+/// address; a multicast datagram is delivered to EVERY socket on
+/// the port that joined the group (Linux ip6_mc_input delivers a
+/// copy per member socket) or bound the group address itself.
+/// A connect()ed socket still only accepts its peer's datagrams.
+/// `skip` excludes one socket index from a multicast fan-out
+/// (the sender, when IPV6_MULTICAST_LOOP is off — Linux still
+/// delivers to every other local member); None delivers to all.
+/// Returns the number of matching sockets the datagram was
+/// offered to (a target with an occupied one-deep queue drops
+/// its copy, like the v4 arm).
+pub fn udp6_rx(src_ip: [u8; 16], sport: u16, dst_ip: [u8; 16], dport: u16, p: &[u8], ins: u8, skip: Option<usize>) -> usize {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mcast = crate::net::is_mcast6(&dst_ip);
+    // Collect the matching slots first: multicast fans out, so
+    // delivery iterates the table instead of taking the first hit.
+    let mut targets = [usize::MAX; MAX_SOCKS6];
+    let mut ntargets = 0usize;
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+        for (i, s) in socks.iter().enumerate() {
+            let Some(k) = s.as_ref() else { continue };
+            if k.ns != ins || k.port != dport {
+                continue;
+            }
+            if mcast {
+                let joined = k.mcast.iter().flatten().any(|g| *g == dst_ip);
+                if !joined && k.addr != dst_ip {
+                    continue;
+                }
+                // MULTICAST_LOOP off: the sender gets no self-copy,
+                // but every other local member still receives.
+                if skip == Some(i) {
+                    continue;
+                }
+            } else if !(k.addr == ANY6 || k.addr == dst_ip) {
+                continue;
+            }
+            // A connect()ed socket only accepts its peer's
+            // datagrams — a stray sender drops like Linux,
+            // waking nothing.
+            if k.peer.is_some_and(|(pp, pip)| sport != pp || src_ip != pip) {
+                continue;
+            }
+            targets[ntargets] = i;
+            ntargets += 1;
+            if !mcast {
+                break;
+            }
+        }
+    }
+    if ntargets == 0 {
+        UDP_RX_DROP.fetch_add(1, Relaxed);
+        return 0; // nobody bound to this port — drop
+    }
+    UDP_RX_HIT.fetch_add(1, Relaxed);
+    for &si in targets.iter().take(ntargets) {
+        // Datagram accepted — armed F_SETOWN/O_ASYNC owners get
+        // SIGIO on arrival whether a parked receiver or the queue
+        // takes it.
+        sigio_scan(|k| matches!(k, FdKind::Udp6(i) if *i == si));
+        // A blocked receiver first: payload + sockaddr straight
+        // through the sleeper's tables, count into its rax — same
+        // wake shape as the pipe paths. The gen tag keeps a stale
+        // waiter parked on a freed index from meeting the new slot
+        // occupant.
+        let g = udp6_gen(si);
+        let mut delivered = false;
+        {
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            for s in tasks.iter_mut() {
+                let Some(t) = s.as_mut() else { continue };
+                if t.state == TaskState::Blocked && t.wait_on == WaitOn::Udp6Recv(si, g) {
+                    let n = core::cmp::min(p.len(), t.wait_len as usize);
+                    write_task_bytes(t.pml4, t.wait_ptr, &p[..n]);
+                    if t.wait_ptr2 != 0 {
+                        write_task_bytes(t.pml4, t.wait_ptr2, &sockaddr_in6(sport, src_ip));
+                    }
+                    t.ctx.rax = n as u64;
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.wait_ptr2 = 0;
+                    t.state = TaskState::Runnable;
+                    delivered = true;
+                    break;
+                }
+            }
+        }
+        if delivered {
+            continue;
+        }
+        // Queue one deep — an occupied slot drops the new datagram.
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+        let Some(sock) = socks[si].as_mut() else {
+            continue;
+        };
+        if sock.q.is_none() {
+            let mut d = Dgram6 {
+                src: src_ip,
+                sport,
+                len: 0,
+                data: [0; MAX_DGRAM],
+            };
+            let n = core::cmp::min(p.len(), MAX_DGRAM);
+            d.data[..n].copy_from_slice(&p[..n]);
+            d.len = n as u16;
+            sock.q = Some(d);
+            epoll_edge(&FdKind::Udp6(si));
+        }
+    }
+    wake_pollers(); // POLLIN may have just become true
+    ntargets
+}
+
+/// Shared UDP6 send: sockaddr-or-peer destination resolution,
+/// ephemeral bind, loopback delivery. `pay` is the already-staged
+/// datagram; mirrors udp_send_core minus the wire (ARP/route/tx).
+fn udp6_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64, _nosig: bool) -> u64 {
+    const EAFNOSUPPORT: u64 = (-97i64) as u64;
+    const EADDRNOTAVAIL: u64 = (-99i64) as u64;
+    const EMSGSIZE: u64 = (-90i64) as u64;
+    const EISCONN_: u64 = (-106i64) as u64;
+    const EDESTADDRREQ: u64 = (-89i64) as u64;
+    const ENETUNREACH: u64 = (-101i64) as u64;
+    let (peer, shut, bound) = {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+        socks
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .map(|k| (k.peer, k.shut, k.port != 0))
+            .unwrap_or((None, 0, false))
+    };
+    let mut dest = None;
+    if sa != 0 {
+        if alen < 28 {
+            return EINVAL;
+        }
+        if !range_ok(sa, 28) {
+            return EFAULT;
+        }
+        let Some(pa) = parse_sockaddr6(t.pml4, sa) else {
+            return EAFNOSUPPORT;
+        };
+        if !ll_net_allow(t, pa.0, LL_NET_CONNECT_SEND_UDP) {
+            return (-13i64) as u64; // EACCES
+        }
+        dest = Some(pa);
+    }
+    if !bound && !ll_net_allow(t, 0, LL_NET_BIND_UDP) {
+        return (-13i64) as u64; // EACCES
+    }
+    let (dport, dip) = match dest {
+        Some(pa) => {
+            if peer.is_some() {
+                return EISCONN_;
+            }
+            pa
+        }
+        None => {
+            let Some(p) = peer else { return EDESTADDRREQ };
+            p
+        }
+    };
+    if dport == 0 || dip == ANY6 {
+        return EDESTADDRREQ;
+    }
+    if pay.is_empty() {
+        return EINVAL;
+    }
+    if pay.len() > 1400 {
+        return EMSGSIZE;
+    }
+    if shut & 2 != 0 {
+        return (-32i64) as u64; // EPIPE — write-shut, no SIGPIPE for dgram
+    }
+    // NET-ns: a non-root namespace has no route to the wire —
+    // loopback ::1 is the one reachable destination per-namespace.
+    {
+        let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+        if socks[si].as_ref().is_some_and(|k| k.ns != 0) && dip != LOOPBACK6 {
+            return ENETUNREACH;
+        }
+    }
+    // Auto-bind on first send, like Linux.
+    let (sport, uns, mloop, mhops) = {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+        let Some(k) = socks[si].as_mut() else {
+            return EBADF;
+        };
+        if k.port == 0 {
+            let Some(e) = udp6_ephemeral() else {
+                return EADDRNOTAVAIL;
+            };
+            k.port = e;
+        }
+        (k.port, k.ns, k.mcast_loop, k.mcast_hops)
+    };
+    // Route the destination — the wire path (run-590). ::1 / our
+    // link-local stay in-process (loopback demux, no frame built);
+    // link-local multicast goes out on the 33:33 MAC and always
+    // loops back to local members through the udp6_rx call
+    // (IPV6_MULTICAST_LOOP off only skips the sender's own copy);
+    // on-link fe80::/10 unicast resolves via NDP (route_mac6) and
+    // transmits through the loopback drain when the peer is us;
+    // anything else has no route — no v6 gateway exists yet.
+    if dip == LOOPBACK6 || dip == our_ip6() {
+        // Self-delivery goes through the real frame path (build +
+        // LO_Q + demux, the v4 udp_tx discipline) so ::1 and our
+        // link-local exercise the wire builder, the checksum and
+        // ip6_demux — not a shortcut. The source address is our
+        // address for the destination: ::1 stays ::1, link-local
+        // stays link-local.
+        if crate::e1000::udp6_tx(crate::e1000::our_mac(), dip, sport, dport, pay, 64, uns) {
+            return pay.len() as u64;
+        }
+        // NIC down: the frame path is unavailable — deliver
+        // in-process (the rung-01 loopback behavior, preserved).
+        udp6_rx(dip, sport, dip, dport, pay, uns, None);
+        return pay.len() as u64;
+    }
+    if crate::net::is_ll_mcast6(&dip) {
+        let hops = if mhops < 0 { 1 } else { mhops.min(255) as u8 };
+        let src = our_ip6();
+        let wired = crate::e1000::udp6_tx(
+            crate::net::mcast_mac(&dip),
+            dip,
+            sport,
+            dport,
+            pay,
+            hops,
+            uns,
+        );
+        // Local members always get a copy through the loop call —
+        // the wire (slirp) does not reflect multicast back, so the
+        // loop call IS local delivery. MULTICAST_LOOP off only
+        // suppresses the sender's own copy (skip), never the other
+        // members' — that is the run-640 fix for the mcast2 test,
+        // which failed in-guest because loop-off skipped the call.
+        let nloop = udp6_rx(src, sport, dip, dport, pay, uns, if mloop { None } else { Some(si) });
+        // A failed wire TX still counts when the local loop
+        // delivered a copy (Linux loops the packet before output).
+        if wired || nloop > 0 {
+            return pay.len() as u64;
+        }
+        return ENETUNREACH;
+    }
+    if dip[0] == 0xfe && dip[1] & 0xc0 == 0x80 {
+        // On-link unicast: NDP-resolve, then transmit. A peer that
+        // never answers leaves route_mac6 spinning its NS rounds
+        // and reporting None — ENETUNREACH (Linux would queue the
+        // packet and deliver on the NA; synchronous resolve is
+        // this stack's existing route_mac6 discipline).
+        let Some(mac) = crate::e1000::route_mac6(dip) else {
+            return ENETUNREACH;
+        };
+        if crate::e1000::udp6_tx(mac, dip, sport, dport, pay, 64, uns) {
+            return pay.len() as u64;
+        }
+        return ENETUNREACH;
+    }
+    ENETUNREACH
+}
+
+fn udp6_recv_or_block(
+    ctx: &mut UCtx,
+    si: usize,
+    buf: u64,
+    len: u64,
+    sa: u64,
+    dontwait: bool,
+) -> u64 {
+    const EINTR_: u64 = (-4i64) as u64;
+    const EAGAIN_: u64 = (-11i64) as u64;
+    let Some(t) = cur_mut() else { return EBADF };
+    let take = {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+        socks
+            .get_mut(si)
+            .and_then(|s| s.as_mut())
+            .and_then(|k| k.q.take())
+    };
+    if let Some(d) = take {
+        let n = core::cmp::min(len as usize, d.len as usize);
+        if n > 0 && !range_ok_w(buf, n as u64) {
+            return EFAULT;
+        }
+        if sa != 0 && !range_ok_w(sa, 28) {
+            return EFAULT;
+        }
+        // SAFETY: both ranges validated writable under the current
+        // (this task's) page table.
+        unsafe {
+            core::ptr::copy_nonoverlapping(d.data.as_ptr(), buf as *mut u8, n);
+        }
+        if sa != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    sockaddr_in6(d.sport, d.src).as_ptr(),
+                    sa as *mut u8,
+                    28,
+                );
+            }
+        }
+        return n as u64;
+    }
+    // Empty queue — validate the targets BEFORE sleeping, then
+    // block: the loopback sender writes through OUR tables.
+    if !range_ok_w(buf, len.min(MAX_DGRAM as u64).max(1)) {
+        return EFAULT;
+    }
+    if sa != 0 && !range_ok_w(sa, 28) {
+        return EFAULT;
+    }
+    if dontwait {
+        return EAGAIN_; // O_NONBLOCK/MSG_DONTWAIT: no sleep, no data
+    }
+    if unsafe { &*core::ptr::addr_of!(UDPSOCKS6) }
+        .get(si)
+        .and_then(|s| s.as_ref())
+        .is_some_and(|k| k.shut & 1 != 0)
+    {
+        return 0; // drained queue + read shutdown answers EOF
+    }
+    if deliverable(t) {
+        return EINTR_; // a signal landed before we slept
+    }
+    t.wait_on = WaitOn::Udp6Recv(si, udp6_gen(si));
+    t.wait_ptr = buf;
+    t.wait_len = len.min(MAX_DGRAM as u64);
+    t.wait_ptr2 = sa;
+    t.wait_deadline = sock_deadline(udp6_timeo(si, false));
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    block_switch()
+}
+
+/// Mint an fd for TCP6 child `ci` in task `t`'s table — the v6
+/// twin of tcp_mint_fd (same OFD shape, FdKind::Tcp6).
+fn tcp6_mint_fd(t: &mut Task, ci: usize, ce: bool) -> Result<u64, u64> {
+    let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+    let (Some(oi), Some(fi)) = (
+        ofds.iter().position(Option::is_none),
+        fdt(t).fds.iter().position(Option::is_none),
+    ) else {
+        return Err(EMFILE);
+    };
+    ofds[oi] = Some(OpenFile {
+        own_pid: 0,
+        own_pgid: 0,
+        own_type: 0,
+        own_uid: 0,
+        own_tgid: 0,
+        own_sid: 0,
+        own_pidni: 0,
+        own_sig: 0,
+        async_: false,
+        kind: FdKind::Tcp6(ci),
+        pos: 0,
+        refs: 1,
+        append: false,
+        nonblock: false,
+        accmode: 2,
+        ll_allowed: LL_MASK_ALL,
+        own_ll: None,
+        snd_sub: false,
+    });
+    fdt(t).fds[fi] = Some(oi as u16);
+    cloexec_set(t, fi, ce);
+    // An fd-owned conn is no longer the listener's child: a stale
+    // parent would count it against TCP_BACKLOG forever and a
+    // listener-close child sweep must never reach a live conn.
+    if let Some(k) = tcp6_socks()[ci].as_mut() {
+        k.parent = usize::MAX;
+    }
+    Ok(fi as u64)
+}
+
+/// A loopback connection reached Estab — wake a blocked accept()
+/// on listener `li` by minting its fd inside the sleeper's table.
+/// The v6 twin of wake_accept.
+fn wake_tcp6_accept(li: usize) {
+    let lgen = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) }[li]
+        .as_ref()
+        .map(|k| k.gen)
+        .unwrap_or(0);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked || t.wait_on != WaitOn::Tcp6Accept(li, lgen) {
+            continue;
+        }
+        // Broadcast like wake_accept: the backlog persists across
+        // wakes, so every parked acceptor drains one conn while
+        // entries remain.
+        let socks = tcp6_socks();
+        let Some(k) = socks[li].as_mut() else { return };
+        if k.blen == 0 {
+            continue;
+        }
+        let ci = k.backlog[0];
+        for j in 1..k.blen {
+            k.backlog[j - 1] = k.backlog[j];
+        }
+        k.blen -= 1;
+        match tcp6_mint_fd(t, ci, t.wait_len & SOCK_CLOEXEC != 0) {
+            Ok(fd) => t.ctx.rax = fd,
+            Err(e) => {
+                k.backlog[k.blen] = ci;
+                k.blen += 1;
+                t.ctx.rax = e;
+            }
+        }
+        if t.wait_ptr2 != 0 {
+            // sockaddr_out requested — the peer's address.
+            let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+            if let Some(c) = socks[ci].as_ref() {
+                let _ = write_task_bytes(t.pml4, t.wait_ptr2, &sockaddr_in6(c.peer_port, c.peer_ip));
+            }
+            t.wait_ptr2 = 0;
+        }
+        t.wait_on = WaitOn::None;
+        t.wait_deadline = 0;
+        t.state = TaskState::Runnable;
+    }
+}
+
+/// Feed a blocked Tcp6Recv sleeper straight from the connection's
+/// RXBUF6 ring through ITS page tables — or EOF/error without
+/// data, matching what a re-run recv() would return. The v6 twin
+/// of wake_tcp_recv minus the WAITALL packing (v6 has none).
+fn wake_tcp6_recv(ci: usize) {
+    let cgen = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) }[ci]
+        .as_ref()
+        .map(|k| k.gen)
+        .unwrap_or(0);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked || t.wait_on != WaitOn::Tcp6Recv(ci, cgen) {
+            continue;
+        }
+        // Broadcast like wake_tcp_recv: rxl persists across wakes.
+        let socks = tcp6_socks();
+        let Some(k) = socks[ci].as_mut() else { return };
+        let (pport, pip) = (k.peer_port, k.peer_ip);
+        // wait_len bit 63 carries MSG_PEEK; the low bits are the cap.
+        let peek = t.wait_len & (1u64 << 63) != 0;
+        let cap = (t.wait_len & !(1u64 << 63)) as usize;
+        if k.dead {
+            let e = core::mem::take(&mut k.err);
+            t.ctx.rax = if e != 0 { (-(e as i64)) as u64 } else { 0 };
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.wait_ptr2 = 0;
+            t.state = TaskState::Runnable;
+            continue;
+        }
+        if k.rxl > 0 {
+            let n = core::cmp::min(cap, k.rxl);
+            if n > 0 && !range_ok_w(t.wait_ptr, n as u64) {
+                t.ctx.rax = (-14i64) as u64; // EFAULT
+            } else {
+                // SAFETY: wait_ptr validated writable under the
+                // sleeper's tables; rxb holds received bytes only.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        tcp6_rxb(ci).as_ptr(),
+                        t.wait_ptr as *mut u8,
+                        n,
+                    );
+                }
+                if !peek {
+                    tcp6_rxb(ci).copy_within(n..k.rxl, 0);
+                    k.rxl -= n;
+                }
+                if t.wait_ptr2 != 0
+                    && !write_task_bytes(t.pml4, t.wait_ptr2, &sockaddr_in6(pport, pip))
+                {
+                    t.ctx.rax = (-14i64) as u64;
+                    t.wait_ptr2 = 0;
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                    continue;
+                }
+                t.ctx.rax = n as u64;
+            }
+            t.wait_ptr2 = 0;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            if !peek {
+                // Consumed bytes reopen the peer's send window.
+                wake_tcp6_send(ci);
+            }
+            continue;
+        }
+        let eof = k.fin_rx
+            || k.shut & 1 != 0
+            || k.state == TcpState::Closed
+            || k.peer_slot == usize::MAX;
+        if eof {
+            t.ctx.rax = 0;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.wait_ptr2 = 0;
+            t.state = TaskState::Runnable;
+        }
+        // Else: nothing to deliver yet — stay parked; the next
+        // send/close wakes us again.
+    }
+}
+
+/// Feed a blocked Tcp6Send sleeper: room freed in slot `ci`'s
+/// RXBUF6 ring, so a sender parked on `ci`'s peer can copy its
+/// staged bytes in through ITS tables. The sender parks on its
+/// OWN slot; the peer is found via peer_slot.
+fn wake_tcp6_send(ci: usize) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        let WaitOn::Tcp6Send(si, g) = t.wait_on else {
+            continue;
+        };
+        // The waiter sends into `ci` only if its peer IS `ci`.
+        let peer = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) }
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .map(|k| k.peer_slot)
+            .unwrap_or(usize::MAX);
+        if peer != ci {
+            continue;
+        }
+        let gen = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) }
+            .get(si)
+            .and_then(|s| s.as_ref())
+            .map(|k| k.gen)
+            .unwrap_or(0);
+        if g != gen {
+            continue; // stale-gen waiter — the sweep owns it
+        }
+        let socks = tcp6_socks();
+        let Some(dst) = socks[ci].as_mut() else { return };
+        if dst.dead {
+            let e = core::mem::take(&mut dst.err);
+            t.ctx.rax = if e != 0 && e != 32 {
+                (-(e as i64)) as u64
+            } else {
+                (-32i64) as u64 // EPIPE, no SIGPIPE on a wake
+            };
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            continue;
+        }
+        let room = TCP6_RX_CAP - dst.rxl;
+        if room == 0 {
+            continue; // still full — stay parked for the next drain
+        }
+        let n = core::cmp::min(room, t.wait_len as usize);
+        if n > 0 && !range_ok(t.wait_ptr, n as u64) {
+            t.ctx.rax = (-14i64) as u64; // EFAULT
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            continue;
+        }
+        // SAFETY: wait_ptr validated readable under the sleeper's
+        // tables; the copy lands in the peer's RXBUF6 ring.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                t.wait_ptr as *const u8,
+                tcp6_rxb(ci).as_mut_ptr().add(dst.rxl),
+                n,
+            );
+        }
+        dst.rxl += n;
+        t.ctx.rax = n as u64;
+        t.wait_on = WaitOn::None;
+        t.wait_deadline = 0;
+        t.state = TaskState::Runnable;
+        wake_tcp6_recv(ci);
+        epoll_edge(&FdKind::Tcp6(ci));
+        sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == ci));
+        wake_pollers();
+    }
+}
+
+/// recv/read on an AF_INET6 TCP stream — the v6 twin of
+/// tcp_recv_or_block minus the wire (no rx_drain, no window ACK,
+/// no WAITALL packing). `pv` bit 0 is MSG_PEEK.
+fn tcp6_recv_or_block(
+    ctx: &mut UCtx,
+    si: usize,
+    buf: u64,
+    len: u64,
+    sa: u64,
+    dw: bool,
+    pv: u64,
+) -> u64 {
+    const ENOTCONN: u64 = (-107i64) as u64;
+    const EINTR_: u64 = (-4i64) as u64;
+    let peek = pv & 1 != 0;
+    if cur_mut().is_none() {
+        return EBADF;
+    }
+    if sa != 0 && !range_ok_w(sa, 28) {
+        return EFAULT;
+    }
+    {
+        let socks = tcp6_socks();
+        let Some(k) = socks[si].as_mut() else {
+            return EBADF;
+        };
+        if k.dead {
+            let e = core::mem::take(&mut k.err);
+            if e == 0 && sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(t.pml4, sa, &sockaddr_in6(k.peer_port, k.peer_ip)) {
+                        return EFAULT;
+                    }
+                }
+            }
+            return if e != 0 { (-(e as i64)) as u64 } else { 0 };
+        }
+        match k.state {
+            TcpState::Estab | TcpState::CloseWait | TcpState::FinWait | TcpState::LastAck | TcpState::Closed => {}
+            _ => return ENOTCONN, // no data stream yet
+        }
+        if len == 0 {
+            if sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(t.pml4, sa, &sockaddr_in6(k.peer_port, k.peer_ip)) {
+                        return EFAULT;
+                    }
+                }
+            }
+            return 0; // recv(…, 0) never parks
+        }
+        if k.rxl > 0 {
+            let avail = k.rxl;
+            let n = core::cmp::min(avail, len as usize);
+            if n > 0 && !range_ok_w(buf, n as u64) {
+                return EFAULT;
+            }
+            // SAFETY: buf validated writable under this task's
+            // page table; rxb holds received bytes only.
+            unsafe {
+                core::ptr::copy_nonoverlapping(tcp6_rxb(si).as_ptr(), buf as *mut u8, n);
+            }
+            if !peek {
+                tcp6_rxb(si).copy_within(n..k.rxl, 0);
+                k.rxl -= n;
+                // Drained room reopens the peer's send window.
+                wake_tcp6_send(si);
+            }
+            if sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(t.pml4, sa, &sockaddr_in6(k.peer_port, k.peer_ip)) {
+                        return EFAULT;
+                    }
+                }
+            }
+            return n as u64;
+        }
+        // fin_rx covers peer FIN/SHUT_RD; peer_slot==MAX covers a
+        // peer that closed (its close cleared the link).
+        if k.fin_rx || k.shut & 1 != 0 || k.state == TcpState::Closed || k.peer_slot == usize::MAX {
+            if sa != 0 {
+                if let Some(t) = cur_mut() {
+                    if !write_task_bytes(t.pml4, sa, &sockaddr_in6(k.peer_port, k.peer_ip)) {
+                        return EFAULT;
+                    }
+                }
+            }
+            return 0; // EOF
+        }
+    }
+    if dw {
+        return (-11i64) as u64; // EAGAIN — O_NONBLOCK/MSG_DONTWAIT
+    }
+    if !range_ok_w(buf, len.min(TCP6_RX_CAP as u64).max(1)) {
+        return EFAULT;
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    if deliverable(t) {
+        return EINTR_;
+    }
+    t.wait_on = WaitOn::Tcp6Recv(si, tcp6_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0));
+    t.wait_ptr = buf;
+    // wait_len bit 63 carries MSG_PEEK for the waker.
+    t.wait_len = len.min(TCP6_RX_CAP as u64) | if peek { 1u64 << 63 } else { 0 };
+    t.wait_ptr2 = sa;
+    t.wait_deadline = sock_deadline(tcp6_timeo(si, false));
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    block_switch()
+}
+
+/// send/write on an AF_INET6 TCP stream — the v6 twin of tcp_send
+/// with the wire replaced by the peer's RXBUF6 ring. `dw` is the
+/// O_NONBLOCK/MSG_DONTWAIT state: a full peer ring EAGAINs when
+/// set, parks on Tcp6Send otherwise.
+fn tcp6_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool) -> u64 {
+    const ENOTCONN: u64 = (-107i64) as u64;
+    const EMSGSIZE: u64 = (-90i64) as u64;
+    if cur_mut().is_none() {
+        return EBADF;
+    }
+    if len > TCP6_RX_CAP as u64 {
+        return EMSGSIZE;
+    }
+    let mut taken = 0i32;
+    let (state, dead, shut, peer_slot) = {
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(TCPSOCKS6) };
+        match socks[si].as_mut() {
+            Some(k) => {
+                if k.dead {
+                    taken = core::mem::take(&mut k.err);
+                }
+                (k.state, k.dead, k.shut, k.peer_slot)
+            }
+            None => return EBADF,
+        }
+    };
+    if dead {
+        return if taken != 0 && taken != 32 {
+            (-(taken as i64)) as u64
+        } else {
+            sigpipe_ret(nosig)
+        };
+    }
+    // SEND_SHUTDOWN latched by shutdown() — answers EPIPE even for
+    // a zero-length send, like tcp_send's do_error arm.
+    if shut & 2 != 0 {
+        return sigpipe_ret(nosig);
+    }
+    if !matches!(state, TcpState::Estab | TcpState::CloseWait) {
+        return ENOTCONN;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if !range_ok(buf, len) {
+        return EFAULT;
+    }
+    // SAFETY: buf validated readable for len under this task's page
+    // table; the copy lands in the peer's RXBUF6 ring below.
+    let pay = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
+    let pi = peer_slot;
+    if pi == usize::MAX {
+        // Peer closed under us — the close cleared the link.
+        return sigpipe_ret(nosig);
+    }
+    let room = {
+        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+        match socks[pi].as_ref() {
+            Some(k) if !k.dead => TCP6_RX_CAP - k.rxl,
+            _ => return sigpipe_ret(nosig), // peer died — EPIPE+SIGPIPE
+        }
+    };
+    if room == 0 {
+        if dw {
+            return (-11i64) as u64; // EAGAIN
+        }
+        // Park until the peer drains room (wake_tcp6_send serves
+        // us) or the sndtimeo fires (EAGAIN via the timeout arm).
+        let Some(t) = cur_mut() else { return EBADF };
+        if deliverable(t) {
+            return (-4i64) as u64; // EINTR
+        }
+        t.wait_on = WaitOn::Tcp6Send(si, tcp6_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0));
+        t.wait_ptr = buf;
+        t.wait_len = len;
+        t.wait_deadline = sock_deadline(tcp6_timeo(si, true));
+        t.ctx = *ctx;
+        t.state = TaskState::Blocked;
+        // The syscall frame is abandoned at block_switch — the
+        // waker deposits the byte count in rax, which
+        // block_switch returns as the whole syscall result.
+        // Tail position (type ! coerces to u64); no `return` —
+        // block_switch() never returns, so `return` would be
+        // flagged unreachable.
+        block_switch()
+    } else {
+        let n = core::cmp::min(room, pay.len());
+        {
+            let socks = tcp6_socks();
+            let Some(k) = socks[pi].as_mut() else {
+                return sigpipe_ret(nosig);
+            };
+            tcp6_rxb(pi)[k.rxl..k.rxl + n].copy_from_slice(&pay[..n]);
+            k.rxl += n;
+        }
+        wake_tcp6_recv(pi);
+        epoll_edge(&FdKind::Tcp6(pi));
+        sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == pi));
+        wake_pollers();
+        n as u64
+    }
+}
+
+/// Free a still-unaccepted TCP6 child — the v6 twin of tcp_free's
+/// slot release (sweep + drop; the parent link is cleared by the
+/// caller holding the queue).
+fn tcp6_free(ci: usize) {
+    tcp6_sweep_waiters(ci);
+    let ns = tcp6_socks()[ci].as_ref().map(|k| k.ns);
+    tcp6_socks()[ci] = None;
+    if let Some(x) = ns {
+        nettab_release(x);
+    }
+}
+
+/// RST + free a listener's whole unaccepted queue — the v6 twin of
+/// tcp_kill_accept_queue (no wire RST; children just die, and a
+/// peer that was mid-handshake sees EOF via the cleared link).
+fn tcp6_kill_accept_queue(si: usize) {
+    let socks = tcp6_socks();
+    let kids: [usize; MAX_TCPS6] = {
+        let mut v = [usize::MAX; MAX_TCPS6];
+        let mut n = 0;
+        for (i, s) in socks.iter().enumerate() {
+            if s.as_ref().is_some_and(|c| c.parent == si) {
+                v[n] = i;
+                n += 1;
+            }
+        }
+        v
+    };
+    for ci in kids {
+        if ci != usize::MAX {
+            // The child may have been accepted (parent cleared)
+            // between the scan and the free — re-check identity.
+            if tcp6_socks()[ci].as_ref().is_some_and(|c| c.parent == si) {
+                // Its connector peer sees EOF: clear the link and
+                // wake any parked reader on the connector side.
+                let peer = tcp6_socks()[ci]
+                    .as_ref()
+                    .map(|c| c.peer_slot)
+                    .unwrap_or(usize::MAX);
+                if peer != usize::MAX {
+                    if let Some(p) = tcp6_socks()[peer].as_mut() {
+                        p.peer_slot = usize::MAX;
+                    }
+                    wake_tcp6_recv(peer);
+                    epoll_edge(&FdKind::Tcp6(peer));
+                    wake_pollers();
+                }
+                tcp6_free(ci);
+            }
+        }
+    }
+}
+
+/// shutdown(SHUT_RD/RDWR) on a v6 listener runs the tcp_disconnect
+/// shape: state -> CLOSE, accept queue killed. The fd stays —
+/// accept then answers EINVAL off the non-Listen state.
+fn tcp6_listener_hangup(si: usize) {
+    tcp6_kill_accept_queue(si);
+    let lgen = tcp6_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0);
+    {
+        let socks = tcp6_socks();
+        if let Some(k) = socks[si].as_mut() {
+            if k.state == TcpState::Listen {
+                k.state = TcpState::Closed;
+            }
+        }
+    }
+    // A parked accept() wakes to re-check the listener state —
+    // post-disconnect that's EINVAL, not the EBADF the slot-free
+    // sweep below answers. Resolve it first.
+    {
+        const EINVAL_: u64 = (-22i64) as u64;
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for t in tasks.iter_mut().flatten() {
+            if t.state == TaskState::Blocked
+                && matches!(t.wait_on,
+                    WaitOn::Tcp6Accept(i, g) if i == si && g == lgen)
+            {
+                t.ctx.rax = EINVAL_;
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.wait_ptr2 = 0;
+                t.state = TaskState::Runnable;
+            }
+        }
+    }
+    tcp6_sweep_waiters(si);
+    epoll_edge(&FdKind::Tcp6(si));
+    sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == si));
+    wake_pollers();
+}
+
+/// Last-fd teardown for a TCP6 socket — the v6 twin of
+/// tcp_sock_close minus the wire: an established peer sees EOF
+/// (or ECONNRESET when we die with unread bytes), a listener
+/// loses its unaccepted queue, everything else just frees.
+fn tcp6_sock_close(si: usize) {
+    let socks = tcp6_socks();
+    let Some(k) = socks[si].as_mut() else { return };
+    match k.state {
+        TcpState::Estab | TcpState::CloseWait => {
+            // Our unread bytes are lost — the peer's next recv
+            // answers ECONNRESET (Linux's close-with-unread RST);
+            // a drained close is a clean FIN (EOF after drain).
+            let unread = k.rxl > 0;
+            let peer = k.peer_slot;
+            // A parked sender on OUR slot was feeding our peer —
+            // no, senders park on their own slot; a sender TO us
+            // parks on the peer's slot and must resolve EPIPE.
+            // Scan for Tcp6Send waiters whose peer IS us.
+            {
+                let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                for t in tasks.iter_mut().flatten() {
+                    if t.state != TaskState::Blocked {
+                        continue;
+                    }
+                    if let WaitOn::Tcp6Send(wi, _) = t.wait_on {
+                        let p = tcp6_socks()[wi]
+                            .as_ref()
+                            .map(|k| k.peer_slot)
+                            .unwrap_or(usize::MAX);
+                        if p == si {
+                            t.ctx.rax = (-32i64) as u64; // EPIPE, no SIGPIPE on wake
+                            t.wait_on = WaitOn::None;
+                            t.wait_deadline = 0;
+                            t.state = TaskState::Runnable;
+                        }
+                    }
+                }
+            }
+            // Drop ourselves from the listener backlog if we are
+            // still an unaccepted child.
+            let parent = k.parent;
+            if parent != usize::MAX {
+                if let Some(l) = tcp6_socks()[parent].as_mut() {
+                    if let Some(pos) = l.backlog[..l.blen].iter().position(|&c| c == si) {
+                        for j in pos + 1..l.blen {
+                            l.backlog[j - 1] = l.backlog[j];
+                        }
+                        l.blen -= 1;
+                    }
+                }
+            }
+            // Sever the peer link first so no wake can re-enter us.
+            if peer != usize::MAX {
+                if let Some(p) = tcp6_socks()[peer].as_mut() {
+                    p.peer_slot = usize::MAX;
+                    if unread {
+                        p.dead = true;
+                        p.err = 104; // ECONNRESET — sk_err
+                    } else {
+                        p.fin_rx = true;
+                    }
+                }
+                wake_tcp6_recv(peer);
+                epoll_edge(&FdKind::Tcp6(peer));
+                sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == peer));
+                wake_pollers();
+            }
+            tcp6_sweep_waiters(si);
+            let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
+            tcp6_socks()[si] = None;
+            if let Some(x) = ns {
+                nettab_release(x);
+            }
+        }
+        TcpState::Listen => {
+            tcp6_kill_accept_queue(si);
+            tcp6_sweep_waiters(si);
+            let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
+            tcp6_socks()[si] = None;
+            if let Some(x) = ns {
+                nettab_release(x);
+            }
+        }
+        _ => {
+            tcp6_sweep_waiters(si);
+            let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
+            tcp6_socks()[si] = None;
+            if let Some(x) = ns {
+                nettab_release(x);
+            }
+        }
+    }
+}
+
 /// Initiate a connection: SYN out, then block (with a ~10s
 /// deadline) for the SYN-ACK — unless loopback completed it inline.
 pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
@@ -56008,6 +58587,154 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             let fam = read_task_u(t.pml4, sa, 2).unwrap_or(0);
             return if fam == 16 { 0 } else { EAFNOSUPPORT };
         }
+    }
+    if let Some(FdKind::Udp6(ui)) = ofd(t, fd).map(|o| &o.kind) {
+        let ui = *ui;
+        // UDP connect is peer-pinning, not a handshake — it
+        // completes instantly and binds a local port like first
+        // send does. Recorded on host Linux: connect does NOT
+        // validate the route (an unroutable peer pins fine, errors
+        // surface on send), so no reachability check here.
+        if len < 28 {
+            return EINVAL;
+        }
+        if !range_ok(sa, 28) {
+            return EFAULT;
+        }
+        let Some((dport, dip)) = parse_sockaddr6(t.pml4, sa) else {
+            return EAFNOSUPPORT;
+        };
+        if !ll_net_allow(t, dport, LL_NET_CONNECT_SEND_UDP) {
+            return (-13i64) as u64; // EACCES
+        }
+        if dport == 0 || dip == ANY6 {
+            return EDESTADDRREQ;
+        }
+        let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+        let Some(k) = socks[ui].as_mut() else {
+            return EBADF;
+        };
+        if k.port == 0 {
+            if !ll_net_allow(t, 0, LL_NET_BIND_UDP) {
+                return (-13i64) as u64; // EACCES
+            }
+            let Some(e) = udp6_ephemeral() else {
+                return EADDRNOTAVAIL;
+            };
+            k.port = e;
+        }
+        k.peer = Some((dport, dip));
+        k.peer_given = Some((dport, dip));
+        return 0;
+    }
+    if let Some(FdKind::Tcp6(si)) = ofd(t, fd).map(|o| &o.kind) {
+        let si = *si;
+        if len < 28 {
+            return EINVAL;
+        }
+        if !range_ok(sa, 28) {
+            return EFAULT;
+        }
+        let Some((dport, dip)) = parse_sockaddr6(t.pml4, sa) else {
+            return EAFNOSUPPORT;
+        };
+        if !ll_net_allow(t, dport, LL_NET_CONNECT_TCP) {
+            return (-13i64) as u64; // EACCES
+        }
+        // NET-ns: a non-root namespace has no wire route — but its
+        // loopback is up, so ::1 peers connect per-namespace.
+        {
+            let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+            if socks[si].as_ref().is_some_and(|k| k.ns != 0) && dip != LOOPBACK6 {
+                return (-101i64) as u64; // ENETUNREACH
+            }
+        }
+        // Non-loopback destinations have no route yet — no IPv6
+        // routing / NDP-gated TX in this rung.
+        if dip != LOOPBACK6 {
+            return (-101i64) as u64; // ENETUNREACH
+        }
+        {
+            let socks = tcp6_socks();
+            let Some(k) = socks[si].as_mut() else {
+                return EBADF;
+            };
+            if k.state != TcpState::Init {
+                return EISCONN; // already connected/connecting
+            }
+            if k.port == 0 {
+                let Some(e) = tcp6_ephemeral() else {
+                    return EADDRNOTAVAIL;
+                };
+                k.port = e;
+            }
+        }
+        // Inline loopback handshake: find a listener on dport in
+        // our namespace, mint the child in Estab, link both ends.
+        let myns = tcp6_socks()[si].as_ref().map(|k| k.ns).unwrap_or(0);
+        let sport = tcp6_socks()[si].as_ref().map(|k| k.port).unwrap_or(0);
+        let Some(li) = tcp6_socks().iter().position(|s| {
+            s.as_ref().is_some_and(|l| {
+                l.ns == myns
+                    && l.state == TcpState::Listen
+                    && l.port == dport
+                    && (l.addr == ANY6 || l.addr == LOOPBACK6)
+            })
+        }) else {
+            return ECONNREFUSED; // nobody listening — RST shape
+        };
+        let socks = tcp6_socks();
+        let Some(ci) = socks.iter().position(Option::is_none) else {
+            return (-23i64) as u64; // ENFILE — no free slot
+        };
+        // Backlog full -> refused. Documented simplification: no
+        // separate SYN queue, the accept queue IS the queue.
+        if socks[li].as_ref().map(|l| l.blen).unwrap_or(0) >= TCP_BACKLOG {
+            return ECONNREFUSED;
+        }
+        let laddr = socks[li].as_ref().map(|l| l.addr).unwrap_or(ANY6);
+        let lns = socks[li].as_ref().map(|l| l.ns).unwrap_or(0);
+        let lv6 = socks[li].as_ref().map(|l| l.v6only).unwrap_or(true);
+        nettab_share(lns);
+        socks[ci] = Some(Tcp6Sock {
+            ns: lns,
+            port: dport,
+            addr: if laddr == ANY6 { LOOPBACK6 } else { laddr },
+            peer_ip: LOOPBACK6,
+            peer_port: sport,
+            peer_slot: si,
+            state: TcpState::Estab,
+            backlog: [usize::MAX; TCP_BACKLOG],
+            blen: 0,
+            parent: li,
+            dead: false,
+            err: 0,
+            fin_rx: false,
+            shut: 0,
+            rxl: 0,
+            rcvtimeo: 0,
+            sndtimeo: 0,
+            gen: sock_next_gen(),
+            v6only: lv6,
+            o: SockO::default(),
+        });
+        tcp6_rxb(ci).fill(0);
+        if let Some(k) = socks[si].as_mut() {
+            k.peer_ip = LOOPBACK6;
+            k.peer_port = dport;
+            k.peer_slot = ci;
+            k.addr = LOOPBACK6;
+            k.state = TcpState::Estab;
+        }
+        if let Some(l) = socks[li].as_mut() {
+            l.backlog[l.blen] = ci;
+            l.blen += 1;
+        }
+        wake_tcp6_accept(li);
+        epoll_edge(&FdKind::Tcp6(li));
+        sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == li));
+        wake_pollers();
+        return 0;
     }
     if len < 8 || !range_ok(sa, 8) {
         return EFAULT;
@@ -56350,6 +59077,30 @@ pub fn fd_listen(fd: u64, backlog: u64) -> u64 {
         };
     }
     let Some(si) = (match ofd(t, fd).map(|o| &o.kind) {
+        Some(FdKind::Tcp6(i)) => {
+            let si = *i;
+            let socks = tcp6_socks();
+            let Some(k) = socks[si].as_mut() else {
+                return EOPNOTSUPP;
+            };
+            match k.state {
+                TcpState::Listen => {
+                    k.blen = k.blen.min(TCP_BACKLOG.min(backlog as usize));
+                    return 0; // re-listen just shrinks the queue
+                }
+                TcpState::Init => {}
+                _ => return EINVAL, // listened after connecting — EINVAL
+            }
+            if k.port == 0 {
+                let Some(e) = tcp6_ephemeral() else {
+                    return EADDRNOTAVAIL;
+                };
+                k.port = e;
+            }
+            k.blen = 0;
+            k.state = TcpState::Listen;
+            return 0;
+        }
         Some(FdKind::Tcp(i)) => Some(*i),
         _ => None,
     }) else {
@@ -56488,6 +59239,67 @@ pub fn fd_accept(ctx: &mut UCtx, fd: u64, sa: u64, _alen: u64, flags: u64) -> u6
             }
             block_switch();
         }
+    }
+    if let Some(FdKind::Tcp6(li)) = ofd(t, fd).map(|o| &o.kind) {
+        let li = *li;
+        let nb = ofd(t, fd).map(|o| o.nonblock).unwrap_or(false);
+        if sa != 0 && !range_ok_w(sa, 28) {
+            return EFAULT;
+        }
+        let socks = tcp6_socks();
+        let Some(k) = socks[li].as_mut() else {
+            return EOPNOTSUPP;
+        };
+        if k.state != TcpState::Listen {
+            return EINVAL;
+        }
+        if k.blen > 0 {
+            let ci = k.backlog[0];
+            for j in 1..k.blen {
+                k.backlog[j - 1] = k.backlog[j];
+            }
+            k.blen -= 1;
+            let (pip, pport) = {
+                let c = socks[ci].as_ref().unwrap();
+                (c.peer_ip, c.peer_port)
+            };
+            let Some(t) = cur_mut() else { return EBADF };
+            let fd = match tcp6_mint_fd(t, ci, flags & SOCK_CLOEXEC != 0) {
+                Ok(f) => f,
+                Err(e) => {
+                    let k = tcp6_socks()[li].as_mut().unwrap();
+                    k.backlog[k.blen] = ci;
+                    k.blen += 1;
+                    return e;
+                }
+            };
+            if sa != 0 {
+                // SAFETY: sa validated writable above; all 28 bytes
+                // come from the zeroed sockaddr_in6.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        sockaddr_in6(pport, pip).as_ptr(),
+                        sa as *mut u8,
+                        28,
+                    );
+                }
+            }
+            return fd;
+        }
+        if nb {
+            return (-11i64) as u64; // EAGAIN
+        }
+        let Some(t) = cur_mut() else { return EBADF };
+        if deliverable(t) {
+            return EINTR_;
+        }
+        t.wait_on = WaitOn::Tcp6Accept(li, tcp6_socks()[li].as_ref().map(|k| k.gen).unwrap_or(0));
+        t.wait_ptr2 = sa;
+        t.wait_len = flags; // accept4's SOCK_CLOEXEC rides the wake
+        t.wait_deadline = sock_deadline(tcp6_timeo(li, false));
+        t.ctx = *ctx;
+        t.state = TaskState::Blocked;
+        block_switch()
     }
     let Some(li) = (match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Tcp(i)) => Some(*i),
@@ -57407,6 +60219,125 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
             }
             epoll_edge(&FdKind::Tcp(si));
             sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
+            wake_pollers(); // either direction's readiness changed
+            0
+        }
+        Some(FdKind::Udp6(si)) => {
+            if how > 2 {
+                return EINVAL;
+            }
+            let si = *si;
+            let connected = {
+                let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS6) };
+                let Some(k) = socks.get_mut(si).and_then(|s| s.as_mut()) else {
+                    return EBADF;
+                };
+                k.shut |= (how + 1) as u8;
+                k.peer.is_some()
+            };
+            // sk_state_change: the RCV bit resolves a parked
+            // receiver EOF now (its recheck sees RCV_SHUTDOWN).
+            if how != 1 {
+                let g = udp6_gen(si);
+                let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                for t in tasks.iter_mut().flatten() {
+                    if t.state == TaskState::Blocked
+                        && matches!(t.wait_on,
+                            WaitOn::Udp6Recv(i, gg) if i == si && gg == g)
+                    {
+                        t.ctx.rax = 0; // EOF
+                        t.wait_on = WaitOn::None;
+                        t.wait_deadline = 0;
+                        t.wait_ptr2 = 0;
+                        t.state = TaskState::Runnable;
+                    }
+                }
+            }
+            epoll_edge(&FdKind::Udp6(si));
+            sigio_scan(|k| matches!(k, FdKind::Udp6(i) if *i == si));
+            wake_pollers();
+            if connected {
+                0
+            } else {
+                ENOTCONN
+            }
+        }
+        Some(FdKind::Tcp6(si)) => {
+            if how > 2 {
+                return EINVAL;
+            }
+            let si = *si;
+            let st = {
+                let socks = tcp6_socks();
+                let Some(k) = socks[si].as_mut() else {
+                    return EBADF;
+                };
+                k.state
+            };
+            match st {
+                TcpState::Init | TcpState::Closed => {
+                    let socks = tcp6_socks();
+                    if let Some(k) = socks[si].as_mut() {
+                        k.shut |= (how + 1) as u8;
+                    }
+                    epoll_edge(&FdKind::Tcp6(si));
+                    sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == si));
+                    wake_pollers();
+                    return ENOTCONN;
+                }
+                TcpState::Listen => {
+                    if how != 1 {
+                        tcp6_listener_hangup(si);
+                    }
+                    return 0;
+                }
+                _ => {}
+            }
+            let peer = {
+                let socks = tcp6_socks();
+                let Some(k) = socks[si].as_mut() else {
+                    return EBADF;
+                };
+                k.shut |= (how + 1) as u8;
+                if how == 0 || how == 2 {
+                    k.fin_rx = true; // reads EOF now
+                }
+                k.peer_slot
+            };
+            if how == 0 || how == 2 {
+                // A parked reader on a shared-table sibling must
+                // see the EOF now, not at its deadline.
+                wake_tcp6_recv(si);
+                epoll_edge(&FdKind::Tcp6(si));
+                sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == si));
+                wake_pollers();
+            }
+            if how >= 1 {
+                // Our FIN: the peer sees fin_rx (EOF after drain)
+                // and we move to FinWait / LastAck. No wire
+                // segment — the link is in-table.
+                {
+                    let socks = tcp6_socks();
+                    if let Some(k) = socks[si].as_mut() {
+                        match k.state {
+                            TcpState::Estab => k.state = TcpState::FinWait,
+                            TcpState::CloseWait => k.state = TcpState::LastAck,
+                            _ => {}
+                        }
+                    }
+                }
+                if peer != usize::MAX {
+                    if let Some(p) = tcp6_socks()[peer].as_mut() {
+                        p.fin_rx = true;
+                    }
+                    wake_tcp6_recv(peer);
+                    epoll_edge(&FdKind::Tcp6(peer));
+                    sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == peer));
+                    wake_pollers();
+                }
+            }
+            epoll_edge(&FdKind::Tcp6(si));
+            sigio_scan(|k| matches!(k, FdKind::Tcp6(i) if *i == si));
             wake_pollers(); // either direction's readiness changed
             0
         }
@@ -59085,6 +62016,29 @@ fn wake_waiter_for_child(
     let mut collected = false;
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
+        // A vfork wait also resolves while the parent is parked in
+        // its VFORK event stop (Stopped, not Blocked): the wake
+        // consumes the wait and either queues the VFORK_DONE event
+        // (delivered by sys_vfork right after the VFORK stop) or
+        // leaves the parent Stopped for sys_vfork to skip the block.
+        // A Vfork wake never consumes the zombie (peek) — `collected`
+        // is untouched, and the generic arm below can't re-match
+        // once wait_on is None.
+        if p.wait_on == WaitOn::Vfork(cpid) && p.tgid == ptgid {
+            p.ctx.rax = if p.pidni == 0 { cpid } else { cvpid };
+            p.wait_on = WaitOn::None;
+            if p.tracer != 0 && p.ptr_opts & PTRACE_O_TRACEVFORKDONE != 0 {
+                if p.state == TaskState::Stopped {
+                    p.ptr_pend_event = PTRACE_EVENT_VFORK_DONE as u8;
+                    p.ptr_pend_msg = cpid;
+                } else {
+                    ptrace_event_stop(p, PTRACE_EVENT_VFORK_DONE, cpid);
+                }
+            } else if p.state == TaskState::Blocked {
+                p.state = TaskState::Runnable;
+            }
+            continue;
+        }
         // A waitid waiter also needs its WEXITED class bit armed —
         // a WSTOPPED-only waitid sleeps through an exit like Linux.
         let wid_hit = p.wait_len & WEXITED != 0
@@ -59520,7 +62474,20 @@ fn exit_bookkeeping_body(n: usize) {
         // zombie's dead-pid ppid makes it reapable before the
         // release can re-key it.
         ptrace_release_tracer(cpid);
-        if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+        if ctracer != 0 {
+            // A traced thread's death is waitable by its tracer
+            // (Linux reports it to the tracer, not the group): wake
+            // the tracer's waitpid(tid); it collects the status and
+            // the zombie reaps free. Until then ppid stays the tracer
+            // so the zombie isn't swept as an orphan. No SIGCHLD for
+            // thread death (same as the untraced arm).
+            let collected = wake_waiter_for_child(tasks, ctracer, cpid, cpgid, wstatus, cuid);
+            if collected {
+                if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+                    t.ppid = 0;
+                }
+            }
+        } else if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
             t.ppid = 0; // never a waitable zombie
         }
         // A non-leader thread can outlive a zombie leader — when it
@@ -59634,6 +62601,23 @@ fn cld_code(wstatus: u64) -> (i32, i32) {
 
 fn task_exit_inner() -> ! {
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    // PTRACE_O_TRACEEXIT: stop with PTRACE_EVENT_EXIT (msg = the
+    // wait status, already fixed by the caller) before the death
+    // completes — the death defers (ptrace_exit_stop marks it) and
+    // the tracer's resume path completes it (ptrace_finish_exit).
+    // There is deliberately NO early park here for "already
+    // Exited": the deferred case never returns to this frame at
+    // all (block_switch is `-> !`; the resumed tracee stays Exited
+    // after ptrace_finish_exit, never Runnable), so an early park
+    // could only fire on a FRESH death — exactly when the
+    // bookkeeping below has not run yet. maybe_deliver sets Exited
+    // on a fresh fatal delivery before we arrive here
+    // (deliver_current after a seccomp-KILL, fault_signal's failed
+    // frame push), and parking on it strands the death with no
+    // wake, no SIGCHLD and no fd release: the gate3 sctest wedge
+    // (parent Blocked on an Exited child, pend 0x0, zombie ppid
+    // intact). Every death reaching here runs exit_bookkeeping.
+    ptrace_exit_stop();
     {
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
@@ -61127,6 +64111,13 @@ pub fn fork(
         si_signo: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -61569,6 +64560,13 @@ fn clone_vm(
         si_signo: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -61708,20 +64706,38 @@ fn wait4_collect(
         return Some(r);
     }
     // WUNTRACED: an unreported stopped child → (stopsig << 8) | 0x7f.
-    // stop_sig clears at report — one notification per stop.
+    // stop_sig clears at report — one notification per stop. A ptrace
+    // event stop reports (event<<16)|(SIGTRAP<<8)|0x7f — si_code
+    // carries (event<<8)|SIGTRAP for those (ptrace_event_stop), so the
+    // event is derived there; a plain signal/syscall stop has no
+    // event in si_code and reports (stop_sig<<8)|0x7f as before. The
+    // blocked-waiter path (child_change) already writes the full
+    // status, so only this scan path was dropping the event.
     if flags & WUNTRACED != 0 {
         if let Some(t) = tasks
             .iter_mut()
             .flatten()
             .find(|t| relevant(t) && t.state == TaskState::Stopped && t.stop_sig != 0)
         {
+            let ev: u32 = if t.si_code >= 0 && (t.si_code & 0xff) == 5 {
+                let e = ((t.si_code >> 8) & 0xff) as u32;
+                if matches!(e, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 128) {
+                    e
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             if status_va != 0 {
                 if !range_ok_w(status_va, 4) {
                     return Some(EFAULT_);
                 }
                 // SAFETY: validated writable user dword in cur's map.
                 unsafe {
-                    (status_va as *mut u32).write_unaligned(((t.stop_sig as u32) << 8) | 0x7f)
+                    (status_va as *mut u32).write_unaligned(
+                        (ev << 16) | ((t.stop_sig as u32) << 8) | 0x7f,
+                    )
                 };
             }
             let r = vpid_out(t, pidni);
@@ -62751,9 +65767,13 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64, compat: bool) -> u64 {
         }
         2 => {
             // GET_ACTION_AVAIL — the actions we actually apply.
+            // TRACE is available now (the gate reports
+            // PTRACE_EVENT_SECCOMP to a traced task); USER_NOTIF
+            // still has no listener.
             match flags {
-                0x00000000 | 0x80000000 | 0x00030000 | 0x00050000 | 0x7ffc0000 | 0x7fff0000 => 0,
-                _ => EOPNOTSUPP_, // TRACE / USER_NOTIF / unknown
+                0x00000000 | 0x80000000 | 0x00030000 | 0x00050000 | 0x7ffc0000 | 0x7fff0000
+                | 0x7ff00000 => 0,
+                _ => EOPNOTSUPP_, // USER_NOTIF / unknown
             }
         }
         3 => {
@@ -62778,6 +65798,7 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64, compat: bool) -> u64 {
 /// `arch` is the AUDIT_ARCH_* word the data cell sees.
 #[allow(clippy::too_many_arguments)]
 pub fn seccomp_gate(
+    ctx: &UCtx,
     nr: u64,
     a1: u64,
     a2: u64,
@@ -62785,12 +65806,26 @@ pub fn seccomp_gate(
     a4: u64,
     a5: u64,
     a6: u64,
-    ip: u64,
     arch: u32,
 ) -> Option<u64> {
     const ENOSYS_: u64 = (-38i64) as u64;
     let t = cur_mut()?;
     let mode = t.seccomp;
+    // A TRACE stop's re-entry (sys_ph==2, set by the TRACE arm
+    // below): consume the one-shot and let the syscall proceed —
+    // the stop was already reported; stopping again would loop
+    // forever. DETACH / tracer death / exec clear sys_ph, so a
+    // detached re-entry re-evaluates the filter normally.
+    if t.sys_ph == 2 {
+        t.sys_ph = 0;
+        return None;
+    }
+    // PTRACE_O_SUSPEND_SECCOMP: a traced task with the option skips
+    // the filters entirely — the tracer resumes them on detach
+    // automatically, since tracer==0 ends the bypass.
+    if mode != 0 && t.tracer != 0 && t.ptr_opts & PTRACE_O_SUSPEND_SECCOMP != 0 {
+        return None;
+    }
     if mode == 0 {
         return None;
     }
@@ -62818,7 +65853,7 @@ pub fn seccomp_gate(
     let mut d = [0u8; 64];
     d[..4].copy_from_slice(&(nr as u32).to_le_bytes());
     d[4..8].copy_from_slice(&arch.to_le_bytes());
-    d[8..16].copy_from_slice(&ip.to_le_bytes());
+    d[8..16].copy_from_slice(&ctx.rip.to_le_bytes());
     for (i, a) in [a1, a2, a3, a4, a5, a6].iter().enumerate() {
         d[16 + i * 8..24 + i * 8].copy_from_slice(&a.to_le_bytes());
     }
@@ -62870,8 +65905,38 @@ pub fn seccomp_gate(
             let e = (ret & 0xffff).min(4095);
             Some((-(e as i64)) as u64)
         }
-        0x7ffc_0000 | 0x7fff_0000 => None,          // LOG / ALLOW
-        0x7ff0_0000 | 0x7fc0_0000 => Some(ENOSYS_), // TRACE/NOTIFY have no listener
+        0x7ffc_0000 | 0x7fff_0000 => None, // LOG / ALLOW
+        0x7ff0_0000 => {
+            // TRACE — with PTRACE_O_TRACESECCOMP the tracer gets a
+            // PTRACE_EVENT_SECCOMP stop (msg = RET_DATA low 16 bits)
+            // and the syscall proceeds after CONT; without a tracer
+            // (or the option) it keeps the old ENOSYS answer.
+            // Resume image: the parked frame never runs again
+            // (block_switch abandons it), so the live entry ctx is
+            // saved with rip rewound over the syscall insn — CONT
+            // re-executes the syscall (sys_ph==2 marks the re-entry
+            // so the gate lets it through instead of stopping
+            // again). Without the save the resume lands on a stale
+            // ctx and re-runs the whole setup, taking a second
+            // SECCOMP stop (gate-caught run-568).
+            let t = cur_mut().unwrap();
+            let traced = t.tracer != 0 && t.ptr_opts & PTRACE_O_TRACESECCOMP != 0;
+            if traced {
+                let msg = (ret & 0xffff) as u64;
+                let mut resume = *ctx;
+                resume.rip = resume.rip.wrapping_sub(2);
+                t.ctx = resume;
+                t.sys_ph = 2;
+                ptrace_event_stop(t, PTRACE_EVENT_SECCOMP, msg);
+                block_switch();
+            }
+            if traced {
+                None
+            } else {
+                Some(ENOSYS_)
+            }
+        }
+        0x7fc0_0000 => Some(ENOSYS_), // USER_NOTIF has no listener
         _ => {
             // KILL_PROCESS (0x8000_0000) or any unrecognized action mask:
             // two-phase snapshot so `pend_one` cannot alias `&mut TASKS`.
@@ -63586,6 +66651,36 @@ const PTRACE_SEIZE: u64 = 0x4206;
 const PTRACE_INTERRUPT: u64 = 0x4207;
 const PTRACE_LISTEN: u64 = 0x4208;
 
+/// PTRACE_O_* option bits (uapi/linux/ptrace.h, host-verified) —
+/// PTRACE_SETOPTIONS' data mask is PTRACE_O_MASK = 0x3000ff;
+/// anything outside it EINVALs.
+const PTRACE_O_TRACESYSGOOD: u64 = 0x1;
+const PTRACE_O_TRACEFORK: u64 = 0x2;
+const PTRACE_O_TRACEVFORK: u64 = 0x4;
+const PTRACE_O_TRACECLONE: u64 = 0x8;
+const PTRACE_O_TRACEEXEC: u64 = 0x10;
+const PTRACE_O_TRACEVFORKDONE: u64 = 0x20;
+const PTRACE_O_TRACEEXIT: u64 = 0x40;
+const PTRACE_O_TRACESECCOMP: u64 = 0x80;
+const PTRACE_O_EXITKILL: u64 = 0x100000;
+const PTRACE_O_SUSPEND_SECCOMP: u64 = 0x200000;
+const PTRACE_O_MASK: u64 = 0x3000ff;
+
+/// PTRACE_EVENT_* codes (uapi/linux/ptrace.h, host-verified) — the
+/// wait-status high word (event<<16) and GETSIGINFO's si_code high
+/// byte ((event<<8)|SIGTRAP). The event kind for a child-creation
+/// comes from the clone flags, not the syscall (Linux's
+/// fork_traceflag): CLONE_VFORK -> VFORK, exit signal != SIGCHLD ->
+/// CLONE, else FORK.
+const PTRACE_EVENT_FORK: u64 = 1;
+const PTRACE_EVENT_VFORK: u64 = 2;
+const PTRACE_EVENT_CLONE: u64 = 3;
+const PTRACE_EVENT_EXEC: u64 = 4;
+const PTRACE_EVENT_VFORK_DONE: u64 = 5;
+const PTRACE_EVENT_EXIT: u64 = 6;
+const PTRACE_EVENT_SECCOMP: u64 = 7;
+const PTRACE_EVENT_STOP: u64 = 128;
+
 /// x86-64 user_regs_struct order (27 slots) — GETREGS/SETREGS and
 /// PEEKUSER/POKEUSER's byte-offset window all index this layout.
 fn ptr_regs(t: &Task) -> [u64; 27] {
@@ -63650,6 +66745,28 @@ pub fn cur_traced() -> bool {
 
 fn ptrace_resume(t: &mut Task, sig: u64) -> u64 {
     const EIO_: u64 = (-5i64) as u64;
+    // A deferred exit-stop completes here, not with a resume: the
+    // task is already dying with its wait status fixed — CONT/DETACH
+    // lets it die, it never runs again (an injected signal is moot).
+    if ptrace_finish_exit(t) {
+        return 0;
+    }
+    // A queued VFORK_DONE (child exec'd/exited while the parent was
+    // parked in its VFORK event stop) is delivered as a fresh stop
+    // instead of resuming: the tracer CONTs past the VFORK stop and
+    // the parent stops again with the DONE event before vfork
+    // returns. This runs in the tracer's resume call, so it holds
+    // whether the parent later resumes via its kernel frame or its
+    // user ctx (the IRQ path skips sys_vfork's deliver_pending).
+    // DETACH clears the queue before reaching here, so a detach
+    // never re-stops the tracee.
+    if t.ptr_pend_event != 0 {
+        let (ev, msg) = (t.ptr_pend_event as u64, t.ptr_pend_msg);
+        t.ptr_pend_event = 0;
+        t.ptr_pend_msg = 0;
+        ptrace_event_stop(t, ev, msg);
+        return 0;
+    }
     if sig > 31 {
         return EIO_;
     }
@@ -63736,9 +66853,15 @@ pub fn ptrace_gate_entry(ctx: &mut UCtx) {
     ctx.rip = ctx.rip.wrapping_sub(2);
     t.ctx = *ctx;
     t.state = TaskState::Stopped;
-    t.si_signo = 0x85;
-    t.stop_sig = 0x85; // SIGTRAP|0x80 — the syscall-stop marker
-    child_change(pid, pgid, ppid, 0x857f, WUNTRACED);
+    // TRACESYSGOOD (host-verified): the stop reports SIGTRAP|0x80
+    // only when the option is armed — without it a plain SIGTRAP.
+    // GETSIGINFO's signo is always SIGTRAP; si_code carries the stop.
+    let stop = if t.ptr_opts & PTRACE_O_TRACESYSGOOD != 0 { 0x85 } else { 5 };
+    t.si_signo = 5;
+    t.si_code = stop;
+    t.si_addr = 0;
+    t.stop_sig = stop as u8;
+    child_change(pid, pgid, ppid, ((stop as u64) << 8) | 0x7f, WUNTRACED);
     block_switch();
 }
 
@@ -63748,19 +66871,40 @@ pub fn ptrace_gate_exit(ctx: &mut UCtx) {
     if t.tracer == 0 || t.sys_ph == 0 {
         return;
     }
+    // A PT_CONT resume disarms syscall tracing for this syscall —
+    // the exit-stop belongs to PTRACE_SYSCALL only (Linux clears
+    // the trace arm on CONT). Without this the tracee stops at the
+    // exit after a CONT from an entry-stop, and the tracer's
+    // flag-0 waitpid — which can never report a stop — sleeps
+    // forever (gate2 ptrtest wedge: tracee Stopped, tracer
+    // Blocked Child(tracee); ptrtest syscall-plain scenario).
+    // The phase ends either way: leaving sys_ph set would make
+    // the NEXT syscall's entry gate skip its stop. sys_ph==2 is
+    // the seccomp-TRACE re-entry marker, not a syscall-stop
+    // phase — it never reaches this gate (consumed in
+    // seccomp_gate), so only the ==1 phase is skipped here.
+    if t.sys_ph == 1 && t.ptr_sys == 0 {
+        t.sys_ph = 0;
+        return;
+    }
     let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
     t.sys_ph = 0;
     t.ctx = *ctx;
     t.state = TaskState::Stopped;
-    t.si_signo = 0x85;
-    t.stop_sig = 0x85;
-    child_change(pid, pgid, ppid, 0x857f, WUNTRACED);
+    let stop = if t.ptr_opts & PTRACE_O_TRACESYSGOOD != 0 { 0x85 } else { 5 };
+    t.si_signo = 5;
+    t.si_code = stop;
+    t.si_addr = 0;
+    t.stop_sig = stop as u8;
+    child_change(pid, pgid, ppid, ((stop as u64) << 8) | 0x7f, WUNTRACED);
     block_switch();
 }
 
 /// exec-stop: a traced task stops on its new image's entry — the
 /// classic "stop at first exec" a debugger's attach relies on.
-/// Called after user::exec rewrote ctx for the new image.
+/// Called after user::exec rewrote ctx for the new image. With
+/// PTRACE_O_TRACEEXEC the stop becomes PTRACE_EVENT_EXEC (msg = own
+/// pid); without it a plain SIGTRAP stop (si_code 0, host-verified).
 pub fn ptrace_exec_stop(ctx: &mut UCtx) {
     let Some(t) = cur_mut() else { return };
     if t.tracer == 0 {
@@ -63769,10 +66913,16 @@ pub fn ptrace_exec_stop(ctx: &mut UCtx) {
     let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
     t.sys_ph = 0;
     t.ctx = *ctx;
-    t.state = TaskState::Stopped;
-    t.si_signo = 5;
-    t.stop_sig = 5; // SIGTRAP
-    child_change(pid, pgid, ppid, (5 << 8) | 0x7f, WUNTRACED);
+    if t.ptr_opts & PTRACE_O_TRACEEXEC != 0 {
+        ptrace_event_stop(t, PTRACE_EVENT_EXEC, pid);
+    } else {
+        t.si_signo = 5;
+        t.si_code = 0;
+        t.si_addr = 0;
+        t.stop_sig = 5; // SIGTRAP
+        t.state = TaskState::Stopped;
+        child_change(pid, pgid, ppid, (5 << 8) | 0x7f, WUNTRACED);
+    }
     block_switch();
 }
 
@@ -63786,17 +66936,43 @@ fn ptrace_release_tracer(pid: u64) {
     // IRQ found — 5 KiB of stack-resident zombies here is the same
     // overflow vector. The death path never nests.
     static mut ZOM: [(u64, u64, u64, u64, u32); MAX_TASKS] = [(0, 0, 0, 0, 0); MAX_TASKS];
+    // Deferred exit-stops (TRACEEXIT, deliver_for path) awaiting
+    // completion — collected here, completed after the ZOM drain so
+    // the nested exit_bookkeeping can't clobber the scratch above.
+    static mut DEF: [u64; MAX_TASKS] = [0; MAX_TASKS];
     // SAFETY: single CPU, death path non-reentrant.
     let zom = unsafe { &mut *core::ptr::addr_of_mut!(ZOM) };
+    let def = unsafe { &mut *core::ptr::addr_of_mut!(DEF) };
     let mut nz = 0usize;
+    let mut ndef = 0usize;
     for s in tasks.iter_mut().flatten() {
         if s.tracer != pid {
             continue;
         }
+        // A deferred exit-stop completes its death below — leave the
+        // trace link intact so the bookkeeping re-parents to the real
+        // parent (crppid), and don't resume it (it never runs again).
+        if s.ptr_exit_deferred != 0 {
+            def[ndef] = s.pid;
+            ndef += 1;
+            continue;
+        }
+        // PTRACE_O_EXITKILL: the tracer's death kills the tracee
+        // instead of detaching it. Detach the link first (real parent
+        // restored for the reap), then SIGKILL it — inline delivery
+        // may kill it here; otherwise make it Runnable so the pending
+        // kill lands at pick. No resume, no WCONTINUED for a corpse.
+        let exitkill = s.ptr_opts & PTRACE_O_EXITKILL != 0;
         s.tracer = 0;
         s.ptr_sys = 0;
         s.sys_ph = 0;
         s.inject = 0;
+        s.ptr_opts = 0;
+        s.ptr_eventmsg = 0;
+        s.ptr_pend_event = 0;
+        s.ptr_pend_msg = 0;
+        s.ptr_stop_event = 0;
+        s.ptr_seized = 0;
         // Tracer death is a detach — disarm single-step TF too, or a
         // mid-step tracee resumes into an untraced #DB storm/SIGTRAP
         // death on its next instruction (same class as the
@@ -63817,6 +66993,13 @@ fn ptrace_release_tracer(pid: u64) {
             }
         }
         s.rppid = 0;
+        if exitkill && s.state != TaskState::Exited {
+            pend_one(s, SIGKILL as u64, SIGSRC_NONE);
+            if s.state != TaskState::Exited {
+                s.state = TaskState::Runnable;
+            }
+            continue;
+        }
         if s.state == TaskState::Stopped {
             // A delivery-stop that interrupted an armed suspend
             // ends it like CONT would — deliver any pending under
@@ -63866,6 +67049,177 @@ fn ptrace_release_tracer(pid: u64) {
             }
         }
     }
+    // Complete the deferred exit-stops collected above — the death
+    // the tracer's exit interrupted. exit_bookkeeping queues when
+    // its wrapper is already active, so the body runs right after
+    // this death's bookkeeping finishes.
+    for &dpid in def.iter().take(ndef) {
+        if let Some(n) = tasks
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|x| x.pid == dpid))
+        {
+            exit_bookkeeping(n);
+        }
+    }
+}
+
+/// Stop the task with a ptrace event — the shared shape for FORK/
+/// VFORK/CLONE/EXEC/VFORK_DONE/EXIT/SECCOMP (and the INTERRUPT
+/// group-stop 128): wait status (event<<16)|(SIGTRAP<<8)|0x7f,
+/// GETSIGINFO signo=SIGTRAP, si_code=(event<<8)|SIGTRAP, si_addr=0
+/// (host-verified: signo/code on every event class; si_addr is 0 for
+/// the initial SIGSTOP and an undetermined small value elsewhere, so
+/// it is not asserted). eventmsg is stored for PTRACE_GETEVENTMSG.
+/// The caller parks the frame (block_switch) or defers the death.
+fn ptrace_event_stop(t: &mut Task, event: u64, msg: u64) {
+    let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
+    t.ptr_eventmsg = msg;
+    t.si_signo = 5;
+    t.si_code = ((event << 8) | 5) as i64;
+    t.si_addr = 0;
+    t.stop_sig = 5;
+    t.state = TaskState::Stopped;
+    child_change(pid, pgid, ppid, (event << 16) | (5 << 8) | 0x7f, WUNTRACED);
+}
+
+/// Child-creation event kind from the clone flags (Linux's
+/// fork_traceflag, host-verified): CLONE_VFORK -> VFORK, exit signal
+/// != SIGCHLD -> CLONE, else FORK. Decided by flags, not by which
+/// syscall created the child — plain clone(SIGCHLD) reports FORK.
+fn ptrace_clone_kind(flags: u64) -> u64 {
+    const CLONE_VFORK: u64 = 0x0000_4000;
+    if flags & CLONE_VFORK != 0 {
+        PTRACE_EVENT_VFORK
+    } else if flags & 0xff != 17 {
+        PTRACE_EVENT_CLONE
+    } else {
+        PTRACE_EVENT_FORK
+    }
+}
+
+/// After a successful fork/clone/vfork: if the forking task is traced
+/// and the matching PTRACE_O_TRACE* option is armed, auto-trace the
+/// child (tracer + reparent + SIGSTOP stop before its first insn)
+/// and stop the parent with the event (msg = new child's pid),
+/// parking this syscall's frame until the tracer CONTs it. The
+/// child starts with fresh options (0).
+fn ptrace_child_event(child_pid: u64, event: u64) {
+    let bit = match event {
+        PTRACE_EVENT_FORK => PTRACE_O_TRACEFORK,
+        PTRACE_EVENT_VFORK => PTRACE_O_TRACEVFORK,
+        PTRACE_EVENT_CLONE => PTRACE_O_TRACECLONE,
+        _ => return,
+    };
+    let Some(t) = cur_mut() else { return };
+    if t.tracer == 0 || t.ptr_opts & bit == 0 {
+        return;
+    }
+    let tracer = t.tracer;
+    // Auto-trace the child first — the tracer may observe either
+    // stop first, so both reports must be standing before we park.
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(c) = tasks.iter_mut().flatten().find(|x| x.pid == child_pid) {
+            c.rppid = c.ppid;
+            c.ppid = tracer;
+            c.tracer = tracer;
+            c.si_signo = SIGSTOP as i32;
+            c.si_code = 0;
+            c.si_addr = 0;
+            c.stop_sig = SIGSTOP as u8;
+            c.state = TaskState::Stopped;
+            let (cp, cg, cpp) = (c.pid, c.pgid, c.ppid);
+            child_change(cp, cg, cpp, ((SIGSTOP as u64) << 8) | 0x7f, WUNTRACED);
+        }
+    }
+    let Some(t) = cur_mut() else { return };
+    ptrace_event_stop(t, event, child_pid);
+    block_switch();
+}
+
+/// TRACEEXIT phase 1 (task_exit_inner path): stop the dying task
+/// with PTRACE_EVENT_EXIT (msg = its wait status) and defer the
+/// death — the tracer's resume path completes it (ptrace_finish_exit).
+/// The parked frame NEVER runs again: block_switch abandons the
+/// kernel frame, so a resume lands on the stale user ctx and would
+/// resurrect the corpse in userspace instead of falling through to
+/// the death code below (gate-caught run-568: exit(7) returned from
+/// _exit and re-ran the tracer's code, then wedged Stopped on a
+/// second EXIT event — the suite never ended). Marking the death
+/// deferred before parking makes every resume path (CONT/DETACH/
+/// KILL/tracer death) complete it instead. When no stop applies it
+/// returns at once.
+fn ptrace_exit_stop() {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    if t.tracer == 0 || t.ptr_opts & PTRACE_O_TRACEEXIT == 0 || t.ptr_exit_deferred != 0 {
+        return;
+    }
+    t.ptr_exit_deferred = 1;
+    let msg = t.exit_status;
+    ptrace_event_stop(t, PTRACE_EVENT_EXIT, msg);
+    block_switch();
+}
+
+/// TRACEEXIT phase 1 (deliver_for path): the death was found at pick
+/// time, where the frame belongs to the scheduler — it can't park
+/// the dying task. Stop it with PTRACE_EVENT_EXIT, mark the death
+/// deferred, and let the caller skip the bookkeeping: the tracer's
+/// resume path completes the death (ptrace_finish_exit). Returns true
+/// if it deferred the death.
+fn ptrace_exit_defer(n: usize) -> bool {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
+        return false;
+    };
+    if t.tracer == 0 || t.ptr_opts & PTRACE_O_TRACEEXIT == 0 || t.ptr_exit_deferred != 0 {
+        return false;
+    }
+    t.ptr_exit_deferred = 1;
+    let msg = t.exit_status;
+    ptrace_event_stop(t, PTRACE_EVENT_EXIT, msg);
+    true
+}
+
+/// TRACEEXIT phase 2: complete a deferred death. The tracer's resume
+/// path (CONT/DETACH/tracer-death/KILL) runs the bookkeeping the
+/// deferral skipped. Returns true if it completed a death (the
+/// caller must not resume the task).
+fn ptrace_finish_exit(t: &mut Task) -> bool {
+    if t.ptr_exit_deferred == 0 {
+        return false;
+    }
+    t.ptr_exit_deferred = 0;
+    // Resolve by raw pid like pend_exit_sweep — the slot may have
+    // been re-keyed since the deferral.
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    if let Some(n) = tasks
+        .iter()
+        .position(|s| s.as_ref().is_some_and(|x| x.pid == t.pid))
+    {
+        exit_bookkeeping(n);
+    }
+    true
+}
+
+/// Deliver a queued VFORK_DONE event (set by the vfork wake while the
+/// parent was parked in its VFORK event stop): stop with the event
+/// and park until the tracer CONTs it. Only sys_vfork consumes the
+/// queue — the parent is always inside sys_vfork while a Vfork wait
+/// is armed.
+fn ptrace_deliver_pending() {
+    let Some(t) = cur_mut() else { return };
+    if t.ptr_pend_event == 0 {
+        return;
+    }
+    let (ev, msg) = (t.ptr_pend_event as u64, t.ptr_pend_msg);
+    t.ptr_pend_event = 0;
+    t.ptr_pend_msg = 0;
+    ptrace_event_stop(t, ev, msg);
+    block_switch();
 }
 
 /// ptrace(request, pid, addr, data) — the classic subset: TRACEME,
@@ -63878,6 +67232,7 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const EIO_: u64 = (-5i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
     let me = match cur_mut() {
         Some(t) => (t.pid, t.uid),
         None => return ESRCH_,
@@ -63940,6 +67295,8 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     // nodes before borrowing the target — both live in TASKS.
     let mut tnodes = [0u64; LL_MAX_LAYERS];
     let mut tnll = 0usize;
+    // CAP_SYS_PTRACE gate snapshot — fail closed with no caller.
+    let mut cap_ptrace_ok = false;
     {
         let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         if let Some(ct) = tasks.get(cur).and_then(|s| s.as_ref()) {
@@ -63947,6 +67304,7 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             for i in 0..tnll {
                 tnodes[i] = ct.llayers[i].node;
             }
+            cap_ptrace_ok = ll_cap_allow(ct, CAP_SYS_PTRACE);
         }
     }
     let Some(t) = tasks.get_mut(slot).and_then(|s| s.as_mut()) else {
@@ -63962,7 +67320,11 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         if t.tracer != 0 {
             return EPERM_; // already traced
         }
-        if me.1 != 0 && me.1 != t.uid {
+        // ptrace_may_access: same-uid access needs no capability,
+        // but a root tracer reaching a foreign-uid tracee exercises
+        // CAP_SYS_PTRACE (upstream __ptrace_may_access →
+        // ptrace_has_cap).
+        if (me.1 != 0 && me.1 != t.uid) || (me.1 == 0 && t.uid != 0 && !cap_ptrace_ok) {
             return EPERM_;
         }
         // hook_ptrace_access_check: a confined tracer may only
@@ -63976,6 +67338,11 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         if !ll_ptrace_ok(&tnodes, tnll, &enodes, t.nll as usize) {
             return EPERM_;
         }
+        // PTRACE_SEIZE's data is the options mask — Linux validates
+        // it before attaching, so an invalid mask must not attach.
+        if req == PTRACE_SEIZE && data & !PTRACE_O_MASK != 0 {
+            return EINVAL_;
+        }
         t.tracer = me.0;
         t.rppid = t.ppid;
         t.ppid = me.0;
@@ -63985,6 +67352,12 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             // status (SIGSTOP<<8|0x7f) matches Linux's attach.
             t.inject = 0;
             pend_one(t, SIGSTOP as u64, SIGSRC_NONE);
+        } else {
+            // SEIZE: no initial stop; the options apply at once.
+            // A seized tracee is INTERRUPT-able (ATTACH/TRACEME
+            // tracees are not — host-verified EIO).
+            t.ptr_opts = data;
+            t.ptr_seized = 1;
         }
         return 0;
     }
@@ -63995,15 +67368,31 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     // a same-uid tracee that re-escalates through the suid dance
     // (setresuid(1000,1000,0) then setuid(0)) must not stay
     // controllable by the lower-privileged tracer it acquired while
-    // unprivileged — every request re-validates the uid pair.
-    if me.1 != 0 && me.1 != t.uid {
+    // unprivileged — every request re-validates the uid pair, and a
+    // root tracer reaching a foreign-uid tracee re-exercises
+    // CAP_SYS_PTRACE on each operation too.
+    if (me.1 != 0 && me.1 != t.uid) || (me.1 == 0 && t.uid != 0 && !cap_ptrace_ok) {
         return EPERM_;
     }
     if req == PTRACE_INTERRUPT {
+        // INTERRUPT only works on SEIZE'd tracees — an ATTACH/TRACEME
+        // tracee EIOs (host-verified: interrupt-after-attach -> EIO).
+        if t.ptr_seized == 0 {
+            return EIO_;
+        }
+        // The delivery-stop reports PTRACE_EVENT_STOP (128) — the
+        // marker is consumed by maybe_deliver's traced-stop arm.
+        t.ptr_stop_event = PTRACE_EVENT_STOP as u8;
         pend_one(t, 5, SIGSRC_NONE); // SIGTRAP
         return 0;
     }
     if req == PTRACE_KILL {
+        // A deferred exit-stop completes its death here with the
+        // ORIGINAL exit status — pending SIGKILL would overwrite it
+        // with 9, and Runnable would resurrect the corpse.
+        if ptrace_finish_exit(t) {
+            return 0;
+        }
         // Works on a running tracee too — the SIGKILL pends into a
         // delivery-stop (unsuppressible: CONT(0) re-pends it).
         t.inject = 0;
@@ -64093,12 +67482,20 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             t.si_addr = unsafe { ((data as *const u64).add(2)).read_unaligned() };
             0
         }
-        PTRACE_SETOPTIONS => 0,
+        PTRACE_SETOPTIONS => {
+            // Unknown bits EINVAL (host-verified); the mask replaces
+            // the previous options wholesale.
+            if data & !PTRACE_O_MASK != 0 {
+                return EINVAL_;
+            }
+            t.ptr_opts = data;
+            0
+        }
         PTRACE_GETEVENTMSG => {
             if !range_ok_w(data, 8) {
                 return EFAULT_;
             }
-            unsafe { (data as *mut u64).write_unaligned(0) };
+            unsafe { (data as *mut u64).write_unaligned(t.ptr_eventmsg) };
             0
         }
         PTRACE_CONT | PTRACE_SYSCALL | PTRACE_SINGLESTEP | PTRACE_SINGLEBLOCK | PTRACE_LISTEN
@@ -64115,6 +67512,18 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
                 t.ptr_sys = 0;
                 t.sys_ph = 0;
                 t.inject = 0;
+                // Detach drops the whole trace state — options,
+                // eventmsg, the queued VFORK_DONE and the pending
+                // group-stop. ptr_exit_deferred is NOT cleared here:
+                // ptrace_resume below completes a deferred death
+                // (a DETACH must let the dying tracee die, not
+                // strand it Stopped with no tracer).
+                t.ptr_opts = 0;
+                t.ptr_eventmsg = 0;
+                t.ptr_pend_event = 0;
+                t.ptr_pend_msg = 0;
+                t.ptr_stop_event = 0;
+                t.ptr_seized = 0;
                 if t.rppid != 0 {
                     t.ppid = t.rppid;
                     t.rppid = 0;
