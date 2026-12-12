@@ -348,6 +348,22 @@ pub fn mcast_mac(addr: &[u8; 16]) -> [u8; 6] {
     [0x33, 0x33, addr[12], addr[13], addr[14], addr[15]]
 }
 
+/// True if `a` is an IPv6 multicast address (ff00::/8, RFC 4291
+/// §2.7) — any scope. Membership joins and demux matching key on
+/// this; routing only serves the link-local scope (see below).
+pub fn is_mcast6(a: &[u8; 16]) -> bool {
+    a[0] == 0xff
+}
+
+/// True if `a` is link-local-scope multicast (ff02::/16, RFC 4291
+/// §2.7) — the only multicast scope this stack routes: all-nodes
+/// ff02::1, all-routers ff02::2, solicited-node ff02::1:ff00::/104.
+/// Wider scopes (ff05:: site, ff0e:: global) have no route yet and
+/// answer ENETUNREACH on send.
+pub fn is_ll_mcast6(a: &[u8; 16]) -> bool {
+    a[0] == 0xff && a[1] == 0x02
+}
+
 /// True if the ICMPv6 checksum residual is valid — one's-complement
 /// arithmetic has two zeros; a correct packet can fold to 0xffff.
 pub fn csum6_ok(c: u16) -> bool {
@@ -398,6 +414,7 @@ fn put_ip6(
     f: &mut [u8],
     at: usize,
     plen: u16,
+    next: u8,
     hop: u8,
     src: &[u8; 16],
     dst: &[u8; 16],
@@ -405,7 +422,7 @@ fn put_ip6(
     f[at] = 0x60;
     f[at + 1..at + 4].copy_from_slice(&[0, 0, 0]);
     f[at + 4..at + 6].copy_from_slice(&plen.to_be_bytes());
-    f[at + 6] = NH_ICMPV6;
+    f[at + 6] = next;
     f[at + 7] = hop;
     f[at + 8..at + 24].copy_from_slice(src);
     f[at + 24..at + 40].copy_from_slice(dst);
@@ -429,7 +446,7 @@ pub fn build_ns(
     }
     let mc = solicited_node(target);
     let at = put_eth_v6(f, mcast_mac(&mc), src_mac);
-    put_ip6(f, at, 32, 255, us, &mc);
+    put_ip6(f, at, 32, NH_ICMPV6, 255, us, &mc);
     let ic = at + 40;
     f[ic] = 135;
     f[ic + 1] = 0;
@@ -455,7 +472,7 @@ pub fn build_na(
         return 0;
     }
     let at = put_eth_v6(f, dst_mac, src_mac);
-    put_ip6(f, at, 32, 255, us, dst);
+    put_ip6(f, at, 32, NH_ICMPV6, 255, us, dst);
     let ic = at + 40;
     f[ic] = 136;
     f[ic + 1] = 0;
@@ -489,7 +506,7 @@ pub fn build_echo6(
         return 0;
     }
     let at = put_eth_v6(f, dst_mac, src_mac);
-    put_ip6(f, at, plen as u16, 64, us, dst);
+    put_ip6(f, at, plen as u16, NH_ICMPV6, 64, us, dst);
     let ic = at + 40;
     f[ic] = ty;
     f[ic + 1] = 0;
@@ -601,6 +618,61 @@ pub fn build_udp4(
     f[u + 6..u + 8].copy_from_slice(&[0, 0]);
     f[u + 8..u + 8 + payload.len()].copy_from_slice(payload);
     let ck = csum4(src_ip, dst_ip, NH_UDP, &f[u..u + ulen]);
+    f[u + 6..u + 8].copy_from_slice(&ck.to_be_bytes());
+
+    14 + total
+}
+
+/// Ethernet + IPv6 + UDP datagram into `f`; returns frame length.
+/// IPv6 has no header checksum (unlike v4) — the only checksum is
+/// the mandatory UDP one over the v6 pseudo-header (RFC 2460 §8.1:
+/// UDP checksums are REQUIRED in IPv6). A computed zero is
+/// transmitted as 0xffff, since 0 means "no checksum" in UDP.
+/// No extension headers are emitted — fixed 40-byte header only,
+/// matching parse_ipv6's scope.
+#[allow(clippy::too_many_arguments)]
+pub fn build_udp6(
+    f: &mut [u8],
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src_ip: [u8; 16],
+    dst_ip: [u8; 16],
+    sport: u16,
+    dport: u16,
+    payload: &[u8],
+) -> usize {
+    let Some(ulen) = payload.len().checked_add(8) else {
+        return 0;
+    };
+    let Some(total) = ulen.checked_add(40) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
+        return 0;
+    }
+    f[..6].copy_from_slice(&dst_mac);
+    f[6..12].copy_from_slice(&src_mac);
+    f[12..14].copy_from_slice(&0x86ddu16.to_be_bytes());
+
+    let ip = 14;
+    f[ip] = 0x60; // version 6, traffic class 0, flow label 0
+    f[ip + 1..ip + 4].copy_from_slice(&[0, 0, 0]);
+    f[ip + 4..ip + 6].copy_from_slice(&(ulen as u16).to_be_bytes());
+    f[ip + 6] = NH_UDP;
+    f[ip + 7] = 64; // hop limit
+    f[ip + 8..ip + 24].copy_from_slice(&src_ip);
+    f[ip + 24..ip + 40].copy_from_slice(&dst_ip);
+
+    let u = ip + 40;
+    f[u..u + 2].copy_from_slice(&sport.to_be_bytes());
+    f[u + 2..u + 4].copy_from_slice(&dport.to_be_bytes());
+    f[u + 4..u + 6].copy_from_slice(&(ulen as u16).to_be_bytes());
+    f[u + 6..u + 8].copy_from_slice(&[0, 0]);
+    f[u + 8..u + 8 + payload.len()].copy_from_slice(payload);
+    let ck = csum6(&src_ip, &dst_ip, ulen as u32, NH_UDP, &f[u..u + ulen]);
+    // A zero checksum is transmitted as 0xffff — 0 means "no
+    // checksum", which IPv6 forbids.
+    let ck = if ck == 0 { 0xffff } else { ck };
     f[u + 6..u + 8].copy_from_slice(&ck.to_be_bytes());
 
     14 + total
@@ -721,9 +793,67 @@ pub fn build_tcp4(
     14 + total
 }
 
+/// Ethernet + IPv6 + TCP segment into `f`; returns frame length.
+/// The IPv6 twin of build_tcp4: fixed 40-byte header (no extension
+/// headers — callers never emit them), hop limit 64, checksum over
+/// the RFC 8200 pseudo-header via csum6 (next header = TCP, never
+/// zero — a v6 TCP checksum is mandatory). `options` must be a
+/// multiple of 4 and at most 40 bytes, like the v4 builder.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tcp6(
+    f: &mut [u8],
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src: &[u8; 16],
+    dst: &[u8; 16],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    options: &[u8],
+    payload: &[u8],
+) -> usize {
+    if !options.len().is_multiple_of(4) || options.len() > 40 {
+        return 0;
+    }
+    let hlen = 20 + options.len();
+    let Some(tlen) = hlen.checked_add(payload.len()) else {
+        return 0;
+    };
+    let Some(total) = tlen.checked_add(40) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
+        return 0;
+    }
+    let at = put_eth_v6(f, dst_mac, src_mac);
+    put_ip6(f, at, tlen as u16, NH_TCP, 64, src, dst);
+
+    let t = at + 40;
+    f[t..t + 2].copy_from_slice(&sport.to_be_bytes());
+    f[t + 2..t + 4].copy_from_slice(&dport.to_be_bytes());
+    f[t + 4..t + 8].copy_from_slice(&seq.to_be_bytes());
+    f[t + 8..t + 12].copy_from_slice(&ack.to_be_bytes());
+    f[t + 12] = ((hlen / 4) as u8) << 4;
+    f[t + 13] = flags;
+    f[t + 14..t + 16].copy_from_slice(&1460u16.to_be_bytes()); // window
+    f[t + 16..t + 18].copy_from_slice(&[0, 0]); // checksum: zero first
+    f[t + 18..t + 20].copy_from_slice(&[0, 0]); // urg ptr
+    f[t + 20..t + hlen].copy_from_slice(options);
+    f[t + hlen..t + tlen].copy_from_slice(payload);
+    let ck = csum6(src, dst, tlen as u32, NH_TCP, &f[t..t + tlen]);
+    // RFC 8200 s8.1: a computed zero checksum is transmitted as
+    // all-ones — a zero field means "no checksum" to some stacks.
+    let ck = if ck == 0 { 0xffff } else { ck };
+    f[t + 16..t + 18].copy_from_slice(&ck.to_be_bytes());
+
+    14 + total
+}
+
 /// Boot-time wire-builder bounds self-test: proves oversized (`> u16::MAX`)
-/// payloads are rejected cleanly (`0`) across IPv4/IPv6/IPv8/UDP/TCP
-/// builders rather than emitting truncated header lengths.
+/// payloads are rejected cleanly (`0`) across IPv4/IPv6/IPv8/UDP/TCPv4/
+/// TCPv6 builders rather than emitting truncated header lengths.
 pub fn wire_bounds_selftest() -> bool {
     let f_len = 70_000usize;
     let buf_ptr = crate::kalloc::kmalloc_zalloc(f_len * 2);
@@ -746,7 +876,18 @@ pub fn wire_bounds_selftest() -> bool {
             && build_echo_request(f, &a4, &a4, 1, 1, pay) == 0
             && build_echo6(f, 128, a4.mac, a4.mac, &v6, &v6, 1, 1, pay) == 0
             && build_udp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 53, pay) == 0
+            && build_udp6(f, a4.mac, a4.mac, v6, v6, 1234, 53, pay) == 0
             && build_tcp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 80, 1, 1, TCP_ACK, &[], pay) == 0
+            && build_tcp6(f, a4.mac, a4.mac, &v6, &v6, 1234, 80, 1, 1, TCP_ACK, &[], pay) == 0
+            // Multicast scope predicates (run-590): ff02::1 is
+            // link-local multicast, ff05::/ff0e:: are multicast
+            // but not link-local, fe80:: is unicast.
+            && is_ll_mcast6(&[0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+            && is_mcast6(&[0xff, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+            && !is_ll_mcast6(&[0xff, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+            && !is_mcast6(&v6)
+            && mcast_mac(&[0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+                == [0x33, 0x33, 0, 0, 0, 1]
     };
     unsafe { crate::kalloc::kfree(buf_ptr) };
     ok
