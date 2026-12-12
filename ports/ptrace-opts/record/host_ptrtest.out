@@ -1,0 +1,18 @@
+ptrtest: begin
+FAIL: setregs: FIX_EFLAGS keeps IF=1 and strips NT/VM/high bits
+FAIL: pokeuser: kernel/non-canonical RIP -> EIO
+FAIL: pokeuser: rejected RIP leaves tracee rip intact
+FAIL: peekuser: orig_rax window
+FAIL: peekdata: reads child mem
+FAIL: pokedata: write lands
+FAIL: CONT sig=32 -> EIO (out-of-range inject)
+FAIL: DETACH sig=32 -> EIO, no detach
+FAIL: sig=32 DETACH leaves the trace attached
+FAIL: singlestep: SIGTRAP after one insn
+FAIL: singlestep: second step stops
+FAIL: singlestep: CONT clears TF — no #DB storm
+FAIL: kill: ok
+FAIL: kill: dies by SIGKILL
+FAIL: syscall: orig_rax names getpid(39)
+FAIL: suspend-stop: CONT ends suspend with EINTR
+ptrtest: 16 failures

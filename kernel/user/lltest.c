@@ -21,6 +21,8 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <sys/un.h>
+#include <sys/time.h>
+#include <grp.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sched.h>
@@ -35,6 +37,10 @@ static int fails;
 #define SYS_landlock_create_ruleset 444
 #define SYS_landlock_add_rule         445
 #define SYS_landlock_restrict_self    446
+#endif
+
+#ifndef SYS_settimeofday
+#define SYS_settimeofday 164
 #endif
 
 // ABI v1 fs rights (bits 0..=12).
@@ -110,6 +116,27 @@ struct ll_nsrule {
 };
 #define LL_PERM_NAMESPACE_USE 1
 #define LL_PERM_CAPABILITY_USE 2
+
+// Linux capability numbers (capabilities(7)); CAP_LAST_CAP is 40.
+#define CAP_KILL        5
+#define CAP_SETGID      6
+#define CAP_SETUID      7
+#define CAP_SYS_CHROOT  18
+#define CAP_SYS_PTRACE  19
+#define CAP_SYS_PACCT   20
+#define CAP_SYS_ADMIN   21
+#define CAP_SYS_BOOT    22
+#define CAP_SYS_NICE    23
+#define CAP_SYS_TIME    25
+#define CAP_SYSLOG      34
+
+// landlock_capability_attr (ABI v13): permissions + two CAP_*
+// bitmasks (1ULL << CAP_*).
+struct ll_caprule {
+    uint64_t permissions;
+    uint64_t allowed_caps;
+    uint64_t quiet_caps;
+};
 
 static long ll_create(uint64_t fs, uint64_t net, uint64_t size, uint64_t flags) {
     struct ll_attr a = { fs, net };
@@ -221,8 +248,8 @@ static int ts_thr(void *a) {
 int main(void) {
     // --- create_ruleset validation ladder (non-mutating) ---
     // VERSION/ERRATA require attr==NULL && size==0 upstream.
-    check(syscall(SYS_landlock_create_ruleset, 0, 0, 1) == 12,
-          "create_ruleset VERSION flag returns ABI 12");
+    check(syscall(SYS_landlock_create_ruleset, 0, 0, 1) == 13,
+          "create_ruleset VERSION flag returns ABI 13");
     check(syscall(SYS_landlock_create_ruleset, 0, 0, 2) == 0,
           "create_ruleset ERRATA flag returns 0");
     check(llerr(ll_create(LL_ALL_FS, 0, 8, 1), EINVAL),
@@ -261,9 +288,13 @@ int main(void) {
         long tp0 = ll_create_raw(buf, 56);
         check(tp0 >= 0, "create_ruleset perms-only attr ok");
         if (tp0 >= 0) close(tp0);
-        buf[6] = 2; // CAPABILITY_USE — unimplemented → EINVAL
+        buf[6] = 2; // CAPABILITY_USE — legal since ABI v13
+        long tp2 = ll_create_raw(buf, 56);
+        check(tp2 >= 0, "create_ruleset CAPABILITY_USE ok");
+        if (tp2 >= 0) close(tp2);
+        buf[6] = 4; // unknown permission bit → EINVAL
         check(llerr(ll_create_raw(buf, 56), EINVAL),
-              "create_ruleset CAPABILITY_USE EINVAL");
+              "create_ruleset unknown permission EINVAL");
         buf[6] = 0;
         // A real zeroed page proves the >PAGE_SIZE cap fires
         // before any tail read (buf is only 64B on the stack).
@@ -463,8 +494,8 @@ int main(void) {
               "ns rule zero perms ENOMSG");
         check(llerr(ll_add(rs_ns, 3, &nb, 0), EINVAL),
               "ns rule wrong perms EINVAL");
-        check(llerr(ll_add(rs_ns, 4, &nr, 0), EINVAL),
-              "rule type 4 EINVAL");
+        check(llerr(ll_add(rs_ns, 5, &nr, 0), EINVAL),
+              "rule type 5 EINVAL");
         check(ll_add(rs_ns, 3, &nr, 0) == 0,
               "ns rule allow UTS+IPC ok");
         check(ll_add(rs_ns, 3, &nquiet, 0) == 0,
@@ -2020,6 +2051,223 @@ int main(void) {
           "ns child: unshare/clone gates ok");
     close(rs_ns);
 
+    // --- ABI v13 CAPABILITY rule probes: type 4 needs a ruleset
+    // handling CAPABILITY_USE; permissions must be exactly 2;
+    // flags are rejected outright; bits above CAP_LAST_CAP (40)
+    // mask off silently.
+    // Created HERE, not with the other ruleset probes: the parent
+    // holds 14 fds at the first forked child, and MAX_FDS is 16 —
+    // creating rs_cap/rs_capall early filled the table (16/16) so
+    // every sandboxed child hit EMFILE on its first open (run-627).
+    // By now rs/rs8/rs2/rs_net/lsn/frd are all closed, so the two
+    // extra fds cost nothing.
+    long rs_cap = ll_create56(0, 0, 0, 0, 0, 0, LL_PERM_CAPABILITY_USE);
+    check(rs_cap >= 0, "create_ruleset CAPABILITY_USE-only ok");
+    long rs_capf = ll_create56(LL_ALL_FS, 0, 0, 0, 0, 0, 0);
+    check(rs_capf >= 0, "create_ruleset fs-no-cap-perm ok");
+    long rs_capall = ll_create56(0, 0, 0, 0, 0, 0, LL_PERM_CAPABILITY_USE);
+    check(rs_capall >= 0, "create_ruleset cap-all ruleset ok");
+    if (rs_cap >= 0 && rs_capf >= 0 && rs_capall >= 0) {
+        struct ll_caprule cr = { LL_PERM_CAPABILITY_USE,
+                                 1ULL << CAP_SYS_CHROOT, 0 };
+        struct ll_caprule cz = { LL_PERM_CAPABILITY_USE, 0, 0 };
+        struct ll_caprule cq_ = { 0, 1ULL << CAP_SYS_CHROOT, 0 };
+        struct ll_caprule cb = { 1, 1ULL << CAP_SYS_CHROOT, 0 };
+        struct ll_caprule cquiet = { LL_PERM_CAPABILITY_USE, 0,
+                                     1ULL << CAP_SYS_ADMIN };
+        struct ll_caprule cbig = { LL_PERM_CAPABILITY_USE,
+                                   1ULL << 41, 0 };
+        check(llerr(ll_add(rs_capf, 4, &cr, 0), EINVAL),
+              "cap rule without handled perm EINVAL");
+        check(llerr(ll_add(rs_cap, 4, &cr, 1), EINVAL),
+              "cap rule QUIET flag EINVAL");
+        check(llerr(ll_add(rs_cap, 4, &cz, 0), ENOMSG),
+              "cap rule empty caps ENOMSG");
+        check(llerr(ll_add(rs_cap, 4, &cq_, 0), ENOMSG),
+              "cap rule zero perms ENOMSG");
+        check(llerr(ll_add(rs_cap, 4, &cb, 0), EINVAL),
+              "cap rule wrong perms EINVAL");
+        check(llerr(ll_add(rs_cap, 5, &cr, 0), EINVAL),
+              "cap rule type 5 EINVAL");
+        check(ll_add(rs_cap, 4, &cr, 0) == 0,
+              "cap rule allow CHROOT ok");
+        check(ll_add(rs_cap, 4, &cquiet, 0) == 0,
+              "cap rule quiet-only ok");
+        // Bit 41 is above CAP_LAST_CAP — raw nonzero, so the rule
+        // succeeds but grants nothing (forward compat).
+        check(ll_add(rs_cap, 4, &cbig, 0) == 0,
+              "cap rule unknown-cap bit ok");
+        // One all-caps rule proves the positive path for every
+        // gate at once in the allow child below.
+        struct ll_caprule call = { LL_PERM_CAPABILITY_USE,
+                                   0x1ffffffffffULL, 0 };
+        check(ll_add(rs_capall, 4, &call, 0) == 0,
+              "cap rule allow-all ok");
+        close(rs_capf);
+        // rs_cap / rs_capall stay open — the enforcement children
+        // restrict them.
+    }
+
+    // --- ABI v13 CAPABILITY enforcement: a uid-1000 victim the
+    // cap children signal/ptrace/affinity against — forked from
+    // the unrestricted parent, setuid confirmed over a pipe before
+    // any cap child runs (a root victim would pass the probes
+    // without exercising CAP_KILL/CAP_SYS_PTRACE/CAP_SYS_NICE).
+    mkdir("/t_caproot", 0755);
+    mkdir("/t_capmnt", 0755);
+    int vpipe[2];
+    int victim_ok = 0;
+    pid_t victim = -1;
+    if (pipe(vpipe) == 0) {
+        victim = fork();
+        if (victim == 0) {
+            close(vpipe[0]);
+            if (setuid(1000) == 0) {
+                char b = 1;
+                if (write(vpipe[1], &b, 1) != 1) _exit(99);
+            } else {
+                _exit(99);
+            }
+            close(vpipe[1]);
+            sleep(30);
+            _exit(0);
+        }
+        close(vpipe[1]);
+        char vb = 0;
+        if (read(vpipe[0], &vb, 1) == 1 && vb == 1) victim_ok = 1;
+        close(vpipe[0]);
+    }
+    check(victim_ok, "cap victim setuid(1000) confirmed");
+
+    // --- ABI v13 CAPABILITY enforcement child (deny): rs_cap
+    // allows only CAP_SYS_CHROOT — every other exercised
+    // capability answers EPERM/EACCES.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_cap, 0) == 0, "cap child restrict self");
+        // mount needs CAP_SYS_ADMIN.
+        errno = 0;
+        cchk(syscall(165, "tmpfs", "/t_capmnt", "tmpfs", 0, 0) == -1
+              && errno == EPERM, "cap child mount EPERM");
+        // unshare(CLONE_NEWNET) needs CAP_SYS_ADMIN (the ns type
+        // itself is unhandled — only the capability gate fires).
+        cchk(unshare(CLONE_NEWNET) == -1 && errno == EPERM,
+              "cap child unshare NET EPERM");
+        // setuid/setgid/setgroups to a foreign id need
+        // CAP_SETUID/CAP_SETGID.
+        errno = 0;
+        cchk(setuid(1000) == -1 && errno == EPERM,
+              "cap child setuid EPERM");
+        errno = 0;
+        cchk(setgid(1000) == -1 && errno == EPERM,
+              "cap child setgid EPERM");
+        errno = 0;
+        cchk(setgroups(0, NULL) == -1 && errno == EPERM,
+              "cap child setgroups EPERM");
+        // Cross-uid signal/affinity/ptrace need CAP_KILL /
+        // CAP_SYS_NICE / CAP_SYS_PTRACE.
+        if (victim_ok) {
+            errno = 0;
+            cchk(kill(victim, 0) == -1 && errno == EPERM,
+                  "cap child kill EPERM");
+            {
+                unsigned long m = 1;
+                errno = 0;
+                cchk(syscall(SYS_sched_setaffinity, victim, 8, &m)
+                          == -1 && errno == EPERM,
+                      "cap child setaffinity EPERM");
+            }
+            errno = 0;
+            cchk(ptrace(PTRACE_ATTACH, victim, 0, 0) == -1
+                  && errno == EPERM, "cap child ptrace EPERM");
+        }
+        // Lowering nice needs CAP_SYS_NICE (setpriority answers
+        // EACCES for it, like upstream).
+        errno = 0;
+        cchk(syscall(SYS_setpriority, 0, 0, -1) == -1
+              && errno == EACCES, "cap child setpriority EACCES");
+        // settimeofday needs CAP_SYS_TIME — tv==NULL is the inert
+        // timezone-only form (no wall-clock change). Raw syscall:
+        // musl's settimeofday(NULL, NULL) dereferences tv and
+        // SIGSEGVs in userspace before reaching the kernel.
+        errno = 0;
+        cchk(syscall(SYS_settimeofday, 0, 0) == -1 && errno == EPERM,
+              "cap child settimeofday EPERM");
+        // reboot needs CAP_SYS_BOOT (denied before any reset).
+        errno = 0;
+        cchk(syscall(SYS_reboot, 0xfee1dead, 672274793, 0x01234567)
+                  == -1 && errno == EPERM, "cap child reboot EPERM");
+        // acct needs CAP_SYS_PACCT ("" disables — gate fires first).
+        errno = 0;
+        cchk(acct("") == -1 && errno == EPERM,
+              "cap child acct EPERM");
+        // syslog read needs CAP_SYSLOG.
+        {
+            char sb[16];
+            errno = 0;
+            cchk(syscall(SYS_syslog, 3, sb, sizeof sb) == -1
+                  && errno == EPERM, "cap child syslog EPERM");
+        }
+        // chroot is the one allowed capability — last, since it
+        // re-roots every later absolute path.
+        cchk(chroot("/t_caproot") == 0, "cap child chroot ok");
+        _exit(213 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 213,
+          "cap child: denied caps EPERM, CHROOT ok");
+    close(rs_cap);
+
+    // --- ABI v13 CAPABILITY enforcement child (allow): rs_capall
+    // allows every capability — the same gates pass.
+    pid = fork();
+    if (pid == 0) {
+        int cf = 0;
+        cchk(ll_restrict(rs_capall, 0) == 0, "capall child restrict");
+        cchk(syscall(165, "tmpfs", "/t_capmnt", "tmpfs", 0, 0) == 0,
+              "capall child mount ok");
+        cchk(unshare(CLONE_NEWNET) == 0, "capall child unshare ok");
+        if (victim_ok) {
+            cchk(kill(victim, 0) == 0, "capall child kill ok");
+            {
+                unsigned long m = 1;
+                cchk(syscall(SYS_sched_setaffinity, victim, 8, &m) == 0,
+                      "capall child setaffinity ok");
+            }
+        }
+        cchk(syscall(SYS_setpriority, 0, 0, -1) == 0,
+              "capall child setpriority ok");
+        // Raw syscall — musl's settimeofday(NULL, NULL) SIGSEGVs
+        // (see the deny child above).
+        cchk(syscall(SYS_settimeofday, 0, 0) == 0,
+              "capall child settimeofday ok");
+        cchk(syscall(SYS_reboot, 0xfee1dead, 672274793, 0x89abcdef) == 0,
+              "capall child reboot CAD_ON ok");
+        cchk(acct("") == 0, "capall child acct ok");
+        {
+            char sb[16];
+            cchk(syscall(SYS_syslog, 3, sb, sizeof sb) >= 0,
+                  "capall child syslog ok");
+        }
+        cchk(setgroups(0, NULL) == 0, "capall child setgroups ok");
+        cchk(chroot("/t_caproot") == 0, "capall child chroot ok");
+        // setuid/setgid last — they drop root.
+        cchk(setgid(1000) == 0, "capall child setgid ok");
+        cchk(setuid(1000) == 0, "capall child setuid ok");
+        _exit(214 + cf);
+    }
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 214,
+          "capall child: allowed caps pass");
+    close(rs_capall);
+
+    // The victim slept through both cap children — reap it now.
+    if (victim > 0) {
+        kill(victim, SIGKILL);
+        waitpid(victim, &st, 0);
+    }
+
     // Leave the fs as found — live vfiles/vdirs pin kernel memory
     // past the frame-accounting window. Both source and destination
     // names are cleaned where a denied regression probe would have
@@ -2061,6 +2309,9 @@ int main(void) {
     rmdir("lltest_ndst");
     // v9 unix-socket names are metadata-only — the dir is empty.
     rmdir("llru_root");
+    // The cap children re-rooted into /t_caproot (empty dir);
+    // /t_capmnt stays a tmpfs mount like the ns child's /t_nsot.
+    rmdir("/t_caproot");
     unlink("lltest_arcsrc/f");
     rmdir("lltest_arcsrc");
     unlink("lltest_io/f");

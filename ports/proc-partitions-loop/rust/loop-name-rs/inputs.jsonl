@@ -1,0 +1,23 @@
+{"fn": "wrap_loop_name", "args": [0]}
+{"fn": "wrap_loop_name", "args": [1]}
+{"fn": "wrap_loop_name", "args": [2]}
+{"fn": "wrap_loop_name", "args": [3]}
+{"fn": "wrap_loop_name", "args": [4]}
+{"fn": "wrap_loop_name", "args": [5]}
+{"fn": "wrap_loop_name", "args": [6]}
+{"fn": "wrap_loop_name", "args": [7]}
+{"fn": "wrap_loop_name", "args": [-1]}
+{"fn": "wrap_loop_name", "args": [8]}
+{"fn": "wrap_loop_name", "args": [100]}
+{"fn": "wrap_part_row", "args": [0, 0]}
+{"fn": "wrap_part_row", "args": [0, 1]}
+{"fn": "wrap_part_row", "args": [0, 2]}
+{"fn": "wrap_part_row", "args": [0, 2047]}
+{"fn": "wrap_part_row", "args": [0, 2048]}
+{"fn": "wrap_part_row", "args": [0, 4096]}
+{"fn": "wrap_part_row", "args": [0, 2097152]}
+{"fn": "wrap_part_row", "args": [0, 1099511627776]}
+{"fn": "wrap_part_row", "args": [1, 2048]}
+{"fn": "wrap_part_row", "args": [7, 2048]}
+{"fn": "wrap_part_row", "args": [7, 1099511627776]}
+{"fn": "wrap_part_row", "args": [-1, 2048]}

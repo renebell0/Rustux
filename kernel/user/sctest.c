@@ -52,9 +52,8 @@ int main(void) {
     check(sec3(2, SECCOMP_RET_ERRNO, 0) == 0, "avail ERRNO");
     check(sec3(2, SECCOMP_RET_TRAP, 0) == 0, "avail TRAP");
     check(sec3(2, SECCOMP_RET_LOG, 0) == 0, "avail LOG");
-    errno = 0;
-    check(sec3(2, SECCOMP_RET_TRACE, 0) < 0 && errno == EOPNOTSUPP,
-          "TRACE unsupported");
+    check(sec3(2, SECCOMP_RET_TRACE, 0) == 0,
+          "avail TRACE (run-568: gate reports PTRACE_EVENT_SECCOMP)");
     errno = 0;
     check(sec3(2, SECCOMP_RET_USER_NOTIF, 0) < 0
           && errno == EOPNOTSUPP, "NOTIF unsupported");
