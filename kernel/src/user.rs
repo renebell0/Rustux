@@ -1279,10 +1279,31 @@ const LL_SCOPE_SIGNAL: u64 = 1 << 1;
 const LL_SCOPES_KNOWN: u64 = 0x3;
 /// Permission rights (ruleset_attr.handled_permissions, ABI v12):
 /// NAMESPACE_USE gates CLONE_NEW* creation/entry. CAPABILITY_USE
-/// (bit 1) is ABI v12 too but unimplemented — this kernel has no
-/// capable() model to enforce it against, so claiming it EINVALs.
+/// (bit 1, ABI v13) gates the exercise of Linux capabilities —
+/// upstream's hook_capable / landlock_capable — at every site this
+/// kernel models capable() as uid==0 (chroot, mount, ns creation,
+/// setuid/setgid, kill, ptrace, nice, clock, reboot, acct, syslog).
 const LL_PERM_NAMESPACE_USE: u64 = 1;
-const LL_PERM_KNOWN: u64 = 1;
+const LL_PERM_CAPABILITY_USE: u64 = 1 << 1;
+const LL_PERM_KNOWN: u64 = 0x3;
+/// Linux capability numbers (capabilities(7)) exercised at the
+/// ll_cap_allow gates. CAP_LAST_CAP is 40 — rule bits above it are
+/// silently ignored for forward compatibility, like upstream.
+const LL_CAP_KNOWN: u64 = (1u64 << 41) - 1;
+const CAP_SETGID: u32 = 6;
+const CAP_SETUID: u32 = 7;
+const CAP_KILL: u32 = 5;
+const CAP_DAC_READ_SEARCH: u32 = 2;
+const CAP_NET_ADMIN: u32 = 12;
+const CAP_NET_RAW: u32 = 13;
+const CAP_SYS_CHROOT: u32 = 18;
+const CAP_SYS_PTRACE: u32 = 19;
+const CAP_SYS_PACCT: u32 = 20;
+const CAP_SYS_ADMIN: u32 = 21;
+const CAP_SYS_BOOT: u32 = 22;
+const CAP_SYS_NICE: u32 = 23;
+const CAP_SYS_TIME: u32 = 25;
+const CAP_SYSLOG: u32 = 34;
 /// CLONE_NEW* mask covering every upstream namespace type
 /// (FOR_EACH_NS_TYPE order: cgroup, ipc, mnt, net, pid, time,
 /// user, uts) — add_rule_namespace silently drops unknown bits.
@@ -1333,12 +1354,18 @@ struct LandlockRs {
     /// Stored for ABI completeness — no scope-audit consumer yet.
     #[allow(dead_code)]
     quiet_scoped: u64,
-    /// ABI v12: handled_permissions mask (NAMESPACE_USE only).
+    /// ABI v12: handled_permissions mask (NAMESPACE_USE +
+    /// CAPABILITY_USE since ABI v13).
     handled_perms: u64,
     /// ABI v12 RULE_NAMESPACE: OR-aggregate of allowed CLONE_NEW*
     /// type bits across this ruleset's namespace rules — upstream's
     /// ruleset->layer.allowed.ns_types equivalent.
     ns_allowed: u64,
+    /// ABI v13 RULE_CAPABILITY: OR-aggregate of allowed capability
+    /// bits (1ULL << CAP_*) across this ruleset's capability rules
+    /// — upstream's ruleset->layer.allowed.capabilities equivalent.
+    /// Bits above CAP_LAST_CAP are masked off at add time.
+    cap_allowed: u64,
     rules: [Option<LlRule>; MAX_LL_RULES],
     nrules: usize,
     net_rules: [Option<LlNetRule>; MAX_LL_RULES],
@@ -2489,8 +2516,8 @@ pub fn sys_sigpending32(set: u64) -> u64 {
 pub fn sys_nice32(inc: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let niceval = (inc as u32 as i32 as i64).clamp(-20, 19);
-    if niceval < 0 && cur_mut().is_none_or(|t| t.uid != 0) {
-        return EPERM_;
+    if niceval < 0 && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_NICE)) {
+        return EPERM_; // CAP_SYS_NICE
     }
     0
 }
@@ -2506,7 +2533,7 @@ pub fn sys_stime32(t: u64) -> u64 {
         return EFAULT_;
     }
     let Some(cur) = cur_mut() else { return EINVAL_ };
-    if cur.uid != 0 {
+    if cur.uid != 0 || !ll_cap_allow(cur, CAP_SYS_TIME) {
         return EPERM_; // CAP_SYS_TIME
     }
     let Some(s) = read_task_u32(cur.pml4, t) else {
@@ -3586,6 +3613,11 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     // layer claiming the scope makes every cross-subtree target
     // EPERM, exactly like a failed kill_ok_by_cred.
     let mut cdom = LL_DOM_NONE;
+    // CAP_KILL gate snapshot — fail closed with no caller slot.
+    let cap_kill_ok = tasks
+        .get(cur)
+        .and_then(|s| s.as_ref())
+        .is_some_and(|t| ll_cap_allow(t, CAP_KILL));
     if let Some(t) = tasks.get(cur).and_then(|s| s.as_ref()) {
         ll_task_dom(t, &mut cdom);
     }
@@ -3626,13 +3658,22 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
             continue;
         }
         found = true;
-        // Cred permission first, then the ABI v6 scope gate —
-        // both deny with EPERM upstream (security_task_kill runs
-        // inside check_kill_permission after kill_ok_by_cred).
-        // Same-thread-group targets skip the scope gate like
-        // upstream's hook_task_kill early return (NPTL cred
-        // changes must keep working inside a confined group).
-        let perm = kill_permitted(me, t, sig) && (t.tgid == my_tgid || !ll_signal_denied(&cdom, t));
+        // Cred permission first, then the ABI v6 scope gate — both
+        // deny with EPERM upstream (security_task_kill runs inside
+        // check_kill_permission after kill_ok_by_cred). Same-thread-
+        // group targets skip the scope gate like upstream's
+        // hook_task_kill early return (NPTL cred changes must keep
+        // working inside a confined group). CAP_KILL is exercised
+        // only when the uid-0 arm is what grants the send: cross-uid,
+        // cross-thread-group, and not the SIGCONT same-session
+        // exemption (upstream kill_ok_by_cred → capable()).
+        let needs_cap = my_uid == 0
+            && t.uid as u64 != my_uid
+            && t.tgid != my_tgid
+            && !(sig == SIGCONT as u64 && my_sid == t.sid);
+        let perm = kill_permitted(me, t, sig)
+            && (!needs_cap || cap_kill_ok)
+            && (t.tgid == my_tgid || !ll_signal_denied(&cdom, t));
         if pid == -1 {
             // Linux's retval quirk: a -EPERM send doesn't move the
             // result, so any candidate existing at all answers 0.
@@ -14568,7 +14609,7 @@ pub fn sys_clock_settime(clk: u64, ts: u64, ts32: bool) -> u64 {
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return EINVAL;
     }
-    if cur_mut().is_none_or(|t| t.uid != 0) {
+    if !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_TIME)) {
         return EPERM_; // CAP_SYS_TIME
     }
     wall_set(sec as u64);
@@ -14634,6 +14675,10 @@ fn process_vm(
     let Some((local, my_uid)) = cur_mut().map(|t| (t.pml4, t.uid)) else {
         return EINVAL;
     };
+    // CAP_SYS_PTRACE snapshot — ptrace_may_access for a foreign-uid
+    // target exercises the capability (upstream __ptrace_may_access
+    // → ptrace_has_cap); taken before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_cur_ok(CAP_SYS_PTRACE);
     // PID-ns: caller-ns input, and `ptrace_may_access` (`my_uid == 0 || my_uid == target.uid`).
     let Some(gpid) = vpid_in(pid_i) else {
         return ESRCH_;
@@ -14652,7 +14697,9 @@ fn process_vm(
         else {
             return ESRCH_;
         };
-        if my_uid != 0 && my_uid != rt.uid {
+        if (my_uid != 0 && my_uid != rt.uid)
+            || (my_uid == 0 && rt.uid != 0 && !cap_ptrace_ok)
+        {
             return EPERM_;
         }
         rt.pml4
@@ -14972,11 +15019,24 @@ fn setaffinity_common(pid: u64, m: u64) -> u64 {
             .map(|t| t.uid)
             .unwrap_or(u32::MAX)
     };
+    // CAP_SYS_NICE snapshot alongside cuid — the target borrow below
+    // must not alias a second cur_mut() call.
+    let cap_nice_ok = unsafe {
+        (*core::ptr::addr_of!(TASKS))
+            .get((*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()])
+            .and_then(|s| s.as_ref())
+            .is_some_and(|t| ll_cap_allow(t, CAP_SYS_NICE))
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
         return ESRCH_;
     };
     if cuid != 0 && cuid != t.uid && cuid != t.ruid {
+        return EPERM_;
+    }
+    // A root caller reaching a foreign-uid task exercises CAP_SYS_NICE
+    // (upstream sched_setaffinity gates cross-task writes on capable()).
+    if cuid == 0 && t.uid != 0 && !cap_nice_ok {
         return EPERM_;
     }
     let m = m & crate::smp::online_mask();
@@ -15161,7 +15221,7 @@ pub fn sys_settimeofday(tv: u64, tz: u64, compat: bool) -> u64 {
     if tz != 0 && !range_ok(tz, 8) {
         return EFAULT;
     }
-    if cur_mut().is_none_or(|t| t.uid != 0) {
+    if !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_TIME)) {
         return EPERM_; // CAP_SYS_TIME
     }
     if tv == 0 {
@@ -15267,7 +15327,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         return EINVAL;
     }
     // Non-user namespaces require CAP_SYS_ADMIN (uid 0).
-    if flags & CLONE_NS_MASK != 0 && t.uid != 0 {
+    if flags & CLONE_NS_MASK != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN)) {
         return EPERM_;
     }
     // Landlock NAMESPACE_USE (ABI v12): each requested CLONE_NEW*
@@ -15555,7 +15615,14 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
             }
             return EPERM_;
         }
-        if t.uid != 0 {
+        // CAP_SYS_ADMIN for every non-user namespace install (all
+        // five kinds here are non-user upstream), plus CAP_SYS_CHROOT
+        // for mount-namespace entry — upstream namespace_install
+        // checks both against the target namespace.
+        if t.uid != 0
+            || !ll_cap_allow(t, CAP_SYS_ADMIN)
+            || (k == NSK_MNT && !ll_cap_allow(t, CAP_SYS_CHROOT))
+        {
             for &(k2, i2) in &plan[..np] {
                 nsfd_release(k2, i2);
             }
@@ -16355,7 +16422,7 @@ pub fn sys_setpriority(which: u64, who: u64, prio: i64) -> u64 {
             }
         }
     }
-    if prio < 0 && my_uid != 0 {
+    if prio < 0 && (my_uid != 0 || !ll_cap_cur_ok(CAP_SYS_NICE)) {
         return EACCES_; // CAP_SYS_NICE required to lower nice value
     }
     let _ = prio.clamp(-20, 19);
@@ -16665,9 +16732,12 @@ pub fn sys_migrate_pages(pid: u64, maxnode: u64, old: u64, new: u64) -> u64 {
             return ESRCH_;
         };
         // Moving another task's pages is ptrace_may_access-gated in
-        // Linux — uid==0 or uid-match here like kcmp.
+        // Linux — uid==0 or uid-match here like kcmp; a root caller
+        // reaching a foreign-uid task exercises CAP_SYS_PTRACE.
         let Some(t) = cur_mut() else { return EINVAL };
-        if t.uid != 0 && t.uid != r.uid {
+        if (t.uid != 0 && t.uid != r.uid)
+            || (t.uid == 0 && r.uid != 0 && !ll_cap_allow(t, CAP_SYS_PTRACE))
+        {
             return EPERM_;
         }
     }
@@ -16722,8 +16792,8 @@ pub fn sys_move_pages(
     let Some(t) = cur_mut() else { return EINVAL };
     // MPOL_MF_MOVE_ALL (also move pages shared with other tasks)
     // is CAP_SYS_NICE-gated in Linux — uid==0 here.
-    if flags & (1 << 2) != 0 && t.uid != 0 {
-        return EPERM_;
+    if flags & (1 << 2) != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_NICE)) {
+        return EPERM_; // CAP_SYS_NICE
     }
     let tgt = if pid == 0 {
         t.pml4
@@ -16741,10 +16811,13 @@ pub fn sys_move_pages(
         else {
             return ESRCH_;
         };
-        // Linux gates page queries AND moves on
-        // ptrace_may_access(CAP_SYS_NICE) — the uid-model stand-in
-        // is uid==0 or uid-match like kcmp.
-        if t.uid != 0 && t.uid != r.uid {
+        // Linux gates page queries AND moves on ptrace_may_access
+        // — the uid-model stand-in is uid==0 or uid-match like
+        // kcmp; a root caller reaching a foreign-uid task exercises
+        // CAP_SYS_PTRACE.
+        if (t.uid != 0 && t.uid != r.uid)
+            || (t.uid == 0 && r.uid != 0 && !ll_cap_allow(t, CAP_SYS_PTRACE))
+        {
             return EPERM_;
         }
         r.pml4
@@ -17123,6 +17196,10 @@ pub fn fd_process_madvise(
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — process_madvise on a foreign-uid
+    // task exercises it (upstream → ptrace_may_access); taken
+    // before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -17135,7 +17212,9 @@ pub fn fd_process_madvise(
     else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tgt.uid {
+    if (my_uid != 0 && my_uid != tgt.uid)
+        || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     let mut advised = 0u64;
@@ -18036,7 +18115,7 @@ fn uts_set(dst: &mut [u8; 64], dstlen: &mut usize, name: u64, len: u64) -> u64 {
 pub fn sys_sethostname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return EPERM_; // CAP_SYS_ADMIN
     }
     let tb = utst(t);
@@ -18051,7 +18130,7 @@ pub fn sys_sethostname(name: u64, len: u64) -> u64 {
 pub fn sys_setdomainname(name: u64, len: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return EPERM_; // CAP_SYS_ADMIN
     }
     let tb = utst(t);
@@ -20645,7 +20724,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
         }
     }
     if flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID) != 0
-        && cur_mut().is_some_and(|t| t.uid != 0)
+        && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_ADMIN))
     {
         return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
     }
@@ -21685,6 +21764,10 @@ pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
     let Some(my_uid) = cur_mut().map(|t| t.uid) else {
         return EINVAL;
     };
+    // CAP_SYS_PTRACE snapshot — prlimit on a foreign-uid task
+    // exercises it (upstream → ptrace_may_access); taken before
+    // the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_cur_ok(CAP_SYS_PTRACE);
     if pid_i > 0 {
         let Some(gp) = vpid_resolve(pid_i as u64) else {
             return ESRCH_;
@@ -21696,7 +21779,11 @@ pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
         let Some(rt) = tasks[i].as_ref().filter(|r| r.state != TaskState::Exited) else {
             return ESRCH_;
         };
-        if my_uid != 0 && my_uid != rt.uid {
+        // prlimit on a foreign-uid task exercises CAP_SYS_PTRACE
+        // (upstream → ptrace_may_access).
+        if (my_uid != 0 && my_uid != rt.uid)
+            || (my_uid == 0 && rt.uid != 0 && !cap_ptrace_ok)
+        {
             return EPERM_;
         }
     }
@@ -21736,6 +21823,10 @@ pub fn sys_kcmp(pid1: u64, pid2: u64, typ: u64, idx1: u64, idx2: u64) -> u64 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return ESRCH_ };
+    // CAP_SYS_PTRACE snapshot — kcmp on foreign-uid tasks exercises
+    // it (upstream → ptrace_may_access); taken before the TASKS
+    // borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(g1) = vpid_resolve(pid1) else {
         return ESRCH_;
     };
@@ -21753,7 +21844,12 @@ pub fn sys_kcmp(pid1: u64, pid2: u64, typ: u64, idx1: u64, idx2: u64) -> u64 {
         (Some(a), Some(b)) => (a, b),
         _ => return ESRCH_,
     };
-    if t.uid != 0 && (t1.uid != t.uid || t2.uid != t.uid) {
+    // kcmp compares two tasks' credentials — a root caller reaching
+    // a foreign-uid task exercises CAP_SYS_PTRACE (upstream kcmp →
+    // ptrace_may_access).
+    if (t.uid != 0 && (t1.uid != t.uid || t2.uid != t.uid))
+        || (t.uid == 0 && (t1.uid != 0 || t2.uid != 0) && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     fn ord(a: u64, b: u64) -> u64 {
@@ -21983,8 +22079,8 @@ pub fn sys_open_by_handle_at(mfd: u64, handle: u64, flags: u64) -> u64 {
     const ESTALE_: u64 = (-116i64) as u64;
     const EISDIR_: u64 = (-21i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_DAC_READ_SEARCH) {
+        return EPERM_; // CAP_DAC_READ_SEARCH
     }
     let Some(mo) = ofd(t, mfd) else {
         return EBADF;
@@ -22320,8 +22416,8 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
         Ok(x) => x,
@@ -22394,8 +22490,8 @@ pub fn sys_umount2(tgt: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
         Ok(x) => x,
@@ -22681,7 +22777,7 @@ fn open_tree_resolve(dfd: u64, name: &[u8], flags: u64) -> Result<(usize, bool),
     let Some(t) = cur_mut() else {
         return Err(EINVAL_);
     };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return Err((-1i64) as u64); // CAP_SYS_ADMIN — a mount fd is privileged
     }
     // Resolve the covered path: EMPTY_PATH uses the dfd's own dir.
@@ -23118,7 +23214,7 @@ pub fn sys_move_mount(fdfd: u64, fpath: &[u8], tdfd: u64, tpath: &[u8], flags: u
         return EINVAL_; // no peer-group or stacking mechanics
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     // Resolve the from-mount.
@@ -23376,8 +23472,8 @@ pub fn sys_mount_setattr(dfd: u64, name: &[u8], flags: u64, attr: u64, size: u64
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     let k = match mount_attr_kattr(attr, size) {
         Err(e) => return e,
@@ -23437,7 +23533,7 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     let (cb, cn) = match canon_path(u64::MAX, new_root) {
@@ -23524,8 +23620,11 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
-        return (-1i64) as u64;
+    // Upstream fsopen is unprivileged — this kernel gates the
+    // fs_context mint on uid 0, so the gate is CAP_SYS_ADMIN in
+    // this kernel's own model.
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return (-1i64) as u64; // CAP_SYS_ADMIN
     }
     if name != b"tmpfs" {
         return ENODEV_;
@@ -23588,7 +23687,7 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: &[u8], value: &[u8], aux: u64) -> u6
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
     }
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -23661,7 +23760,7 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN across inherited fs_context fds (CVE-2022-0185)
     }
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -24559,8 +24658,8 @@ pub fn sys_acct(path: &[u8]) -> u64 {
     const ENOENT_: u64 = (-2i64) as u64;
     const EISDIR_: u64 = (-21i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_PACCT) {
+        return EPERM_; // CAP_SYS_PACCT
     }
     if path.is_empty() {
         unsafe { *core::ptr::addr_of_mut!(ACCT_VF) = -1 };
@@ -24730,8 +24829,8 @@ fn adjtimex_core(buf: u64, t32: bool) -> u64 {
     if modes & !KNOWN_MODES != 0 {
         return EINVAL;
     }
-    if modes != 0 && t.uid != 0 {
-        return EPERM_;
+    if modes != 0 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYS_TIME)) {
+        return EPERM_; // CAP_SYS_TIME — modes==0 is a plain read
     }
     if !range_ok_w(buf, sz as u64) {
         return EFAULT;
@@ -25007,8 +25106,8 @@ pub fn sys_syslog(ctx: &mut UCtx, typ: u64, buf: u64, len: u64) -> u64 {
     if typ > 10 {
         return EINVAL;
     }
-    if typ < 9 && t.uid != 0 {
-        return EPERM_;
+    if typ < 9 && (t.uid != 0 || !ll_cap_allow(t, CAP_SYSLOG)) {
+        return EPERM_; // CAP_SYSLOG
     }
     match typ {
         // close/open: no per-reader state exists to flip.
@@ -25313,8 +25412,8 @@ pub fn sys_chroot(path: &[u8]) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOTDIR_: u64 = (-20i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_CHROOT) {
+        return EPERM_; // CAP_SYS_CHROOT
     }
     let (buf, n) = match canon_path(u64::MAX, path) {
         Ok(x) => x,
@@ -25390,8 +25489,8 @@ pub fn sys_fchroot(fd: u64, flags: u64) -> u64 {
     if !dir_exists(&pb[..pn]) {
         return ENOENT_;
     }
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_CHROOT) {
+        return EPERM_; // CAP_SYS_CHROOT
     }
     let f = fst(t);
     f.root[..pn].copy_from_slice(&pb[..pn]);
@@ -25892,7 +25991,13 @@ pub fn sys_setuid(uid: u64) -> u64 {
     let new = uid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid == 0 {
-        // CAP_SETUID: root's setuid rewrites all three slots.
+        // CAP_SETUID: root's setuid rewrites all three slots — but
+        // only when the new uid is outside the caller's own triple
+        // (upstream capable() is what lets root reach a foreign uid;
+        // a value already held needs no capability).
+        if new != t.ruid && new != t.uid && new != t.suid && !ll_cap_allow(t, CAP_SETUID) {
+            return EPERM_;
+        }
         t.uid = new;
         t.ruid = new;
         t.suid = new;
@@ -25916,7 +26021,12 @@ pub fn sys_setgid(gid: u64) -> u64 {
     let new = gid as u32;
     let Some(t) = cur_mut() else { return EINVAL_ };
     if t.uid == 0 {
-        // CAP_SETGID: root's setgid rewrites all three slots.
+        // CAP_SETGID: root's setgid rewrites all three slots — but
+        // only when the new gid is outside the caller's own triple
+        // (upstream capable() is what lets root reach a foreign gid).
+        if new != t.rgid && new != t.egid && new != t.sgid && !ll_cap_allow(t, CAP_SETGID) {
+            return EPERM_;
+        }
         t.egid = new;
         t.rgid = new;
         t.sgid = new;
@@ -25951,6 +26061,12 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
+    } else if ((!kr && nr != or && nr != oe && nr != os)
+        || (!ke && ne != or && ne != oe && ne != os))
+        && !ll_cap_allow(t, CAP_SETUID)
+    {
+        // Root reaching a foreign uid exercises CAP_SETUID.
+        return EPERM_;
     }
     t.ruid = nr;
     t.uid = ne;
@@ -25978,6 +26094,12 @@ pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
+    } else if ((!kr && nr != or && nr != oe && nr != os)
+        || (!ke && ne != or && ne != oe && ne != os))
+        && !ll_cap_allow(t, CAP_SETGID)
+    {
+        // Root reaching a foreign gid exercises CAP_SETGID.
+        return EPERM_;
     }
     t.rgid = nr;
     t.egid = ne;
@@ -26004,6 +26126,13 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
                 return EPERM_;
             }
         }
+    } else if [nr, ne, ns]
+        .iter()
+        .any(|v| *v != or && *v != oe && *v != os)
+        && !ll_cap_allow(t, CAP_SETUID)
+    {
+        // Root reaching a foreign uid exercises CAP_SETUID.
+        return EPERM_;
     }
     t.ruid = nr;
     t.uid = ne;
@@ -26029,6 +26158,13 @@ pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
                 return EPERM_;
             }
         }
+    } else if [nr, ne, ns]
+        .iter()
+        .any(|v| *v != or && *v != oe && *v != os)
+        && !ll_cap_allow(t, CAP_SETGID)
+    {
+        // Root reaching a foreign gid exercises CAP_SETGID.
+        return EPERM_;
     }
     t.rgid = nr;
     t.egid = ne;
@@ -26080,7 +26216,7 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
         return EINVAL_; // the bounded NGROUPS_MAX
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
         return EPERM_; // CAP_SETGID — even the empty list
     }
     // upstream groups_from_user: the whole-list copy precedes the
@@ -26215,7 +26351,7 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SETGID) {
         return EPERM_; // CAP_SETGID — even the empty list
     }
     // upstream ordering: size -> capable -> copy -> per-element
@@ -26510,7 +26646,7 @@ pub fn sys_reboot(magic1: u64, magic2: u64, cmd: u64) -> u64 {
     // CAP_SYS_BOOT — an unprivileged task must not take the box down.
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
-    if t.uid != 0 {
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_BOOT) {
         return EPERM_;
     }
     match cmd {
@@ -36357,12 +36493,50 @@ fn ll_ns_allow(t: &Task, flag: u64) -> bool {
     true
 }
 
-/// landlock_create_ruleset(attr, size, flags): ABI v6 fs/net rights
-/// plus scope flags. flags: 0 create / VERSION(1) → return ABI
-/// version / ERRATA(2) → return errata mask (none for v6). attr is
-/// {handled_access_fs, handled_access_net, scoped} — size 8 (v1),
-/// 16 (v4) or 24 (v6); the net half accepts only the implemented
-/// TCP bind/connect bits, scoped only the two v6 scope flags.
+/// Capability check (ABI v13, upstream hook_capable /
+/// landlock_capable): every layer that handles CAPABILITY_USE must
+/// have the requested capability bit in its ruleset's cap_allowed
+/// aggregate; layers not handling it don't restrict. `cap` is a
+/// Linux capability number (0..=CAP_LAST_CAP). Landlock is purely
+/// restrictive — this never grants a capability the uid==0 model
+/// already denied, it only denies one it would have granted.
+/// A dangling layer index fails closed, like ll_ns_allow.
+fn ll_cap_allow(t: &Task, cap: u32) -> bool {
+    // Bits above CAP_LAST_CAP have no meaning upstream either —
+    // callers only pass real capability numbers.
+    debug_assert!(cap <= 40);
+    let bit = 1u64 << cap;
+    for le in t.llayers[..t.nll as usize].iter() {
+        let ri = le.rs as usize;
+        let Some(Some(rs)) = (unsafe { &*core::ptr::addr_of!(LANDLOCKS) }).get(ri) else {
+            // Fail CLOSED on a dangling layer index.
+            return false;
+        };
+        if rs.handled_perms & LL_PERM_CAPABILITY_USE == 0 {
+            continue;
+        }
+        if rs.cap_allowed & bit == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Current-task form of ll_cap_allow — the one-liner the uid==0
+/// gates use. Fails closed when there is no current task.
+fn ll_cap_cur_ok(cap: u32) -> bool {
+    cur_mut().is_some_and(|t| ll_cap_allow(t, cap))
+}
+
+/// landlock_create_ruleset(attr, size, flags): ABI v13 (fs/net
+/// rights, scopes, quiet masks, handled_permissions). flags: 0
+/// create / VERSION(1) → return ABI version / ERRATA(2) → return
+/// errata mask (none apply). attr is {handled_access_fs,
+/// handled_access_net, scoped, quiet_fs, quiet_net, quiet_scoped,
+/// handled_permissions} — size 8 (v1), 16 (v4), 24 (v6), 48 (v10)
+/// or 56 (v12); the net half accepts only the implemented TCP/UDP
+/// bits, scoped only the two v6 scope flags, handled_permissions
+/// only NAMESPACE_USE + CAPABILITY_USE.
 pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EFAULT: u64 = (-14i64) as u64;
@@ -36375,7 +36549,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
             return EINVAL;
         }
         if flags == 1 {
-            return 12; // LANDLOCK_CREATE_RULESET_VERSION → ABI v12
+            return 13; // LANDLOCK_CREATE_RULESET_VERSION → ABI v13
         }
         if flags == 2 {
             return 0; // LANDLOCK_CREATE_RULESET_ERRATA → none apply
@@ -36442,9 +36616,9 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
     if quiet_fs & !handled_fs != 0 || quiet_net & !handled_net != 0 || quiet_scoped & !scoped != 0 {
         return EINVAL;
     }
-    // ABI v12 permission mask — only NAMESPACE_USE is enforceable
-    // here; CAPABILITY_USE claims a right with no capable() model
-    // behind it, so it EINVALs like any unknown right.
+    // ABI v12/v13 permission mask — NAMESPACE_USE and
+    // CAPABILITY_USE are both enforceable here; unknown permission
+    // bits EINVAL like any unknown right.
     if handled_perms & !LL_PERM_KNOWN != 0 {
         return EINVAL;
     }
@@ -36468,6 +36642,7 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
         quiet_scoped,
         handled_perms,
         ns_allowed: 0,
+        cap_allowed: 0,
         rules: [const { None }; MAX_LL_RULES],
         nrules: 0,
         net_rules: [const { None }; MAX_LL_RULES],
@@ -36486,10 +36661,11 @@ pub fn sys_landlock_create_ruleset(attr: u64, size: u64, flags: u64) -> u64 {
 /// landlock_add_rule(rs_fd, rule_type, attr, flags): PATH_BENEATH
 /// (type 1, packed 12-byte {allowed_access u64, parent_fd i32}),
 /// NET_PORT (type 2, ABI v4, 16-byte {allowed_access u64, port u64}
-/// — port in host endianness) and NAMESPACE (type 3, ABI v12,
+/// — port in host endianness), NAMESPACE (type 3, ABI v12,
 /// 24-byte {permissions u64, allowed_namespace_types u64,
-/// quiet_namespace_types u64}). CAPABILITY/IOCTL_DEV rule types
-/// are newer ABIs → EINVAL.
+/// quiet_namespace_types u64}) and CAPABILITY (type 4, ABI v13,
+/// 24-byte {permissions u64, allowed_capabilities u64,
+/// quiet_capabilities u64}). IOCTL_DEV has no rule type → EINVAL.
 pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
@@ -36498,13 +36674,14 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
     const EBUSY: u64 = (-16i64) as u64;
     const QUIET: u64 = 1; // LANDLOCK_ADD_RULE_QUIET (ABI v10)
                           // Upstream validates flags before the ruleset lookup; only
-                          // bit 0 exists (CAPABILITY rule type is unimplemented ABI v12).
-    if flags & !QUIET != 0 || !(1..=3).contains(&rule_type) {
+                          // bit 0 exists (rule types 3/4 reject it outright below).
+    if flags & !QUIET != 0 || !(1..=4).contains(&rule_type) {
         return EINVAL;
     }
-    // NAMESPACE rules reject every add-rule flag — QUIET is
-    // filesystem/network only (upstream add_rule_namespace).
-    if rule_type == 3 && flags != 0 {
+    // NAMESPACE/CAPABILITY rules reject every add-rule flag — QUIET
+    // is filesystem/network only (upstream add_rule_namespace /
+    // add_rule_capability: quiet lives in the attr's quiet field).
+    if (rule_type == 3 || rule_type == 4) && flags != 0 {
         return EINVAL;
     }
     let Some(t) = cur_mut() else { return EBADF };
@@ -36603,6 +36780,33 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
         rs.ns_allowed |= allowed_ns & LL_CLONE_NS_ALL;
         return 0;
     }
+    if rule_type == 4 {
+        // CAPABILITY (ABI v13): {permissions, allowed_capabilities,
+        // quiet_capabilities} — upstream add_rule_capability.
+        // permissions must be exactly CAPABILITY_USE; the ruleset
+        // must handle it; raw allowed|quiet nonzero else ENOMSG;
+        // capability bits above CAP_LAST_CAP are silently masked
+        // off for forward compatibility.
+        let perms = allowed;
+        let allowed_cap = u64::from_le_bytes(ab[8..16].try_into().unwrap());
+        let quiet_cap = u64::from_le_bytes(ab[16..24].try_into().unwrap());
+        if perms == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        if perms != LL_PERM_CAPABILITY_USE {
+            return EINVAL;
+        }
+        if rs.handled_perms & LL_PERM_CAPABILITY_USE == 0 {
+            return EINVAL;
+        }
+        if allowed_cap == 0 && quiet_cap == 0 {
+            return (-42i64) as u64; // ENOMSG
+        }
+        // quiet_capabilities has no consumer (no audit infra)
+        // but still participates in the nonzero check above.
+        rs.cap_allowed |= allowed_cap & LL_CAP_KNOWN;
+        return 0;
+    }
     // allowed_access ⊆ handled_access_fs; empty is a useless
     // deny-rule → ENOMSG like upstream's add_rule_path_beneath —
     // unless QUIET makes it a legal quiet-only rule.
@@ -36666,9 +36870,8 @@ pub fn sys_landlock_add_rule(rs_fd: u64, rule_type: u64, attr: u64, flags: u64) 
 /// converge every thread of the group on the caller's post-merge
 /// domain), NO_NEW_PRIVS (ABI v11 surface, accepted early — set
 /// nnp on success instead of requiring it upfront). VERSION reports
-/// 12 (v10 quiet masks, v11's NNP flag, v12's NAMESPACE rule type
-/// all landed; CAPABILITY_USE stays rejected — no capable() model
-/// exists to enforce it against).
+/// 13 (v10 quiet masks, v11's NNP flag, v12's NAMESPACE rule type
+/// and v13's CAPABILITY rule type all landed).
 pub fn sys_landlock_restrict_self(rs_fd: u64, flags: u64) -> u64 {
     const EINVAL: u64 = (-22i64) as u64;
     const EBADF: u64 = (-9i64) as u64;
@@ -37430,8 +37633,8 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // check_syslog_permissions marks SYSLOG_ACTION_OPEN
         // restricted unconditionally, so uid 0 (this model's
         // capable() proxy) is required before any byte streams.
-        if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && t.uid != 0 {
-            return (-1i64) as u64; // EPERM
+        if matches!(proc_parse(path), Some(ProcEnt::Kmsg)) && (t.uid != 0 || !ll_cap_allow(t, CAP_SYSLOG)) {
+            return (-1i64) as u64; // EPERM — CAP_SYSLOG
         }
         // /proc/slabinfo is SLABINFO_RIGHTS=0400 upstream — a
         // mode-gated file, so a non-root opener gets EACCES like
@@ -44261,8 +44464,8 @@ pub fn fd_fanotify_init(flags: u64, event_flags: u64) -> u64 {
         | FAN_REPORT_TID
         | FAN_REPORT_FID;
     let Some(t) = cur_mut() else { return EBADF };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     if flags & !KNOWN != 0 {
         return EINVAL;
@@ -44313,8 +44516,8 @@ pub fn fano_mark(fd: u64, mflags: u64, mask: u64, path: &[u8]) -> u64 {
     let FdKind::Fano(gi) = o.kind else {
         return EINVAL;
     };
-    if t.uid != 0 {
-        return EPERM_;
+    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_; // CAP_SYS_ADMIN
     }
     if mflags & !KNOWN_MF != 0 {
         return EINVAL;
@@ -44987,6 +45190,10 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — pidfd_getfd on a foreign-uid task
+    // exercises it (upstream → ptrace_may_access); taken before
+    // the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -45000,7 +45207,9 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tgt.uid {
+    if (my_uid != 0 && my_uid != tgt.uid)
+        || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     let Some(oi) = fdt(tgt).fds[targetfd as usize] else {
@@ -45065,6 +45274,10 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let my_uid = t.uid;
+    // CAP_SYS_PTRACE snapshot — process_mrelease on a foreign-uid
+    // task exercises it (upstream → ptrace_may_access); taken
+    // before the TASKS borrow below.
+    let cap_ptrace_ok = ll_cap_allow(t, CAP_SYS_PTRACE);
     let Some(o) = ofd(t, fd) else { return EBADF };
     let FdKind::Pidfd(pid) = o.kind else {
         return EBADF;
@@ -45073,7 +45286,9 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     let Some(tt) = tasks.iter_mut().flatten().find(|x| x.pid == pid) else {
         return ESRCH;
     };
-    if my_uid != 0 && my_uid != tt.uid {
+    if (my_uid != 0 && my_uid != tt.uid)
+        || (my_uid == 0 && tt.uid != 0 && !cap_ptrace_ok)
+    {
         return EPERM_;
     }
     // mm_busy: another walker (reap/wait4/mrelease) is mid-teardown
@@ -50358,8 +50573,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 // (Linux's sock_setsockopt order: EINVAL/EFAULT
                 // before EPERM).
                 let v = rv!(4) as i32;
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_ADMIN) {
+                    return EPERM_; // CAP_NET_ADMIN
                 }
                 if optname == 32 {
                     o.sndbuf = v;
@@ -50422,8 +50637,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 // The name resolves to an ifindex in the shared
                 // sk_bound_dev_if store — get(62) then reports it.
                 const ENODEV_: u64 = (-19i64) as u64;
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_RAW) {
+                    return EPERM_; // CAP_NET_RAW
                 }
                 if optlen == 0 {
                     if o.bindtoif != 0 {
@@ -50588,8 +50803,8 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                 if o.bindtoif != 0 {
                     return EPERM_;
                 }
-                if t.uid != 0 {
-                    return EPERM_;
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_RAW) {
+                    return EPERM_; // CAP_NET_RAW
                 }
                 o.bindtoif = v as u32;
             }
@@ -50600,7 +50815,7 @@ pub fn fd_setsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             }
             69 => {
                 // SO_PREFER_BUSY_POLL — CAP_NET_ADMIN gate.
-                if t.uid != 0 {
+                if t.uid != 0 || !ll_cap_allow(t, CAP_NET_ADMIN) {
                     return EPERM_;
                 }
                 o.prefer_busy = rv!(4) as i32;
@@ -63940,6 +64155,8 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     // nodes before borrowing the target — both live in TASKS.
     let mut tnodes = [0u64; LL_MAX_LAYERS];
     let mut tnll = 0usize;
+    // CAP_SYS_PTRACE gate snapshot — fail closed with no caller.
+    let mut cap_ptrace_ok = false;
     {
         let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
         if let Some(ct) = tasks.get(cur).and_then(|s| s.as_ref()) {
@@ -63947,6 +64164,7 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             for i in 0..tnll {
                 tnodes[i] = ct.llayers[i].node;
             }
+            cap_ptrace_ok = ll_cap_allow(ct, CAP_SYS_PTRACE);
         }
     }
     let Some(t) = tasks.get_mut(slot).and_then(|s| s.as_mut()) else {
@@ -63962,7 +64180,11 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         if t.tracer != 0 {
             return EPERM_; // already traced
         }
-        if me.1 != 0 && me.1 != t.uid {
+        // ptrace_may_access: same-uid access needs no capability,
+        // but a root tracer reaching a foreign-uid tracee exercises
+        // CAP_SYS_PTRACE (upstream __ptrace_may_access →
+        // ptrace_has_cap).
+        if (me.1 != 0 && me.1 != t.uid) || (me.1 == 0 && t.uid != 0 && !cap_ptrace_ok) {
             return EPERM_;
         }
         // hook_ptrace_access_check: a confined tracer may only
@@ -63995,8 +64217,10 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     // a same-uid tracee that re-escalates through the suid dance
     // (setresuid(1000,1000,0) then setuid(0)) must not stay
     // controllable by the lower-privileged tracer it acquired while
-    // unprivileged — every request re-validates the uid pair.
-    if me.1 != 0 && me.1 != t.uid {
+    // unprivileged — every request re-validates the uid pair, and a
+    // root tracer reaching a foreign-uid tracee re-exercises
+    // CAP_SYS_PTRACE on each operation too.
+    if (me.1 != 0 && me.1 != t.uid) || (me.1 == 0 && t.uid != 0 && !cap_ptrace_ok) {
         return EPERM_;
     }
     if req == PTRACE_INTERRUPT {
