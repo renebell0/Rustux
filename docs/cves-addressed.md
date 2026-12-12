@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**839 unique CVEs recorded.**
+**842 unique CVEs recorded.**
 
 ## klib ports
 
@@ -364,6 +364,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-47383 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
 | CVE-2021-47424 | run-388 | fixed in-tree — `irq_save`/`irq_restore` + `STS_AUX` filtering in `kbd::on_irq`, Linux `mc146818_get_time` double-read snapshot equality + strict `<= 9` BCD validation in `rtc.rs`… |
 | CVE-2021-47448 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
+| CVE-2021-47461 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2021-47461 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2021-47461 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2021-47461 | run-626 | no new CVE class assessed in this run; scoped audit 0 confirmed — WP-clear restores WRITE only where the pre-marker state was writable (hole pages mapped USER\ |
+| CVE-2021-47461 | run-626 | no new CVE class assessed in this run; scoped audit 0 confirmed — WP-clear restores WRITE only where the pre-marker state was writable (hole pages mapped USER\ |
+| CVE-2021-47461 | run-626 | no new CVE class assessed in this run; scoped audit 0 confirmed — WP-clear restores WRITE only where the pre-marker state was writable (hole pages mapped USER\ |
 | CVE-2021-47462 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2021-47462 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2021-47531 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
@@ -582,6 +588,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-26983 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2024-26998 | run-394 | fixed in-tree — `NEXT_SEQ = info.seq.saturating_add(1)` + `DROPPED += info.seq - want`, `.min(buf.len())` clamp in `drain` & `kmsg_render`, `DESC_BITS = 6` (`64` descriptors over… |
 | CVE-2024-26998 | rung-95 | N/A by construction — RBR read only when LSR_DR set (no PSLVERR on QEMU 16550); no driver unload, no pm callbacks, no fn pointers in the UART path; RX ring is a never-freed static… |
+| CVE-2024-27007 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
+| CVE-2024-27007 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
+| CVE-2024-27007 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-31076 | run-523 | fixed in-tree — PROC_GFILES 8->13 with partitions/diskstats/buddyinfo/interrupts/softirqs backed by real counters: Buddy.order_free per-order tracking, apic IRQ_COUNT per-vector,… |
@@ -782,6 +791,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38651 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
 | CVE-2025-38685 | /dev/fb0 fbdev + DOOM proof: GOP framebuffer exposed as Linux fb major 29 — char node, EN… |  |
 | CVE-2025-38685 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
+| CVE-2025-38686 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
+| CVE-2025-38686 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
+| CVE-2025-38686 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
 | CVE-2025-38686 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2025-38686 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2025-38696 | run-540 | fixed in-tree — prebuilt prelinked vdso.so (RX+RW LOADs, phdr-patched so headers sit inside first LOAD for glibc l_addr=0) mapped via map_loads at 0x7f80_0000_0000, per-task RO vv… |
@@ -1411,6 +1423,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99463 | physmap rung: supervisor mirror of all phys RAM at PML4 slot 256 (0xFFFF_8000_0000_0000)… | PRESENT\ |
 | CVE-2026-99473 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-99498 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
+| CVE-2026-99507 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2026-99507 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2026-99507 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
 | CVE-2026-99514 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
 | CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
@@ -1422,6 +1437,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
+| CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
+| CVE-2026-99580 | run-570 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2021-47461 class closed by single-CPU serialized syscalls under the BKL (no co… |
 | CVE-2026-99595 | ports-sched-eevdf | distilled flat model documented: single cfs_rq, no groups/PELT/migration/bandwidth/delayed-dequeue/buddies/protect-slice; timeline = (deadline, insertion-seq) order, rbtree in-ord… |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |

@@ -1,0 +1,38 @@
+{
+  "crate_name": "wrappers-rs",
+  "exports": [
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 0,
+      "name": "wrap_uffd",
+      "native_return": "uint64_t",
+      "params": [
+        {
+          "name": "sel",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "spare",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "uint64_t wrap_uffd(int64_t sel,int64_t spare)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "kind": "c-abi",
+  "language": "c",
+  "root": "/home/hatch/workspace/rustux-team/userfaultfd-modes/ports/userfaultfd-modes",
+  "schema": "rust-anything/bridge@1",
+  "unit": "wrappers.c"
+}
