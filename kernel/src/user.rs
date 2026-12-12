@@ -33680,9 +33680,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         continue;
                     }
                     let mut nm = [0u8; 7];
-                    nm[..5].copy_from_slice(b"loop");
-                    nm[5] = b'0' + i as u8;
-                    proc_part_row(s, 7, i as u32, i as u8, 0, &nm[..6], loop_capacity(i));
+                    nm[..4].copy_from_slice(b"loop");
+                    nm[4] = b'0' + i as u8;
+                    proc_part_row(s, 7, i as u32, i as u8, 0, &nm[..5], loop_capacity(i));
                 }
             }
             b"diskstats" => {
