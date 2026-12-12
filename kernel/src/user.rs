@@ -55347,6 +55347,31 @@ fn tcp_isn(dip: [u8; 4], sport: u16, dport: u16) -> u32 {
     ) as u32
 }
 
+/// Predictable-ISN rejection for IPv6: SipHash of the folded
+/// 4-tuple + a timestamp under the per-boot key — the v6 shape of
+/// tcp_isn (16-byte addrs fold to u32 by xoring their four words).
+/// `src` is the address the segment will carry on the wire (::1
+/// for loopback peers, our link-local otherwise) — the ISN must be
+/// computed over the real 4-tuple, never a guessed source.
+/// Seam for rung 01 (child ISNs) and tcp6_selftest (demo_net):
+/// unused in a plain build, where the selftest is compiled out.
+#[allow(dead_code)]
+pub fn tcp_isn6(src: [u8; 16], dip: [u8; 16], sport: u16, dport: u16) -> u32 {
+    let fold = |a: [u8; 16]| {
+        u32::from_be_bytes(a[0..4].try_into().unwrap())
+            ^ u32::from_be_bytes(a[4..8].try_into().unwrap())
+            ^ u32::from_be_bytes(a[8..12].try_into().unwrap())
+            ^ u32::from_be_bytes(a[12..16].try_into().unwrap())
+    };
+    let t = unsafe { core::arch::x86_64::_rdtsc() } as u32;
+    klib::hash::siphash_3u32(
+        fold(src) ^ fold(dip),
+        ((sport as u32) << 16) | dport as u32,
+        t,
+        crate::rand::isn_key(),
+    ) as u32
+}
+
 /// Lowest unbound local TCP port >= EPHEM_BASE (separate namespace
 /// from UDP, like Linux).
 fn tcp_ephemeral() -> Option<u16> {
@@ -55399,6 +55424,38 @@ fn tcp_rst(
         )
     };
     let _ = crate::e1000::tcp_tx(src_mac, src_ip, dport, sport, s, a, fl, &[], 1460, ins);
+}
+
+/// RST answering an IPv6 segment nobody owns — never RST an RST.
+/// The v6 twin of tcp_rst, via e1000::tcp_tx6.
+#[allow(clippy::too_many_arguments)]
+fn tcp_rst6(
+    src_ip: [u8; 16],
+    src_mac: [u8; 6],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    plen: usize,
+    ins: u8,
+) {
+    if flags & crate::net::TCP_RST != 0 {
+        return;
+    }
+    let (s, a, fl) = if flags & crate::net::TCP_ACK != 0 {
+        (ack, 0, crate::net::TCP_RST)
+    } else {
+        let used = plen as u32
+            + (flags & crate::net::TCP_SYN != 0) as u32
+            + (flags & crate::net::TCP_FIN != 0) as u32;
+        (
+            0,
+            seq.wrapping_add(used),
+            crate::net::TCP_RST | crate::net::TCP_ACK,
+        )
+    };
+    let _ = crate::e1000::tcp_tx6(src_mac, src_ip, dport, sport, s, a, fl, &[], 1460, ins);
 }
 
 /// Drop the first runnable task sleeping on `on`, hand it `ret`
@@ -55970,6 +56027,46 @@ pub fn tcp_rx(
     }
     // Nothing to catch it — closed-port RST.
     tcp_rst(
+        src_ip,
+        src_mac,
+        sport,
+        dport,
+        seq,
+        ack,
+        flags,
+        payload.len(),
+        ins,
+    );
+}
+
+/// TCP-over-IPv6 demux entry — wire path via e1000::ip6_demux,
+/// loopback via the same demux on injected frames.
+///
+/// INTEGRATION SEAM (rung 01): this tree has no v6 socket table —
+/// TCPSOCKS6 lives in rung 01's worktree (loopback-only, no wire
+/// fields: no snd_nxt/rcv_nxt/peer_mac/ctl clock). Until the tables
+/// merge, every segment lands here and the only correct answer is
+/// the closed-port RST, exactly like tcp_rx's fallback arm. When
+/// TCPSOCKS6 gains wire fields, the 4-tuple match + listener-SYN
+/// child mint from tcp_rx ports here verbatim, with peer_ip6 in
+/// place of peer_ip, tcp_tx6 in place of tcp_tx, and tcp_isn6 for
+/// the child ISN — the state machine itself (tcp_rx_conn) is
+/// address-width-agnostic past the endpoint fields.
+#[allow(clippy::too_many_arguments)]
+pub fn tcp_rx6(
+    src_ip: [u8; 16],
+    src_mac: [u8; 6],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+    ins: u8,
+) {
+    TCP_IN_SEGS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // No v6 socket table in this tree — RST like a closed port.
+    tcp_rst6(
         src_ip,
         src_mac,
         sport,
