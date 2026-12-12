@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**811 unique CVEs recorded.**
+**814 unique CVEs recorded.**
 
 ## klib ports
 
@@ -964,6 +964,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46315 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-46315 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-46328 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
+| CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-49415 | run-467 | fixed in-tree — exec_args_alloc/free (kmalloc 34KiB + ExecArgs::empty) replaces EXEC_BUF; execve heap-stages before teardown (ENOMEM pre-teardown, freed after exec() returns on bo… |
 | CVE-2026-49424 | run-487 | fixed in-tree — waitid gained compat param (x86-64 arm false, int80 284 true); new waitid_sig_rec emits the i386 siginfo_t layout (signo@0, code@8, pid@12, uid@16, status@20, utim… |
 | CVE-2026-49424 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
@@ -1181,6 +1184,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89595 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-89596 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2026-89600 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
+| CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-89635 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-89638 | run-410 | fixed in-tree — `Task` gains `ruid`/`suid` with fork/clone inheritance and exec `suid = euid` snapshot, root `setuid` rewrites r/e/s while non-root may only reach its own r/e/s va… |
 | CVE-2026-89638 | run-515 | fixed in-tree — 17 uid16/gid16 arms via shared 32-bit impls + u16 get/setgroups16 + getres*16 triple-validate; misc reuses on audited impls (fchmodat2-era dispatch); setgroups/set… |
@@ -1218,6 +1224,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-90138 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-90138 | run-397 | fixed in-tree — `err: i32` on `TcpSock` with `tcp_reset()`'s three-way errno split + `Closed` skip; `ETIMEDOUT` latch at both SYN bounds (`poll_expire` internal + `tcp_retx` `MAX_… |
 | CVE-2026-90305 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
+| CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-92499 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2026-92522 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-92522 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
