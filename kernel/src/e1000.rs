@@ -3023,9 +3023,8 @@ pub const IP6_LOOPBACK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 /// either; see the rung audit).
 static mut ND6: [Option<([u8; 16], [u8; 6])>; 8] = [const { None }; 8];
 
-/// Seam for rung 01: the only caller of nd6_lookup is route_mac6
-/// below, which no socket path calls yet in this tree — dead until
-/// tcp6_connect lands (same allow(dead_code) precedent as ahci/apic).
+/// Neighbor-cache lookup for route_mac6 below — live since
+/// run-590 (udp6_send_core is the first socket-path caller).
 #[allow(dead_code)]
 fn nd6_lookup(ip: [u8; 16]) -> Option<[u8; 6]> {
     let c = unsafe { &*core::ptr::addr_of!(ND6) };
@@ -3050,9 +3049,8 @@ fn nd6_learn(ip: [u8; 16], mac: [u8; 6]) {
 /// NDP (NS + ring spin, like arp_resolve). Global addresses answer
 /// None — no v6 gateway exists yet, so the socket layer reports
 /// ENETUNREACH for them (rung 01's behavior, preserved).
-/// Seam for rung 01: no caller in this tree yet — tcp6_connect
-/// will call it for non-loopback peers (see tcp_rx6's comment).
-#[allow(dead_code)]
+/// First live caller: udp6_send_core (run-590); tcp6_connect will
+/// call it for non-loopback peers (see tcp_rx6's comment).
 pub fn route_mac6(dip: [u8; 16]) -> Option<[u8; 6]> {
     let mac64 = OUR_MAC.load(Ordering::Relaxed);
     let mac = mac64.to_be_bytes();
@@ -3186,6 +3184,63 @@ pub fn tcp_tx6(
     tx_eth(&mut f[..n.max(60)])
 }
 
+/// Transmit one UDP datagram over IPv6 — the datagram twin of
+/// tcp_tx6: shared TX_F build buffer, loopback via LO_Q when the
+/// destination is this host (::1 or our link-local), else tx_eth.
+/// `hops` overrides the builder's fixed hop limit of 64 (the IPv6
+/// hop limit is outside the UDP pseudo-header, so patching the byte
+/// needs no checksum re-seal). Multicast destinations take the
+/// 33:33 MAC from the caller; local loopback of a multicast frame
+/// is the socket layer's job (IPV6_MULTICAST_LOOP), not this fn's.
+/// Returns false when the NIC is down or the frame cannot be built.
+pub fn udp6_tx(
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 16],
+    sport: u16,
+    dport: u16,
+    payload: &[u8],
+    hops: u8,
+    txns: u8,
+) -> bool {
+    if !nic_live() {
+        return false;
+    }
+    let mac64 = OUR_MAC.load(Ordering::Relaxed);
+    let mac = mac64.to_be_bytes();
+    let mut m = [0u8; 6];
+    m.copy_from_slice(&mac[2..8]);
+    let src = if dst_ip == IP6_LOOPBACK {
+        IP6_LOOPBACK
+    } else {
+        our_ll()
+    };
+    let f = unsafe { &mut *core::ptr::addr_of_mut!(TX_F) };
+    let n = crate::net::build_udp6(f, dst_mac, m, src, dst_ip, sport, dport, payload);
+    if n == 0 {
+        return false;
+    }
+    if hops != 64 {
+        f[14 + 7] = hops;
+    }
+    UDP_TX_OK.fetch_add(1, Ordering::Relaxed);
+    if dst_ip == IP6_LOOPBACK || dst_ip == our_ll() {
+        unsafe {
+            let q = &mut *core::ptr::addr_of_mut!(LO_Q);
+            let len = *core::ptr::addr_of!(LO_N);
+            if len < q.len() {
+                q[len].0[..n].copy_from_slice(&f[..n]);
+                q[len].1 = n as u16;
+                q[len].2 = txns;
+                *core::ptr::addr_of_mut!(LO_N) = len + 1;
+                dev_tx(1, n);
+            }
+        }
+        lo_drain();
+        return true;
+    }
+    tx_eth(&mut f[..n.max(60)])
+}
+
 /// IPv6 demux shared by the live ring and the loopback injector:
 /// `pkt` is the IPv6 packet (eth already stripped), `src_mac` the
 /// sender's link address, `lons` the netns tag (0 wire, sender's
@@ -3199,6 +3254,36 @@ pub fn ip6_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
         return;
     };
     let us = our_ll();
+    // UDP arm: unicast-to-us only, plus link-local multicast
+    // (ff02::/16) for joined groups — the demux hands the group
+    // match to udp6_rx, which fans out to every joined socket.
+    // The UDP checksum is MANDATORY in IPv6 (RFC 2460 §8.1): a
+    // zero field is a drop, not "no checksum" as in v4. Parse
+    // first, then validate over the datagram slice only (the UDP
+    // length field, not the whole IP payload — trailing padding
+    // past ulen is not covered by the checksum, the v4 arm's
+    // discipline).
+    if ip.next == crate::net::NH_UDP
+        && (ip.dst == us || ip.dst == IP6_LOOPBACK || crate::net::is_ll_mcast6(&ip.dst))
+    {
+        if let Some(u) = crate::net::parse_udp(ip.payload) {
+            if u.cksum_field != 0
+                && crate::net::csum6_ok(crate::net::csum6(
+                    &ip.src,
+                    &ip.dst,
+                    (u.payload.len() + 8) as u32,
+                    crate::net::NH_UDP,
+                    &ip.payload[..u.payload.len() + 8],
+                ))
+            {
+                UDP_DEMUX.fetch_add(1, Ordering::Relaxed);
+                crate::user::udp6_rx(ip.src, u.sport, ip.dst, u.dport, u.payload, lons, None);
+            } else {
+                UDP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        return;
+    }
     if ip.next == crate::net::NH_TCP && (ip.dst == us || ip.dst == IP6_LOOPBACK) {
         if crate::net::csum6_ok(crate::net::csum6(
             &ip.src,
