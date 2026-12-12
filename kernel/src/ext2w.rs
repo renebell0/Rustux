@@ -78,6 +78,7 @@ impl BlockIoMut for MemIoMut<'_> {
 /// through a 512-byte buffer, the mirror of `ext2::DiskIo::read`.
 /// Not yet wired to any syscall — the VFS is still RAM-backed; this
 /// is the transport the future `mount -o rw` path will use.
+#[allow(dead_code)]
 pub struct DiskIoMut {
     pub disk: usize,
 }
@@ -227,6 +228,8 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         self.now = secs;
     }
 
+    /// Read back the superblock (accessor for the follow-up VFS rung).
+    #[allow(dead_code)]
     pub fn superblock(&self) -> Super {
         self.sb
     }
@@ -267,7 +270,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 _ => {}
             }
         }
-        if let Some(ent) = core::mem::replace(&mut self.cache[victim], None) {
+        if let Some(ent) = self.cache[victim].take() {
             if ent.dirty {
                 let bs = self.bs();
                 let off = ent.blk.checked_mul(bs)?;
@@ -318,7 +321,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     pub fn sync(&mut self) -> bool {
         let mut ok = true;
         for i in 0..CACHE_SLOTS {
-            let Some(ent) = core::mem::replace(&mut self.cache[i], None) else {
+            let Some(ent) = self.cache[i].take() else {
                 continue;
             };
             if !ent.dirty {
@@ -482,8 +485,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         let mut found = None;
         {
             let b = self.blk(s)?;
-            for byte in 0..nbytes {
-                let v = b[byte];
+            for (byte, &v) in b.iter().enumerate().take(nbytes) {
                 if v == 0xff {
                     continue;
                 }
@@ -718,7 +720,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if l >= per {
             return None; // double indirect: not implemented
         }
-        let ind = direct(12)? as u64;
+        let ind = direct(12)?;
         if ind == 0 {
             return Some(0);
         }
@@ -795,7 +797,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         }
         let bs = self.sb.block_size();
         let per = bs / 4;
-        let nblocks = (node.size + bs as u64 - 1) / bs as u64;
+        let nblocks = node.size.div_ceil(bs as u64);
         let mut ind: u64 = 0;
         for lb in 0..nblocks {
             let phys = if lb < 12 {
@@ -1261,8 +1263,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if node.flags & EXT4_EXTENTS_FL != 0 {
             return false;
         }
-        rd32(&node.iblock, 13 * 4).map_or(false, |v| v == 0)
-            && rd32(&node.iblock, 14 * 4).map_or(false, |v| v == 0)
+        (rd32(&node.iblock, 13 * 4) == Some(0)) && (rd32(&node.iblock, 14 * 4) == Some(0))
     }
 
     /// True when `node` can be fully freed by this writer: a
@@ -1412,7 +1413,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     fn truncate_shrink(&mut self, ino: u32, len: u64) -> Option<()> {
         let node = self.read_inode(ino)?;
         let bs = self.bs();
-        let nblocks = (node.size + bs - 1) / bs;
+        let nblocks = node.size.div_ceil(bs);
         let keep = len.div_ceil(bs);
         // 512 B sectors freed so far.
         let mut freed: u64 = 0;
@@ -1463,7 +1464,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         let blocks512 = rd32(&raw, 28)? as u64;
         wr32(&mut raw, 28, blocks512.saturating_sub(freed) as u32);
         self.write_inode_raw(ino, &raw)?;
-        if len % bs != 0 && keep > 0 {
+        if !len.is_multiple_of(bs) && keep > 0 {
             let phys = self.map_read(ino, (keep - 1) as u32)?;
             if phys != 0 {
                 let s = self.slot_for(phys)?;
