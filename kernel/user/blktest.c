@@ -410,6 +410,21 @@ int main(void) {
         memset(sec, 0, sizeof(sec));
         check(pread(lf, sec, 512, 0) == 512 && sec[0] == 0x41,
               "rebind sees writes");
+        // run-625: /proc/partitions must render the bound loop0
+        // row — the loop name build used to panic on a
+        // copy_from_slice length mismatch (5 vs 4), and a bare
+        // prefix-only fix would emit "loop\0N" (putmem is
+        // length-based, not NUL-terminated), so strstr "loop0"
+        // gates both the panic and the name bytes.
+        {
+            char pbuf[2048];
+            int pf = open("/proc/partitions", O_RDONLY);
+            int n2 = pf >= 0 ? read(pf, pbuf, sizeof(pbuf) - 1) : -1;
+            check(pf >= 0 && n2 > 0 && (pbuf[n2] = 0,
+                  strstr(pbuf, "loop0") != NULL),
+                  "partitions has loop0");
+            if (pf >= 0) close(pf);
+        }
         check(ioctl(lf, 0x4C01) == 0, "final CLR_FD");
         close(lf); close(bf); close(ctl);
         unlink("blkback.img");
