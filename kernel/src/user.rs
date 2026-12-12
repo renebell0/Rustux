@@ -93,6 +93,15 @@ const CMMAP_HI: u64 = 0xf000_0000;
 /// the kernel map, never task-owned — unmap_page and teardown must
 /// never free it, and translate/mprotect must never expose it.
 const IDENT: u64 = 1 << 9;
+/// PTE software bit 10 — Linux's _PAGE_UFFD_WP: a present user leaf
+/// whose writes fault into userfaultfd WP mode instead of proceeding.
+/// Set/cleared only by UFFDIO_WRITEPROTECT (and COPY/CONTINUE MODE_WP
+/// on the fly); mprotect preserves it when the new leaf stays
+/// read-only and drops it when granting WRITE; fork copies it
+/// verbatim and the fork hook strips it when the child gets no
+/// EVENT_FORK object, so a stale marker can never SIGSEGV a VMA
+/// that claims to be writable.
+const UFFD_WP: u64 = 1 << 10;
 
 /// Phys spans whose identity PTEs stay load-bearing under every cr3:
 /// the kernel image (instruction fetch, statics, IDT/GDT/TSS) and the
@@ -2835,12 +2844,38 @@ pub fn fault_signal(
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
-        // userfaultfd route: a registered-missing #PF posts a
-        // monitor event and sleeps the faulter instead of raising
-        // SIGSEGV — the resolver's UFFDIO_* wakes it to re-run.
-        // Diverges via block_switch on a route; MAPERR only.
+        // A poisoned page never reaches the uffd route: any access
+        // raises SIGBUS (BUS_ADRERR), like upstream's poison PTE.
+        // A SIGBUS-feature object likewise turns a would-be uffd
+        // wait into SIGBUS with no event posted. Both redirect the
+        // signal before the caught-check below, so a SIGBUS
+        // handler catches it and a default disposition dies with
+        // wait status 7.
+        let (mut signo, mut code) = (signo, code);
         if signo == 11 && code == 1 {
-            uffd_fault(t, addr, pf_write, ctx);
+            if uffd_poisoned(t.pml4, addr) || uffd_sigbus_match(t, addr, pf_write) {
+                signo = 7;
+                code = 1; // BUS_ADRERR
+            } else if uffd_fault(t, addr, pf_write, ctx) {
+                // WP_ASYNC resolved the fault in place: re-run
+                // the faulting instruction (the page is mapped
+                // and writable now, or the marker is cleared).
+                return (ctx.rip, ctx.rsp, ctx.rdi);
+            }
+        }
+        // WP route: an ACCERR write #PF on a WP-marked leaf inside
+        // a WP-registered range posts a WP event (flags WRITE|WP)
+        // and sleeps the faulter the same way; anything else falls
+        // through to the SIGSEGV below. SIGBUS-feature objects
+        // and WP_ASYNC follow the same redirect/resolve rules as
+        // the missing route.
+        if signo == 11 && code == 2 && pf_write {
+            if uffd_sigbus_match(t, addr, true) {
+                signo = 7;
+                code = 1; // BUS_ADRERR
+            } else if uffd_wp_fault(t, addr, ctx) {
+                return (ctx.rip, ctx.rsp, ctx.rdi);
+            }
         }
         // Caught dispositions take the frame path for both ABIs —
         // maybe_deliver builds the x86_64 frame or the i386 one.
@@ -12526,6 +12561,9 @@ pub fn sys_brk(addr: u64) -> u64 {
             v += PAGE;
         }
         shm_unmap_range(t, new_end, old_end);
+        // The heap VMA shrinks — a uffd range on the released tail
+        // loses its pages like a munmap (see uffd_unmap_range).
+        uffd_unmap_range(t.pml4, new_end, old_end);
         for r in t.ranges[..t.nranges].iter_mut() {
             if r.0 == t.brk_base {
                 r.1 = new_end;
@@ -12652,6 +12690,9 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             }
             shm_unmap_range(t, addr, addr + len);
             range_clip(t, addr, addr + len);
+            // MAP_FIXED replaced the mapping — a uffd range on the
+            // overwritten span loses its pages like a munmap.
+            uffd_unmap_range(t.pml4, addr, addr + len);
             // Freed frames' stale translations must go before user
             // code can run — else they alias whatever the buddy hands
             // those frames to next (cross-task UAF).
@@ -17118,6 +17159,10 @@ pub fn sys_munmap(addr: u64, len: u64) -> u64 {
     }
     shm_unmap_range(t, lo, hi);
     range_clip(t, lo, hi);
+    // A registered range that loses its pages loses its registration
+    // too (upstream posts UFFD_EVENT_UNMAP) — otherwise a recycled
+    // VA would keep faulting into a dead VMA's monitor.
+    uffd_unmap_range(t.pml4, lo, hi);
     flush_tlb();
     0
 }
@@ -17157,7 +17202,16 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> u64 {
             return ENOMEM;
         };
         let e = rd64(ent);
-        wr64(ent, (e & PHYS_MASK) | PRESENT | leaf);
+        // A WP-marked page stays marked under a read-only mprotect
+        // (upstream preserves _PAGE_UFFD_WP across mprotect — a
+        // later write still reports as a WP fault, not SIGSEGV);
+        // granting WRITE drops the marker — a writable leaf cannot
+        // fault, so the WP state is void.
+        let mut ne = (e & PHYS_MASK) | PRESENT | leaf;
+        if leaf & WRITE == 0 {
+            ne |= e & UFFD_WP;
+        }
+        wr64(ent, ne);
         v += PAGE;
     }
     range_protect(t, addr, hi, prot_rng(prot));
@@ -17215,6 +17269,8 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
         }
         shm_unmap_range(t, hi, old_end);
         range_clip(t, hi, old_end);
+        // The shrunk tail loses its pages like a munmap.
+        uffd_unmap_range(t.pml4, hi, old_end);
         flush_tlb();
         return old_addr;
     }
@@ -17252,6 +17308,10 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
         }
         shm_unmap_range(t, new_addr, dend);
         range_clip(t, new_addr, dend);
+        // The destroyed destination VMA loses its registration
+        // (UNMAP event when negotiated) — the moved VMA's own
+        // registration is relocated by uffd_remap_range below.
+        uffd_unmap_range(t.pml4, new_addr, dend);
         new_addr
     } else {
         match mmap_find(t, new_len) {
@@ -17320,6 +17380,10 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
     }
     shm_unmap_range(t, old_addr, old_end);
     range_clip(t, old_addr, old_end);
+    // The registration moves with the VMA (UFFD_EVENT_REMAP when
+    // negotiated; UNMAP + drop without the feature), and poison
+    // spans relocate the same way.
+    uffd_remap_range(t.pml4, old_addr, old_end, dst, new_len);
     let _ = range_add(t, dst, dst + new_len, old_fl);
     flush_tlb();
     dst
@@ -17341,7 +17405,7 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     // MADV_* set accepted: NORMAL/RANDOM/SEQUENTIAL/WILLNEED/
     // DONTNEED/FREE/DONTDUMP/DODUMP/HUGEPAGE/NOHUGEPAGE/DONTFORK/
     // DOFORK/WIPEONFORK/KEEPONFORK/COLD/PAGEOUT/POPULATE_READ/
-    // POPULATE_WRITE. DONTNEED is the only one that acts.
+    // POPULATE_WRITE. DONTNEED zeroes, REMOVE unmaps (both act).
     if advice > 23 {
         return EINVAL;
     }
@@ -17357,7 +17421,7 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
         return ENOMEM_;
     }
     // Content-mutating advice EPERMs on a sealed range like Linux.
-    if matches!(advice, 4 | 8) && range_sealed(t, addr, hi) {
+    if matches!(advice, 4 | 8 | 9) && range_sealed(t, addr, hi) {
         return (-1i64) as u64; // EPERM — mseal'd range
     }
 
@@ -17372,6 +17436,24 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
             }
             v += PAGE;
         }
+    }
+    if advice == 9 {
+        // REMOVE — unmap each present page; the VMA entry stays
+        // (range_clip is NOT called: the range remains committed
+        // and a later access re-faults). Upstream restricts
+        // MADV_REMOVE to shmem/hugetlbfs (anon -> EINVAL), but
+        // Rustux has no file-backed VMAs, so an anon REMOVE that
+        // unmaps is the only way UFFD_EVENT_REMOVE is reachable
+        // at all — documented divergence. Registered ranges keep
+        // their registration and get a REMOVE event.
+        let pml4 = t.pml4;
+        let mut v = addr;
+        while v < hi {
+            unmap_page(t, v);
+            v += PAGE;
+        }
+        flush_tlb();
+        uffd_remove_range(pml4, addr, hi);
     }
     0
 }
@@ -64185,6 +64267,20 @@ pub fn fork(
         secfilt_share(c.filtmask);
     }
     iop_inherit(p.tgid, cpid);
+    // userfaultfd fork handling: EVENT_FORK objects mint a child
+    // object + fork event; every other object gets its WP markers
+    // stripped from the child's copied PTEs (fork_address_space
+    // copies leaf flags verbatim). Runs while the child is still
+    // Forking — a failure unwinds the whole child like any other
+    // construction failure above.
+    {
+        let c = t2[slot].as_mut().unwrap();
+        if uffd_fork_hook(ppml4, c, files).is_err() {
+            let mut c = t2[slot].take().unwrap();
+            fork_unwind(&mut c);
+            return ENOMEM;
+        }
+    }
     // Construction complete — the child is schedulable now.
     t2[slot].as_mut().unwrap().state = TaskState::Runnable;
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -68506,19 +68602,206 @@ pub fn sys_modify_ldt_real(func: u64, ptr: u64, bytecount: u64) -> u64 {
 /// alias) or UFFDIO_WAKE / UNREGISTER (re-fault -> real disposition).
 /// Divergence: registration keys on pml4 so fork's fresh mm doesn't
 /// inherit (Linux binds to the mm); CLONE_VM siblings share it.
+///
+/// Modes (run-570): MISSING (1) is the original; WP (2) adds
+/// write-protect mode — UFFDIO_WRITEPROTECT sets PTE bit 10
+/// (UFFD_WP) on present pages so a later write faults with a WP
+/// event (flags WRITE|WP) instead of proceeding; MINOR (4) is
+/// rejected — Rustux has no shmem/hugetlbfs page cache for minor
+/// faults to intercept. UFFDIO_COPY/ZEROPAGE on a WP-present page
+/// fail EEXIST (host-verified); COPY_MODE_WP and CONTINUE_MODE_WP
+/// resolve a missing fault leaving the page write-protected.
+/// UFFD_FEATURE_EVENT_FORK mints a child object on fork() and posts
+/// UFFD_EVENT_FORK; UFFD_FEATURE_EVENT_UNMAP posts UFFD_EVENT_UNMAP
+/// when munmap/brk/mmap-FIXED/mremap drops a registered range.
+/// WRITEPROTECT/COPY/ZEROPAGE/CONTINUE act on the range-owner's mm,
+/// not the caller's — Rustux's monitor is a separate process (like
+/// the original COPY design), so a caller-mm rule would make WP
+/// unresolvable; UNREGISTER stays caller-mm-scoped per the original
+/// test.
+///
+/// Modes (run-623, remaining surface): UFFDIO_MOVE moves pages
+/// src->dst inside the owner's mm (dst must be registered on this
+/// object; src hole without ALLOW_SRC_HOLES is ENOENT, mapped dst
+/// is EEXIST, a short move is EAGAIN); UFFDIO_POISON unmaps a
+/// registered range and records it in the poison table, so a later
+/// access raises SIGBUS instead of faulting; UFFD_EVENT_REMAP is
+/// posted by mremap (the registration MOVES to the new address
+/// instead of dying with UNMAP); UFFD_EVENT_REMOVE is posted by
+/// madvise(MADV_REMOVE) (pages unmapped, registration kept);
+/// UFFD_FEATURE_THREAD_ID fills the pagefault msg's ptid with the
+/// faulting task's pid (0 when not negotiated); EXACT_ADDRESS
+/// reports the unmasked fault address; WP_UNPOPULATED lets a write
+/// fault on a hole inside a WP range post a WP event (the range
+/// carries an internal WP_ARMED bit — WRITEPROTECT-clear disarms
+/// it, so a cleared fault re-runs onto a normally-mapped page
+/// instead of re-posting forever); WP_ASYNC (implies
+/// WP_UNPOPULATED) resolves a WP fault in place — event posted,
+/// marker cleared / hole mapped, faulter re-runs without parking;
+/// SIGBUS turns any would-be uffd wait into SIGBUS (no event).
+/// Still out: MINOR mode and MISSING/MINOR_HUGETLBFS,
+/// MISSING/MINOR_SHMEM, WP_HUGETLBFS_SHMEM (no shmem/hugetlbfs).
 struct Uffd {
-    ranges: [(u64, u64, u64); 8], // start, len, owner pml4
-    ev: [u64; 16],
+    ranges: [(u64, u64, u64, u8); 8], // start, len, owner pml4, mode bits
+    features: u64, // requested via UFFDIO_API (gates fork/unmap events)
+    ev: [UffdEv; 16],
     ev_r: u8,
     ev_w: u8,
+}
+/// One event-ring entry. kind 0 = pagefault (x = flags, y = addr,
+/// z = ptid when THREAD_ID is negotiated, else 0), 1 = fork
+/// (x = child-ufd), 2 = unmap (x = start, y = end), 3 = remap
+/// (x = from, y = to, z = len), 4 = remove (x = start, y = end).
+/// The ring holds typed entries (not packed u64s) so a fork/unmap
+/// event never collides with a pagefault address.
+#[derive(Clone, Copy)]
+struct UffdEv {
+    kind: u8,
+    x: u64,
+    y: u64,
+    z: u64,
+}
+impl UffdEv {
+    const NONE: UffdEv = UffdEv {
+        kind: 0xff,
+        x: 0,
+        y: 0,
+        z: 0,
+    };
 }
 static mut UFFDS: [Option<Uffd>; 8] = [None, None, None, None, None, None, None, None];
 fn uffds() -> &'static mut [Option<Uffd>; 8] {
     // SAFETY: single CPU, IRQ-masked syscalls — one borrower at a time.
     unsafe { &mut *core::ptr::addr_of_mut!(UFFDS) }
 }
-/// Supported ioctl bitmask for API/REGISTER answers.
-const UFFD_IOCTLS: u64 = 0x1f; // REGISTER|UNREGISTER|WAKE|COPY|ZEROPAGE
+/// REGISTER mode bits (uapi/linux/userfaultfd.h).
+const UFFD_MODE_MISSING: u8 = 1;
+const UFFD_MODE_WP: u8 = 2;
+const UFFD_MODE_MINOR: u8 = 4;
+/// Internal range-mode bit (never exposed to userspace — REGISTER
+/// rejects mode bits outside 0x7): the WP protection is ARMED for
+/// unpopulated pages. Set when a WP mode is registered, cleared by
+/// WRITEPROTECT-clear, set again by WRITEPROTECT-set. Only the
+/// WP_UNPOPULATED fault path consults it; present-page WP faults
+/// go by the PTE marker alone.
+const UFFD_WP_ARMED: u8 = 0x08;
+/// API feature bits we support (uapi values: WP 1<<0, FORK 1<<1,
+/// REMAP 1<<2, REMOVE 1<<3, UNMAP 1<<6, SIGBUS 1<<7, THREAD_ID
+/// 1<<8, EXACT_ADDRESS 1<<11, WP_UNPOPULATED 1<<13, POISON 1<<14,
+/// WP_ASYNC 1<<15, MOVE 1<<16). UFFDIO_API writes back this full
+/// set and stores the caller's requested subset on the object.
+/// NOT advertised: MISSING_HUGETLBFS 1<<4, MISSING_SHMEM 1<<5,
+/// MINOR_HUGETLBFS 1<<9, MINOR_SHMEM 1<<10, WP_HUGETLBFS_SHMEM
+/// 1<<12 — no shmem/hugetlbfs in Rustux.
+const UFFD_FEAT_WP: u64 = 1 << 0;
+const UFFD_FEAT_FORK: u64 = 1 << 1;
+const UFFD_FEAT_REMAP: u64 = 1 << 2;
+const UFFD_FEAT_REMOVE: u64 = 1 << 3;
+const UFFD_FEAT_UNMAP: u64 = 1 << 6;
+const UFFD_FEAT_SIGBUS: u64 = 1 << 7;
+const UFFD_FEAT_THREAD_ID: u64 = 1 << 8;
+const UFFD_FEAT_EXACT: u64 = 1 << 11;
+const UFFD_FEAT_WP_UNPOP: u64 = 1 << 13;
+const UFFD_FEAT_POISON: u64 = 1 << 14;
+const UFFD_FEAT_WP_ASYNC: u64 = 1 << 15;
+const UFFD_FEAT_MOVE: u64 = 1 << 16;
+const UFFD_FEATURES: u64 = UFFD_FEAT_WP
+    | UFFD_FEAT_FORK
+    | UFFD_FEAT_REMAP
+    | UFFD_FEAT_REMOVE
+    | UFFD_FEAT_UNMAP
+    | UFFD_FEAT_SIGBUS
+    | UFFD_FEAT_THREAD_ID
+    | UFFD_FEAT_EXACT
+    | UFFD_FEAT_WP_UNPOP
+    | UFFD_FEAT_POISON
+    | UFFD_FEAT_WP_ASYNC
+    | UFFD_FEAT_MOVE;
+/// uffd_msg event codes (uapi values; pagefault was 0 here before
+/// run-570 — fixed to the upstream 0x12 with the ioctl masks).
+const UFFD_EV_PAGEFAULT: u8 = 0x12;
+const UFFD_EV_FORK: u8 = 0x13;
+const UFFD_EV_REMAP: u8 = 0x14;
+const UFFD_EV_REMOVE: u8 = 0x15;
+const UFFD_EV_UNMAP: u8 = 0x16;
+/// pagefault flag bits (uapi values).
+const UFFD_PF_WRITE: u64 = 1;
+const UFFD_PF_WP: u64 = 2;
+/// UFFDIO_API answer: REGISTER|UNREGISTER|API bits (uapi
+/// UFFD_API_IOCTLS = 1<<0 | 1<<1 | 1<<63).
+const UFFD_IOCTLS_API: u64 = (1 << 0) | (1 << 1) | (1 << 63);
+/// UFFDIO_REGISTER answer: the range ioctls we implement —
+/// WAKE|COPY|ZEROPAGE|MOVE|WRITEPROTECT|CONTINUE|POISON (uapi
+/// UFFD_API_RANGE_IOCTLS).
+const UFFD_IOCTLS_RANGE: u64 =
+    (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8);
+
+/// Poisoned spans: (owner pml4, start, len). UFFDIO_POISON unmaps
+/// the pages and records the span; a later access to any page in
+/// it raises SIGBUS (fault_signal checks this before the uffd
+/// route). Spans merge on insert; a munmap/mremap/remove trims
+/// them, and the last mm death drops them (uffd_drop_mm).
+static mut UFFD_POISON: [(u64, u64, u64); 8] = [(0, 0, 0); 8];
+fn uffd_poison() -> &'static mut [(u64, u64, u64); 8] {
+    // SAFETY: single CPU, IRQ-masked syscalls — one borrower at a time.
+    unsafe { &mut *core::ptr::addr_of_mut!(UFFD_POISON) }
+}
+fn uffd_poisoned(pml4: u64, addr: u64) -> bool {
+    uffd_poison()
+        .iter()
+        .any(|&(p, s, l)| p == pml4 && l != 0 && addr >= s && addr < s + l)
+}
+/// Record [start,end) of pml4 as poisoned, merging with an
+/// overlapping/adjacent span when one exists; false when the
+/// 8-slot table is full with nothing to merge into. Callers insert
+/// BEFORE unmapping so a full table fails clean (ENOMEM, pages
+/// untouched).
+fn uffd_poison_add(pml4: u64, start: u64, end: u64) -> bool {
+    let tab = uffd_poison();
+    for e in tab.iter_mut() {
+        if e.0 == pml4 && e.2 != 0 && start <= e.1 + e.2 && e.1 <= end {
+            let ns = start.min(e.1);
+            let ne = end.max(e.1 + e.2);
+            e.1 = ns;
+            e.2 = ne - ns;
+            return true;
+        }
+    }
+    let Some(free) = tab.iter().position(|&(_, _, l)| l == 0) else {
+        return false;
+    };
+    tab[free] = (pml4, start, end - start);
+    true
+}
+/// Drop [start,end) out of pml4's poison spans (munmap, mremap
+/// shrink, MADV_REMOVE): a recycled VA must not SIGBUS a fresh
+/// mapping. A partially-overlapped span is trimmed; a fully
+/// covered one is dropped.
+fn uffd_poison_trim(pml4: u64, start: u64, end: u64) {
+    let tab = uffd_poison();
+    for e in tab.iter_mut() {
+        if e.0 != pml4 || e.2 == 0 || start >= e.1 + e.2 || e.1 >= end {
+            continue;
+        }
+        let s = start.max(e.1);
+        let en = end.min(e.1 + e.2);
+        if s <= e.1 && en >= e.1 + e.2 {
+            *e = (0, 0, 0);
+        } else if s <= e.1 {
+            let ne = e.1 + e.2 - en;
+            e.1 = en;
+            e.2 = ne;
+        } else if en >= e.1 + e.2 {
+            e.2 = s - e.1;
+        } else {
+            // Middle cut: keep the head, drop the tail (a poison
+            // span never splits — the tail's poison is lost, the
+            // head's is kept; documented, matches the trim
+            // fallback in uffd_trim_range).
+            e.2 = s - e.1;
+        }
+    }
+}
 
 /// userfaultfd(flags): O_CLOEXEC|O_NONBLOCK only.
 pub fn sys_userfaultfd(flags: u64) -> u64 {
@@ -68531,8 +68814,9 @@ pub fn sys_userfaultfd(flags: u64) -> u64 {
         return ENOMEM_;
     };
     us[i] = Some(Uffd {
-        ranges: [(0, 0, 0); 8],
-        ev: [0; 16],
+        ranges: [(0, 0, 0, 0); 8],
+        features: 0,
+        ev: [UffdEv::NONE; 16],
         ev_r: 0,
         ev_w: 0,
     });
@@ -68555,6 +68839,39 @@ pub fn sys_userfaultfd(flags: u64) -> u64 {
     fd
 }
 
+/// The 32-byte uffd_msg for one ring entry (uapi layout: event at
+/// 0, pagefault flags at 8, address at 16, ptid at 24; fork ufd
+/// at 8; remap from/to/len at 8/16/24; unmap/remove start/end at
+/// 8/16).
+fn uffd_msg_of(ev: &UffdEv) -> [u64; 4] {
+    match ev.kind {
+        1 => [UFFD_EV_FORK as u64, ev.x, 0, 0],
+        2 => [UFFD_EV_UNMAP as u64, ev.x, ev.y, 0],
+        3 => [UFFD_EV_REMAP as u64, ev.x, ev.y, ev.z],
+        4 => [UFFD_EV_REMOVE as u64, ev.x, ev.y, 0],
+        _ => [UFFD_EV_PAGEFAULT as u64, ev.x, ev.y, ev.z],
+    }
+}
+
+/// Post one event on object i's ring; false when the ring is full
+/// (the caller falls through to the non-uffd disposition). A post
+/// also wakes poll/epoll waiters — a monitor that waits with
+/// poll() on the uffd (the standard QEMU shape) must see POLLIN
+/// as soon as the event lands, not at its timeout.
+fn uffd_post(i: usize, ev: UffdEv) -> bool {
+    let us = uffds();
+    let Some(u) = us.get_mut(i).and_then(|x| x.as_mut()) else {
+        return false;
+    };
+    if u.ev_w - u.ev_r >= 16 {
+        return false;
+    }
+    u.ev[(u.ev_w % 16) as usize] = ev;
+    u.ev_w += 1;
+    wake_pollers();
+    true
+}
+
 /// Deposit pending events into a blocked UffdRead sleeper's buffer
 /// through its own pml4, then wake it — the MsgRcv pattern.
 fn uffd_ev_wake(i: usize) {
@@ -68573,7 +68890,7 @@ fn uffd_ev_wake(i: usize) {
             while u.ev_r != u.ev_w && n + 32 <= t.wait_len {
                 let e = u.ev[(u.ev_r % 16) as usize];
                 u.ev_r += 1;
-                let msg = [0u64, e >> 63 & 1, e & 0x7fff_ffff_ffff_f000, 0];
+                let msg = uffd_msg_of(&e);
                 if !write_task_bytes(t.pml4, t.wait_ptr + n, unsafe {
                     core::slice::from_raw_parts(msg.as_ptr() as *const u8, 32)
                 }) {
@@ -68590,41 +68907,285 @@ fn uffd_ev_wake(i: usize) {
     }
 }
 
-/// The #PF route: true when the fault landed in a registered-missing
-/// range — an event posts (page address | write bit63) and the
-/// faulter sleeps on WaitOn::Uffd until a resolver maps the page.
-/// Diverges via block_switch like the Stopped path above. A full
-/// ring falls through to SIGSEGV rather than deadlock.
-fn uffd_fault(t: &mut Task, addr: u64, write: bool, ctx: &mut UCtx) -> bool {
-    let us = uffds();
-    let Some(i) = us.iter().position(|s| {
-        s.as_ref().is_some_and(|u| {
-            u.ranges
-                .iter()
-                .any(|&(a, l, p)| a != 0 && p == t.pml4 && addr >= a && addr < a + l)
-        })
-    }) else {
+/// Park the faulter on object i's ring: post `ev`, wake the
+/// monitor's blocked reader, save the fault ctx and block on
+/// WaitOn::Uffd until a resolver maps the page. False when the
+/// ring is full — the caller falls through to the SIGSEGV/SIGBUS
+/// disposition rather than deadlock. Diverges (block_switch) on
+/// success, so a `true` return never happens.
+fn uffd_park(t: &mut Task, i: usize, ev: UffdEv, page: u64, ctx: &mut UCtx) -> bool {
+    if !uffd_post(i, ev) {
         return false;
-    };
-    {
-        let u = us[i].as_mut().unwrap();
-        if u.ev_w - u.ev_r >= 16 {
-            return false;
-        }
-        u.ev[(u.ev_w % 16) as usize] = (addr & !0xfff) | ((write as u64) << 63);
-        u.ev_w += 1;
     }
     uffd_ev_wake(i);
     t.wait_on = WaitOn::Uffd(i);
-    t.wait_ptr = addr & !0xfff;
+    t.wait_ptr = page;
     t.ctx = *ctx;
     t.state = TaskState::Blocked;
     block_switch();
 }
 
-/// read(uffd): each event is the 32-byte uffd_msg — event=PAGEFAULT
-/// at 0, arg.pagefault.flags at 8 (bit0 = write fault), address at
-/// 16. Empty + nonblock -> EAGAIN; empty + block arms UffdRead.
+/// The fault address as the monitor sees it: EXACT_ADDRESS
+/// reports the unmasked fault address, otherwise the page base.
+fn uffd_ev_addr(u: &Uffd, addr: u64) -> u64 {
+    if u.features & UFFD_FEAT_EXACT != 0 {
+        addr
+    } else {
+        addr & !0xfff
+    }
+}
+
+/// The pagefault msg's ptid word: the faulting task's pid when
+/// THREAD_ID is negotiated, 0 otherwise (upstream: "if feature
+/// is not requested 0 will be returned").
+fn uffd_ev_ptid(u: &Uffd, t: &Task) -> u64 {
+    if u.features & UFFD_FEAT_THREAD_ID != 0 {
+        t.pid
+    } else {
+        0
+    }
+}
+
+/// Would this fault wait on a uffd object (and therefore turn
+/// into SIGBUS when that object negotiated SIGBUS)? True when a
+/// MISSING range covers the fault, or — for a write — a WP range
+/// covers it (present marked leaf, or an unpopulated page with
+/// WP_UNPOPULATED/WP_ASYNC and the range armed). Checked by
+/// fault_signal BEFORE posting anything, so a SIGBUS object never
+/// leaves a stray event on the ring.
+fn uffd_sigbus_match(t: &Task, addr: u64, write: bool) -> bool {
+    let us = uffds();
+    for s in us.iter() {
+        let Some(u) = s.as_ref() else { continue };
+        if u.features & UFFD_FEAT_SIGBUS == 0 {
+            continue;
+        }
+        for &(a, l, p, m) in &u.ranges {
+            if a == 0 || p != t.pml4 || addr < a || addr >= a + l {
+                continue;
+            }
+            if m & UFFD_MODE_MISSING != 0 {
+                return true;
+            }
+            if write && m & UFFD_MODE_WP != 0 {
+                // Present marked leaf -> WP fault; hole with
+                // WP_UNPOPULATED/WP_ASYNC and armed -> WP fault.
+                if leaf_ent(t, addr).is_some_and(|ent| rd64(ent) & UFFD_WP != 0) {
+                    return true;
+                }
+                if m & UFFD_WP_ARMED != 0
+                    && u.features & (UFFD_FEAT_WP_UNPOP | UFFD_FEAT_WP_ASYNC) != 0
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The #PF route: true when the fault was resolved in place
+/// (WP_ASYNC — the caller re-runs the faulting instruction);
+/// false when nothing matched. A MISSING match posts a pagefault
+/// event and sleeps the faulter instead of raising SIGSEGV
+/// (WaitOn::Uffd — faulting ctx parked in t.ctx, fault page in
+/// wait_ptr). The resolver's UFFDIO_* wakes it to re-run.
+/// Diverges via block_switch on a park; MAPERR only. A full ring
+/// falls through to SIGSEGV rather than deadlock. A WP-only range
+/// never catches a missing fault (its pages fault WP only when
+/// present) — except with WP_UNPOPULATED/WP_ASYNC negotiated: a
+/// WRITE fault on a hole inside an armed WP range posts a WP
+/// event (flags WRITE|WP); with WP_ASYNC the fault is resolved in
+/// place (fresh zero page, writable) instead of parking.
+fn uffd_fault(t: &mut Task, addr: u64, write: bool, ctx: &mut UCtx) -> bool {
+    let page = addr & !0xfff;
+    // Classify first: MISSING wins over WP-unpopulated (a range
+    // registered both ways reports a plain missing fault — the WP
+    // fault only fires once the page exists).
+    let (miss, wp_unpop) = {
+        let us = uffds();
+        let mut miss = None;
+        let mut wp_unpop = None;
+        for (i, s) in us.iter().enumerate() {
+            let Some(u) = s.as_ref() else { continue };
+            for &(a, l, p, m) in &u.ranges {
+                if a == 0 || p != t.pml4 || addr < a || addr >= a + l {
+                    continue;
+                }
+                if m & UFFD_MODE_MISSING != 0 && miss.is_none() {
+                    miss = Some(i);
+                }
+                if write
+                    && m & UFFD_MODE_WP != 0
+                    && m & UFFD_WP_ARMED != 0
+                    && u.features & (UFFD_FEAT_WP_UNPOP | UFFD_FEAT_WP_ASYNC) != 0
+                    && wp_unpop.is_none()
+                {
+                    wp_unpop = Some(i);
+                }
+            }
+        }
+        (miss, wp_unpop)
+    };
+    if let Some(i) = miss {
+        let (ev_addr, ptid) = {
+            let us = uffds();
+            let u = us[i].as_ref().unwrap();
+            (uffd_ev_addr(u, addr), uffd_ev_ptid(u, t))
+        };
+        let ev = UffdEv {
+            kind: 0,
+            x: write as u64,
+            y: ev_addr,
+            z: ptid,
+        };
+        uffd_park(t, i, ev, page, ctx);
+        return false;
+    }
+    let Some(i) = wp_unpop else {
+        return false;
+    };
+    let (ev_addr, ptid, is_async) = {
+        let us = uffds();
+        let u = us[i].as_ref().unwrap();
+        (
+            uffd_ev_addr(u, addr),
+            uffd_ev_ptid(u, t),
+            u.features & UFFD_FEAT_WP_ASYNC != 0,
+        )
+    };
+    let ev = UffdEv {
+        kind: 0,
+        x: UFFD_PF_WRITE | UFFD_PF_WP,
+        y: ev_addr,
+        z: ptid,
+    };
+    if is_async {
+        // Post, then resolve in place: a fresh zero page, writable
+        // — the protection is un-set, the write proceeds on
+        // re-run. A full ring falls through to SIGSEGV (same
+        // policy as a missing fault with a full ring); an
+        // allocation failure parks the faulter so the monitor can
+        // still resolve it.
+        if !uffd_post(i, ev) {
+            return false;
+        }
+        uffd_ev_wake(i);
+        if map_page(t, page, USER | WRITE).is_none() {
+            uffd_park(t, i, ev, page, ctx);
+            return false;
+        }
+        return true;
+    }
+    uffd_park(t, i, ev, page, ctx);
+    false
+}
+
+/// The WP #PF route: a write fault on a present leaf that carries
+/// the UFFD_WP marker inside a WP-registered range posts a
+/// pagefault event with flags WRITE|WP and sleeps the faulter the
+/// same way uffd_fault does. The marker alone is not enough (a
+/// stale marker with no registration falls through to SIGSEGV),
+/// and neither is the registration alone (an unmarked RO page is a
+/// plain protection fault) — both must agree, exactly like
+/// upstream's pte_uffd_wp + vm_userfaultfd_ctx pair. Returns true
+/// when WP_ASYNC resolved the fault in place (marker cleared,
+/// WRITE restored — the caller re-runs the faulting write);
+/// false when nothing matched. A full ring falls through to
+/// SIGSEGV, same as the missing route.
+fn uffd_wp_fault(t: &mut Task, addr: u64, ctx: &mut UCtx) -> bool {
+    let Some(ent) = leaf_ent(t, addr) else {
+        return false;
+    };
+    let e = rd64(ent);
+    if e & WRITE != 0 || e & UFFD_WP == 0 {
+        return false;
+    }
+    let page = addr & !0xfff;
+    let found = {
+        let us = uffds();
+        us.iter().position(|s| {
+            s.as_ref().is_some_and(|u| {
+                u.ranges.iter().any(|&(a, l, p, m)| {
+                    a != 0 && p == t.pml4 && m & UFFD_MODE_WP != 0 && addr >= a && addr < a + l
+                })
+            })
+        })
+    };
+    let Some(i) = found else {
+        return false;
+    };
+    let (ev_addr, ptid, is_async) = {
+        let us = uffds();
+        let u = us[i].as_ref().unwrap();
+        (
+            uffd_ev_addr(u, addr),
+            uffd_ev_ptid(u, t),
+            u.features & UFFD_FEAT_WP_ASYNC != 0,
+        )
+    };
+    let ev = UffdEv {
+        kind: 0,
+        x: UFFD_PF_WRITE | UFFD_PF_WP,
+        y: ev_addr,
+        z: ptid,
+    };
+    if is_async {
+        if !uffd_post(i, ev) {
+            return false;
+        }
+        uffd_ev_wake(i);
+        // Un-set the protection in place: clear the marker and
+        // restore WRITE where the VMA is writable, then the
+        // faulting write re-runs and lands.
+        if let Some(ent) = leaf_ent(t, addr) {
+            let e = rd64(ent);
+            if e & USER != 0 {
+                let mut ne = e & !UFFD_WP;
+                if range_has_write(t, addr) {
+                    ne |= WRITE;
+                }
+                wr64(ent, ne);
+            }
+        }
+        flush_tlb();
+        return true;
+    }
+    uffd_park(t, i, ev, page, ctx);
+    false
+}
+
+/// Wake faulters parked on ANY uffd object whose fault page lies
+/// in [va0, va1) of mm `pml4` — POISON/MOVE wake faulters that
+/// are not parked on the ioctl's own object (the monitor's object
+/// and the faulter's object differ whenever the range was
+/// registered through a forked child object). The woken task
+/// re-runs its faulting insn into the new disposition (SIGBUS
+/// for a poisoned page, a fresh missing event for a moved-away
+/// source page).
+fn uffd_wake_mm_range(pml4: u64, va0: u64, va1: u64) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state == TaskState::Blocked
+            && t.pml4 == pml4
+            && matches!(t.wait_on, WaitOn::Uffd(_))
+            && t.wait_ptr >= va0
+            && t.wait_ptr < va1
+        {
+            t.wait_on = WaitOn::None;
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// read(uffd): each event is the 32-byte uffd_msg — event at 0
+/// (0x12 PAGEFAULT, 0x13 FORK, 0x14 REMAP, 0x15 REMOVE, 0x16
+/// UNMAP), arg.pagefault.flags at 8 (bit0 = write fault, bit1 =
+/// WP fault), address at 16, ptid at 24 (0 unless THREAD_ID was
+/// negotiated); fork ufd at 8; remap from/to/len at 8/16/24;
+/// unmap/remove start/end at 8/16. Empty + nonblock -> EAGAIN;
+/// empty + block arms UffdRead.
 fn uffd_read(ctx: &mut UCtx, i: usize, buf: u64, len: u64, nb: bool) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     if len < 32 {
@@ -68642,7 +69203,7 @@ fn uffd_read(ctx: &mut UCtx, i: usize, buf: u64, len: u64, nb: bool) -> u64 {
         while u.ev_r != u.ev_w && n + 32 <= len {
             let e = u.ev[(u.ev_r % 16) as usize];
             u.ev_r += 1;
-            let msg = [0u64, e >> 63 & 1, e & 0x7fff_ffff_ffff_f000, 0];
+            let msg = uffd_msg_of(&e);
             // SAFETY: buf is a validated writable window under the
             // current cr3; msg is a 32-byte stack source.
             unsafe {
@@ -68669,16 +69230,35 @@ fn uffd_read(ctx: &mut UCtx, i: usize, buf: u64, len: u64, nb: bool) -> u64 {
     block_switch();
 }
 
+/// How a blocked faulter's page gets resolved.
+enum UffdFill {
+    /// UFFDIO_COPY: copy 4096 bytes from the monitor's src; the
+    /// bool is COPY_MODE_WP — leave the page write-protected.
+    Copy(u64, bool),
+    /// UFFDIO_ZEROPAGE: install a zero page.
+    Zero,
+    /// UFFDIO_CONTINUE with MODE_WP: install a zero page (fresh
+    /// faulters) or just mark the page (already-present faulters)
+    /// write-protected on the fly, and wake.
+    ContWp,
+}
+
 /// Map+fill one faulter page: phys backing goes into the FAULER's
 /// pml4 (map_page takes the task), content through the frame alias.
-fn uffd_fill(i: usize, va0: u64, va1: u64, src: u64, zero: bool, wake: bool) -> u64 {
+/// Returns bytes filled (COPY/ZEROPAGE) or freshly mapped
+/// (CONTINUE+WP); EEXIST when every matching faulter sits on a
+/// WP-present page — COPY/ZEROPAGE cannot resolve a WP fault, the
+/// monitor must UFFDIO_WRITEPROTECT-clear it (host-verified).
+/// Iterate parked faulters, not pages: only a page a task is
+/// blocked on can be resolved, and a huge registered range must
+/// not turn one ioctl into a len/4096-step task-table scan on a
+/// non-preemptible CPU.
+fn uffd_fill(i: usize, va0: u64, va1: u64, fill: &UffdFill, wake: bool) -> u64 {
     const ENOMEM_: u64 = (-12i64) as u64;
-    // Iterate parked faulters, not pages: only a page a task is
-    // blocked on can be resolved, and a huge registered range must
-    // not turn one ioctl into a len/4096-step task-table scan on a
-    // non-preemptible CPU.
+    const EEXIST_: u64 = (-17i64) as u64;
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let mut done = 0u64;
+    let mut eexist = false;
     for s in tasks.iter_mut() {
         let Some(ft) = s.as_mut() else { continue };
         if ft.state != TaskState::Blocked
@@ -68689,26 +69269,99 @@ fn uffd_fill(i: usize, va0: u64, va1: u64, src: u64, zero: bool, wake: bool) -> 
             continue;
         }
         let pos = ft.wait_ptr;
-        let Some(phys) = map_page(ft, pos, USER | WRITE) else {
-            return if done > 0 { done } else { ENOMEM_ };
-        };
-        let dst_kva = crate::mm::pmap(phys) as *mut u8;
-        if zero {
-            // SAFETY: `pmap(phys)` addresses the fresh frame in supervisor physmap space
-            // (never aliasing compat `PML4[0]` or faulting above the identity map).
-            unsafe { core::ptr::write_bytes(dst_kva, 0, 4096) };
-        } else {
-            unsafe {
-                core::ptr::copy_nonoverlapping((src + (pos - va0)) as *const u8, dst_kva, 4096)
-            };
-        }
-        done += 4096;
-        if wake {
-            ft.wait_on = WaitOn::None;
-            ft.state = TaskState::Runnable;
+        let marked = leaf_ent(ft, pos).is_some_and(|ent| rd64(ent) & UFFD_WP != 0);
+        match fill {
+            UffdFill::ContWp => {
+                if marked {
+                    // A WP fault: the page is already protected —
+                    // waking re-faults it (like WAKE), nothing to map.
+                    if wake {
+                        ft.wait_on = WaitOn::None;
+                        ft.state = TaskState::Runnable;
+                    }
+                    continue;
+                }
+                let present = leaf_ent(ft, pos).is_some();
+                if !present {
+                    let Some(phys) = map_page(ft, pos, USER | WRITE) else {
+                        return if done > 0 { done } else { ENOMEM_ };
+                    };
+                    let dst_kva = crate::mm::pmap(phys) as *mut u8;
+                    // SAFETY: `pmap(phys)` addresses the fresh frame
+                    // in supervisor physmap space (never aliasing
+                    // compat `PML4[0]` or faulting above the
+                    // identity map).
+                    unsafe { core::ptr::write_bytes(dst_kva, 0, 4096) };
+                    done += 4096;
+                }
+                // Mark write-protected on the fly — fresh or already
+                // present, the content is never touched here.
+                if let Some(ent) = leaf_ent(ft, pos) {
+                    let e = rd64(ent);
+                    if e & USER != 0 {
+                        wr64(ent, (e & !WRITE) | UFFD_WP);
+                    }
+                }
+                if wake {
+                    ft.wait_on = WaitOn::None;
+                    ft.state = TaskState::Runnable;
+                }
+            }
+            _ => {
+                if marked {
+                    // COPY/ZEROPAGE on a WP-present page: upstream
+                    // EEXIST — the wrong ioctl for a WP fault.
+                    eexist = true;
+                    continue;
+                }
+                let Some(phys) = map_page(ft, pos, USER | WRITE) else {
+                    return if done > 0 { done } else { ENOMEM_ };
+                };
+                let dst_kva = crate::mm::pmap(phys) as *mut u8;
+                let mut wp_after = false;
+                match fill {
+                    UffdFill::Zero => {
+                        // SAFETY: `pmap(phys)` addresses the fresh
+                        // frame in supervisor physmap space (never
+                        // aliasing compat `PML4[0]` or faulting above
+                        // the identity map).
+                        unsafe { core::ptr::write_bytes(dst_kva, 0, 4096) };
+                    }
+                    UffdFill::Copy(src, wp) => {
+                        wp_after = *wp;
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                (*src + (pos - va0)) as *const u8,
+                                dst_kva,
+                                4096,
+                            )
+                        }
+                    }
+                    UffdFill::ContWp => unreachable!(),
+                }
+                if wp_after {
+                    if let Some(ent) = leaf_ent(ft, pos) {
+                        let e = rd64(ent);
+                        if e & USER != 0 {
+                            wr64(ent, (e & !WRITE) | UFFD_WP);
+                        }
+                    }
+                }
+                done += 4096;
+                if wake {
+                    ft.wait_on = WaitOn::None;
+                    ft.state = TaskState::Runnable;
+                }
+            }
         }
     }
-    done
+    if done > 0 {
+        done
+    } else if eexist {
+        EEXIST_
+    } else {
+        0
+    }
 }
 
 /// Wake faulters on uffd i whose fault page lies in [va0, va1):
@@ -68729,7 +69382,317 @@ fn uffd_wake_range(i: usize, va0: u64, va1: u64) {
     }
 }
 
+/// Is va inside any VMA of t (writable or not)? A present user
+/// page with no covering VMA can only be a uffd-populated page:
+/// sys_munmap zaps the PTEs, so no stale mapping survives there,
+/// and COPY/CONTINUE map the hole page USER|WRITE before marking
+/// it. Clearing its WP marker must restore WRITE, or the retry
+/// faults as a plain protection fault and dies with SIGSEGV.
+fn range_has_vma(t: &Task, va: u64) -> bool {
+    t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, _)| va >= lo && va < hi)
+}
+
+/// Is va inside a writable VMA of t? The WRITEPROTECT-clear
+/// restore rule — a page whose VMA mprotect dropped to PROT_READ
+/// stays read-only once its marker is gone (upstream restores the
+/// VMA's page_prot, same outcome).
+fn range_has_write(t: &Task, va: u64) -> bool {
+    t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| va >= lo && va < hi && fl & RNG_W != 0)
+}
+
+/// Set (wp=true) or clear (wp=false) the WP marker on every present
+/// user leaf in [start,end) of t's address space. Setting clears
+/// WRITE so the next write faults; clearing restores WRITE where
+/// the VMA is writable, and where there is no VMA at all (a hole
+/// page only exists because uffd machinery populated it writable,
+/// so the retry must land). A VMA-backed read-only page stays
+/// read-only. Absent pages are untouched (without WP_UNPOPULATED,
+/// a hole stays unprotected until it is populated). VMA flags are
+/// never touched — the VMA stays writable, only the PTE is
+/// read-only, exactly like upstream.
+fn uffd_wp_apply(t: &mut Task, start: u64, end: u64, wp: bool) {
+    let mut va = start;
+    while va < end {
+        if let Some(ent) = leaf_ent(t, va) {
+            let e = rd64(ent);
+            if e & USER != 0 {
+                if wp {
+                    wr64(ent, (e & !WRITE) | UFFD_WP);
+                } else if e & UFFD_WP != 0 {
+                    let mut ne = e & !UFFD_WP;
+                    if !range_has_vma(t, va) || range_has_write(t, va) {
+                        ne |= WRITE;
+                    }
+                    wr64(ent, ne);
+                }
+            }
+        }
+        va += PAGE;
+    }
+    flush_tlb();
+}
+
+/// Is [start,end) wholly covered by uffd i's ranges carrying every
+/// bit of `mode`? Adjacent entries combine; the owner mm is
+/// irrelevant here — COPY/ZEROPAGE/WRITEPROTECT/CONTINUE act on the
+/// range-owner's mm, and the monitor is a separate process (the
+/// original COPY design).
+fn uffd_covered(i: usize, start: u64, end: u64, mode: u8) -> bool {
+    let us = uffds();
+    let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
+        return false;
+    };
+    let mut cur = start;
+    while cur < end {
+        let mut adv = cur;
+        for &(a, l, _, m) in &u.ranges {
+            if a != 0 && m & mode == mode && a <= cur && a + l > adv {
+                adv = a + l;
+            }
+        }
+        if adv == cur {
+            return false;
+        }
+        cur = adv;
+    }
+    true
+}
+
+/// Drop [start,end) out of one range entry, splitting a middle cut
+/// into two entries when a free slot exists; a middle cut with no
+/// free slot drops the whole entry rather than leaving a stale
+/// half-registration. Returns true when the entry changed.
+fn uffd_trim_range(ranges: &mut [(u64, u64, u64, u8); 8], idx: usize, start: u64, end: u64) -> bool {
+    let (a, l, p, m) = ranges[idx];
+    if a == 0 || start >= a + l || a >= end {
+        return false;
+    }
+    let s = start.max(a);
+    let e = end.min(a + l);
+    if s <= a && e >= a + l {
+        ranges[idx] = (0, 0, 0, 0);
+    } else if s <= a {
+        ranges[idx] = (e, a + l - e, p, m);
+    } else if e >= a + l {
+        ranges[idx] = (a, s - a, p, m);
+    } else if let Some(free) = ranges.iter().position(|&(x, _, _, _)| x == 0) {
+        ranges[idx] = (a, s - a, p, m);
+        ranges[free] = (e, a + l - e, p, m);
+    } else {
+        ranges[idx] = (0, 0, 0, 0);
+    }
+    true
+}
+
+/// A VMA removal dropped [lo,hi) from pml4's address space: drop or
+/// trim every uffd range it overlaps (a stale registration would
+/// post events for a VMA that no longer exists), post
+/// UFFD_EVENT_UNMAP for each intersection when the object negotiated
+/// EVENT_UNMAP, and wake faulters parked on the gone pages so they
+/// re-fault to SIGSEGV. Called from sys_munmap, brk shrink,
+/// mmap MAP_FIXED and both mremap removal paths.
+fn uffd_unmap_range(pml4: u64, lo: u64, hi: u64) {
+    let mut posts: [(usize, u64, u64); 8] = [(0, 0, 0); 8];
+    let mut nposts = 0usize;
+    let mut wake = [false; 8];
+    {
+        let us = uffds();
+        for (i, s) in us.iter_mut().enumerate() {
+            let Some(u) = s.as_mut() else {
+                continue;
+            };
+            for idx in 0..8 {
+                let (a, l, p, _) = u.ranges[idx];
+                if a == 0 || p != pml4 || lo >= a + l || a >= hi {
+                    continue;
+                }
+                let s = lo.max(a);
+                let e = hi.min(a + l);
+                if u.features & UFFD_FEAT_UNMAP != 0 && nposts < 8 {
+                    posts[nposts] = (i, s, e);
+                    nposts += 1;
+                }
+                uffd_trim_range(&mut u.ranges, idx, lo, hi);
+                wake[i] = true;
+            }
+        }
+    }
+    for &(i, s, e) in &posts[..nposts] {
+        uffd_post(i, UffdEv { kind: 2, x: s, y: e, z: 0 });
+        uffd_ev_wake(i);
+    }
+    for (i, &w) in wake.iter().enumerate() {
+        if w {
+            uffd_wake_range(i, lo, hi);
+        }
+    }
+    // A recycled VA must not SIGBUS a fresh mapping.
+    uffd_poison_trim(pml4, lo, hi);
+}
+
+/// A mremap move relocated [old_addr, old_end) to [dst,
+/// dst+new_len): the registrations move with the VMA instead of
+/// dying. Per object: with EVENT_REMAP negotiated, every entry
+/// overlapping the old span is relocated (a fully-covered entry
+/// moves whole and stretches to new_len so the grown tail stays
+/// registered; a partially-overlapping entry keeps its unmoved
+/// part and gains a new entry for the moved part, dropping the
+/// moved part when no free slot exists) and one UFFD_EVENT_REMAP
+/// {from=old_addr, to=dst, len=new_len} is posted. Without the
+/// feature the old run-570 behavior stands: the registration
+/// dies with an UNMAP event. Poison spans relocate the same way
+/// (contained ones move; partial ones keep poison only on the
+/// unmoved part). Called from sys_mremap's move path, after the
+/// pages moved and before the ledger rewrite.
+fn uffd_remap_range(pml4: u64, old_addr: u64, old_end: u64, dst: u64, new_len: u64) {
+    let mut remap_posts: [usize; 8] = [0; 8];
+    let mut nremap = 0usize;
+    let mut unmap_posts: [(usize, u64, u64); 8] = [(0, 0, 0); 8];
+    let mut nunmap = 0usize;
+    let mut wake = [false; 8];
+    {
+        let us = uffds();
+        for (i, s) in us.iter_mut().enumerate() {
+            let Some(u) = s.as_mut() else {
+                continue;
+            };
+            for idx in 0..8 {
+                let (a, l, p, m) = u.ranges[idx];
+                if a == 0 || p != pml4 || old_addr >= a + l || a >= old_end {
+                    continue;
+                }
+                let s = old_addr.max(a);
+                let e = old_end.min(a + l);
+                if u.features & UFFD_FEAT_REMAP != 0 {
+                    // Relocate the moved intersection.
+                    let nstart = dst + (s - old_addr);
+                    let nlen = if s == old_addr && e == old_end {
+                        new_len
+                    } else {
+                        e - s
+                    };
+                    if s <= a && e >= a + l {
+                        u.ranges[idx] = (nstart, nlen, p, m);
+                    } else {
+                        uffd_trim_range(&mut u.ranges, idx, s, e);
+                        if let Some(free) =
+                            u.ranges.iter().position(|&(x, _, _, _)| x == 0)
+                        {
+                            u.ranges[free] = (nstart, nlen, p, m);
+                        }
+                        // No free slot: the moved part loses its
+                        // registration (documented; same fallback
+                        // as uffd_trim_range's middle cut).
+                    }
+                    if !remap_posts[..nremap].contains(&i) && nremap < 8 {
+                        remap_posts[nremap] = i;
+                        nremap += 1;
+                    }
+                } else {
+                    if u.features & UFFD_FEAT_UNMAP != 0 && nunmap < 8 {
+                        unmap_posts[nunmap] = (i, s, e);
+                        nunmap += 1;
+                    }
+                    uffd_trim_range(&mut u.ranges, idx, old_addr, old_end);
+                }
+                wake[i] = true;
+            }
+        }
+    }
+    for &i in &remap_posts[..nremap] {
+        uffd_post(
+            i,
+            UffdEv {
+                kind: 3,
+                x: old_addr,
+                y: dst,
+                z: new_len,
+            },
+        );
+        uffd_ev_wake(i);
+    }
+    for &(i, s, e) in &unmap_posts[..nunmap] {
+        uffd_post(i, UffdEv { kind: 2, x: s, y: e, z: 0 });
+        uffd_ev_wake(i);
+    }
+    for (i, &w) in wake.iter().enumerate() {
+        if w {
+            uffd_wake_range(i, old_addr, old_end);
+        }
+    }
+    // Poison spans move with the VMA (contained) or keep poison
+    // only on the unmoved part (partial).
+    let tab = uffd_poison();
+    for e in tab.iter_mut() {
+        if e.0 != pml4 || e.2 == 0 || old_addr >= e.1 + e.2 || e.1 >= old_end {
+            continue;
+        }
+        let s = old_addr.max(e.1);
+        let en = old_end.min(e.1 + e.2);
+        if s <= e.1 && en >= e.1 + e.2 {
+            e.1 = dst + (s - old_addr);
+        } else {
+            // Partial: trim the moved part out of the span; the
+            // moved part loses its poison (same rule as the
+            // registration fallback above).
+            if s <= e.1 {
+                let ne = e.1 + e.2 - en;
+                e.1 = en;
+                e.2 = ne;
+            } else {
+                e.2 = s - e.1;
+            }
+        }
+    }
+}
+
+/// madvise(MADV_REMOVE) dropped [start,end) of pml4's address
+/// space: the pages are gone but the registrations stay (a later
+/// access re-faults as missing), and every object that negotiated
+/// EVENT_REMOVE gets a UFFD_EVENT_REMOVE {start,end} per
+/// intersection. Parked faulters wake to re-fault. Called from
+/// sys_madvise's MADV_REMOVE arm.
+fn uffd_remove_range(pml4: u64, start: u64, end: u64) {
+    let mut posts: [(usize, u64, u64); 8] = [(0, 0, 0); 8];
+    let mut nposts = 0usize;
+    {
+        let us = uffds();
+        for i in 0..8 {
+            let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            if u.features & UFFD_FEAT_REMOVE == 0 {
+                continue;
+            }
+            for &(a, l, p, _) in &u.ranges {
+                if a == 0 || p != pml4 || start >= a + l || a >= end {
+                    continue;
+                }
+                if nposts < 8 {
+                    posts[nposts] = (i, start.max(a), end.min(a + l));
+                    nposts += 1;
+                }
+            }
+        }
+    }
+    for &(i, s, e) in &posts[..nposts] {
+        uffd_post(i, UffdEv { kind: 4, x: s, y: e, z: 0 });
+        uffd_ev_wake(i);
+    }
+    uffd_wake_mm_range(pml4, start, end);
+    uffd_poison_trim(pml4, start, end);
+}
+
 /// The UFFDIO_* surface — sys_ioctl gates these on FdKind::Uffd.
+/// ioctl numbers are the uapi values (host-verified):
+/// API 0xC018AA3F, REGISTER 0xC020AA00, UNREGISTER 0x8010AA01,
+/// WAKE 0x8010AA02, COPY 0xC028AA03, ZEROPAGE 0xC020AA04,
+/// MOVE 0xC028AA05, WRITEPROTECT 0xC018AA06, CONTINUE 0xC020AA07,
+/// POISON 0xC020AA08.
 pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
     const EAGAIN_: u64 = (-11i64) as u64;
     const ENOMEM_: u64 = (-12i64) as u64;
@@ -68739,6 +69702,10 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
     const UFFDIO_WAKE: u64 = 0x8010_AA02;
     const UFFDIO_COPY: u64 = 0xC028_AA03;
     const UFFDIO_ZEROPAGE: u64 = 0xC020_AA04;
+    const UFFDIO_MOVE: u64 = 0xC028_AA05;
+    const UFFDIO_WRITEPROTECT: u64 = 0xC018_AA06;
+    const UFFDIO_CONTINUE: u64 = 0xC020_AA07;
+    const UFFDIO_POISON: u64 = 0xC020_AA08;
     match req {
         UFFDIO_API => {
             if !range_ok(arg, 24) {
@@ -68749,14 +69716,28 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
             if api != 0xAA {
                 return EINVAL;
             }
+            // SAFETY: arg is a validated user window.
+            let req_feat = unsafe { (arg as *const u64).add(1).read() };
+            // Upstream rejects features the kernel doesn't support
+            // (the MISSING_HUGETLBFS probe pattern); the requested
+            // subset is stored on the object and gates fork/unmap
+            // events, while the reply carries the full supported set.
+            if req_feat & !UFFD_FEATURES != 0 {
+                return EINVAL;
+            }
+            let us = uffds();
+            let Some(u) = us.get_mut(i).and_then(|s| s.as_mut()) else {
+                return EBADF;
+            };
+            u.features = req_feat;
             if !range_ok_w(arg, 24) {
                 return EFAULT;
             }
             // SAFETY: validated writable window; uffdio_api{api,
             // features, ioctls} is three qwords.
             unsafe {
-                (arg as *mut u64).add(1).write(0);
-                (arg as *mut u64).add(2).write(UFFD_IOCTLS);
+                (arg as *mut u64).add(1).write(UFFD_FEATURES);
+                (arg as *mut u64).add(2).write(UFFD_IOCTLS_API);
             }
             0
         }
@@ -68772,37 +69753,83 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                     (arg as *const u64).add(2).read(),
                 )
             };
-            if mode != 1
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if mode & !0x7 != 0
+                || mode == 0
+                || mode & UFFD_MODE_MINOR as u64 != 0
                 || len == 0
                 || !len.is_multiple_of(4096)
                 || !start.is_multiple_of(4096)
                 || start == 0
-                || start
-                    .checked_add(len)
-                    .is_none_or(|end| end > crate::elf::USER_VA_HI)
+                || end > crate::elf::USER_VA_HI
             {
                 return EINVAL;
             }
             let us = uffds();
+            if us.get(i).and_then(|s| s.as_ref()).is_none() {
+                return EBADF;
+            }
+            // A VMA belongs to at most one uffd object (upstream's
+            // vm_userfaultfd_ctx rule): any overlap with another
+            // object's range for this mm is EINVAL.
+            for (oi, s) in us.iter().enumerate() {
+                if oi == i {
+                    continue;
+                }
+                let Some(o) = s.as_ref() else { continue };
+                if o.ranges.iter().any(|&(a, l, p, _)| {
+                    a != 0 && p == t.pml4 && start < a + l && a < end
+                }) {
+                    return EINVAL;
+                }
+            }
             let Some(u) = us.get_mut(i).and_then(|s| s.as_mut()) else {
                 return EBADF;
             };
-            if u.ranges
-                .iter()
-                .any(|&(a, l, _)| a != 0 && start < a + l && a < start + len)
-            {
-                return EINVAL; // overlapping registration
+            for r in u.ranges.iter_mut() {
+                if r.0 != 0 && start < r.0 + r.1 && r.0 < end {
+                    if r.2 != t.pml4 {
+                        // Another mm's range on this object — the
+                        // object monitors several mms, no clash.
+                        continue;
+                    }
+                    // Same-mm containment merges mode bits into the
+                    // existing entry (MISSING then WP on one range
+                    // is a single registration upstream); partial
+                    // overlap is EINVAL.
+                    if start >= r.0 && end <= r.0 + r.1 {
+                        r.3 |= mode as u8;
+                        if mode & UFFD_MODE_WP as u64 != 0 {
+                            r.3 |= UFFD_WP_ARMED;
+                        }
+                        if !range_ok_w(arg, 32) {
+                            return EFAULT;
+                        }
+                        // SAFETY: validated writable window — ioctls
+                        // mask out at +24, past {range, mode}.
+                        unsafe { (arg as *mut u64).add(3).write(UFFD_IOCTLS_RANGE) };
+                        return 0;
+                    }
+                    return EINVAL;
+                }
             }
-            let Some(free) = u.ranges.iter().position(|&(a, _, _)| a == 0) else {
+            let Some(free) = u.ranges.iter().position(|&(a, _, _, _)| a == 0) else {
                 return ENOMEM_;
             };
-            u.ranges[free] = (start, len, t.pml4);
+            let armed = if mode & UFFD_MODE_WP as u64 != 0 {
+                UFFD_WP_ARMED
+            } else {
+                0
+            };
+            u.ranges[free] = (start, len, t.pml4, mode as u8 | armed);
             if !range_ok_w(arg, 32) {
                 return EFAULT;
             }
             // SAFETY: validated writable window — ioctls mask out
             // at +24, past {range, mode}.
-            unsafe { (arg as *mut u64).add(3).write(UFFD_IOCTLS) };
+            unsafe { (arg as *mut u64).add(3).write(UFFD_IOCTLS_RANGE) };
             0
         }
         UFFDIO_UNREGISTER => {
@@ -68826,9 +69853,19 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 return EBADF;
             };
             let mut n = 0;
-            for r in u.ranges.iter_mut() {
-                if r.0 != 0 && r.2 == t.pml4 && start < r.0 + r.1 && r.0 < end {
-                    *r = (0, 0, 0);
+            for idx in 0..8 {
+                let (a, l, p, m) = u.ranges[idx];
+                if a == 0 || p != t.pml4 || start >= a + l || a >= end {
+                    continue;
+                }
+                // Unregistering a WP range unprotects its pages:
+                // a stale marker with no registration would SIGSEGV
+                // a writable VMA on every write, with no monitor
+                // left to resolve it.
+                if m & UFFD_MODE_WP != 0 {
+                    uffd_wp_apply(t, start.max(a), end.min(a + l), false);
+                }
+                if uffd_trim_range(&mut u.ranges, idx, start, end) {
                     n += 1;
                 }
             }
@@ -68875,7 +69912,7 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
             if len == 0
                 || !len.is_multiple_of(4096)
                 || !dst.is_multiple_of(4096)
-                || mode & !1 != 0
+                || mode & !3 != 0
                 || dst == 0
                 || dst_end > crate::elf::USER_VA_HI
             {
@@ -68885,19 +69922,29 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 return EFAULT;
             }
             let us = uffds();
-            if us.get(i).and_then(|s| s.as_ref()).is_none() {
+            let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
                 return EBADF;
-            }
-            if us[i]
-                .as_ref()
-                .unwrap()
+            };
+            // MODE_WP maps the page write-protected on the fly, so
+            // it needs a WP-registered covering entry too.
+            let need = UFFD_MODE_MISSING | if mode & 2 != 0 { UFFD_MODE_WP } else { 0 };
+            let any_cover = u
                 .ranges
                 .iter()
-                .all(|&(a, l, _)| a == 0 || dst < a || dst_end > a + l)
-            {
+                .any(|&(a, l, _, _)| a != 0 && dst >= a && dst_end <= a + l);
+            if !any_cover {
                 return EAGAIN_;
             }
-            let n = uffd_fill(i, dst, dst_end, src, false, mode & 1 == 0);
+            if !u.ranges.iter().any(|&(a, l, _, m)| {
+                a != 0 && m & need == need && dst >= a && dst_end <= a + l
+            }) {
+                return EINVAL;
+            }
+            let fill = UffdFill::Copy(src, mode & 2 != 0);
+            let n = uffd_fill(i, dst, dst_end, &fill, mode & 1 == 0);
+            if (n as i64) < 0 {
+                return n; // EEXIST (WP-present page) / ENOMEM
+            }
             if !range_ok_w(arg, 40) {
                 return EFAULT;
             }
@@ -68928,19 +69975,25 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 return EINVAL;
             }
             let us = uffds();
-            if us.get(i).and_then(|s| s.as_ref()).is_none() {
+            let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
                 return EBADF;
-            }
-            if us[i]
-                .as_ref()
-                .unwrap()
+            };
+            let any_cover = u
                 .ranges
                 .iter()
-                .all(|&(a, l, _)| a == 0 || start < a || end > a + l)
-            {
+                .any(|&(a, l, _, _)| a != 0 && start >= a && end <= a + l);
+            if !any_cover {
                 return EAGAIN_;
             }
-            let n = uffd_fill(i, start, end, 0, true, mode & 1 == 0);
+            if !u.ranges.iter().any(|&(a, l, _, m)| {
+                a != 0 && m & UFFD_MODE_MISSING != 0 && start >= a && end <= a + l
+            }) {
+                return EINVAL;
+            }
+            let n = uffd_fill(i, start, end, &UffdFill::Zero, mode & 1 == 0);
+            if (n as i64) < 0 {
+                return n; // EEXIST (WP-present page) / ENOMEM
+            }
             if !range_ok_w(arg, 32) {
                 return EFAULT;
             }
@@ -68948,20 +70001,426 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
             unsafe { (arg as *mut u64).add(3).write(n as i64 as u64) };
             0
         }
+        UFFDIO_WRITEPROTECT => {
+            if !range_ok(arg, 24) {
+                return EFAULT;
+            }
+            let (start, len, mode) = unsafe {
+                (
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
+                )
+            };
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !start.is_multiple_of(4096)
+                || mode & !3 != 0
+                || start == 0
+                || end > crate::elf::USER_VA_HI
+            {
+                return EINVAL;
+            }
+            let us = uffds();
+            if us.get(i).and_then(|s| s.as_ref()).is_none() {
+                return EBADF;
+            }
+            // The range must be WP-registered (any owner mm — the
+            // monitor is a separate process, see the Uffd docs).
+            if !uffd_covered(i, start, end, UFFD_MODE_WP) {
+                return EINVAL;
+            }
+            let set = mode & 1 != 0;
+            // Apply to every owner mm's overlapping WP range.
+            let mut spans: [(u64, u64, u64); 8] = [(0, 0, 0); 8];
+            let mut nspans = 0usize;
+            {
+                let us = uffds();
+                let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
+                    return EBADF;
+                };
+                for &(a, l, p, m) in &u.ranges {
+                    if a == 0 || m & UFFD_MODE_WP == 0 || start >= a + l || a >= end {
+                        continue;
+                    }
+                    if nspans < 8 {
+                        spans[nspans] = (p, start.max(a), end.min(a + l));
+                        nspans += 1;
+                    }
+                }
+            }
+            // Flip the ARMED bit with the protection: setting WP
+            // arms the holes (WP_UNPOPULATED faults fire again),
+            // clearing disarms them (a cleared unpopulated fault
+            // re-runs onto a normally-mapped page instead of
+            // re-posting forever).
+            {
+                let us = uffds();
+                if let Some(u) = us.get_mut(i).and_then(|s| s.as_mut()) {
+                    for r in u.ranges.iter_mut() {
+                        if r.0 != 0
+                            && r.3 & UFFD_MODE_WP != 0
+                            && start < r.0 + r.1
+                            && r.0 < end
+                        {
+                            if set {
+                                r.3 |= UFFD_WP_ARMED;
+                            } else {
+                                r.3 &= !UFFD_WP_ARMED;
+                            }
+                        }
+                    }
+                }
+            }
+            for &(p, s, e) in &spans[..nspans] {
+                uffd_wp_apply_mm(t, p, s, e, set);
+            }
+            // Clearing WP wakes the faulters (unless DONTWAKE);
+            // setting WP wakes nobody (upstream: DONTWAKE is
+            // meaningless with WP=1).
+            if !set && mode & 2 == 0 {
+                uffd_wake_range(i, start, end);
+            }
+            0
+        }
+        UFFDIO_CONTINUE => {
+            if !range_ok(arg, 32) {
+                return EFAULT;
+            }
+            let (start, len, mode) = unsafe {
+                (
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
+                )
+            };
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !start.is_multiple_of(4096)
+                || mode & !3 != 0
+                || start == 0
+                || end > crate::elf::USER_VA_HI
+            {
+                return EINVAL;
+            }
+            let us = uffds();
+            if us.get(i).and_then(|s| s.as_ref()).is_none() {
+                return EBADF;
+            }
+            // The range must be registered (any mode); upstream
+            // CONTINUE resolves minor faults, here it wakes a
+            // blocked faulter, and with MODE_WP additionally maps
+            // the page write-protected on the fly.
+            if !uffd_covered(i, start, end, 0) {
+                return EAGAIN_;
+            }
+            let n = if mode & 2 != 0 {
+                uffd_fill(i, start, end, &UffdFill::ContWp, mode & 1 == 0)
+            } else {
+                uffd_wake_range(i, start, end);
+                0
+            };
+            if (n as i64) < 0 {
+                return n; // ENOMEM from the WP fill
+            }
+            if !range_ok_w(arg, 32) {
+                return EFAULT;
+            }
+            // SAFETY: validated writable window — mapped out at +24.
+            unsafe { (arg as *mut u64).add(3).write(n as i64 as u64) };
+            0
+        }
+        UFFDIO_MOVE => {
+            if !range_ok(arg, 40) {
+                return EFAULT;
+            }
+            let (dst, src, len, mode) = unsafe {
+                (
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
+                    (arg as *const u64).add(3).read_unaligned(),
+                )
+            };
+            let Some(dst_end) = dst.checked_add(len) else {
+                return EINVAL;
+            };
+            let Some(src_end) = src.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !dst.is_multiple_of(4096)
+                || !src.is_multiple_of(4096)
+                || mode & !7 != 0
+                || dst == 0
+                || src == 0
+                || dst_end > crate::elf::USER_VA_HI
+                || src_end > crate::elf::USER_VA_HI
+            {
+                return EINVAL;
+            }
+            // Same mm only (upstream: cross-mm is a TODO) and the
+            // dst must be registered on THIS object — the src need
+            // not be (upstream validate_move_areas checks the dst
+            // ctx only). The owner mm is the dst range's pml4.
+            let owner = {
+                let us = uffds();
+                let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
+                    return EBADF;
+                };
+                let Some(&(_, _, p, _)) = u.ranges.iter().find(|&&(a, l, _, _)| {
+                    a != 0 && dst >= a && dst_end <= a + l
+                }) else {
+                    return EINVAL;
+                };
+                p
+            };
+            // Resolve the owner task (the range-owner's mm, not the
+            // caller's — the monitor is a separate process, like
+            // COPY). ESRCH when the target already exited.
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            let Some(o) = tasks
+                .iter_mut()
+                .filter_map(|s| s.as_mut())
+                .find(|o| o.pml4 == owner)
+            else {
+                return (-3i64) as u64; // ESRCH
+            };
+            // Both spans must be writable VMAs of the owner (same
+            // access flags, both writable — upstream
+            // validate_move_areas); shared-anon segments are out
+            // (upstream: anonymous only, no shmem).
+            let mut v = src;
+            while v < src_end {
+                if !range_has_write(o, v) || !range_has_write(o, v - src + dst) {
+                    return EINVAL;
+                }
+                v += PAGE;
+            }
+            for &(lo, hi, _) in &o.shms[..o.nshms] {
+                if (src < hi && lo < src_end) || (dst < hi && lo < dst_end) {
+                    return EINVAL;
+                }
+            }
+            let allow_holes = mode & 2 != 0;
+            let mut moved = 0u64;
+            let mut sv = src;
+            let mut dv = dst;
+            while sv < src_end {
+                match leaf_ent(o, sv) {
+                    None => {
+                        // Hole: skip with the flag, ENOENT without
+                        // it (upstream's -ENOENT). The dst stays a
+                        // hole; the short move reports EAGAIN below.
+                        if !allow_holes {
+                            flush_tlb();
+                            if !range_ok_w(arg, 40) {
+                                return EFAULT;
+                            }
+                            unsafe {
+                                (arg as *mut u64).add(4).write(moved as i64 as u64)
+                            };
+                            return (-2i64) as u64; // ENOENT
+                        }
+                    }
+                    Some(sent) => {
+                        // A poisoned src page is a hole (its leaf
+                        // is gone); a poisoned dst must refuse the
+                        // move, not silently un-poison it.
+                        if uffd_poisoned(owner, dv) {
+                            flush_tlb();
+                            if !range_ok_w(arg, 40) {
+                                return EFAULT;
+                            }
+                            unsafe {
+                                (arg as *mut u64).add(4).write(moved as i64 as u64)
+                            };
+                            return (-17i64) as u64; // EEXIST
+                        }
+                        if leaf_ent(o, dv).is_some() {
+                            // Mapped dst: EEXIST (upstream).
+                            flush_tlb();
+                            if !range_ok_w(arg, 40) {
+                                return EFAULT;
+                            }
+                            unsafe {
+                                (arg as *mut u64).add(4).write(moved as i64 as u64)
+                            };
+                            return (-17i64) as u64; // EEXIST
+                        }
+                        let se = rd64(sent);
+                        let flags = se & !PHYS_MASK & !IDENT;
+                        let Some(_) = map_page(o, dv, flags) else {
+                            flush_tlb();
+                            if !range_ok_w(arg, 40) {
+                                return EFAULT;
+                            }
+                            unsafe {
+                                (arg as *mut u64).add(4).write(moved as i64 as u64)
+                            };
+                            return ENOMEM_;
+                        };
+                        // SAFETY: both are live user frames; pmap
+                        // is the physmap base — PAGE bytes each
+                        // side. The src frame is freed by the
+                        // unmap below, so the move is frame-neutral
+                        // (unlike mremap's copy, no extra frame is
+                        // held past the page).
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                crate::mm::pmap(se & PHYS_MASK) as *const u8,
+                                crate::mm::pmap(
+                                    leaf_ent(o, dv).map(|e| rd64(e) & PHYS_MASK).unwrap_or(0),
+                                ) as *mut u8,
+                                PAGE as usize,
+                            )
+                        };
+                        unmap_page(o, sv);
+                        moved += PAGE;
+                    }
+                }
+                sv += PAGE;
+                dv += PAGE;
+            }
+            flush_tlb();
+            // Wake the dst faulters (unless DONTWAKE) and the src
+            // faulters (their page is gone — they re-fault into a
+            // fresh missing event or SIGSEGV, never hang).
+            if mode & 1 == 0 {
+                uffd_wake_range(i, dst, dst_end);
+            }
+            uffd_wake_mm_range(owner, src, src_end);
+            if !range_ok_w(arg, 40) {
+                return EFAULT;
+            }
+            unsafe { (arg as *mut u64).add(4).write(moved as i64 as u64) };
+            if moved != len {
+                // Short move (holes skipped): EAGAIN, like the man
+                // page's "bytes moved != len" rule.
+                return EAGAIN_;
+            }
+            0
+        }
+        UFFDIO_POISON => {
+            if !range_ok(arg, 32) {
+                return EFAULT;
+            }
+            let (start, len, mode) = unsafe {
+                (
+                    (arg as *const u64).read_unaligned(),
+                    (arg as *const u64).add(1).read_unaligned(),
+                    (arg as *const u64).add(2).read_unaligned(),
+                )
+            };
+            let Some(end) = start.checked_add(len) else {
+                return EINVAL;
+            };
+            if len == 0
+                || !len.is_multiple_of(4096)
+                || !start.is_multiple_of(4096)
+                || mode & !1 != 0
+                || start == 0
+                || end > crate::elf::USER_VA_HI
+            {
+                return EINVAL;
+            }
+            // The range must be registered on this object (any
+            // mode — upstream checks the ctx, not the mode) and
+            // the owner mm is the covering entry's pml4.
+            let owner = {
+                let us = uffds();
+                let Some(u) = us.get(i).and_then(|s| s.as_ref()) else {
+                    return EBADF;
+                };
+                let Some(&(_, _, p, _)) = u.ranges.iter().find(|&&(a, l, _, _)| {
+                    a != 0 && start >= a && end <= a + l
+                }) else {
+                    return EINVAL;
+                };
+                p
+            };
+            // Reserve the poison span BEFORE unmapping: a full
+            // table fails clean (ENOMEM, pages untouched).
+            if !uffd_poison_add(owner, start, end) {
+                return ENOMEM_;
+            }
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            let Some(o) = tasks
+                .iter_mut()
+                .filter_map(|s| s.as_mut())
+                .find(|o| o.pml4 == owner)
+            else {
+                // The target died between the lookup and the
+                // unmap: roll the span back, ESRCH.
+                uffd_poison_trim(owner, start, end);
+                return (-3i64) as u64; // ESRCH
+            };
+            let mut v = start;
+            while v < end {
+                unmap_page(o, v);
+                v += PAGE;
+            }
+            flush_tlb();
+            // Wake parked faulters unless DONTWAKE: they re-fault
+            // into SIGBUS (the poison check runs before the uffd
+            // route in fault_signal).
+            if mode & 1 == 0 {
+                uffd_wake_mm_range(owner, start, end);
+            }
+            if !range_ok_w(arg, 32) {
+                return EFAULT;
+            }
+            // SAFETY: validated writable window — updated out at +24.
+            unsafe { (arg as *mut u64).add(3).write(len as i64 as u64) };
+            0
+        }
         _ => EINVAL,
+    }
+}
+
+/// Apply a WP set/clear to one mm's span: the caller's own mm goes
+/// through the caller's Task; any other mm is found by pml4 scan
+/// (CLONE_VM siblings share the PTEs, so the first match covers
+/// them all). A dead mm (no task left) is skipped — its pages are
+/// gone with it.
+fn uffd_wp_apply_mm(caller: &mut Task, pml4: u64, start: u64, end: u64, wp: bool) {
+    if pml4 == caller.pml4 {
+        uffd_wp_apply(caller, start, end, wp);
+        return;
+    }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(o) = s.as_mut() else { continue };
+        if o.pml4 == pml4 {
+            uffd_wp_apply(o, start, end, wp);
+            return;
+        }
     }
 }
 
 /// Last member of an mm dies: its registered ranges die with it —
 /// otherwise a recycled pml4 frame would alias a dead task's window
-/// onto an innocent newcomer.
+/// onto an innocent newcomer. Its poison spans die too, for the
+/// same reason (a recycled VA must not SIGBUS a fresh mapping).
 fn uffd_drop_mm(pml4: u64) {
     for s in uffds().iter_mut() {
         let Some(u) = s.as_mut() else { continue };
         for r in u.ranges.iter_mut() {
             if r.2 == pml4 {
-                *r = (0, 0, 0);
+                *r = (0, 0, 0, 0);
             }
+        }
+    }
+    for e in uffd_poison().iter_mut() {
+        if e.0 == pml4 {
+            *e = (0, 0, 0);
         }
     }
 }
@@ -68970,8 +70429,32 @@ fn uffd_drop_mm(pml4: u64) {
 /// faulters wake to re-fault into normal disposition.
 fn uffd_release(i: usize) {
     const EIO_: u64 = (-5i64) as u64;
+    // Collect the WP spans first: closing the fd must unprotect
+    // the pages — a stale marker with no object left would SIGSEGV
+    // a writable VMA on every write, with no monitor to resolve it.
+    let mut spans: [(u64, u64, u64); 8] = [(0, 0, 0); 8];
+    let mut nspans = 0usize;
+    if let Some(u) = uffds()[i].as_ref() {
+        for &(a, l, p, m) in &u.ranges {
+            if a != 0 && m & UFFD_MODE_WP != 0 && nspans < 8 {
+                spans[nspans] = (p, a, a + l);
+                nspans += 1;
+            }
+        }
+    }
     uffds()[i] = None;
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for &(p, s, e) in &spans[..nspans] {
+        for slot in tasks.iter_mut() {
+            let Some(t) = slot.as_mut() else { continue };
+            if t.pml4 == p {
+                // CLONE_VM siblings share the PTEs — one pass per
+                // mm covers them all.
+                uffd_wp_apply(t, s, e, false);
+                break;
+            }
+        }
+    }
     for s in tasks.iter_mut() {
         let Some(t) = s.as_mut() else { continue };
         if t.state != TaskState::Blocked {
@@ -68985,6 +70468,222 @@ fn uffd_release(i: usize) {
             t.wait_on = WaitOn::None;
             t.state = TaskState::Runnable;
         }
+    }
+}
+
+/// fork() with EVENT_FORK: for each uffd of the parent that
+/// negotiated UFFD_FEATURE_EVENT_FORK and holds ranges on the
+/// parent's mm, mint a fresh object for the child (same ranges
+/// re-keyed to the child's pml4, same features), rebind the child's
+/// inherited fds onto it (private fd table only — a CLONE_FILES
+/// table can't distinguish parent from child), and post
+/// UFFD_EVENT_FORK with a fresh CLOEXEC fd for the child's object
+/// to the parent's ring. Objects WITHOUT the feature get their
+/// WP markers stripped from the child's copied PTEs instead:
+/// fork_address_space copies leaf flags verbatim, and a marker
+/// with no registration would SIGSEGV the child's writable VMA
+/// (upstream self-heals the same case via the VMA's NULL uffd
+/// ctx). CLONE_VM never reaches here (clone_vm shares the mm —
+/// upstream's userfaultfd_fork is likewise skipped for CLONE_VM).
+/// Err unwinds the fork (ENOMEM); the caller rolls back by
+/// closing minted parent fds and clearing minted child objects —
+/// both are safe pre-Runnable (no faulters, no markers yet on the
+/// new objects' ranges... the ranges' pages are the child's fresh
+/// copies, whose markers the strip pass below would have cleared
+/// had the object not been created).
+fn uffd_fork_hook(parent_pml4: u64, child: &mut Task, files_shared: bool) -> Result<(), ()> {
+    // Snapshot the parent's objects: (source index, has EVENT_FORK).
+    let mut srcs: [(usize, bool); 8] = [(0, false); 8];
+    let mut nsrcs = 0usize;
+    {
+        let us = uffds();
+        for (idx, s) in us.iter().enumerate() {
+            let Some(u) = s.as_ref() else { continue };
+            if !u.ranges.iter().any(|&(a, _, p, _)| a != 0 && p == parent_pml4) {
+                continue;
+            }
+            if nsrcs < 8 {
+                srcs[nsrcs] = (idx, u.features & UFFD_FEAT_FORK != 0);
+                nsrcs += 1;
+            }
+        }
+    }
+    // Strip markers for objects without the feature — the child
+    // keeps no registration for those ranges.
+    for &(si, fork_ev) in &srcs[..nsrcs] {
+        if fork_ev {
+            continue;
+        }
+        let us = uffds();
+        let Some(u) = us.get(si).and_then(|s| s.as_ref()) else {
+            continue;
+        };
+        for &(a, l, p, m) in &u.ranges {
+            if a != 0 && p == parent_pml4 && m & UFFD_MODE_WP != 0 {
+                uffd_wp_apply(child, a, a + l, false);
+            }
+        }
+    }
+    // Mint child objects, rebind fds, post fork events.
+    let mut minted: [(usize, u64); 8] = [(0, 0); 8];
+    let mut nminted = 0usize;
+    for &(si, fork_ev) in &srcs[..nsrcs] {
+        if !fork_ev {
+            continue;
+        }
+        // Ring room first: a full parent ring fails the fork rather
+        // than silently dropping the event the monitor needs.
+        {
+            let us = uffds();
+            let Some(u) = us.get(si).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            if u.ev_w - u.ev_r >= 16 {
+                uffd_fork_rollback(&minted[..nminted]);
+                return Err(());
+            }
+        }
+        let ci = {
+            // Copy the parent's ranges/features out first — the
+            // insert below needs the table mutably.
+            let (pranges, pfeat) = {
+                let us = uffds();
+                let parent = us[si].as_ref().unwrap();
+                (parent.ranges, parent.features)
+            };
+            let us = uffds();
+            let Some(ci) = us.iter().position(|s| s.is_none()) else {
+                uffd_fork_rollback(&minted[..nminted]);
+                return Err(());
+            };
+            let mut ranges = [(0u64, 0u64, 0u64, 0u8); 8];
+            for (d, &(a, l, p, m)) in ranges.iter_mut().zip(pranges.iter()) {
+                *d = if a != 0 && p == parent_pml4 {
+                    (a, l, child.pml4, m)
+                } else {
+                    (0, 0, 0, 0)
+                };
+            }
+            us[ci] = Some(Uffd {
+                ranges,
+                features: pfeat,
+                ev: [UffdEv::NONE; 16],
+                ev_r: 0,
+                ev_w: 0,
+            });
+            ci
+        };
+        // Rebind the child's inherited fds onto the new object.
+        if !files_shared {
+            let mut need_rebind: [usize; 16] = [0; 16];
+            let mut nreb = 0usize;
+            {
+                let fdt_c = fdt(child);
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                for slot in fdt_c.fds.iter() {
+                    let Some(oi) = slot else { continue };
+                    if ofds
+                        .get(*oi as usize)
+                        .and_then(|o| o.as_ref())
+                        .is_some_and(|o| matches!(o.kind, FdKind::Uffd(j) if j == si))
+                        && !need_rebind[..nreb].contains(&(*oi as usize))
+                        && nreb < 16
+                    {
+                        need_rebind[nreb] = *oi as usize;
+                        nreb += 1;
+                    }
+                }
+            }
+            for &oi in &need_rebind[..nreb] {
+                // fdtab_dup bumped refs once per SLOT, so a dup'd
+                // uffd fd arrives with several slots on one OFD:
+                // the new OFD carries one ref per slot, and the
+                // old OFD loses one ref per slot. Processing the
+                // same oi twice (pre-fix) minted a leaked OFD and
+                // over-released the parent's — a dup'd fd ended
+                // with two child slots sharing one ref, so the
+                // first close destroyed the object under the
+                // second slot.
+                let nslots = {
+                    let fdt_c = fdt(child);
+                    fdt_c
+                        .fds
+                        .iter()
+                        .filter(|s| **s == Some(oi as u16))
+                        .count()
+                };
+                // Mint a fresh OFD with the new kind: the parent's
+                // fd keeps the old OFD (refs drop by nslots, never
+                // to zero — the parent still holds it). Built field
+                // by field — OpenFile is not Clone, and a bitwise
+                // copy would double-own own_ll's heap snapshot. The
+                // async-owner snapshot is deliberately dropped: a
+                // new file description has no F_SETOWN owner yet.
+                let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+                let Some(free_oi) = ofds.iter().position(Option::is_none) else {
+                    uffd_fork_rollback(&minted[..nminted]);
+                    return Err(());
+                };
+                let src = ofds[oi].as_ref().unwrap();
+                let neo = OpenFile {
+                    kind: FdKind::Uffd(ci),
+                    pos: src.pos,
+                    refs: nslots,
+                    append: src.append,
+                    nonblock: src.nonblock,
+                    accmode: src.accmode,
+                    own_pid: 0,
+                    own_pgid: 0,
+                    own_type: 0,
+                    own_uid: src.own_uid,
+                    own_tgid: 0,
+                    own_sid: 0,
+                    own_pidni: 0,
+                    own_sig: 0,
+                    async_: false,
+                    ll_allowed: src.ll_allowed,
+                    own_ll: None,
+                    snd_sub: src.snd_sub,
+                };
+                ofds[free_oi] = Some(neo);
+                let fdt_c = fdt(child);
+                for slot in fdt_c.fds.iter_mut() {
+                    if *slot == Some(oi as u16) {
+                        *slot = Some(free_oi as u16);
+                    }
+                }
+                for _ in 0..nslots {
+                    ofd_release(oi);
+                }
+            }
+        }
+        // The parent-side fd naming the child's object.
+        let pfd = anon_fd(FdKind::Uffd(ci), true);
+        if (pfd as i64) < 0 {
+            uffd_fork_rollback(&minted[..nminted]);
+            return Err(());
+        }
+        if nminted < 8 {
+            minted[nminted] = (ci, pfd);
+            nminted += 1;
+        }
+        if !uffd_post(si, UffdEv { kind: 1, x: pfd, y: 0, z: 0 }) {
+            uffd_fork_rollback(&minted[..nminted]);
+            return Err(());
+        }
+        uffd_ev_wake(si);
+    }
+    Ok(())
+}
+
+/// Undo a failed uffd_fork_hook: close the minted parent fds (which
+/// releases the child objects through the OFD refcount) and clear
+/// any child object left without a fd. Safe pre-Runnable: no
+/// faulter can be parked on a new object yet.
+fn uffd_fork_rollback(minted: &[(usize, u64)]) {
+    for &(ci, pfd) in minted {
+        fd_close(pfd);
+        uffds()[ci] = None;
     }
 }
 

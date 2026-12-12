@@ -19,12 +19,23 @@ static void check(int ok, const char *msg) {
     if (!ok) { fails++; printf("FAIL: %s\n", msg); }
 }
 
-#define UFFDIO_API        0xC018AA3F
-#define UFFDIO_REGISTER   0xC020AA00
-#define UFFDIO_UNREGISTER 0x8010AA01
-#define UFFDIO_WAKE       0x8010AA02
-#define UFFDIO_COPY       0xC028AA03
-#define UFFDIO_ZEROPAGE   0xC020AA04
+#define UFFDIO_API         0xC018AA3F
+#define UFFDIO_REGISTER    0xC020AA00
+#define UFFDIO_UNREGISTER  0x8010AA01
+#define UFFDIO_WAKE        0x8010AA02
+#define UFFDIO_COPY        0xC028AA03
+#define UFFDIO_ZEROPAGE    0xC020AA04
+#define UFFDIO_WRITEPROTECT 0xC018AA06
+#define UFFDIO_CONTINUE    0xC020AA07
+
+#define UFFD_EVENT_PAGEFAULT 0x12
+// API answer: REGISTER|UNREGISTER|API bits (uapi UFFD_API_IOCTLS).
+#define UFFD_API_IOCTLS 0x8000000000000003ULL
+// REGISTER answer: WAKE|COPY|ZEROPAGE|MOVE|WRITEPROTECT|CONTINUE|POISON.
+#define UFFD_RANGE_IOCTLS 0x1FCULL
+// Features we support (run-623): WP|FORK|REMAP|REMOVE|UNMAP|SIGBUS|
+// THREAD_ID|EXACT_ADDRESS|WP_UNPOPULATED|POISON|WP_ASYNC|MOVE.
+#define UFFD_FEATURES 0x1E9CFULL
 
 struct uffd_msg {                 // 32 bytes
     uint8_t event, r1; uint16_t r2; uint32_t r3;
@@ -57,8 +68,9 @@ int main(void) {
           "UFFDIO_API: non-uffd fd ENOTTY");
     struct uffdio_api ap = { .api = 0xAA };
     check(ioctl(fd, UFFDIO_API, &ap) == 0 && ap.api == 0xAA
-              && (ap.ioctls & 0x1f) == 0x1f,
-          "UFFDIO_API: handshake + ioctl mask");
+              && (ap.ioctls & UFFD_API_IOCTLS) == UFFD_API_IOCTLS
+              && (ap.features & UFFD_FEATURES) == UFFD_FEATURES,
+          "UFFDIO_API: handshake + ioctl mask + features");
     // Nonblock read on an empty ring -> EAGAIN.
     {
         int v = 1;
@@ -76,11 +88,12 @@ int main(void) {
               "create: UFFD_NONBLOCK empty read EAGAIN");
         close(nfd);
     }
+    // Mode 2 (WP) is legal since run-570; MINOR (4) is not.
     check(ioctl(fd, UFFDIO_REGISTER,
                 &(struct uffdio_register){ .range = {0x900000, 4096},
-                                           .mode = 2 }) == -1
+                                           .mode = 4 }) == -1
               && errno == EINVAL,
-          "REGISTER: bad mode EINVAL");
+          "REGISTER: MINOR mode EINVAL");
     check(ioctl(fd, UFFDIO_REGISTER,
                 &(struct uffdio_register){ .range = {0x900001, 4096},
                                            .mode = 1 }) == -1
@@ -114,7 +127,7 @@ int main(void) {
         struct uffdio_register r = { .range = {(uint64_t)m, 8192},
                                      .mode = 1 };
         if (ioctl(fd, UFFDIO_REGISTER, &r) != 0) _exit(9);
-        if ((r.ioctls & 0x1f) != 0x1f) _exit(10);
+        if ((r.ioctls & UFFD_RANGE_IOCTLS) != UFFD_RANGE_IOCTLS) _exit(10);
         volatile char c = m[0]; // read fault -> monitor COPYs "hello"
         if (c != 'h') _exit(11);
         m[4096] = 2; // write fault -> monitor ZEROPAGEs -> store lands
@@ -127,7 +140,7 @@ int main(void) {
         _exit(fails);
     }
     struct uffd_msg msg;
-    check(read(fd, &msg, 32) == 32 && msg.event == 0
+    check(read(fd, &msg, 32) == 32 && msg.event == UFFD_EVENT_PAGEFAULT
               && (msg.pf_flags & 1) == 0,
           "read: PAGEFAULT read event lands");
     static char hello[4096] = "hello uffd world";
@@ -136,7 +149,7 @@ int main(void) {
     check(ioctl(fd, UFFDIO_COPY, &cp) == 0 && cp.copy == 4096,
           "UFFDIO_COPY: resolves + wakes");
     struct uffd_msg msg2;
-    check(read(fd, &msg2, 32) == 32 && msg2.event == 0
+    check(read(fd, &msg2, 32) == 32 && msg2.event == UFFD_EVENT_PAGEFAULT
               && (msg2.pf_flags & 1) != 0,
           "read: PAGEFAULT write event lands");
     struct uffdio_zeropage zp = { .range = {msg2.pf_addr, 4096} };
@@ -189,7 +202,7 @@ int main(void) {
         _exit(fails);
     }
     struct uffd_msg msg3;
-    check(read(fd, &msg3, 32) == 32 && msg3.event == 0,
+    check(read(fd, &msg3, 32) == 32 && msg3.event == UFFD_EVENT_PAGEFAULT,
           "read: phase-2 PAGEFAULT event lands");
     // The monitor can also UNREGISTER nothing here — the range is
     // mm-scoped to the child. A fatal signal must still reach the

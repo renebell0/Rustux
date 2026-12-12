@@ -1,4 +1,5 @@
 /target
+ports/userfaultfd-modes/rust/wrappers-rs/target/
 /esp
 /esp.img
 /esp-bash.img
