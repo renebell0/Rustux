@@ -1,0 +1,344 @@
+rm -f kernel/src/ext2_test.img
+dd if=/dev/zero of=kernel/src/ext2_test.img bs=1M count=4 2>/dev/null
+mkdir -p /tmp/ext2src
+printf 'hello ext2\n' > /tmp/ext2src/hi.txt
+mke2fs -q -t ext2 -b 1024 -I 256 -d /tmp/ext2src kernel/src/ext2_test.img
+rm -f kernel/src/ext3_test.img
+dd if=/dev/zero of=kernel/src/ext3_test.img bs=1M count=4 2>/dev/null
+mkdir -p /tmp/ext3src
+printf 'hello ext3\n' > /tmp/ext3src/hi.txt
+mke2fs -q -t ext3 -b 1024 -I 256 -d /tmp/ext3src kernel/src/ext3_test.img
+rm -f kernel/src/ext4_test.img
+dd if=/dev/zero of=kernel/src/ext4_test.img bs=1M count=8 2>/dev/null
+rm -rf /tmp/ext4src && mkdir -p /tmp/ext4src
+printf 'hello ext4\n' > /tmp/ext4src/hi.txt
+python3 -c "f=open('/tmp/ext4src/big.bin','wb'); \
+    [ (f.seek(i*2*4096), f.write((b'chunk%d-'%i)*512)) for i in range(8) ]; \
+    f.truncate(16*4096); f.close()"
+mke2fs -q -t ext4 -b 1024 -I 256 -d /tmp/ext4src kernel/src/ext4_test.img
+cargo build --release --target x86_64-unknown-uefi -p kernel
+   Compiling kernel v0.0.0 (/home/hatch/workspace/rustux-team/tcp-ipv6/kernel)
+warning: avoid using `.intel_syntax`, Intel syntax is the default
+    --> kernel/src/smp.rs:1185:1
+     |
+1185 | .intel_syntax noprefix
+     | ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(bad_asm_style)]` on by default
+
+warning: unreachable expression
+    --> kernel/src/user.rs:2982:32
+     |
+2982 |                     Some(m) => return switch_to(m),
+     |                                ^^^^^^^------------
+     |                                |      |
+     |                                |      any code following this expression is unreachable
+     |                                unreachable expression
+     |
+     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+     --> kernel/src/user.rs:13127:9
+      |
+13127 |         unsafe { kalloc::kmalloc(len) }
+      |         ^^^^^^ unnecessary `unsafe` block
+      |
+      = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> kernel/src/user.rs:32542:13
+      |
+32542 |         let mut put = |s: &[u8], nm: &mut [u8; 24], n: &mut usize| {
+      |             ----^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `capacity` is never used
+   --> kernel/src/ata.rs:159:8
+    |
+159 | pub fn capacity() -> u64 {
+    |        ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `rev` and `first_ino` are never read
+   --> kernel/src/ext2.rs:112:9
+    |
+104 | pub struct Super {
+    |            ----- fields in this struct
+...
+112 |     pub rev: u32,
+    |         ^^^
+...
+116 |     pub first_ino: u32,
+    |         ^^^^^^^^^
+    |
+    = note: `Super` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `block_bitmap` and `inode_bitmap` are never read
+   --> kernel/src/ext2.rs:253:9
+    |
+252 | pub struct Group {
+    |            ----- fields in this struct
+253 |     pub block_bitmap: u64,
+    |         ^^^^^^^^^^^^
+254 |     pub inode_bitmap: u64,
+    |         ^^^^^^^^^^^^
+    |
+    = note: `Group` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: field `base` is never read
+   --> kernel/src/ext2.rs:702:9
+    |
+700 | pub struct Mount {
+    |            ----- field in this struct
+701 |     pub sb: Super,
+702 |     pub base: u64,
+    |         ^^^^
+
+warning: field `subsystem` is never read
+  --> kernel/src/pe.rs:70:9
+   |
+62 | pub struct Pe {
+   |            -- field in this struct
+...
+70 |     pub subsystem: u16,
+   |         ^^^^^^^^^
+
+warning: field `base` is never read
+   --> kernel/src/pci.rs:595:9
+    |
+594 | pub struct RomBar {
+    |            ------ field in this struct
+595 |     pub base: u64,
+    |         ^^^^
+    |
+    = note: `RomBar` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: `kernel` (bin "kernel") generated 10 warnings (run `cargo fix --bin "kernel" -p kernel` to apply 1 suggestion)
+    Finished `release` profile [optimized + debuginfo] target(s) in 3m 21s
+gcc -static-pie -O2 -o kernel/user/demodrv.elf kernel/user/demodrv.c
+python3 tools/mkinitrd.py kernel/user/demodrv.elf demodrv kernel/user/bash bin/bash kernel/user/busybox bin/busybox /lib64/ld-linux-x86-64.so.2 lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 lib/x86_64-linux-gnu/libc.so.6 kernel/user/libtinfo.so.6 lib/x86_64-linux-gnu/libtinfo.so.6 kernel/user/motd.txt motd.txt > initrd-demo.cpio
+dd if=/dev/zero of=esp-demo.img bs=1M count=64
+64+0 records in
+64+0 records out
+67108864 bytes (67 MB, 64 MiB) copied, 0.325449 s, 206 MB/s
+mformat -i esp-demo.img ::
+mmd -i esp-demo.img ::/EFI
+mmd -i esp-demo.img ::/EFI/BOOT
+mcopy -i esp-demo.img target/x86_64-unknown-uefi/release/kernel.efi ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i esp-demo.img initrd-demo.cpio ::/initrd.cpio
+qemu-system-x86_64 \
+	-machine q35 \
+	-m 1G \
+	-smp 4 \
+	-cpu qemu64,+rdrand,+smep,+umip \
+	-bios /usr/share/ovmf/OVMF.fd \
+	-drive file=esp-demo.img,format=raw,if=ide \
+	-snapshot \
+	-serial stdio -display none \
+	-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+	-no-reboot; \
+status=$?; \
+if [ $status -eq 33 ]; then echo "demo: PASS (qemu exit 33)"; \
+else echo "demo: FAIL (qemu exit $status)"; exit 1; fi
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+[   0.000] rustux: Rust kernel alive under UEFI
+[   0.000] rustux: nvdriver: GA102 profile present, gsp=true mmu=Ver2
+[   0.000] rustux: acpi: RSDP at 0x3f77e014 (from UEFI config table)
+[   0.000] rustux: initrd: 7716600B at 0x296e6000
+[   0.000] rustux: exiting boot services...
+[   0.000] rustux: serial console up on COM1
+[   0.000] rustux: rand: CSPRNG seeded (rdrand, RFC7539 KAT + fast-key-erasure ok)
+[   0.000] rustux: klib::math::int_sqrt(1<<40) = 1048576 (verified port of lib/math/int_sqrt.c)
+[   0.000] rustux: klib::math::gcd(1071,462) = 21 (verified port of lib/math/gcd.c)
+[   0.000] rustux: klib::math::lcm(21,6) = 42 (verified port of lib/math/lcm.c)
+[   0.000] rustux: klib::math::int_pow(7,13) = 96889010407 (verified port of lib/math/int_pow.c)
+[   0.000] rustux: klib::math::intlog10(255) = 40375048 (verified port of lib/math/int_log.c)
+[   0.000] rustux: klib::math::mul_u64_add_u64_div_u64(2^63,2^63,0,2^63) = 9223372036854775808 (verified port of lib/math/div64.c)
+[   0.000] rustux: klib::math::rational_best_approximation(3.1415) = 22/7 (verified port of lib/math/rational.c)
+[   0.000] rustux: klib::math::reciprocal_value(7) = 0x24924925,1,2 (verified port of lib/math/reciprocal_div.c)
+[   0.000] rustux: klib::math::cordic_calc_iq(45) = 46342,46341 (verified port of lib/math/cordic.c)
+[   0.000] rustux: klib::math::polynomial_calc(x^2+2x+3, x=4) = 27 (verified port of lib/math/polynomial.c)
+[   0.000] rustux: klib::math::is_prime_number(7919) = true, next_prime_number(65535) = 65537 (verified port of lib/math/prime_numbers.c)
+[   0.000] rustux: klib::bcd::bcd2bin(0x45) = 45, bin2bcd(45) = 0x45 (verified port of lib/bcd.c)
+[   0.000] rustux: klib::sort::sort([9,4,7,1,8,2,6,3,5,0]) = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] (verified port of lib/sort.c)
+[   0.000] rustux: klib::list_sort::list_sort([9, 4, 7, 1, 8, 2, 6, 3]) first=1 last=9 (verified port of lib/list_sort.c)
+[   0.000] rustux: klib::crc::crc32_le(0,"123456789") = 0x2dfd2d88, crc16(0,...) = 0xbb3d, crc4(0,0x12345678,32) = 0xe (verified ports of lib/crc/)
+[   0.000] rustux: klib::hash::siphash_1u64(0xdeadbeef,k) = 0xd4c93bf6937d6f4b, xxh64("123456789",0) = 0x8cb841db40e6ae83, jhash_1word(1,0) = 0x72a82a9b (verified ports of siphash.c/xxhash.c/jhash.h)
+[   0.000] rustux: klib::bitmap: set(62..72) -> first=0 free_region(4)=0 weight_after_alloc=14 (verified ports of find_bit.c/bitmap.c)
+[   0.000] rustux: klib::rbtree: insert(5,3,8,1,4,7,9,2) inorder=12345789 erase(4)=1235789 asc(1..8)->8nodes (verified port of lib/rbtree.c)
+[   0.000] rustux: klib::string: strscpy=6 strstr(fox)=Some(16) memchr_inv=Some(4) strcasecmp=0 (verified port of lib/string.c)
+[   0.000] rustux: klib::sha: sha256(abc)=ba78..15ad sha1(a+bc)=a999.. hmac=5bdc.. (verified port of lib/crypto/sha*.c)
+[   0.000] rustux: shash: 10-alg registry + export/import selftest true
+[   0.000] rustux: klib::kfifo: in=6 wrap-drain=6 -> [101, 102, 103, 104, 105, 106, 0, 0] (verified port of lib/kfifo.c)
+[   0.000] rustux: klib::llist: pop=2 chain=1 rev-head=0 (verified port of lib/llist.c)
+[   0.000] rustux: klib::seqbuf: puts+printf -> [98, 111, 111, 116, 61, 51, 51] (verified port of lib/seq_buf.c)
+[   0.000] rustux: klib::rhashtable: hit=4192 miss=0 rm=0 nelems=3 (verified port of lib/rhashtable.c)
+[   0.000] rustux: klib::xarray: find=4096 idx=1 l100=4112 deep=4128 (verified port of lib/xarray.c)
+[   0.000] rustux: klib::radix_tree: l3=4096 deep=4112 gang=1 del=4096 (verified port of lib/radix-tree.c)
+[   0.000] rustux: klib::idr: a=0 b=1 f=8208 c=0 (verified port of lib/idr.c)
+[   0.000] rustux: klib::maple_tree: l5=12288 l105=12304 next=12304 (verified port of lib/maple_tree.c)
+[   0.000] rustux: klib::genradix: l3=0x1111 deep=0x2222 miss=true iter=192 reuse=true (verified port of lib/generic-radix-tree.c)
+[   0.000] rustux: klib::interval_tree: q[8,16]=4hits rm(0)->first=2 subroot=20 (verified port of lib/interval_tree.c)
+[   0.000] rustux: klib::assoc_array: find=0x10010 iter=3 del->leaves=2 root=0 (verified port of lib/assoc_array.c)
+[   0.000] rustux: klib::kstrtox+string_helpers: u64=0xdeadbeef err=-34 bool=true hex=4 match=1 esc="a\\n\\177" size="1.46 KiB" (verified ports of lib/kstrtox.c lib/hexdump.c lib/string_helpers.c)
+[   0.000] rustux: klib::percpu_counter: sum=13 (verified port of lib/percpu_counter.c)
+[   0.000] rustux: klib::prb: reserve=true read=true len=5 (verified port of kernel/printk/printk_ringbuffer.c)
+[   0.000] rustux: cpu: own GDT+IDT active (SMEP=true UMIP=true)
+[   0.000] rustux:   map 0x00000000..0x00001000 rsv
+[   0.000] rustux:   map 0x00001000..0x00087000 usable
+[   0.000] rustux:   map 0x00087000..0x00088000 rsv
+[   0.000] rustux:   map 0x00088000..0x000a0000 usable
+[   0.000] rustux:   map 0x00100000..0x00800000 usable
+[   0.000] rustux:   map 0x00800000..0x00808000 rsv
+[   0.000] rustux:   map 0x00808000..0x0080b000 usable
+[   0.000] rustux:   map 0x0080b000..0x0080c000 rsv
+[   0.000] rustux:   map 0x0080c000..0x00810000 usable
+[   0.000] rustux:   map 0x00810000..0x00900000 rsv
+[   0.000] rustux:   map 0x00900000..0x01780000 rsv
+[   0.000] rustux:   map 0x01780000..0x296e6000 usable
+[   0.000] rustux:   map 0x296e6000..0x396e6000 rsv
+[   0.000] rustux:   map 0x396e6000..0x3bb5d000 rsv
+[   0.000] rustux:   map 0x3bb5d000..0x3bb7d000 rsv
+[   0.000] rustux:   map 0x3bb7d000..0x3dd27000 usable
+[   0.000] rustux:   map 0x3dd27000..0x3dfbe000 rsv
+[   0.000] rustux:   map 0x3dfbe000..0x3dfc0000 usable
+[   0.000] rustux:   map 0x3dfc0000..0x3e576000 rsv
+[   0.000] rustux:   map 0x3e576000..0x3e62a000 rsv
+[   0.000] rustux:   map 0x3e62a000..0x3e64b000 rsv
+[   0.000] rustux:   map 0x3e64b000..0x3e658000 usable
+[   0.000] rustux:   map 0x3e658000..0x3e65a000 rsv
+[   0.000] rustux:   map 0x3e65a000..0x3e73b000 rsv
+[   0.000] rustux:   map 0x3e73b000..0x3e7a0000 rsv
+[   0.000] rustux:   map 0x3e7a0000..0x3e7a9000 rsv
+[   0.000] rustux:   map 0x3e7a9000..0x3e7ae000 rsv
+[   0.000] rustux:   map 0x3e7ae000..0x3e7ce000 rsv
+[   0.000] rustux:   map 0x3e7ce000..0x3e7d0000 rsv
+[   0.000] rustux:   map 0x3e7d0000..0x3e7da000 rsv
+[   0.000] rustux:   map 0x3e7da000..0x3e7db000 rsv
+[   0.000] rustux:   map 0x3e7db000..0x3e7e3000 rsv
+[   0.000] rustux:   map 0x3e7e3000..0x3e7e4000 rsv
+[   0.000] rustux:   map 0x3e7e4000..0x3e7f4000 rsv
+[   0.000] rustux:   map 0x3e7f4000..0x3e7f7000 rsv
+[   0.000] rustux:   map 0x3e7f7000..0x3e7fa000 rsv
+[   0.000] rustux:   map 0x3e7fa000..0x3e801000 rsv
+[   0.000] rustux:   map 0x3e801000..0x3e813000 rsv
+[   0.000] rustux:   map 0x3e813000..0x3e81c000 rsv
+[   0.000] rustux:   map 0x3e81c000..0x3e82a000 rsv
+[   0.000] rustux:   map 0x3e82a000..0x3e839000 rsv
+[   0.000] rustux:   map 0x3e839000..0x3e844000 rsv
+[   0.000] rustux:   map 0x3e844000..0x3e84f000 rsv
+[   0.000] rustux:   map 0x3e84f000..0x3e865000 rsv
+[   0.000] rustux:   map 0x3e865000..0x3e86e000 rsv
+[   0.000] rustux:   map 0x3e86e000..0x3e892000 rsv
+[   0.000] rustux:   map 0x3e892000..0x3e895000 rsv
+[   0.000] rustux:   map 0x3e895000..0x3e8a9000 rsv
+[   0.000] rustux:   map 0x3e8a9000..0x3e8b0000 rsv
+[   0.000] rustux:   map 0x3e8b0000..0x3e8c9000 rsv
+[   0.000] rustux:   map 0x3e8c9000..0x3e8cc000 rsv
+[   0.000] rustux:   map 0x3e8cc000..0x3e8d2000 rsv
+[   0.000] rustux:   map 0x3e8d2000..0x3e8d4000 rsv
+[   0.000] rustux:   map 0x3e8d4000..0x3e8e7000 rsv
+[   0.000] rustux:   map 0x3e8e7000..0x3e8ec000 rsv
+[   0.000] rustux:   map 0x3e8ec000..0x3e902000 rsv
+[   0.000] rustux:   map 0x3e902000..0x3e904000 rsv
+[   0.000] rustux:   map 0x3e904000..0x3e911000 rsv
+[   0.000] rustux:   map 0x3e911000..0x3e914000 rsv
+[   0.000] rustux:   map 0x3e914000..0x3e916000 rsv
+[   0.000] rustux:   map 0x3e916000..0x3e918000 rsv
+[   0.000] rustux:   map 0x3e918000..0x3e921000 rsv
+[   0.000] rustux:   map 0x3e921000..0x3e922000 rsv
+[   0.000] rustux:   map 0x3e922000..0x3e923000 rsv
+[   0.000] rustux:   map 0x3e923000..0x3e926000 rsv
+[   0.000] rustux:   map 0x3e926000..0x3e92b000 rsv
+[   0.000] rustux:   map 0x3e92b000..0x3e92d000 rsv
+[   0.000] rustux:   map 0x3e92d000..0x3e93f000 rsv
+[   0.000] rustux:   map 0x3e93f000..0x3ea00000 rsv
+[   0.000] rustux:   map 0x3ea00000..0x3ec00000 rsv
+[   0.000] rustux:   map 0x3ec00000..0x3ec11000 rsv
+[   0.000] rustux:   map 0x3ec11000..0x3ec12000 rsv
+[   0.000] rustux:   map 0x3ec12000..0x3ec19000 rsv
+[   0.000] rustux:   map 0x3ec19000..0x3ec1c000 rsv
+[   0.000] rustux:   map 0x3ec1c000..0x3ec36000 rsv
+[   0.000] rustux:   map 0x3ec36000..0x3ec3a000 rsv
+[   0.000] rustux:   map 0x3ec3a000..0x3ec43000 rsv
+[   0.000] rustux:   map 0x3ec43000..0x3ec4a000 rsv
+[   0.000] rustux:   map 0x3ec4a000..0x3ec4e000 rsv
+[   0.000] rustux:   map 0x3ec4e000..0x3ec57000 rsv
+[   0.000] rustux:   map 0x3ec57000..0x3ec7d000 rsv
+[   0.000] rustux:   map 0x3ec7d000..0x3ec7f000 rsv
+[   0.000] rustux:   map 0x3ec7f000..0x3ec9c000 rsv
+[   0.000] rustux:   map 0x3ec9c000..0x3eca4000 rsv
+[   0.000] rustux:   map 0x3eca4000..0x3ecaa000 rsv
+[   0.000] rustux:   map 0x3ecaa000..0x3ecad000 rsv
+[   0.000] rustux:   map 0x3ecad000..0x3ecc2000 rsv
+[   0.000] rustux:   map 0x3ecc2000..0x3ecc4000 rsv
+[   0.000] rustux:   map 0x3ecc4000..0x3ecc9000 rsv
+[   0.000] rustux:   map 0x3ecc9000..0x3ecce000 rsv
+[   0.000] rustux:   map 0x3ecce000..0x3ecd2000 rsv
+[   0.000] rustux:   map 0x3ecd2000..0x3ecd4000 rsv
+[   0.000] rustux:   map 0x3ecd4000..0x3ecd7000 rsv
+[   0.000] rustux:   map 0x3ecd7000..0x3ed01000 rsv
+[   0.000] rustux:   map 0x3ed01000..0x3ed17000 rsv
+[   0.000] rustux:   map 0x3ed17000..0x3ed18000 rsv
+[   0.000] rustux:   map 0x3ed18000..0x3ed1d000 rsv
+[   0.000] rustux:   map 0x3ed1d000..0x3ed1e000 rsv
+[   0.000] rustux:   map 0x3ed1e000..0x3ed1f000 rsv
+[   0.000] rustux:   map 0x3ed1f000..0x3ed20000 rsv
+[   0.000] rustux:   map 0x3ed20000..0x3ed21000 rsv
+[   0.000] rustux:   map 0x3ed21000..0x3ed23000 rsv
+[   0.000] rustux:   map 0x3ed23000..0x3ed27000 rsv
+[   0.000] rustux:   map 0x3ed27000..0x3ed29000 rsv
+[   0.000] rustux:   map 0x3ed29000..0x3ed2a000 rsv
+[   0.000] rustux:   map 0x3ed2a000..0x3ed2b000 rsv
+[   0.000] rustux:   map 0x3ed2b000..0x3ed2c000 rsv
+[   0.000] rustux:   map 0x3ed2c000..0x3ed2d000 rsv
+[   0.000] rustux:   map 0x3ed2d000..0x3ed2f000 rsv
+[   0.000] rustux:   map 0x3ed2f000..0x3f12f000 rsv
+[   0.000] rustux:   map 0x3f12f000..0x3f137000 rsv
+[   0.000] rustux:   map 0x3f137000..0x3f13d000 rsv
+[   0.000] rustux:   map 0x3f13d000..0x3f147000 rsv
+[   0.000] rustux:   map 0x3f147000..0x3f148000 rsv
+[   0.000] rustux:   map 0x3f148000..0x3f14d000 rsv
+[   0.000] rustux:   map 0x3f14d000..0x3f4ed000 rsv
+[   0.000] rustux:   map 0x3f4ed000..0x3f5ed000 rsv
+[   0.000] rustux:   map 0x3f5ed000..0x3f6ed000 rsv
+[   0.000] rustux:   map 0x3f6ed000..0x3f76d000 rsv
+[   0.000] rustux:   map 0x3f76d000..0x3f77f000 rsv
+[   0.000] rustux:   map 0x3f77f000..0x3f7ff000 rsv
+[   0.000] rustux:   map 0x3f7ff000..0x3fe00000 rsv
+[   0.000] rustux:   map 0x3fe00000..0x3fe47000 usable
+[   0.000] rustux:   map 0x3fe47000..0x3fe67000 rsv
+[   0.000] rustux:   map 0x3fe67000..0x3fe9a000 rsv
+[   0.000] rustux:   map 0x3fe9a000..0x3fec3000 rsv
+[   0.000] rustux:   map 0x3fec3000..0x3fedc000 rsv
+[   0.000] rustux:   map 0x3fedc000..0x3ff60000 rsv
+[   0.000] rustux:   map 0x3ff60000..0x40000000 rsv
+[   0.000] rustux:   map 0xe0000000..0xf0000000 rsv
+[   0.000] rustux:   map 0xfd00000000..0x10000000000 rsv
+[   0.000] rustux: memory map: 131 entries, 681 MiB usable, 13195860 KiB reserved
+[   0.000] rustux: largest free region 0x01780000..0x296e6000 (639 MiB)
+[   0.000] rustux: own page tables active (identity map, 1024 GiB, 2053 table frames at 0x28ee1000)
+[   0.000] rustux:   resv 0x28ee1000..0x296e6000
+[   0.000] rustux:   resv 0x00008000..0x0000a000
+[   0.000] rustux: klib::mm: buddy+slab heap 172291/172292 frames free, kmalloc/kfree proof true
+[   0.000] rustux: kfree: double-free caught p=0xffff80003fe46f90
+[   0.000] rustux: kmalloc: corrupted freelist link nxt=0xdeadbeefcafe0000 at 0xffff80003fe46f80
+[   0.000] rustux: kfree: corrupt header kind=0x3e64c000 p=0xffff80003fe40010
+[   0.000] rustux: kfree: invalid/unaligned pointer p=0x1234
+[   0.000] rustux: kfree: invalid/unaligned pointer p=0xffff800000000018
+[   0.000] rustux: klib::mm: SLAB_FREELIST_HARDENED + double-free/overflow selftest true
+[   0.000] rustux: mm: Buddy canary/scrub/double-free/reserve-align selftest true
+[   0.000] rustux: nvdriver: DMA64 adapter selftest true
+[   0.000] rustux: nvdriver: BAR0 RegisterIo/config-window selftest true
+[   0.000] rustux: nvdriver: host-clock/GSP-sequencer selftest true
+[   0.000] rustux: nvdriver: timeout-io selftest true
+[   0.000] rustux: nvdriver: MSI-X decode/validation selftest false
+rustux: PANIC: panicked at kernel/src/main.rs:1421:5:
+assertion failed: nv_msix
+qemu-system-x86_64: terminating on signal 15 from pid 3303 (timeout)
+make: *** [Makefile:373: run-demo] Terminated
