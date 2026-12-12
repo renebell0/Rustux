@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**834 unique CVEs recorded.**
+**835 unique CVEs recorded.**
 
 ## klib ports
 
@@ -701,6 +701,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-21691 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2025-21696 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2025-21696 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
+| CVE-2025-21772 | run-625 | fixed in-tree — nm[..4].copy_from_slice(b"loop"), digit at nm[4], &nm[..5] (a bare nm[..4] fix would emit "loop\0N" through length-based putmem); scripted audit of all 29 literal… |
+| CVE-2025-21772 | run-625 | fixed in-tree — nm[..4].copy_from_slice(b"loop"), digit at nm[4], &nm[..5] (a bare nm[..4] fix would emit "loop\0N" through length-based putmem); scripted audit of all 29 literal… |
 | CVE-2025-21816 | run-519 | fixed in-tree — ptimer_expire checks sig_ignored (upstream send-time drop): periodic expiries set p.parked, one-shots drop; sig_dispo_commit gains was_ign (strict old==SIG_IGN per… |
 | CVE-2025-21834 | run-404 | CVE-2009-0835 (Linux x86_64 `seccomp` 32/64-bit syscall architecture bypass), CVE-2022-50661 & CVE-2025-21834 (`seccomp` filter lifecycle), CVE-2024-56695 (kernel stack overflow) |
 | CVE-2025-21834 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
