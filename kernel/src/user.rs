@@ -2601,7 +2601,17 @@ fn maybe_deliver(t: &mut Task, ctx: &mut UCtx) {
             t.state = TaskState::Stopped;
             t.stop_sig = sig as u8;
             let (cp, cg, cpp) = (t.pid, t.pgid, t.ppid);
-            child_change(cp, cg, cpp, ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            // PTRACE_INTERRUPT's pending group-stop: the delivery-stop
+            // reports PTRACE_EVENT_STOP (host-verified: status
+            // (128<<16)|(SIGTRAP<<8)|0x7f, si_code (128<<8)|SIGTRAP).
+            if t.ptr_stop_event != 0 {
+                let ev = t.ptr_stop_event as u64;
+                t.ptr_stop_event = 0;
+                t.si_code = ((ev << 8) | sig as u64) as i64;
+                child_change(cp, cg, cpp, (ev << 16) | ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            } else {
+                child_change(cp, cg, cpp, ((sig as u64) << 8) | 0x7f, WUNTRACED);
+            }
             return;
         }
         t.pending &= !(1u32 << (sig - 1));
@@ -2909,6 +2919,15 @@ fn deliver_for(n: usize) -> bool {
                 nt_thread_dead(t.pid, code);
                 nt_proc_dead(t.tgid, t.pid, code);
             }
+        }
+        // PTRACE_O_TRACEEXIT: the death was found at pick time, where
+        // the frame belongs to the scheduler — the dying task can't
+        // park here, so the death defers: stop with
+        // PTRACE_EVENT_EXIT and let the tracer's resume path run the
+        // bookkeeping (ptrace_finish_exit). The NT ledger above is
+        // pure bookkeeping, so it still runs for deferred deaths.
+        if ptrace_exit_defer(n) {
+            return false;
         }
         exit_bookkeeping(n);
         return false;
@@ -4355,7 +4374,10 @@ pub struct Task {
     rppid: u64,
     /// PTRACE_SYSCALL armed (1 = entry/exit stops in the dispatch
     /// gates). sys_ph: inside a traced syscall — set by the
-    /// entry-stop, cleared by the exit-stop.
+    /// entry-stop, cleared by the exit-stop; 2 = seccomp-TRACE
+    /// re-entry (one-shot set by the TRACE arm, consumed by the
+    /// gate so the re-executed syscall proceeds instead of
+    /// stopping again).
     ptr_sys: u8,
     sys_ph: u8,
     /// Signal carried by a ptrace delivery-stop: CONT(0) suppresses
@@ -4373,6 +4395,36 @@ pub struct Task {
     ldt_n: u8,
     si_code: i64,
     si_addr: u64,
+    /// PTRACE_O_* options armed by PTRACE_SETOPTIONS (or PTRACE_SEIZE's
+    /// data) — run-568: TRACESYSGOOD/TRACEFORK/TRACEVFORK/TRACECLONE/
+    /// TRACEEXEC/TRACEVFORKDONE/TRACEEXIT/TRACESECCOMP/EXITKILL/
+    /// SUSPEND_SECCOMP. Fresh tasks start at 0 (fork/clone never inherit).
+    ptr_opts: u64,
+    /// Last ptrace event's message — PTRACE_GETEVENTMSG's answer: new
+    /// pid for FORK/VFORK/CLONE/VFORK_DONE, own pid for EXEC, wait
+    /// status for EXIT, RET_DATA for SECCOMP.
+    ptr_eventmsg: u64,
+    /// Queued ptrace event (VFORK_DONE arriving while the vfork parent
+    /// is still parked in its VFORK event stop) + its message — the
+    /// parent's sys_vfork delivers it right after the VFORK stop.
+    ptr_pend_event: u8,
+    ptr_pend_msg: u64,
+    /// PTRACE_INTERRUPT's pending event code (PTRACE_EVENT_STOP=128)
+    /// for the next delivery-stop — maybe_deliver's traced-stop arm
+    /// reports it in the wait status + si_code, then clears it.
+    ptr_stop_event: u8,
+    /// Exit-stop taken, death deferred: the task stopped with
+    /// PTRACE_EVENT_EXIT (deliver_for path — the death was found at
+    /// pick time, where the frame can't park — or the task_exit_inner
+    /// path, where the parked frame never runs again because a
+    /// block_switch resume lands on the stale user ctx) and the
+    /// tracer's resume path must run exit_bookkeeping for it instead
+    /// of resuming it.
+    ptr_exit_deferred: u8,
+    /// Attached via PTRACE_SEIZE (not ATTACH/TRACEME) — run-568:
+    /// PTRACE_INTERRUPT only works on seized tracees (host-verified:
+    /// ATTACH'd -> EIO). Set by SEIZE, cleared by DETACH/tracer death.
+    ptr_seized: u8,
     /// syscall nr captured at the entry-stop — GETREGS' orig_rax.
     orig_rax: u64,
     /// apic::TICKS at spawn — /proc/<pid>/stat's starttime (field 22)
@@ -6778,10 +6830,17 @@ fn reap_dead_threads() {
         // mm_busy: another reaper is mid-teardown on this pml4 —
         // re-walking double-frees the PRESENT-stale leaves
         // (run-464 audit). The in-flight reap finishes the job.
+        // A traced thread's zombie stays waitable by its tracer —
+        // reaping it here would free the status before the tracer's
+        // waitpid(tid) collects it. The lifecycle still closes:
+        // proc_dead treats a zombie with a dead ppid as dead, so
+        // tracer death (release_tracer re-keys ppid) frees it, and
+        // a collected zombie (ppid=0) reaps on the next sweep.
         let dead = matches!(
             s.as_ref(),
             Some(t) if t.state == TaskState::Exited
                 && t.tgid != t.pid
+                && t.tracer == 0
                 && !mm_busy(t.pml4)
         );
         if dead {
@@ -11955,6 +12014,13 @@ fn load(img: &[u8]) -> Option<Task> {
         ldt_n: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -15411,6 +15477,22 @@ pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
     if (g as i64) < 0 {
         return g;
     }
+    // Save the return image before the event stop: a CONT'd parent
+    // may resume via its user ctx (the IRQ path ignores kf_sp), so
+    // t.ctx must already carry the fork return (child pid in rax) —
+    // otherwise the resume lands on a stale ctx (run-568: rip=0
+    // faults + lost parent exits after the event).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(g);
+        }
+    }
+    // A traced parent with PTRACE_O_TRACEFORK stops with the FORK
+    // event (msg = new child's pid) before fork returns.
+    ptrace_child_event(g, PTRACE_EVENT_FORK);
     child_out(g)
 }
 
@@ -20962,6 +21044,21 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             }
         }
     }
+    // Save the return image before the event stop (same reason as
+    // sys_fork_entry/sys_vfork: a user-ctx resume must land on the
+    // clone return, not a stale ctx).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(child);
+        }
+    }
+    // A traced parent with the matching PTRACE_O_TRACE* option stops
+    // with the child-creation event (kind from the flags, not the
+    // syscall — plain clone(SIGCHLD) reports FORK).
+    ptrace_child_event(child, ptrace_clone_kind(flags));
     child
 }
 
@@ -21013,16 +21110,39 @@ pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
     if (child as i64) < 0 {
         return child;
     }
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
-        // The saved ctx already carries the child pid in rax (the
-        // clone_vm return path) — the exec/exit waker resumes us.
-        t.wait_on = WaitOn::Vfork(child);
-        t.ctx = *ctx;
-        t.ctx.rax = child_out(child);
-        t.state = TaskState::Blocked;
-        block_switch()
+    // Arm the vfork wait FIRST: the child may exec/exit (and wake
+    // us) while the event stop parks us below — a wake that arrives
+    // before the wait is armed would be lost and the parent would
+    // hang in the wait forever.
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            // The saved ctx already carries the child pid in rax (the
+            // clone_vm return path) — the exec/exit waker resumes us.
+            t.wait_on = WaitOn::Vfork(child);
+            t.ctx = *ctx;
+            t.ctx.rax = child_out(child);
+        }
+    }
+    // A traced parent with PTRACE_O_TRACEVFORK stops with the VFORK
+    // event (msg = child pid) before vfork returns.
+    ptrace_child_event(child, PTRACE_EVENT_VFORK);
+    // The child may have exec'd/exited during the event stop — the
+    // wake queued the VFORK_DONE event; deliver it now.
+    ptrace_deliver_pending();
+    // Block only if the wait is still armed — the wake may have
+    // consumed it while we were stopped (the child exec'd/exited
+    // and the tracer already CONT'd us past the DONE stop).
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+        if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
+            if t.wait_on == WaitOn::Vfork(child) {
+                t.state = TaskState::Blocked;
+                block_switch();
+            }
+        }
     }
     child_out(child)
 }
@@ -21165,9 +21285,24 @@ fn wake_vfork_parent_of(child_pid: u64) {
         .unwrap_or(child_pid);
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
-        if p.state == TaskState::Blocked && p.wait_on == WaitOn::Vfork(child_pid) {
-            p.ctx.rax = if p.pidni == 0 { child_pid } else { cvpid };
-            p.wait_on = WaitOn::None;
+        if p.wait_on != WaitOn::Vfork(child_pid) {
+            continue;
+        }
+        // The wait is consumed either way — the child exec'd, so the
+        // parent's vfork is done. A parent parked in its VFORK event
+        // stop (Stopped, not Blocked) gets the DONE event queued for
+        // sys_vfork to deliver right after the VFORK stop; a Blocked
+        // parent takes the DONE stop now (or just wakes).
+        p.ctx.rax = if p.pidni == 0 { child_pid } else { cvpid };
+        p.wait_on = WaitOn::None;
+        if p.tracer != 0 && p.ptr_opts & PTRACE_O_TRACEVFORKDONE != 0 {
+            if p.state == TaskState::Stopped {
+                p.ptr_pend_event = PTRACE_EVENT_VFORK_DONE as u8;
+                p.ptr_pend_msg = child_pid;
+            } else {
+                ptrace_event_stop(p, PTRACE_EVENT_VFORK_DONE, child_pid);
+            }
+        } else if p.state == TaskState::Blocked {
             p.state = TaskState::Runnable;
         }
     }
@@ -28989,6 +29124,13 @@ pub fn nt_thread_create(
         ldt_n: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -61874,6 +62016,29 @@ fn wake_waiter_for_child(
     let mut collected = false;
     for s in tasks.iter_mut() {
         let Some(p) = s else { continue };
+        // A vfork wait also resolves while the parent is parked in
+        // its VFORK event stop (Stopped, not Blocked): the wake
+        // consumes the wait and either queues the VFORK_DONE event
+        // (delivered by sys_vfork right after the VFORK stop) or
+        // leaves the parent Stopped for sys_vfork to skip the block.
+        // A Vfork wake never consumes the zombie (peek) — `collected`
+        // is untouched, and the generic arm below can't re-match
+        // once wait_on is None.
+        if p.wait_on == WaitOn::Vfork(cpid) && p.tgid == ptgid {
+            p.ctx.rax = if p.pidni == 0 { cpid } else { cvpid };
+            p.wait_on = WaitOn::None;
+            if p.tracer != 0 && p.ptr_opts & PTRACE_O_TRACEVFORKDONE != 0 {
+                if p.state == TaskState::Stopped {
+                    p.ptr_pend_event = PTRACE_EVENT_VFORK_DONE as u8;
+                    p.ptr_pend_msg = cpid;
+                } else {
+                    ptrace_event_stop(p, PTRACE_EVENT_VFORK_DONE, cpid);
+                }
+            } else if p.state == TaskState::Blocked {
+                p.state = TaskState::Runnable;
+            }
+            continue;
+        }
         // A waitid waiter also needs its WEXITED class bit armed —
         // a WSTOPPED-only waitid sleeps through an exit like Linux.
         let wid_hit = p.wait_len & WEXITED != 0
@@ -62309,7 +62474,20 @@ fn exit_bookkeeping_body(n: usize) {
         // zombie's dead-pid ppid makes it reapable before the
         // release can re-key it.
         ptrace_release_tracer(cpid);
-        if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+        if ctracer != 0 {
+            // A traced thread's death is waitable by its tracer
+            // (Linux reports it to the tracer, not the group): wake
+            // the tracer's waitpid(tid); it collects the status and
+            // the zombie reaps free. Until then ppid stays the tracer
+            // so the zombie isn't swept as an orphan. No SIGCHLD for
+            // thread death (same as the untraced arm).
+            let collected = wake_waiter_for_child(tasks, ctracer, cpid, cpgid, wstatus, cuid);
+            if collected {
+                if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+                    t.ppid = 0;
+                }
+            }
+        } else if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
             t.ppid = 0; // never a waitable zombie
         }
         // A non-leader thread can outlive a zombie leader — when it
@@ -62423,6 +62601,23 @@ fn cld_code(wstatus: u64) -> (i32, i32) {
 
 fn task_exit_inner() -> ! {
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    // PTRACE_O_TRACEEXIT: stop with PTRACE_EVENT_EXIT (msg = the
+    // wait status, already fixed by the caller) before the death
+    // completes — the death defers (ptrace_exit_stop marks it) and
+    // the tracer's resume path completes it (ptrace_finish_exit).
+    // There is deliberately NO early park here for "already
+    // Exited": the deferred case never returns to this frame at
+    // all (block_switch is `-> !`; the resumed tracee stays Exited
+    // after ptrace_finish_exit, never Runnable), so an early park
+    // could only fire on a FRESH death — exactly when the
+    // bookkeeping below has not run yet. maybe_deliver sets Exited
+    // on a fresh fatal delivery before we arrive here
+    // (deliver_current after a seccomp-KILL, fault_signal's failed
+    // frame push), and parking on it strands the death with no
+    // wake, no SIGCHLD and no fd release: the gate3 sctest wedge
+    // (parent Blocked on an Exited child, pend 0x0, zombie ppid
+    // intact). Every death reaching here runs exit_bookkeeping.
+    ptrace_exit_stop();
     {
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) {
@@ -63916,6 +64111,13 @@ pub fn fork(
         si_signo: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -64358,6 +64560,13 @@ fn clone_vm(
         si_signo: 0,
         si_code: 0,
         si_addr: 0,
+        ptr_opts: 0,
+        ptr_eventmsg: 0,
+        ptr_pend_event: 0,
+        ptr_pend_msg: 0,
+        ptr_stop_event: 0,
+        ptr_exit_deferred: 0,
+        ptr_seized: 0,
         orig_rax: 0,
         start_ticks: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
         utime: 0,
@@ -64497,20 +64706,38 @@ fn wait4_collect(
         return Some(r);
     }
     // WUNTRACED: an unreported stopped child → (stopsig << 8) | 0x7f.
-    // stop_sig clears at report — one notification per stop.
+    // stop_sig clears at report — one notification per stop. A ptrace
+    // event stop reports (event<<16)|(SIGTRAP<<8)|0x7f — si_code
+    // carries (event<<8)|SIGTRAP for those (ptrace_event_stop), so the
+    // event is derived there; a plain signal/syscall stop has no
+    // event in si_code and reports (stop_sig<<8)|0x7f as before. The
+    // blocked-waiter path (child_change) already writes the full
+    // status, so only this scan path was dropping the event.
     if flags & WUNTRACED != 0 {
         if let Some(t) = tasks
             .iter_mut()
             .flatten()
             .find(|t| relevant(t) && t.state == TaskState::Stopped && t.stop_sig != 0)
         {
+            let ev: u32 = if t.si_code >= 0 && (t.si_code & 0xff) == 5 {
+                let e = ((t.si_code >> 8) & 0xff) as u32;
+                if matches!(e, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 128) {
+                    e
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             if status_va != 0 {
                 if !range_ok_w(status_va, 4) {
                     return Some(EFAULT_);
                 }
                 // SAFETY: validated writable user dword in cur's map.
                 unsafe {
-                    (status_va as *mut u32).write_unaligned(((t.stop_sig as u32) << 8) | 0x7f)
+                    (status_va as *mut u32).write_unaligned(
+                        (ev << 16) | ((t.stop_sig as u32) << 8) | 0x7f,
+                    )
                 };
             }
             let r = vpid_out(t, pidni);
@@ -65540,9 +65767,13 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64, compat: bool) -> u64 {
         }
         2 => {
             // GET_ACTION_AVAIL — the actions we actually apply.
+            // TRACE is available now (the gate reports
+            // PTRACE_EVENT_SECCOMP to a traced task); USER_NOTIF
+            // still has no listener.
             match flags {
-                0x00000000 | 0x80000000 | 0x00030000 | 0x00050000 | 0x7ffc0000 | 0x7fff0000 => 0,
-                _ => EOPNOTSUPP_, // TRACE / USER_NOTIF / unknown
+                0x00000000 | 0x80000000 | 0x00030000 | 0x00050000 | 0x7ffc0000 | 0x7fff0000
+                | 0x7ff00000 => 0,
+                _ => EOPNOTSUPP_, // USER_NOTIF / unknown
             }
         }
         3 => {
@@ -65567,6 +65798,7 @@ pub fn sys_seccomp(op: u64, flags: u64, uargs: u64, compat: bool) -> u64 {
 /// `arch` is the AUDIT_ARCH_* word the data cell sees.
 #[allow(clippy::too_many_arguments)]
 pub fn seccomp_gate(
+    ctx: &UCtx,
     nr: u64,
     a1: u64,
     a2: u64,
@@ -65574,12 +65806,26 @@ pub fn seccomp_gate(
     a4: u64,
     a5: u64,
     a6: u64,
-    ip: u64,
     arch: u32,
 ) -> Option<u64> {
     const ENOSYS_: u64 = (-38i64) as u64;
     let t = cur_mut()?;
     let mode = t.seccomp;
+    // A TRACE stop's re-entry (sys_ph==2, set by the TRACE arm
+    // below): consume the one-shot and let the syscall proceed —
+    // the stop was already reported; stopping again would loop
+    // forever. DETACH / tracer death / exec clear sys_ph, so a
+    // detached re-entry re-evaluates the filter normally.
+    if t.sys_ph == 2 {
+        t.sys_ph = 0;
+        return None;
+    }
+    // PTRACE_O_SUSPEND_SECCOMP: a traced task with the option skips
+    // the filters entirely — the tracer resumes them on detach
+    // automatically, since tracer==0 ends the bypass.
+    if mode != 0 && t.tracer != 0 && t.ptr_opts & PTRACE_O_SUSPEND_SECCOMP != 0 {
+        return None;
+    }
     if mode == 0 {
         return None;
     }
@@ -65607,7 +65853,7 @@ pub fn seccomp_gate(
     let mut d = [0u8; 64];
     d[..4].copy_from_slice(&(nr as u32).to_le_bytes());
     d[4..8].copy_from_slice(&arch.to_le_bytes());
-    d[8..16].copy_from_slice(&ip.to_le_bytes());
+    d[8..16].copy_from_slice(&ctx.rip.to_le_bytes());
     for (i, a) in [a1, a2, a3, a4, a5, a6].iter().enumerate() {
         d[16 + i * 8..24 + i * 8].copy_from_slice(&a.to_le_bytes());
     }
@@ -65659,8 +65905,38 @@ pub fn seccomp_gate(
             let e = (ret & 0xffff).min(4095);
             Some((-(e as i64)) as u64)
         }
-        0x7ffc_0000 | 0x7fff_0000 => None,          // LOG / ALLOW
-        0x7ff0_0000 | 0x7fc0_0000 => Some(ENOSYS_), // TRACE/NOTIFY have no listener
+        0x7ffc_0000 | 0x7fff_0000 => None, // LOG / ALLOW
+        0x7ff0_0000 => {
+            // TRACE — with PTRACE_O_TRACESECCOMP the tracer gets a
+            // PTRACE_EVENT_SECCOMP stop (msg = RET_DATA low 16 bits)
+            // and the syscall proceeds after CONT; without a tracer
+            // (or the option) it keeps the old ENOSYS answer.
+            // Resume image: the parked frame never runs again
+            // (block_switch abandons it), so the live entry ctx is
+            // saved with rip rewound over the syscall insn — CONT
+            // re-executes the syscall (sys_ph==2 marks the re-entry
+            // so the gate lets it through instead of stopping
+            // again). Without the save the resume lands on a stale
+            // ctx and re-runs the whole setup, taking a second
+            // SECCOMP stop (gate-caught run-568).
+            let t = cur_mut().unwrap();
+            let traced = t.tracer != 0 && t.ptr_opts & PTRACE_O_TRACESECCOMP != 0;
+            if traced {
+                let msg = (ret & 0xffff) as u64;
+                let mut resume = *ctx;
+                resume.rip = resume.rip.wrapping_sub(2);
+                t.ctx = resume;
+                t.sys_ph = 2;
+                ptrace_event_stop(t, PTRACE_EVENT_SECCOMP, msg);
+                block_switch();
+            }
+            if traced {
+                None
+            } else {
+                Some(ENOSYS_)
+            }
+        }
+        0x7fc0_0000 => Some(ENOSYS_), // USER_NOTIF has no listener
         _ => {
             // KILL_PROCESS (0x8000_0000) or any unrecognized action mask:
             // two-phase snapshot so `pend_one` cannot alias `&mut TASKS`.
@@ -66375,6 +66651,36 @@ const PTRACE_SEIZE: u64 = 0x4206;
 const PTRACE_INTERRUPT: u64 = 0x4207;
 const PTRACE_LISTEN: u64 = 0x4208;
 
+/// PTRACE_O_* option bits (uapi/linux/ptrace.h, host-verified) —
+/// PTRACE_SETOPTIONS' data mask is PTRACE_O_MASK = 0x3000ff;
+/// anything outside it EINVALs.
+const PTRACE_O_TRACESYSGOOD: u64 = 0x1;
+const PTRACE_O_TRACEFORK: u64 = 0x2;
+const PTRACE_O_TRACEVFORK: u64 = 0x4;
+const PTRACE_O_TRACECLONE: u64 = 0x8;
+const PTRACE_O_TRACEEXEC: u64 = 0x10;
+const PTRACE_O_TRACEVFORKDONE: u64 = 0x20;
+const PTRACE_O_TRACEEXIT: u64 = 0x40;
+const PTRACE_O_TRACESECCOMP: u64 = 0x80;
+const PTRACE_O_EXITKILL: u64 = 0x100000;
+const PTRACE_O_SUSPEND_SECCOMP: u64 = 0x200000;
+const PTRACE_O_MASK: u64 = 0x3000ff;
+
+/// PTRACE_EVENT_* codes (uapi/linux/ptrace.h, host-verified) — the
+/// wait-status high word (event<<16) and GETSIGINFO's si_code high
+/// byte ((event<<8)|SIGTRAP). The event kind for a child-creation
+/// comes from the clone flags, not the syscall (Linux's
+/// fork_traceflag): CLONE_VFORK -> VFORK, exit signal != SIGCHLD ->
+/// CLONE, else FORK.
+const PTRACE_EVENT_FORK: u64 = 1;
+const PTRACE_EVENT_VFORK: u64 = 2;
+const PTRACE_EVENT_CLONE: u64 = 3;
+const PTRACE_EVENT_EXEC: u64 = 4;
+const PTRACE_EVENT_VFORK_DONE: u64 = 5;
+const PTRACE_EVENT_EXIT: u64 = 6;
+const PTRACE_EVENT_SECCOMP: u64 = 7;
+const PTRACE_EVENT_STOP: u64 = 128;
+
 /// x86-64 user_regs_struct order (27 slots) — GETREGS/SETREGS and
 /// PEEKUSER/POKEUSER's byte-offset window all index this layout.
 fn ptr_regs(t: &Task) -> [u64; 27] {
@@ -66439,6 +66745,28 @@ pub fn cur_traced() -> bool {
 
 fn ptrace_resume(t: &mut Task, sig: u64) -> u64 {
     const EIO_: u64 = (-5i64) as u64;
+    // A deferred exit-stop completes here, not with a resume: the
+    // task is already dying with its wait status fixed — CONT/DETACH
+    // lets it die, it never runs again (an injected signal is moot).
+    if ptrace_finish_exit(t) {
+        return 0;
+    }
+    // A queued VFORK_DONE (child exec'd/exited while the parent was
+    // parked in its VFORK event stop) is delivered as a fresh stop
+    // instead of resuming: the tracer CONTs past the VFORK stop and
+    // the parent stops again with the DONE event before vfork
+    // returns. This runs in the tracer's resume call, so it holds
+    // whether the parent later resumes via its kernel frame or its
+    // user ctx (the IRQ path skips sys_vfork's deliver_pending).
+    // DETACH clears the queue before reaching here, so a detach
+    // never re-stops the tracee.
+    if t.ptr_pend_event != 0 {
+        let (ev, msg) = (t.ptr_pend_event as u64, t.ptr_pend_msg);
+        t.ptr_pend_event = 0;
+        t.ptr_pend_msg = 0;
+        ptrace_event_stop(t, ev, msg);
+        return 0;
+    }
     if sig > 31 {
         return EIO_;
     }
@@ -66525,9 +66853,15 @@ pub fn ptrace_gate_entry(ctx: &mut UCtx) {
     ctx.rip = ctx.rip.wrapping_sub(2);
     t.ctx = *ctx;
     t.state = TaskState::Stopped;
-    t.si_signo = 0x85;
-    t.stop_sig = 0x85; // SIGTRAP|0x80 — the syscall-stop marker
-    child_change(pid, pgid, ppid, 0x857f, WUNTRACED);
+    // TRACESYSGOOD (host-verified): the stop reports SIGTRAP|0x80
+    // only when the option is armed — without it a plain SIGTRAP.
+    // GETSIGINFO's signo is always SIGTRAP; si_code carries the stop.
+    let stop = if t.ptr_opts & PTRACE_O_TRACESYSGOOD != 0 { 0x85 } else { 5 };
+    t.si_signo = 5;
+    t.si_code = stop;
+    t.si_addr = 0;
+    t.stop_sig = stop as u8;
+    child_change(pid, pgid, ppid, ((stop as u64) << 8) | 0x7f, WUNTRACED);
     block_switch();
 }
 
@@ -66537,19 +66871,40 @@ pub fn ptrace_gate_exit(ctx: &mut UCtx) {
     if t.tracer == 0 || t.sys_ph == 0 {
         return;
     }
+    // A PT_CONT resume disarms syscall tracing for this syscall —
+    // the exit-stop belongs to PTRACE_SYSCALL only (Linux clears
+    // the trace arm on CONT). Without this the tracee stops at the
+    // exit after a CONT from an entry-stop, and the tracer's
+    // flag-0 waitpid — which can never report a stop — sleeps
+    // forever (gate2 ptrtest wedge: tracee Stopped, tracer
+    // Blocked Child(tracee); ptrtest syscall-plain scenario).
+    // The phase ends either way: leaving sys_ph set would make
+    // the NEXT syscall's entry gate skip its stop. sys_ph==2 is
+    // the seccomp-TRACE re-entry marker, not a syscall-stop
+    // phase — it never reaches this gate (consumed in
+    // seccomp_gate), so only the ==1 phase is skipped here.
+    if t.sys_ph == 1 && t.ptr_sys == 0 {
+        t.sys_ph = 0;
+        return;
+    }
     let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
     t.sys_ph = 0;
     t.ctx = *ctx;
     t.state = TaskState::Stopped;
-    t.si_signo = 0x85;
-    t.stop_sig = 0x85;
-    child_change(pid, pgid, ppid, 0x857f, WUNTRACED);
+    let stop = if t.ptr_opts & PTRACE_O_TRACESYSGOOD != 0 { 0x85 } else { 5 };
+    t.si_signo = 5;
+    t.si_code = stop;
+    t.si_addr = 0;
+    t.stop_sig = stop as u8;
+    child_change(pid, pgid, ppid, ((stop as u64) << 8) | 0x7f, WUNTRACED);
     block_switch();
 }
 
 /// exec-stop: a traced task stops on its new image's entry — the
 /// classic "stop at first exec" a debugger's attach relies on.
-/// Called after user::exec rewrote ctx for the new image.
+/// Called after user::exec rewrote ctx for the new image. With
+/// PTRACE_O_TRACEEXEC the stop becomes PTRACE_EVENT_EXEC (msg = own
+/// pid); without it a plain SIGTRAP stop (si_code 0, host-verified).
 pub fn ptrace_exec_stop(ctx: &mut UCtx) {
     let Some(t) = cur_mut() else { return };
     if t.tracer == 0 {
@@ -66558,10 +66913,16 @@ pub fn ptrace_exec_stop(ctx: &mut UCtx) {
     let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
     t.sys_ph = 0;
     t.ctx = *ctx;
-    t.state = TaskState::Stopped;
-    t.si_signo = 5;
-    t.stop_sig = 5; // SIGTRAP
-    child_change(pid, pgid, ppid, (5 << 8) | 0x7f, WUNTRACED);
+    if t.ptr_opts & PTRACE_O_TRACEEXEC != 0 {
+        ptrace_event_stop(t, PTRACE_EVENT_EXEC, pid);
+    } else {
+        t.si_signo = 5;
+        t.si_code = 0;
+        t.si_addr = 0;
+        t.stop_sig = 5; // SIGTRAP
+        t.state = TaskState::Stopped;
+        child_change(pid, pgid, ppid, (5 << 8) | 0x7f, WUNTRACED);
+    }
     block_switch();
 }
 
@@ -66575,17 +66936,43 @@ fn ptrace_release_tracer(pid: u64) {
     // IRQ found — 5 KiB of stack-resident zombies here is the same
     // overflow vector. The death path never nests.
     static mut ZOM: [(u64, u64, u64, u64, u32); MAX_TASKS] = [(0, 0, 0, 0, 0); MAX_TASKS];
+    // Deferred exit-stops (TRACEEXIT, deliver_for path) awaiting
+    // completion — collected here, completed after the ZOM drain so
+    // the nested exit_bookkeeping can't clobber the scratch above.
+    static mut DEF: [u64; MAX_TASKS] = [0; MAX_TASKS];
     // SAFETY: single CPU, death path non-reentrant.
     let zom = unsafe { &mut *core::ptr::addr_of_mut!(ZOM) };
+    let def = unsafe { &mut *core::ptr::addr_of_mut!(DEF) };
     let mut nz = 0usize;
+    let mut ndef = 0usize;
     for s in tasks.iter_mut().flatten() {
         if s.tracer != pid {
             continue;
         }
+        // A deferred exit-stop completes its death below — leave the
+        // trace link intact so the bookkeeping re-parents to the real
+        // parent (crppid), and don't resume it (it never runs again).
+        if s.ptr_exit_deferred != 0 {
+            def[ndef] = s.pid;
+            ndef += 1;
+            continue;
+        }
+        // PTRACE_O_EXITKILL: the tracer's death kills the tracee
+        // instead of detaching it. Detach the link first (real parent
+        // restored for the reap), then SIGKILL it — inline delivery
+        // may kill it here; otherwise make it Runnable so the pending
+        // kill lands at pick. No resume, no WCONTINUED for a corpse.
+        let exitkill = s.ptr_opts & PTRACE_O_EXITKILL != 0;
         s.tracer = 0;
         s.ptr_sys = 0;
         s.sys_ph = 0;
         s.inject = 0;
+        s.ptr_opts = 0;
+        s.ptr_eventmsg = 0;
+        s.ptr_pend_event = 0;
+        s.ptr_pend_msg = 0;
+        s.ptr_stop_event = 0;
+        s.ptr_seized = 0;
         // Tracer death is a detach — disarm single-step TF too, or a
         // mid-step tracee resumes into an untraced #DB storm/SIGTRAP
         // death on its next instruction (same class as the
@@ -66606,6 +66993,13 @@ fn ptrace_release_tracer(pid: u64) {
             }
         }
         s.rppid = 0;
+        if exitkill && s.state != TaskState::Exited {
+            pend_one(s, SIGKILL as u64, SIGSRC_NONE);
+            if s.state != TaskState::Exited {
+                s.state = TaskState::Runnable;
+            }
+            continue;
+        }
         if s.state == TaskState::Stopped {
             // A delivery-stop that interrupted an armed suspend
             // ends it like CONT would — deliver any pending under
@@ -66655,6 +67049,177 @@ fn ptrace_release_tracer(pid: u64) {
             }
         }
     }
+    // Complete the deferred exit-stops collected above — the death
+    // the tracer's exit interrupted. exit_bookkeeping queues when
+    // its wrapper is already active, so the body runs right after
+    // this death's bookkeeping finishes.
+    for &dpid in def.iter().take(ndef) {
+        if let Some(n) = tasks
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|x| x.pid == dpid))
+        {
+            exit_bookkeeping(n);
+        }
+    }
+}
+
+/// Stop the task with a ptrace event — the shared shape for FORK/
+/// VFORK/CLONE/EXEC/VFORK_DONE/EXIT/SECCOMP (and the INTERRUPT
+/// group-stop 128): wait status (event<<16)|(SIGTRAP<<8)|0x7f,
+/// GETSIGINFO signo=SIGTRAP, si_code=(event<<8)|SIGTRAP, si_addr=0
+/// (host-verified: signo/code on every event class; si_addr is 0 for
+/// the initial SIGSTOP and an undetermined small value elsewhere, so
+/// it is not asserted). eventmsg is stored for PTRACE_GETEVENTMSG.
+/// The caller parks the frame (block_switch) or defers the death.
+fn ptrace_event_stop(t: &mut Task, event: u64, msg: u64) {
+    let (pid, pgid, ppid) = (t.pid, t.pgid, t.ppid);
+    t.ptr_eventmsg = msg;
+    t.si_signo = 5;
+    t.si_code = ((event << 8) | 5) as i64;
+    t.si_addr = 0;
+    t.stop_sig = 5;
+    t.state = TaskState::Stopped;
+    child_change(pid, pgid, ppid, (event << 16) | (5 << 8) | 0x7f, WUNTRACED);
+}
+
+/// Child-creation event kind from the clone flags (Linux's
+/// fork_traceflag, host-verified): CLONE_VFORK -> VFORK, exit signal
+/// != SIGCHLD -> CLONE, else FORK. Decided by flags, not by which
+/// syscall created the child — plain clone(SIGCHLD) reports FORK.
+fn ptrace_clone_kind(flags: u64) -> u64 {
+    const CLONE_VFORK: u64 = 0x0000_4000;
+    if flags & CLONE_VFORK != 0 {
+        PTRACE_EVENT_VFORK
+    } else if flags & 0xff != 17 {
+        PTRACE_EVENT_CLONE
+    } else {
+        PTRACE_EVENT_FORK
+    }
+}
+
+/// After a successful fork/clone/vfork: if the forking task is traced
+/// and the matching PTRACE_O_TRACE* option is armed, auto-trace the
+/// child (tracer + reparent + SIGSTOP stop before its first insn)
+/// and stop the parent with the event (msg = new child's pid),
+/// parking this syscall's frame until the tracer CONTs it. The
+/// child starts with fresh options (0).
+fn ptrace_child_event(child_pid: u64, event: u64) {
+    let bit = match event {
+        PTRACE_EVENT_FORK => PTRACE_O_TRACEFORK,
+        PTRACE_EVENT_VFORK => PTRACE_O_TRACEVFORK,
+        PTRACE_EVENT_CLONE => PTRACE_O_TRACECLONE,
+        _ => return,
+    };
+    let Some(t) = cur_mut() else { return };
+    if t.tracer == 0 || t.ptr_opts & bit == 0 {
+        return;
+    }
+    let tracer = t.tracer;
+    // Auto-trace the child first — the tracer may observe either
+    // stop first, so both reports must be standing before we park.
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(c) = tasks.iter_mut().flatten().find(|x| x.pid == child_pid) {
+            c.rppid = c.ppid;
+            c.ppid = tracer;
+            c.tracer = tracer;
+            c.si_signo = SIGSTOP as i32;
+            c.si_code = 0;
+            c.si_addr = 0;
+            c.stop_sig = SIGSTOP as u8;
+            c.state = TaskState::Stopped;
+            let (cp, cg, cpp) = (c.pid, c.pgid, c.ppid);
+            child_change(cp, cg, cpp, ((SIGSTOP as u64) << 8) | 0x7f, WUNTRACED);
+        }
+    }
+    let Some(t) = cur_mut() else { return };
+    ptrace_event_stop(t, event, child_pid);
+    block_switch();
+}
+
+/// TRACEEXIT phase 1 (task_exit_inner path): stop the dying task
+/// with PTRACE_EVENT_EXIT (msg = its wait status) and defer the
+/// death — the tracer's resume path completes it (ptrace_finish_exit).
+/// The parked frame NEVER runs again: block_switch abandons the
+/// kernel frame, so a resume lands on the stale user ctx and would
+/// resurrect the corpse in userspace instead of falling through to
+/// the death code below (gate-caught run-568: exit(7) returned from
+/// _exit and re-ran the tracer's code, then wedged Stopped on a
+/// second EXIT event — the suite never ended). Marking the death
+/// deferred before parking makes every resume path (CONT/DETACH/
+/// KILL/tracer death) complete it instead. When no stop applies it
+/// returns at once.
+fn ptrace_exit_stop() {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    if t.tracer == 0 || t.ptr_opts & PTRACE_O_TRACEEXIT == 0 || t.ptr_exit_deferred != 0 {
+        return;
+    }
+    t.ptr_exit_deferred = 1;
+    let msg = t.exit_status;
+    ptrace_event_stop(t, PTRACE_EVENT_EXIT, msg);
+    block_switch();
+}
+
+/// TRACEEXIT phase 1 (deliver_for path): the death was found at pick
+/// time, where the frame belongs to the scheduler — it can't park
+/// the dying task. Stop it with PTRACE_EVENT_EXIT, mark the death
+/// deferred, and let the caller skip the bookkeeping: the tracer's
+/// resume path completes the death (ptrace_finish_exit). Returns true
+/// if it deferred the death.
+fn ptrace_exit_defer(n: usize) -> bool {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
+        return false;
+    };
+    if t.tracer == 0 || t.ptr_opts & PTRACE_O_TRACEEXIT == 0 || t.ptr_exit_deferred != 0 {
+        return false;
+    }
+    t.ptr_exit_deferred = 1;
+    let msg = t.exit_status;
+    ptrace_event_stop(t, PTRACE_EVENT_EXIT, msg);
+    true
+}
+
+/// TRACEEXIT phase 2: complete a deferred death. The tracer's resume
+/// path (CONT/DETACH/tracer-death/KILL) runs the bookkeeping the
+/// deferral skipped. Returns true if it completed a death (the
+/// caller must not resume the task).
+fn ptrace_finish_exit(t: &mut Task) -> bool {
+    if t.ptr_exit_deferred == 0 {
+        return false;
+    }
+    t.ptr_exit_deferred = 0;
+    // Resolve by raw pid like pend_exit_sweep — the slot may have
+    // been re-keyed since the deferral.
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    if let Some(n) = tasks
+        .iter()
+        .position(|s| s.as_ref().is_some_and(|x| x.pid == t.pid))
+    {
+        exit_bookkeeping(n);
+    }
+    true
+}
+
+/// Deliver a queued VFORK_DONE event (set by the vfork wake while the
+/// parent was parked in its VFORK event stop): stop with the event
+/// and park until the tracer CONTs it. Only sys_vfork consumes the
+/// queue — the parent is always inside sys_vfork while a Vfork wait
+/// is armed.
+fn ptrace_deliver_pending() {
+    let Some(t) = cur_mut() else { return };
+    if t.ptr_pend_event == 0 {
+        return;
+    }
+    let (ev, msg) = (t.ptr_pend_event as u64, t.ptr_pend_msg);
+    t.ptr_pend_event = 0;
+    t.ptr_pend_msg = 0;
+    ptrace_event_stop(t, ev, msg);
+    block_switch();
 }
 
 /// ptrace(request, pid, addr, data) — the classic subset: TRACEME,
@@ -66667,6 +67232,7 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const EIO_: u64 = (-5i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
     let me = match cur_mut() {
         Some(t) => (t.pid, t.uid),
         None => return ESRCH_,
@@ -66772,6 +67338,11 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         if !ll_ptrace_ok(&tnodes, tnll, &enodes, t.nll as usize) {
             return EPERM_;
         }
+        // PTRACE_SEIZE's data is the options mask — Linux validates
+        // it before attaching, so an invalid mask must not attach.
+        if req == PTRACE_SEIZE && data & !PTRACE_O_MASK != 0 {
+            return EINVAL_;
+        }
         t.tracer = me.0;
         t.rppid = t.ppid;
         t.ppid = me.0;
@@ -66781,6 +67352,12 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             // status (SIGSTOP<<8|0x7f) matches Linux's attach.
             t.inject = 0;
             pend_one(t, SIGSTOP as u64, SIGSRC_NONE);
+        } else {
+            // SEIZE: no initial stop; the options apply at once.
+            // A seized tracee is INTERRUPT-able (ATTACH/TRACEME
+            // tracees are not — host-verified EIO).
+            t.ptr_opts = data;
+            t.ptr_seized = 1;
         }
         return 0;
     }
@@ -66798,10 +67375,24 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
         return EPERM_;
     }
     if req == PTRACE_INTERRUPT {
+        // INTERRUPT only works on SEIZE'd tracees — an ATTACH/TRACEME
+        // tracee EIOs (host-verified: interrupt-after-attach -> EIO).
+        if t.ptr_seized == 0 {
+            return EIO_;
+        }
+        // The delivery-stop reports PTRACE_EVENT_STOP (128) — the
+        // marker is consumed by maybe_deliver's traced-stop arm.
+        t.ptr_stop_event = PTRACE_EVENT_STOP as u8;
         pend_one(t, 5, SIGSRC_NONE); // SIGTRAP
         return 0;
     }
     if req == PTRACE_KILL {
+        // A deferred exit-stop completes its death here with the
+        // ORIGINAL exit status — pending SIGKILL would overwrite it
+        // with 9, and Runnable would resurrect the corpse.
+        if ptrace_finish_exit(t) {
+            return 0;
+        }
         // Works on a running tracee too — the SIGKILL pends into a
         // delivery-stop (unsuppressible: CONT(0) re-pends it).
         t.inject = 0;
@@ -66891,12 +67482,20 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             t.si_addr = unsafe { ((data as *const u64).add(2)).read_unaligned() };
             0
         }
-        PTRACE_SETOPTIONS => 0,
+        PTRACE_SETOPTIONS => {
+            // Unknown bits EINVAL (host-verified); the mask replaces
+            // the previous options wholesale.
+            if data & !PTRACE_O_MASK != 0 {
+                return EINVAL_;
+            }
+            t.ptr_opts = data;
+            0
+        }
         PTRACE_GETEVENTMSG => {
             if !range_ok_w(data, 8) {
                 return EFAULT_;
             }
-            unsafe { (data as *mut u64).write_unaligned(0) };
+            unsafe { (data as *mut u64).write_unaligned(t.ptr_eventmsg) };
             0
         }
         PTRACE_CONT | PTRACE_SYSCALL | PTRACE_SINGLESTEP | PTRACE_SINGLEBLOCK | PTRACE_LISTEN
@@ -66913,6 +67512,18 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
                 t.ptr_sys = 0;
                 t.sys_ph = 0;
                 t.inject = 0;
+                // Detach drops the whole trace state — options,
+                // eventmsg, the queued VFORK_DONE and the pending
+                // group-stop. ptr_exit_deferred is NOT cleared here:
+                // ptrace_resume below completes a deferred death
+                // (a DETACH must let the dying tracee die, not
+                // strand it Stopped with no tracer).
+                t.ptr_opts = 0;
+                t.ptr_eventmsg = 0;
+                t.ptr_pend_event = 0;
+                t.ptr_pend_msg = 0;
+                t.ptr_stop_event = 0;
+                t.ptr_seized = 0;
                 if t.rppid != 0 {
                     t.ppid = t.rppid;
                     t.rppid = 0;
