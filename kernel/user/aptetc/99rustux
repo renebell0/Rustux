@@ -1,11 +1,8 @@
-APT::Get::AllowUnauthenticated "true";
-Acquire::AllowInsecureRepositories "true";
 Acquire::Languages "none";
 Acquire::GzipIndexes "true";
+Acquire::Retries "0";
 APT::Cache-Start "100000000";
 APT::Sandbox::User "root";
 Dpkg::Use-Pty "true";
 Dir::Cache::pkgcache "";
 Dir::Cache::srcpkgcache "";
-Dir::Bin::apt-key "/bin/true";
-Acquire::Retries "0";
