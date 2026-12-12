@@ -39,5 +39,6 @@ pub mod smp_balance;
 pub mod sort;
 pub mod string;
 pub mod string_helpers;
+pub mod vsprintf;
 pub mod x86dec;
 pub mod xarray;

@@ -1,0 +1,531 @@
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 1, 2147483647], "ok": 3453011598021164520}
+{"fn": "wrap_vsprintf_seq", "args": [255, 2, 2147483647], "ok": 1662666394177606056}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 2147483647, 255], "ok": 3369700028707885255}
+{"fn": "wrap_vsprintf_seq", "args": [7, -2147483648, -1], "ok": 3719281355777218621}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 1, -2147483648], "ok": 14809030946306986321}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2147483647, 7], "ok": 9526329884713584772}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2147483647, 7], "ok": 6937776322690638082}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 0, 2147483647], "ok": 3453011598021164520}
+{"fn": "wrap_vsprintf_seq", "args": [0, -2147483648, 2], "ok": 18283389010786283694}
+{"fn": "wrap_vsprintf_seq", "args": [7, 9223372036854775807, -100], "ok": 5422680495139259929}
+{"fn": "wrap_vsprintf_seq", "args": [-1, -100, 7], "ok": 6937776322690638082}
+{"fn": "wrap_vsprintf_seq", "args": [255, 9223372036854775807, 9223372036854775807], "ok": 17705494092618226514}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 1, 9223372036854775807], "ok": 6937776322690638082}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 100, 1], "ok": 11539867044484364652}
+{"fn": "wrap_vsprintf_seq", "args": [255, 2147483647, 100], "ok": 7668439411917081650}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 255, 1], "ok": 17755724104258966547}
+{"fn": "wrap_vsprintf_seq", "args": [42, 9223372036854775807, 9223372036854775807], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [42, 7, 255], "ok": 15156992194030089560}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 255, 9223372036854775807], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 100, -2147483648], "ok": 11607697116701118353}
+{"fn": "wrap_vsprintf_seq", "args": [7, 2147483647, 2147483647], "ok": 4304116677140574504}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 100, 2147483647], "ok": 6182998052709483398}
+{"fn": "wrap_vsprintf_seq", "args": [7, 0, 2147483647], "ok": 4304116677140574504}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, -2147483648, 9223372036854775807], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [255, 2, 255], "ok": 17541074620821202608}
+{"fn": "wrap_vsprintf_seq", "args": [100, 2, -1], "ok": 8436528756832274120}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 1, 1], "ok": 17755724104258966547}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 9223372036854775807, 7], "ok": 819223405403876608}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 2147483647, -100], "ok": 17579677186710033958}
+{"fn": "wrap_vsprintf_seq", "args": [100, 9223372036854775807, 7], "ok": 13719957823598835977}
+{"fn": "wrap_vsprintf_seq", "args": [2, -100, -1], "ok": 6633309929187401350}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 2147483647, 100], "ok": 6491769890652354531}
+{"fn": "wrap_vsprintf_seq", "args": [0, -2147483648, 100], "ok": 100962185520150097}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 0, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [-100, -1, -100], "ok": 6491769890652354531}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 2, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2, 42, 255], "ok": 7550784317901359351}
+{"fn": "wrap_vsprintf_seq", "args": [7, 7, -1], "ok": 3719281355777218621}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2, 255], "ok": 15268436648025577627}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 1, 9223372036854775807], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [1, 0, 2147483647], "ok": 11628076022668414027}
+{"fn": "wrap_vsprintf_seq", "args": [42, 2, 9223372036854775807], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [7, 0, -1], "ok": 3719281355777218621}
+{"fn": "wrap_vsprintf_seq", "args": [42, 7, 2147483647], "ok": 4585575204899848838}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 2, 7], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [1, -100, 255], "ok": 13188378745356918620}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, -100, 255], "ok": 15699381461211033344}
+{"fn": "wrap_vsprintf_seq", "args": [0, 42, -100], "ok": 100962185520150097}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, -2147483648, -2147483648], "ok": 11075335265300477005}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, -2147483648, -2147483648], "ok": 11607697116701118353}
+{"fn": "wrap_vsprintf_seq", "args": [7, 42, 2147483647], "ok": 4304116677140574504}
+{"fn": "wrap_vsprintf_seq", "args": [100, 42, 9223372036854775807], "ok": 13719957823598835977}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 0, 2], "ok": 13828290053813264203}
+{"fn": "wrap_vsprintf_seq", "args": [7, 2147483647, 100], "ok": 5422680495139259929}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 7, -1], "ok": 11539867044484364652}
+{"fn": "wrap_vsprintf_seq", "args": [2, 7, -2147483648], "ok": 5093314533252948425}
+{"fn": "wrap_vsprintf_seq", "args": [42, 2, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, 7], "ok": 13955950905597153095}
+{"fn": "wrap_vsprintf_seq", "args": [7, 0, 100], "ok": 5422680495139259929}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, -100, -2147483648], "ok": 11607697116701118353}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 42, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2, 42, 2147483647], "ok": 11605394770864083722}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 100, 2147483647], "ok": 16843825599772500877}
+{"fn": "wrap_vsprintf_seq", "args": [2, 2, 42], "ok": 11256657063909274216}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 7, -1], "ok": 14604252303715225874}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 42, 7], "ok": 13955950905597153095}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, 9223372036854775807], "ok": 13955950905597153095}
+{"fn": "wrap_vsprintf_seq", "args": [100, 42, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2, 9223372036854775807, 7], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 1, 2147483647], "ok": 3410137993204630753}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2, 2], "ok": 16391140533791155905}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 42, 2147483647], "ok": 3453011598021164520}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 0, 9223372036854775807], "ok": 819223405403876608}
+{"fn": "wrap_vsprintf_seq", "args": [1, 42, 2], "ok": 18283389010786283694}
+{"fn": "wrap_vsprintf_seq", "args": [100, 2, -100], "ok": 2354865392338905560}
+{"fn": "wrap_vsprintf_seq", "args": [7, -1, -2147483648], "ok": 4567815457467631685}
+{"fn": "wrap_vsprintf_seq", "args": [100, 0, -1], "ok": 8436528756832274120}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, 2147483647], "ok": 5307785742007329517}
+{"fn": "wrap_vsprintf_seq", "args": [0, 255, -1], "ok": 11772088440240902345}
+{"fn": "wrap_vsprintf_seq", "args": [1, 1, 42], "ok": 3933355072598395723}
+{"fn": "wrap_vsprintf_seq", "args": [1, 0, 255], "ok": 13188378745356918620}
+{"fn": "wrap_vsprintf_seq", "args": [-1, -2147483648, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [100, 0, -2147483648], "ok": 4742502670918398162}
+{"fn": "wrap_vsprintf_seq", "args": [100, -100, 42], "ok": 1785804688862566931}
+{"fn": "wrap_vsprintf_seq", "args": [0, 0, 255], "ok": 13188378745356918620}
+{"fn": "wrap_vsprintf_seq", "args": [42, 7, 1], "ok": 15243590508612525097}
+{"fn": "wrap_vsprintf_seq", "args": [2, -2147483648, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [255, -2147483648, 42], "ok": 12357313537986507165}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 0, 100], "ok": 6491769890652354531}
+{"fn": "wrap_vsprintf_seq", "args": [100, 100, 100], "ok": 2354865392338905560}
+{"fn": "wrap_vsprintf_seq", "args": [255, 255, 1], "ok": 2912846129816027376}
+{"fn": "wrap_vsprintf_seq", "args": [2, 0, 255], "ok": 7550784317901359351}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 100, -1], "ok": 14604252303715225874}
+{"fn": "wrap_vsprintf_seq", "args": [100, 9223372036854775807, 100], "ok": 2354865392338905560}
+{"fn": "wrap_vsprintf_seq", "args": [2, 9223372036854775807, -100], "ok": 16950510152195129286}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2147483647, 2], "ok": 16391140533791155905}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 255, -2147483648], "ok": 14809030946306986321}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, -100, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [1, 1, -100], "ok": 100962185520150097}
+{"fn": "wrap_vsprintf_seq", "args": [100, 9223372036854775807, 255], "ok": 12392820655907986938}
+{"fn": "wrap_vsprintf_seq", "args": [-1, -1, 255], "ok": 15268436648025577627}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 2147483647, -2147483648], "ok": 11607697116701118353}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 7, 7], "ok": 819223405403876608}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 9223372036854775807, 100], "ok": 6491769890652354531}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 1, -2147483648], "ok": 11607697116701118353}
+{"fn": "wrap_vsprintf_seq", "args": [42, 7, 7], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 9223372036854775807, -2147483648], "ok": 15621415679901725139}
+{"fn": "wrap_vsprintf_seq", "args": [2, 255, 7], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [255, 2147483647, 9223372036854775807], "ok": 17705494092618226514}
+{"fn": "wrap_vsprintf_seq", "args": [42, -100, 2147483647], "ok": 4585575204899848838}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, -100, 2], "ok": 882311628436267423}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 255, 42], "ok": 15444914419812715263}
+{"fn": "wrap_vsprintf_seq", "args": [1, -2147483648, 2147483647], "ok": 11628076022668414027}
+{"fn": "wrap_vsprintf_seq", "args": [255, 255, 100], "ok": 7668439411917081650}
+{"fn": "wrap_vsprintf_seq", "args": [42, 42, 9223372036854775807], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [7, 7, 9223372036854775807], "ok": 2497300051274212609}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, -2147483648], "ok": 14809030946306986321}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 0, 9223372036854775807], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [0, 7, 255], "ok": 13188378745356918620}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2, 100], "ok": 4715287687616593572}
+{"fn": "wrap_vsprintf_seq", "args": [255, 255, 7], "ok": 17705494092618226514}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2, 9223372036854775807], "ok": 9526329884713584772}
+{"fn": "wrap_vsprintf_seq", "args": [100, -1, -100], "ok": 2354865392338905560}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2147483647, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [255, 1, 1], "ok": 2912846129816027376}
+{"fn": "wrap_vsprintf_seq", "args": [42, 9223372036854775807, 1], "ok": 15243590508612525097}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 1, -1], "ok": 17755724104258966547}
+{"fn": "wrap_vsprintf_seq", "args": [42, -100, 255], "ok": 15156992194030089560}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2, -2147483648], "ok": 16721729358269978163}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 255, 7], "ok": 6937776322690638082}
+{"fn": "wrap_vsprintf_seq", "args": [42, 0, 2], "ok": 17687270358419993634}
+{"fn": "wrap_vsprintf_seq", "args": [42, 100, 7], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [100, 0, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 7, 42], "ok": 13537761191441658822}
+{"fn": "wrap_vsprintf_seq", "args": [7, 1, 1], "ok": 3719281355777218621}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, -100, -2147483648], "ok": 11075335265300477005}
+{"fn": "wrap_vsprintf_seq", "args": [42, -1, -2147483648], "ok": 16374274809510988174}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2, 255], "ok": 13188378745356918620}
+{"fn": "wrap_vsprintf_seq", "args": [255, 1, -2147483648], "ok": 12838643706598860192}
+{"fn": "wrap_vsprintf_seq", "args": [7, 1, 9223372036854775807], "ok": 2497300051274212609}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 0, -2147483648], "ok": 15621415679901725139}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 0, 2147483647], "ok": 16843825599772500877}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 100, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [7, 255, 42], "ok": 9991230345176387684}
+{"fn": "wrap_vsprintf_seq", "args": [2, 1, 42], "ok": 11256657063909274216}
+{"fn": "wrap_vsprintf_seq", "args": [7, 100, 2147483647], "ok": 4304116677140574504}
+{"fn": "wrap_vsprintf_seq", "args": [1, 9223372036854775807, -2147483648], "ok": 16721729358269978163}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 42, 2], "ok": 13828290053813264203}
+{"fn": "wrap_vsprintf_seq", "args": [0, 2147483647, 2147483647], "ok": 11628076022668414027}
+{"fn": "wrap_vsprintf_seq", "args": [1, -100, 7], "ok": 9526329884713584772}
+{"fn": "wrap_vsprintf_seq", "args": [42, 255, -1], "ok": 15243590508612525097}
+{"fn": "wrap_vsprintf_seq", "args": [2, -100, 2147483647], "ok": 11605394770864083722}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 9223372036854775807, 2], "ok": 13828290053813264203}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 1, 42], "ok": 1279363021955043460}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 9223372036854775807, 1], "ok": 11539867044484364652}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 255, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [-1, -2147483648, -100], "ok": 4715287687616593572}
+{"fn": "wrap_vsprintf_seq", "args": [1, 100, -1], "ok": 11772088440240902345}
+{"fn": "wrap_vsprintf_seq", "args": [255, 7, -1], "ok": 2912846129816027376}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, -2147483648, 100], "ok": 13186768917510276824}
+{"fn": "wrap_vsprintf_seq", "args": [1, 100, 2], "ok": 18283389010786283694}
+{"fn": "wrap_vsprintf_seq", "args": [100, 100, 2147483647], "ok": 9565306290877699220}
+{"fn": "wrap_vsprintf_seq", "args": [100, 100, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 255, 2147483647], "ok": 3453011598021164520}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 255, -1], "ok": 17755724104258966547}
+{"fn": "wrap_vsprintf_seq", "args": [0, 9223372036854775807, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2147483647, -100], "ok": 517713667469305702}
+{"fn": "wrap_vsprintf_seq", "args": [0, 0, -2147483648], "ok": 16721729358269978163}
+{"fn": "wrap_vsprintf_seq", "args": [2, 0, 2], "ok": 16222200079689219884}
+{"fn": "wrap_vsprintf_seq", "args": [255, -2147483648, 100], "ok": 7668439411917081650}
+{"fn": "wrap_vsprintf_seq", "args": [100, 9223372036854775807, -100], "ok": 2354865392338905560}
+{"fn": "wrap_vsprintf_seq", "args": [100, 100, -1], "ok": 8436528756832274120}
+{"fn": "wrap_vsprintf_seq", "args": [42, -1, 100], "ok": 10313014067139102928}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 2147483647, 7], "ok": 12855825936199638750}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 1, 9223372036854775807], "ok": 13955950905597153095}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 42, -2147483648], "ok": 14809030946306986321}
+{"fn": "wrap_vsprintf_seq", "args": [7, 42, 1], "ok": 3719281355777218621}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 0, -1], "ok": 17755724104258966547}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 9223372036854775807, 42], "ok": 13537761191441658822}
+{"fn": "wrap_vsprintf_seq", "args": [100, -100, 1], "ok": 8436528756832274120}
+{"fn": "wrap_vsprintf_seq", "args": [-100, 9223372036854775807, 1], "ok": 14462586942854068639}
+{"fn": "wrap_vsprintf_seq", "args": [7, 100, 7], "ok": 2497300051274212609}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 0, 2147483647], "ok": 6182998052709483398}
+{"fn": "wrap_vsprintf_seq", "args": [2, 2147483647, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [42, 255, 255], "ok": 15156992194030089560}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, -100], "ok": 16950510152195129286}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2, -100], "ok": 4715287687616593572}
+{"fn": "wrap_vsprintf_seq", "args": [7, 9223372036854775807, 9223372036854775807], "ok": 2497300051274212609}
+{"fn": "wrap_vsprintf_seq", "args": [7, -1, 255], "ok": 6938325538250939725}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 42, 42], "ok": 14076299651714321182}
+{"fn": "wrap_vsprintf_seq", "args": [42, 255, 9223372036854775807], "ok": 8583999628320286299}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, 2, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 2147483647, 2147483647], "ok": 3410137993204630753}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483648, 9223372036854775807, 255], "ok": 3369700028707885255}
+{"fn": "wrap_vsprintf_seq", "args": [1, -1, 42], "ok": 3933355072598395723}
+{"fn": "wrap_vsprintf_seq", "args": [2147483647, -1, 100], "ok": 517713667469305702}
+{"fn": "wrap_vsprintf_seq", "args": [255, 2147483647, 255], "ok": 17541074620821202608}
+{"fn": "wrap_vsprintf_seq", "args": [100, 100, 9223372036854775807], "ok": 13719957823598835977}
+{"fn": "wrap_vsprintf_seq", "args": [-7, 100, 9223372036854775807], "ok": 6035248660915819759}
+{"fn": "wrap_vsprintf_seq", "args": [-1, 100, 9223372036854775807], "ok": 6937776322690638082}
+{"fn": "wrap_vsprintf_seq", "args": [0, 100, 9223372036854775807], "ok": 9526329884713584772}
+{"fn": "wrap_vsprintf_seq", "args": [2147483648, 100, 9223372036854775807], "ok": 17635963043714218712}
+{"fn": "wrap_vsprintf_seq", "args": [-2147483649, 100, 9223372036854775807], "ok": 13186248151132893468}
+{"fn": "wrap_vsprintf_seq", "args": [9007199254740993, 100, 9223372036854775807], "ok": 10545363467783442883}
+{"fn": "wrap_vsprintf_seq", "args": [9223372036854775807, 100, 9223372036854775807], "ok": 4354339888474272885}
+{"fn": "wrap_vsprintf_seq", "args": [-9223372036854775808, 100, 9223372036854775807], "ok": 9628921183998366581}
+{"fn": "wrap_vsprintf_seq", "args": [2, -7, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, -1, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 0, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 2147483648, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, -2147483649, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 9007199254740993, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 9223372036854775807, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, -9223372036854775808, 9223372036854775807], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, -7], "ok": 10711343447450297856}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, -1], "ok": 6633309929187401350}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, 0], "ok": 6018324962703836027}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, 2147483648], "ok": 5093314533252948425}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, -2147483649], "ok": 18419943847976147619}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, 9007199254740993], "ok": 15553990099589320715}
+{"fn": "wrap_vsprintf_seq", "args": [2, 100, -9223372036854775808], "ok": 18413208374706298746}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 0], "ok": 6159519774603171262}
+{"fn": "wrap_vsprintf_fmt", "args": [255, -100], "ok": 1305490497227745145}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 7], "ok": 13143861735341860249}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 2], "ok": 12224019287250407541}
+{"fn": "wrap_vsprintf_fmt", "args": [100, -2147483648], "ok": 17338639416456035909}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -100], "ok": 4332720199232523432}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 42], "ok": 4727816870471417086}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 2], "ok": 2932488509499894676}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 0], "ok": 2600252204904453110}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 9223372036854775807], "ok": 15968178785346406318}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 0], "ok": 12475308825039226865}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 9223372036854775807], "ok": 10057444111057633728}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 1], "ok": 10978376016665861560}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 42], "ok": 5757513216732534632}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 100], "ok": 17192271146675601822}
+{"fn": "wrap_vsprintf_fmt", "args": [7, -100], "ok": 11280274425590117987}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 9223372036854775807], "ok": 10057444111057633728}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 7], "ok": 7197414621899897154}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 0], "ok": 11184291518361861592}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 0], "ok": 3877854797236832743}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 2], "ok": 18067031678589798170}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 0], "ok": 16171233900983592219}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -2147483648], "ok": 13847901925460557768}
+{"fn": "wrap_vsprintf_fmt", "args": [255, -2147483648], "ok": 7111291927533612173}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 0], "ok": 12878319756729134451}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 100], "ok": 4332720199232523432}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 9223372036854775807], "ok": 12099890107869629360}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 0], "ok": 940111313147139412}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 1], "ok": 15262030375764652285}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 1], "ok": 10563619201339200329}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 2147483647], "ok": 15097801873824195257}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 9223372036854775807], "ok": 10860007975113652205}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 7], "ok": 17482321134790238903}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 2147483647], "ok": 15067679302183911311}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 2], "ok": 16827436079208720205}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, -100], "ok": 3203798206746017607}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 2], "ok": 18067031678589798170}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, -1], "ok": 13140227297976490733}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 2147483647], "ok": 9091538931234958202}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 1], "ok": 10373687990346121085}
+{"fn": "wrap_vsprintf_fmt", "args": [100, -100], "ok": 8461507438544366775}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, -2147483648], "ok": 1602481823788695990}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 7], "ok": 4786960592711035705}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 255], "ok": 7475365954012248577}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 42], "ok": 9045557059749550356}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 255], "ok": 14759100148017216613}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 7], "ok": 1235113482682146661}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 42], "ok": 3086472898566400370}
+{"fn": "wrap_vsprintf_fmt", "args": [0, -100], "ok": 17192271146675601822}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 7], "ok": 6056405912468925921}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, -2147483648], "ok": 9118604771903030520}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 9223372036854775807], "ok": 15607990499365733285}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 2147483647], "ok": 15067679302183911311}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 7], "ok": 15777159877533913145}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 2], "ok": 7478055962889019222}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 7], "ok": 9449510407887999206}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 100], "ok": 13911734712715147800}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 2], "ok": 7443692364488577079}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 2], "ok": 1317200623402122176}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 0], "ok": 3877854797236832743}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 255], "ok": 8034121745360501911}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 0], "ok": 2979127062177749244}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 1], "ok": 7700175412457662171}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 255], "ok": 8567141438051161635}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, -1], "ok": 13117060203977254937}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 2147483647], "ok": 2197163022796710872}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 2147483647], "ok": 13109025140537354619}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, -1], "ok": 10563619201339200329}
+{"fn": "wrap_vsprintf_fmt", "args": [255, -1], "ok": 10373687990346121085}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 42], "ok": 8953987502934417815}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 100], "ok": 11280274425590117987}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 1], "ok": 13424248486771373936}
+{"fn": "wrap_vsprintf_fmt", "args": [42, -2147483648], "ok": 8932912362127050431}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 255], "ok": 9723704564818165350}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 9223372036854775807], "ok": 6647958580481570195}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 2], "ok": 16590243920566376793}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 0], "ok": 18129655193887091535}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, -2147483648], "ok": 11368890560054745511}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 2147483647], "ok": 9224576423469741324}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 42], "ok": 3086472898566400370}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 7], "ok": 3976398431084092772}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 42], "ok": 2129183628374983933}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 2], "ok": 7940565378164567120}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 100], "ok": 14693906284320029148}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 42], "ok": 15362698813573202555}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 1], "ok": 13325447352761789652}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 100], "ok": 8461507438544366775}
+{"fn": "wrap_vsprintf_fmt", "args": [2, -100], "ok": 2557823645715937760}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 1], "ok": 13117060203977254937}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 9223372036854775807], "ok": 5883104948347260655}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 2147483647], "ok": 9089780129973288813}
+{"fn": "wrap_vsprintf_fmt", "args": [0, -1], "ok": 7700175412457662171}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 255], "ok": 18049132739369457203}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, 9223372036854775807], "ok": 188846575511911210}
+{"fn": "wrap_vsprintf_fmt", "args": [-1, -100], "ok": 13911734712715147800}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 100], "ok": 2557823645715937760}
+{"fn": "wrap_vsprintf_fmt", "args": [2, -2147483648], "ok": 13159081428766776217}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 7], "ok": 12121897260374395867}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, -1], "ok": 13968783365392135870}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, -100], "ok": 106947959991319360}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 255], "ok": 13677738020357740009}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 1], "ok": 7700175412457662171}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 9223372036854775807], "ok": 14804742982187610032}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 42], "ok": 1439309255279672655}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 255], "ok": 11061376051546039108}
+{"fn": "wrap_vsprintf_fmt", "args": [1, -2147483648], "ok": 12515540788400125146}
+{"fn": "wrap_vsprintf_fmt", "args": [2, -1], "ok": 15262030375764652285}
+{"fn": "wrap_vsprintf_fmt", "args": [42, 255], "ok": 10241326370693468611}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 255], "ok": 1052217687481176737}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 1], "ok": 14241587944865084719}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 100], "ok": 1803928939801604893}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 2], "ok": 8986888407945950756}
+{"fn": "wrap_vsprintf_fmt", "args": [0, -2147483648], "ok": 12515540788400125146}
+{"fn": "wrap_vsprintf_fmt", "args": [1, -1], "ok": 7700175412457662171}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 42], "ok": 9135207521408531435}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 1], "ok": 13968783365392135870}
+{"fn": "wrap_vsprintf_fmt", "args": [100, -1], "ok": 14241587944865084719}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -1], "ok": 13424248486771373936}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 100], "ok": 3203798206746017607}
+{"fn": "wrap_vsprintf_fmt", "args": [42, -100], "ok": 14693906284320029148}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 2147483647], "ok": 625290005213826611}
+{"fn": "wrap_vsprintf_fmt", "args": [7, -1], "ok": 13325447352761789652}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 7], "ok": 13582341204453525359}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 100], "ok": 17192271146675601822}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 9223372036854775807], "ok": 9714986671514881859}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, -2147483648], "ok": 4454618448207527227}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 9223372036854775807], "ok": 8825216190616138330}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 2], "ok": 6431333149116927552}
+{"fn": "wrap_vsprintf_fmt", "args": [7, -2147483648], "ok": 9948868903948979852}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 2147483647], "ok": 2513407585073335177}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483648, 100], "ok": 106947959991319360}
+{"fn": "wrap_vsprintf_fmt", "args": [9223372036854775807, 1], "ok": 13140227297976490733}
+{"fn": "wrap_vsprintf_fmt", "args": [0, 255], "ok": 8567141438051161635}
+{"fn": "wrap_vsprintf_fmt", "args": [2, 42], "ok": 8988198461637321261}
+{"fn": "wrap_vsprintf_fmt", "args": [1, -100], "ok": 17192271146675601822}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, -100], "ok": 1803928939801604893}
+{"fn": "wrap_vsprintf_fmt", "args": [1, 7], "ok": 1235113482682146661}
+{"fn": "wrap_vsprintf_fmt", "args": [42, -1], "ok": 10978376016665861560}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 255], "ok": 12698241260184869608}
+{"fn": "wrap_vsprintf_fmt", "args": [255, 100], "ok": 1305490497227745145}
+{"fn": "wrap_vsprintf_fmt", "args": [7, 0], "ok": 4629629912321332603}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483647, 2147483647], "ok": 6730136449659768406}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 42], "ok": 12920910580936643155}
+{"fn": "wrap_vsprintf_fmt", "args": [100, 2147483647], "ok": 11280587789726548612}
+{"fn": "wrap_vsprintf_fmt", "args": [-7, 0], "ok": 9329590159234061739}
+{"fn": "wrap_vsprintf_fmt", "args": [2147483648, 0], "ok": 12687254118814387877}
+{"fn": "wrap_vsprintf_fmt", "args": [-2147483649, 0], "ok": 13489433039286598605}
+{"fn": "wrap_vsprintf_fmt", "args": [9007199254740993, 0], "ok": 6670201672106761014}
+{"fn": "wrap_vsprintf_fmt", "args": [-9223372036854775808, 0], "ok": 2698006630497091784}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -7], "ok": 17482321134790238903}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 2147483648], "ok": 13847901925460557768}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -2147483649], "ok": 13940021081734071152}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, 9007199254740993], "ok": 13111773252126832047}
+{"fn": "wrap_vsprintf_fmt", "args": [-100, -9223372036854775808], "ok": 1651453422579137221}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -1], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, -1], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, -2147483648], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 2147483647], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 0], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, -100], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 7], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 100], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 9223372036854775807], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [1, -1], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, -2147483648], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -2147483648], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [1, -100], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 255], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, -1], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [1, -2147483648], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 0], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 42], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [100, -1], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 9223372036854775807], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 0], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 255], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 2147483647], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 1], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [255, -1], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 2], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 7], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 42], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 2147483647], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 255], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [0, -2147483648], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 100], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 1], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 9223372036854775807], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 0], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 100], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 7], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 42], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 2], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 9223372036854775807], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 0], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [42, -100], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [0, -1], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 2], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 0], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 2], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [100, -100], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 1], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 7], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 1], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 1], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 255], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, -2147483648], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 1], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 7], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 100], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 2], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [0, -100], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 255], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 2], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 9223372036854775807], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 2147483647], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 100], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 2147483647], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 100], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 255], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 255], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 0], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 7], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, -2147483648], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 42], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 7], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 100], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 2147483647], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [2, -100], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 42], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 42], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 100], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, -100], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 0], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 1], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 9223372036854775807], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 9223372036854775807], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 7], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 2], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 2147483647], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [255, -2147483648], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, 0], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, -1], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [42, -1], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 2147483647], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 1], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 42], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 9223372036854775807], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [100, -2147483648], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 255], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 100], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 0], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 42], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 2147483647], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 100], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 42], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [2, 7], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, -1], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, -100], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 9223372036854775807], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, -2147483648], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 7], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 2], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 2], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [2, -1], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 2], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -100], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [2, -2147483648], "ok": 3547083414870673285}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, 2], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 0], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 255], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 255], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 42], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 42], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 255], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 7], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 9223372036854775807], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 7], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 0], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [42, 9223372036854775807], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 2147483647], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 2147483647], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, -1], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483648, 42], "ok": 16196508902802113195}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 100], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [255, -100], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [1, 1], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 2], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483647, 100], "ok": 15871847996126920223}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 9223372036854775807], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 1], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [42, -2147483648], "ok": 12045476184816647488}
+{"fn": "wrap_vsprintf_strtox", "args": [-100, -100], "ok": 1090837848282478592}
+{"fn": "wrap_vsprintf_strtox", "args": [9223372036854775807, 2147483647], "ok": 8532714072259139758}
+{"fn": "wrap_vsprintf_strtox", "args": [-1, -100], "ok": 10651896330783689646}
+{"fn": "wrap_vsprintf_strtox", "args": [255, 1], "ok": 12752436607614661969}
+{"fn": "wrap_vsprintf_strtox", "args": [100, 255], "ok": 13920165580792810273}
+{"fn": "wrap_vsprintf_strtox", "args": [0, 1], "ok": 14266234243148194142}
+{"fn": "wrap_vsprintf_strtox", "args": [-7, -1], "ok": 2437778299407790482}
+{"fn": "wrap_vsprintf_strtox", "args": [2147483648, -1], "ok": 14612925385103227003}
+{"fn": "wrap_vsprintf_strtox", "args": [-2147483649, -1], "ok": 16714094604665076244}
+{"fn": "wrap_vsprintf_strtox", "args": [9007199254740993, -1], "ok": 5157486795259400719}
+{"fn": "wrap_vsprintf_strtox", "args": [-9223372036854775808, -1], "ok": 11316204787549205887}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -7], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 2147483648], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -2147483649], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [7, 9007199254740993], "ok": 8608031543484066370}
+{"fn": "wrap_vsprintf_strtox", "args": [7, -9223372036854775808], "ok": 8608031543484066370}
