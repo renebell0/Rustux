@@ -711,7 +711,7 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
     // Args 4-6 ride r10/r8/r9 per the syscall ABI (arg4 is r10,
     // never rcx — that's the CPU-clobbered return address).
     let (a4, a5, a6) = (ctx.r10, ctx.r8, ctx.r9);
-    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0xc000_003e) {
+    if let Some(r) = user::seccomp_gate(ctx, nr, a1, a2, a3, a4, a5, a6, 0xc000_003e) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
@@ -1238,7 +1238,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         ctx.rdi as u32 as u64,
         ctx.rbp as u32 as u64,
     );
-    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0x4000_0003) {
+    if let Some(r) = user::seccomp_gate(ctx, nr, a1, a2, a3, a4, a5, a6, 0x4000_0003) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
