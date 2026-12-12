@@ -58161,6 +58161,8 @@ fn tcp6_sock_close(si: usize) {
     }
 }
 
+/// Initiate a connection: SYN out, then block (with a ~10s
+/// deadline) for the SYN-ACK — unless loopback completed it inline.
 pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
     const EAFNOSUPPORT: u64 = (-97i64) as u64;
     const EADDRNOTAVAIL: u64 = (-99i64) as u64;
