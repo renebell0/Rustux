@@ -27,6 +27,10 @@ pub const IRQ_NET: u64 = 0xf3;
 pub const IRQ_VNET: u64 = 0xf4;
 /// MSI-X delivery for the NVMe I/O completion queue.
 pub const IRQ_NVME: u64 = 0xf5;
+/// MSI-X delivery for the xHCI host controller's interrupter 0.
+/// 0xf9: upstream took 0xf8 for the UART (rung-95) while this rung
+/// was in flight — the next free device vector.
+pub const IRQ_XHCI: u64 = 0xf9;
 /// Fixed-vector inter-processor interrupt (SMP TLB shootdown / resched).
 pub const IRQ_IPI: u64 = 0xf6;
 /// Per-CPU LAPIC timer tick — APs only. Deliberately NOT IRQ_TIMER:
@@ -167,6 +171,7 @@ fn device_bh(vec: u64) {
         IRQ_VNET => crate::virtio::net_on_irq(),
         IRQ_NVME => crate::nvme::on_irq(),
         IRQ_UART => crate::uart::on_irq(),
+        IRQ_XHCI => crate::xhci::on_irq(),
         _ => {}
     }
 }
@@ -199,7 +204,7 @@ fn irq_dispatch_inner(vec: u64) {
         // the lock if free, else EOI and defer the whole handler to
         // a ring-0 work item — every handler is an idempotent queue
         // drain, so re-invocation is safe.
-        vec if matches!(vec, IRQ_KBD | IRQ_NET | IRQ_VNET | IRQ_NVME | IRQ_UART) => {
+        vec if matches!(vec, IRQ_KBD | IRQ_NET | IRQ_VNET | IRQ_NVME | IRQ_UART | IRQ_XHCI) => {
             if crate::smp::bkl_try_lock() {
                 device_bh(vec);
                 crate::smp::bkl_unlock();
