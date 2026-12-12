@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**811 unique CVEs recorded.**
+**817 unique CVEs recorded.**
 
 ## klib ports
 
@@ -663,6 +663,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-50182 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
 | CVE-2024-50182 | xattrat+memfd_secret rung (463-466/447): xattrat = dfd-relative xattr with AT_SYMLINK_NOF… | secretmem classes (CVE-2024-50182 direct-map no-op — n/a, no exclusion machinery, unlinked fd is the only reachability; CVE-2022-49049 ftruncate-grow panic — n/a, MAP_SHARED EINVA… |
+| CVE-2024-50207 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2024-50207 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2024-50227 | run-549 | fixed in-tree — WORK_Q[9][32] per-cpu rings under one WORK_LOCK, queue_work_to pinned + queue_work round-robin over all online cpus, work_drain picks ring by current_cpu(), AP_API… |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2024-51566 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
@@ -834,6 +836,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-100037 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-100039 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-100052 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
+| CVE-2026-100059 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-100059 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-102068 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
 | CVE-2026-102643 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
 | CVE-2026-104795 | run-511 | fixed in-tree — FdKind::NsFd pinning target's current slot; proc ns subdir parse/enum/link/open; sys_setns nsfd+pidfd paths all-or-nothing validate (Landlock→uid→mntns rules→pidns… |
@@ -1200,6 +1204,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89766 | run-416 | fixed in-tree — `proc_task_access` (the run-408 ptrace_may_access simplification: uid 0 or same effective uid) gates sensitive rendered-leaf opens (`environ`/`io`/`wchan`/`exe`) i… |
 | CVE-2026-89768 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-89768 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
+| CVE-2026-89771 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-89771 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-89831 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2026-89831 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2026-89835 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -1221,6 +1227,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-92499 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2026-92522 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-92522 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
+| CVE-2026-93134 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-93134 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-93191 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16\ | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-93191 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16\ | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-93241 | signal-restart semantics CORRECTION — runs 350/351's remainder-resume premise was wrong:… |  |
@@ -1231,6 +1239,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-9494 | run-430 |  |
 | CVE-2026-97594 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-97594 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
+| CVE-2026-97617 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-97617 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
@@ -1332,6 +1342,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99231 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-99231 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-99249 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
+| CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-99336 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-99370 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-99370 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |

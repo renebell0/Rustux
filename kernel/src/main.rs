@@ -2219,6 +2219,16 @@ pub(crate) fn rustux_main(
     assert!(nv_bigfw);
     let root_exe = unsafe { *core::ptr::addr_of!(ROOT_EXE) };
     if let Some((p, n)) = root_exe {
+        // run-638: the BKL serializes this block's printk+drain
+        // (kprintln!) with the APs' BKL-held printk/drain_task.
+        // The printk ring is sequential-model and its reserve uses
+        // plain loads/stores (no cmpxchg), so an unprotected
+        // multi-CPU printk can double-reserve one descriptor id and
+        // wedge the ring permanently (same-id collision -> stuck
+        // record -> frozen tail -> full ring -> printk drops and the
+        // drain trapped at a dead seq). Held only for this short
+        // block; spawn() takes the BKL recursively inside.
+        smp::bkl_lock();
         // PIVOT: an installed root with a boot binary wins over the
         // initrd payload — this is what makes the disk a system rather
         // than a filesystem the kernel reads. Its whole tree was copied
@@ -2250,6 +2260,7 @@ pub(crate) fn rustux_main(
         } else {
             kprintln!(con, "rustux: root: spawn FAILED, falling back to the initrd");
         }
+        smp::bkl_unlock();
     }
     if queued == 0 {
         if let Some(arc) = arc {
@@ -2265,17 +2276,26 @@ pub(crate) fn rustux_main(
             {
                 continue;
             }
-            if user::spawn(img, nm) {
+            // run-638: one BKL pair per spawned task, held only for
+            // the printk+drain — never across the whole loop, so the
+            // APs keep dispatching between spawns. spawn() above
+            // serializes itself; the kprintln below is what raced it.
+            let ok = user::spawn(img, nm);
+            smp::bkl_lock();
+            if ok {
                 kprintln!(con, "rustux: task {nm}: queued");
                 queued += 1;
             } else {
                 kprintln!(con, "rustux: task {nm}: spawn FAILED");
             }
+            smp::bkl_unlock();
         }
         }
     }
     if queued == 0 {
+        smp::bkl_lock();
         kprintln!(con, "rustux: initrd: no entries, using embedded ELF");
+        smp::bkl_unlock();
         if user::spawn(include_bytes!("../user/hello.elf"), "hello") {
             queued = 1;
         }
