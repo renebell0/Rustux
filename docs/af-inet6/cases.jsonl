@@ -1,0 +1,41 @@
+{"case":"socket_dgram","got":0}
+{"case":"socket_stream","got":0}
+{"case":"socket_seqpacket","got":-94}
+{"case":"socket_dgram_tcp_proto","got":-93}
+{"case":"socket_stream_udp_proto","got":-93}
+{"case":"socket_raw","got":-93}
+{"case":"bind_udp_any","got":0}
+{"case":"getsockname_udp_bound","got":"fam=10 port=40001 addr=:: len=28"}
+{"case":"bind_udp_conflict","got":-98}
+{"case":"bind_udp_loopback","got":0}
+{"case":"bind_udp_foreign","got":-99}
+{"case":"bind_short_len","got":-22}
+{"case":"bind_wrong_family","got":-97}
+{"case":"bind_tcp_any","got":0}
+{"case":"listen_tcp6","got":0}
+{"case":"getsockname_tcp_listen","got":"fam=10 port=45035 addr=:: len=28"}
+{"case":"accept_empty_nonblock","got":-11}
+{"case":"connect_tcp6_loopback","got":0}
+{"case":"accept_tcp6","got":0}
+{"case":"accept_peer","got":"fam=10 port=59750 addr=::1 len=28"}
+{"case":"getpeername_accepted","got":"fam=10 port=59750 addr=::1 len=28"}
+{"case":"tcp6_send","got":5}
+{"case":"tcp6_recv","got":"ping6"}
+{"case":"tcp6_send_back","got":5}
+{"case":"tcp6_recv_back","got":"pong6"}
+{"case":"udp6_sendto_loopback","got":-1}
+{"case":"udp6_connect_loopback","got":0}
+{"case":"udp6_send_connected","got":5}
+{"case":"udp6_recv_connected","got":"world"}
+{"case":"getpeername_udp6","got":"fam=10 port=40001 addr=::1 len=28"}
+{"case":"udp6_connect_unroutable","got":0}
+{"case":"v6only_default","got":0}
+{"case":"v6only_after_set_1","got":1}
+{"case":"v6only_after_set_0","got":0}
+{"case":"getsockname_unbound","got":"fam=10 port=0 addr=:: len=28"}
+{"case":"getpeername_unconnected","got":-107}
+{"case":"udp6_send_after_shut_wr","got":-32}
+{"case":"bind_port0","got":0}
+{"case":"bind_port0_ephemeral","got":35923}
+{"case":"dualstack_v4_connect","got":0}
+{"case":"dualstack_accept_peer","got":"fam=10 port=36810 addr=::ffff:127.0.0.1 len=28"}

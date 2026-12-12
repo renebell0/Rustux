@@ -219,15 +219,20 @@ int main(void) {
     check(n == 2 && memcmp(buf, "yo", 2) == 0, "UDP6 connected datagram arrives");
     close(cx);
     /* connect rejects. */
+    /* connect pure-v6 pins (Linux: UDP connect does no route
+       check — recorded on host Linux by run-640, pinned by
+       inet6test check 37); the error surfaces on send. */
     int cx2 = socket(AF_INET6, SOCK_DGRAM, 0);
     check(cx2 >= 0, "socket AF_INET6 DGRAM connect2");
     memset(&sa, 0, sizeof(sa));
     sa.sin6_family = AF_INET6;
     sa.sin6_port = htons(19101);
     inet_pton(AF_INET6, "2001:db8::1", &sa.sin6_addr);
+    check(connect(cx2, (struct sockaddr *)&sa, sizeof(sa)) == 0,
+          "UDP6 connect pure-v6 pins");
     errno = 0;
-    check(connect(cx2, (struct sockaddr *)&sa, sizeof(sa)) < 0 &&
-          errno == ENETUNREACH, "UDP6 connect pure-v6 -> ENETUNREACH");
+    check(send(cx2, "x", 1, 0) < 0 &&
+          errno == ENETUNREACH, "UDP6 connected send pure-v6 -> ENETUNREACH");
     close(cx2);
     int cx3 = socket(AF_INET6, SOCK_DGRAM, 0);
     check(cx3 >= 0, "socket AF_INET6 DGRAM connect3");
