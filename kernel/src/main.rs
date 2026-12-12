@@ -2011,6 +2011,9 @@ pub(crate) fn rustux_main(
         // Phase 2 (run-597): rmdir + truncate on the same image.
         // Reads use a 1 KiB scratch so the boot stack stays small.
         let (d_rmdir, d_trunc) = {
+            // SAFETY: single-threaded boot self-test; nothing else
+            // touches EXT2W_IMG (same image as phase 1).
+            let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
             let mut rmdir_ok = false;
             let mut trunc_ok = false;
             if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
