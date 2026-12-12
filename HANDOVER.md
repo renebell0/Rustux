@@ -15805,6 +15805,160 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Harness: Makefile gains -device virtio-tablet-pci and a second QMP socket (kbdfeed holds the first for the whole run); tools/ptrfeed.py injects QMP input-send-event frames — abs move + BTN_LEFT press/release every 300ms; kernel/user/mousetest.c (in USER_ELFS + mkinitrd) is the compiled proof: open/fstat rdev 13:65, EVIOCGNAME, short-read EINVAL, poll POLLIN, EV_ABS X+Y pixel-scaled (<8192 — raw 0..32767 must never leak), BTN_LEFT press+release, SYN_REPORT.
 - Verification: cargo build clean; make run #1 mousetest all-ok exit(0) but suite wedged at ~94.6s mid-nltest/pipetest2 (host timeout kill, zero serial for 800s — flake class, suite has stalled there before on this base); make run #2 boot test: PASS (qemu exit 33), 156 tasks, frames 172269 -> 172269 zero leak, 256 fuzz sites clean, mousetest 0 failures exit(0) again, `input ... kind=kbd` + `kind=ptr` probe lines + `100 ptr record(s)`; residual FAILs are the known pre-existing flake set (dpkg/iotest/pgtest); boot log shows virtio-input name reads return empty strings on this QEMU — cosmetic.
 - Audit (scoped, diff-only): 0 confirmed — device-supplied sizes/ids bounded at every use (cfg n.min(out.len), used_entry id<N_VIN, abs index gated on ABS_X|ABS_Y, scale_abs range>0+clamp, ring indices mod size, translate()-checked user writes same as Stdin path). CVE sweep: CVE-2026-97986 (virtio_input remove-ordering UAF — N/A, no hot-remove), CVE-2026-74673 (evdev_pass_values uninit padding infoleak — immune, rec is [0u8;24] zero-init and all 24 bytes written, x86_64 layout has no padding), CVE-2026-31667 (uinput ff-core lock cycle — N/A, no uinput/ff).
+## rung-12 — TCP over IPv6 wire path (team wave 2, Red role)
+
+- Scope: the IPv6 TCP wire path rung 01 explicitly defers ("no IPv6
+  TCP wire path yet, non-loopback destinations answer ENETUNREACH").
+  No socket-family duplication: socket(AF_INET6), sockaddr_in6,
+  TCPSOCKS6/Tcp6Sock, tcp6_send/recv, /proc/net/tcp6 all stay with
+  rung 01 (af-inet6 worktree, uncommitted at this writing).
+- Diff (kernel/src/net.rs, +~60): put_ip6 generalized with a next
+  param (all 3 call sites pass NH_ICMPV6 explicitly, behavior
+  identical); build_tcp6 — Eth+IPv6+TCP, csum6 pseudo-header seal,
+  hop 64, MSS options, >u16 rejection; checksum-zero transmits as
+  0xffff (RFC 8200 s8.1); wire_bounds_selftest extended to tcp6.
+- Diff (kernel/src/e1000.rs, +~800): our_ll/IP6_LOOPBACK, ND6
+  neighbor cache (8 entries, solicited-NA learning, FIFO evict),
+  route_mac6 (loopback static, fe80::/10 via NS + ring spin like
+  arp_resolve, global -> None = ENETUNREACH at the socket layer),
+  tcp_tx6 (tcp_tx twin: window patch + re-seal, loopback via LO_Q,
+  else tx_eth), ip6_demux (TCP arm: unicast-to-us, csum6 before
+  parse; NDP arm: NS->NA with hop-255 enforcement, NA learning),
+  ET_IPV6 arms in drain_desc/virtio_rx_one/lo_drain,
+  tcp6_selftest (demo_net: NDP resolve + full handshake + data
+  both ways + FIN, 2 connections, mirrors tcp_selftest).
+- Diff (kernel/src/user.rs, +~90): tcp_isn6 (SipHash over folded
+  4-tuple, src parameterized — the wire src is ::1 for loopback,
+  our ll otherwise), tcp_rst6 (closed-port RST twin), tcp_rx6
+  (demux entry: RST-everything today — the INTEGRATION SEAM, with
+  the exact TCPSOCKS6 port recipe in its comment; the state machine
+  ports from tcp_rx verbatim once Tcp6Sock gains snd_nxt/rcv_nxt/
+  peer_mac/ctl fields).
+- Record/diff: docs/tcp-ipv6/record/ — ref_tcp6.py (independent RFC
+  8200/793/1071 reference builder, 10 cases) vs host_harness.rs
+  (includes the real net.rs with a kalloc stub) via diff.py:
+  10/10 byte-exact. Live-Linux raw-socket validation BLOCKED:
+  container denies CAP_NET_RAW (AF_INET6 SOCK_RAW IPPROTO_TCP ->
+  EPERM as root); ~/linux-ref does not exist (not cloned without
+  coordinator approval).
+- kernel/user/tcp6test.S: socket-level test mirroring tcptest.S
+  (sockaddr_in6, ::1, 28-byte addrs), assembles+links (9384B),
+  NOT wired to USER_ELFS/mkinitrd/suite — pending rung 01's family
+  (would fail EAFNOSUPPORT today and break the suite).
+- Gate (partial): diff 10/10; fmt matches neighbor style
+  (tree-wide cargo fmt --check already fails at baseline under
+  rustfmt 1.100.1 — 87 hunks in e1000.rs at HEAD — same drift class
+  as the run-554 rustfmt-churn precedent, no reformatting);
+  clippy/cargo test/cargo check/make run/rust-anything gate
+  PENDING — build lock held by xhci's cargo check, a make run of
+  the main checkout running since 02:00, rust-anything not yet on
+  PATH. Audit: scoped, PASS, 0 confirmed (docs/tcp-ipv6/AUDIT.md);
+  cve.now sweeps: CVE-2026-64024 (ISN leak — N/A, fresh ISN per
+  call), CVE-2026-143262/CVE-2026-143276 (tcp_ipv6 request-socket
+  UAFs — N/A, no request sockets/CALIPSO/flowlabel), CVE-2026-98300
+  (tcp_v6_rcv close race — N/A, BKL-serialized demux),
+  CVE-2026-68379 (TIME_WAIT ref leak — N/A), CVE-2026-31669 (MPTCP
+  v6 UAF — N/A), CVE-2024-56644 (ipv6 dst leak — N/A), CVE-2025-39770
+  (IPv6 GSO ext headers — N/A); ND6 poisoning accepted at ARP trust
+  level (solicited-only learning).
+- Integration points for the coordinator (full list in
+  docs/tcp-ipv6/README.md): Tcp6Sock needs wire fields; tcp6_send
+  needs a tcp_tx6 arm; tcp6_connect needs SYN + retx; tcp_rx6 is
+  the demux seam; route_mac6 is the resolver; tcp6test.S wires in
+  when the family lands. No PR yet — local gate incomplete.
+
+## run-569 — TCP over IPv6 wire path, retoma (rung 12)
+
+- Retoma: el agente anterior cerró sin reporte y sin commitear;
+  el trabajo heredado estaba intacto (1036 inserciones / 9
+  borrados, base 021d3d5) y se retomó sin rehacerlo ni
+  descartarlo. Número run-569 provisional, sin colisión (solo
+  RUNG-LIST.md lo menciona como "retomado run-569 provisional").
+- Hallazgo real de la retoma — fmt: el diff heredado SÍ
+  introducía deriva rustfmt en `e1000.rs` (87 hunks en HEAD →
+  121 en el worktree; los 34 nuevos caían todos dentro de las
+  líneas del rung: 29 en `tcp6_selftest`, 5 en `tcp_tx6` /
+  `ip6_demux`; `net.rs` 5 → 5, limpio). Corregido formateando
+  SOLO los dos bloques nuevos (`tcp6_selftest` y el bloque
+  rung-12 de `route_mac6`/`tcp_tx6`/`ip6_demux`) con rustfmt
+  y reinsertándolos: `e1000.rs` vuelve a 87 hunks = baseline
+  exacto, sin tocar ninguna línea preexistente; el diff crece
+  792 → 850 líneas solo por el reenvolvimiento. `user.rs` no se
+  pasa por rustfmt (OOM documentado, 15,8 GB, rung 05).
+  Las afirmaciones de fmt del README/AUDIT heredados quedan
+  corregidas en esta sección y en `docs/tcp-ipv6/README.md`.
+- Bug real encontrado en revisión y arreglado — NS vivo
+  descartado: `ip6_demux` exigía `ip.dst == us` en el brazo NDP,
+  pero un NS llega siempre al multicast de nodo solicitado
+  (ff02::1:ffxx:xxxx, `solicited_node`), nunca a `us` — así que
+  ningún peer vivo recibía jamás un NA y `route_mac6` giraba
+  4M de rondas hasta `None` (ENETUNREACH en el socket para todo
+  destino link-local no-loopback). El selftest no lo cazaba:
+  responde el NS inline en dos sitios, sin pasar por el demux.
+  Fix (`kernel/src/e1000.rs`, `ip6_demux`): sin gate de dst para
+  NDP — el brazo NS nombra a `us` por target (condición RFC
+  4861, ya estaba en la rama) y el brazo NA exige unicast-a-`us`.
+  Verificación del fix pendiente de `make run` (sin lock no hay
+  compilación del kernel); sintaxis validada por rustfmt
+  (87 hunks = baseline) y diff 10/10 intacto.
+- Re-verificado sin build: record/diff 10/10 byte-exacto
+  (`docs/tcp-ipv6/record/diff.py`, con rustc en PATH — sin él
+  falla con FileNotFoundError, trampa documentada); ledger
+  regenerado con `tools/cve-ledger.py` → 806 CVEs, sin cambios.
+- Limpieza clippy run-569 (con lock, gate run 4): la afirmación
+  heredada "ninguna [warning] en las líneas del rung" era FALSA —
+  había 4: `manual_is_multiple_of` en `build_tcp6` (mismo lint
+  que su gemelo v4 en 673, preexistente) y dead_code en
+  `route_mac6`/`nd6_lookup` (ambos modos) y `tcp_isn6` (solo
+  plain, donde el selftest está compilado fuera). Fix real en
+  `build_tcp6` (`is_multiple_of(4)`); `#[allow(dead_code)]` con
+  comentario de seam en las 3 funciones (precedente ahci/apic/
+  cpu/elf — son la costura que rung 01 llamará; sin llamador
+  honesto en este árbol). Re-gate: clippy exit 0 demo_net y
+  plain, 100/100 warnings, 0 en líneas del rung (verificado por
+  script de rangos); `cargo test -p klib` 331/331 PASS;
+  `make build` exit 0. Log completo AHORA EXISTE:
+  `docs/tcp-ipv6/gate-clippy-full.log`.
+- Integración con rung 01 (verificado fresco en
+  `af-inet6/kernel/src/user.rs`): `Tcp6Sock` SIGUE sin campos de
+  wire (sin `snd_nxt`/`rcv_nxt`/`peer_mac`/`ctl`; loopback-only
+  por anillos RXBUF6). Los 6 puntos de integración de
+  `docs/tcp-ipv6/README.md` siguen abiertos; `tcp_rx6` sigue
+  siendo RST-a-todo hasta que aterricen. No se duplica nada del
+  01.
+- Gate pendiente: `make run` exit 33 + frames sin leak (RAM
+  disponible 1543 → 1221 MB durante el gate, umbral 1,5 GB;
+  QEMU ajena PID 24002 del checkout principal en curso; no
+  forzado) y su re-verificación viva del fix NS. Gate
+  rust-anything formal: N/A sin `~/linux-ref` (el aplicable es
+  el record/diff propio 10/10 + fmt/clippy/klib/make run; un
+  port rust-anything formal exigiría un original C o Python
+  puenteado, fuera del alcance de esta retoma).
+- `~/linux-ref` no existe (no clonado sin aprobación del
+  coordinador). Sin PR todavía: correcto, el gate local no está
+  completo (falta solo `make run`).
+
+- Run-639 (retoma vía A, 2026-12-11/12, base 0c4163a): rebase limpio
+  (impl sin conflictos; docs con conflictos resueltos a mano, ledger
+  806 -> 819 CVEs). Lock ~2,5 h en cola; slot 1 tomado por la regla de
+  rancio del script (mtime devpts > 2 h). `make build` exit 0; clippy
+  demo_net y plain exit 0, 99/99 warnings, 0 en líneas del rung;
+  klib 344/344; fmt net.rs 5 = baseline, e1000.rs 88 = baseline;
+  record/diff 10/10 post-rebase; tcp6test.S as+ld OK. `make run`
+  intento 1 FAIL exit 124 (timeout 1500, suite al ~90%, sin
+  stall-watch — lento, no wedged); intento 2 **boot test: PASS (qemu
+  exit 33), 157 tasks, frames 171856 -> 171856 zero leak**, log 3429
+  records 3 dropped; nettest/tcptest/udptest/wgettest exit(0),
+  dpkgtest 0 failures. Residuales: pkttest 1, iotest 1 (statx 0644),
+  thrtest 3 (SA_RESTART), pgtest 5 (stop/cont), baltest spread
+  (flake aparcado), sigtimedwait, signalfd, tuntest, fstest exit(1)
+  — ninguno en la superficie v6. `make run-demo` NO verificado:
+  pánico preexistente de base (nv_msix selftest false — run-demo no
+  adjunta NVMe; diff nvdriver.rs/Makefile vs main vacío) y
+  tcp6_selftest exige MAC de rol demo (:01/:02) en setup manual de
+  dos guests; queda pendiente documentado, no bloqueante. Detalle:
+  RUN-639-NOTES.md + docs/tcp-ipv6/gate.log. GATE VERDE, listo para
+  PR de verificación.
 ## run-638 — printk wedge: BKL around the spawn-loop printk (same-id ring collision)
 
 - Root cause (proven end to end, Oleada 2 Via B — the wedge that blocked the run-636 PR): the BSP's spawn loop in `kernel/src/main.rs` did `kprintln!` (printk+drain) with NO BKL while the APs, live since `smp::start` before the loop, dispatched tasks whose `printk`+`drain_task` run under the BKL (`main.rs` contained zero `bkl_` references). `klib::prb` is sequential-model — its `desc_reserve` uses plain loads/stores for `head_id` and the descriptor `sv` (upstream's cmpxchg replaced by "sequential, always succeeds") and its own docs disclaim interleaved writers — so two CPUs could reserve the SAME descriptor id. A same-id double reserve corrupts the ring permanently two ways: (a) `reserve()` reads the slot's `infos.seq` after the first writer wrote it and adds `count()` (64), leaving a 64-too-high seq hole the drain can never satisfy (`prb_read` EINVAL, `first_seq()` behind it, `prb_read_valid_raw` returns false on every drain); (b) each writer calls `data_alloc`, the second overwrites `desc.blk`, orphaning the first writer's text block, which `data_make_reusable` refuses to free (`blk.begin != begin`) — the text tail freezes, `desc_push_tail` fails, the descriptor tail freezes, `desc_reserve` returns None once the head laps it, and `printk` drops everything. Kernel log goes permanently silent while userspace (direct UART), /proc and the reaper keep working. Reproduced at will by widening `desc_reserve`'s prev-read→sv-store window with a diagnostic 50k spin: run4 wedged at ~25 s guest (last normal kernel line `[ 23.050]`, 41 exits vs ~1690 healthy) with 68 `LOGSTALL` dumps over 634 s showing the ring frozen identical (`next_seq=532 head=531 tail=468 tail_state=3 REUSABLE first_seq=596 pending_next=660`, `dropped` 37→3745) — the tail at id 468 REUSABLE unable to advance past stuck record 469, the drain trapped at a dead seq. Historical rate ~2/7 (~30%) without the widening.

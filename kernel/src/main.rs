@@ -2022,6 +2022,7 @@ pub(crate) fn rustux_main(
                 e1000::ipv8_demo(e_base, e_mac, &mut con);
                 e1000::ipv6_selftest(e_base, e_mac, &mut con);
                 e1000::tcp_selftest(e_base, e_mac, &mut con);
+                e1000::tcp6_selftest(e_base, e_mac, &mut con);
             }
         }
     } else {

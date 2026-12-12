@@ -1915,6 +1915,569 @@ pub fn tcp_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
     }
 }
 
+/// TCP over IPv6 proof (socket-demo MACs only, like tcp_selftest).
+/// Role :01 = active opener, :02 = passive listener on port 7.
+/// Link-local addresses (EUI-64 from the demo MACs); NDP first
+/// (NS to the solicited-node multicast, NA learns the peer MAC),
+/// then the full handshake + one data segment each way + FIN
+/// teardown; every segment's checksum, seq and ack are validated
+/// before acting. Same phase machine as tcp_selftest, over
+/// net::build_tcp6 / parse_ipv6.
+#[cfg(demo_net)]
+pub fn tcp6_selftest(base: usize, mac: [u8; 6], con: &mut crate::Console) {
+    let role = mac[5];
+    if role != 0x01 && role != 0x02 {
+        return;
+    }
+    let us = crate::net::ll_addr(mac);
+    let peer = crate::net::ll_addr([
+        mac[0],
+        mac[1],
+        mac[2],
+        mac[3],
+        mac[4],
+        if role == 0x01 { 0x02 } else { 0x01 },
+    ]);
+    const SRV_PORT: u16 = 7;
+    let our_port: u16 = if role == 0x01 { 49152 } else { SRV_PORT };
+    const MSG: &[u8] = b"rustux over tcp6";
+    // ISN via the shared user::tcp_isn6 helper (SipHash of the
+    // folded 4-tuple + rdtsc under the per-boot key — the v6 shape
+    // of tcp_selftest's construction; also the seam rung 01's
+    // tcp6_rx_conn will use for child ISNs).
+    let mut isn = crate::user::tcp_isn6(us, peer, our_port, SRV_PORT);
+    let mut conns = 0u32; // initiator: connections completed
+    let Some((ring, bufs)) = rx_init(base) else {
+        return;
+    };
+    let mut f = [0u8; 160];
+
+    let mut peer_mac = [0u8; 6];
+    let mut snd_nxt = isn.wrapping_add(1); // after SYN
+    let mut rcv_nxt = 0u32; // peer's expected seq once known
+    let mut phase = 0u8; // listener: NDP wait is phase 0's prefix
+    let mut ndp_done = role == 0x02; // listener answers NS; initiator resolves
+    let mut rounds = 0u32;
+    let mut seen = 0u32;
+    let mut i = 0u32;
+
+    printk(format_args!(
+        "rustux: tcp6: {} up (isn {isn:#x})",
+        if role == 0x01 {
+            "initiator"
+        } else {
+            "listener"
+        }
+    ));
+    crate::log::drain(con);
+    loop {
+        for d in 0..N_RX {
+            // SAFETY: same contract as arp_selftest.
+            let (sta, len) = unsafe { ((*ring.add(d)).sta, (*ring.add(d)).len) };
+            if sta & RXD_STA_DD == 0 {
+                continue;
+            }
+            if sta & RXD_STA_EOP == 0 || len < 14 || len as usize > RX_BUF {
+                unsafe {
+                    (*ring.add(d)).sta = 0;
+                    wr(base, RDT, d as u32);
+                }
+                continue;
+            }
+            let buf = unsafe { core::slice::from_raw_parts(bufs.add(d * RX_BUF), len as usize) };
+            let et = u16::from_be_bytes([buf[12], buf[13]]);
+            if et == crate::net::ET_IPV6 && buf.len() >= 54 {
+                seen += 1;
+                let frm_mac: [u8; 6] = buf[6..12].try_into().unwrap();
+                let to_us = buf[..6] == mac;
+                if let Some(ip) = crate::net::parse_ipv6(&buf[14..]) {
+                    if ip.next == crate::net::NH_ICMPV6
+                        && crate::net::csum6_ok(crate::net::csum6(
+                            &ip.src,
+                            &ip.dst,
+                            ip.payload.len() as u32,
+                            ip.next,
+                            ip.payload,
+                        ))
+                    {
+                        if let Some(m) = crate::net::parse_icmp6(ip.payload) {
+                            if role == 0x02
+                                && m.ty == 135
+                                && ip.hop == 255
+                                && m.rest.len() >= 20
+                                && m.rest[4..20] == us
+                                && ip.src != [0u8; 16]
+                            {
+                                let n = crate::net::build_na(&mut f, frm_mac, mac, &us, &ip.src);
+                                if n != 0 {
+                                    let _ = tx_once(base, &f[..n.max(60)]);
+                                }
+                            } else if role == 0x01
+                                && !ndp_done
+                                && m.ty == 136
+                                && ip.hop == 255
+                                && ip.src == peer
+                                && ip.dst == us
+                                && m.rest.len() >= 20
+                                && m.rest[4..20] == peer
+                            {
+                                peer_mac = frm_mac;
+                                ndp_done = true;
+                                printk(format_args!("rustux: tcp6: NA received, peer resolved"));
+                                crate::log::drain(con);
+                            }
+                        }
+                        // SAFETY: reposting a consumed descriptor.
+                        unsafe {
+                            (*ring.add(d)).sta = 0;
+                            wr(base, RDT, d as u32);
+                        }
+                        continue;
+                    }
+                    if ip.next == crate::net::NH_TCP
+                        && crate::net::csum6_ok(crate::net::csum6(
+                            &ip.src,
+                            &ip.dst,
+                            ip.payload.len() as u32,
+                            crate::net::NH_TCP,
+                            ip.payload,
+                        ))
+                    {
+                        if let Some(t) = crate::net::parse_tcp(ip.payload) {
+                            if t.flags & crate::net::TCP_RST != 0 {
+                                printk(format_args!("rustux: tcp6: RST seq={:#x} -> abort", t.seq));
+                                crate::log::drain(con);
+                                return;
+                            }
+                            if role == 0x02 {
+                                // listener: 0 wait SYN, 1 wait ACK,
+                                // 2 wait data, 3 wait FIN, 4 last ACK
+                                if phase == 0
+                                    && ip.dst == us
+                                    && t.dport == SRV_PORT
+                                    && t.flags == crate::net::TCP_SYN
+                                {
+                                    // Bounded option walk, same as
+                                    // tcp_selftest (CVE-2026-31495).
+                                    let mut mss = 0u16;
+                                    let mut o = 0usize;
+                                    while o < t.options.len() {
+                                        match t.options[o] {
+                                            0 => break,
+                                            1 => o += 1,
+                                            k => {
+                                                if o + 2 > t.options.len() {
+                                                    break;
+                                                }
+                                                let l = t.options[o + 1] as usize;
+                                                if l < 2 || o + l > t.options.len() {
+                                                    break;
+                                                }
+                                                if k == 2 && l == 4 {
+                                                    mss = u16::from_be_bytes([
+                                                        t.options[o + 2],
+                                                        t.options[o + 3],
+                                                    ]);
+                                                }
+                                                o += l;
+                                            }
+                                        }
+                                    }
+                                    peer_mac = frm_mac;
+                                    rcv_nxt = t.seq.wrapping_add(1);
+                                    // fresh ISN per connection
+                                    isn = crate::user::tcp_isn6(us, ip.src, t.sport, SRV_PORT);
+                                    snd_nxt = isn.wrapping_add(1);
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &ip.src,
+                                        SRV_PORT,
+                                        t.sport,
+                                        isn,
+                                        rcv_nxt,
+                                        crate::net::TCP_SYN | crate::net::TCP_ACK,
+                                        &[2, 4, 5, 180],
+                                        &[],
+                                    );
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                        phase = 1;
+                                        printk(format_args!(
+                                            "rustux: tcp6: SYN dport7 \
+                                             mss={mss} -> SYN|ACK"
+                                        ));
+                                        crate::log::drain(con);
+                                    }
+                                } else if phase == 1
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.flags == crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                    && t.ack == snd_nxt
+                                {
+                                    phase = 2;
+                                    printk(format_args!("rustux: tcp6: established"));
+                                    crate::log::drain(con);
+                                } else if phase == 2
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.flags & (crate::net::TCP_PSH | crate::net::TCP_ACK)
+                                        == crate::net::TCP_PSH | crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                    && t.ack == snd_nxt
+                                {
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        SRV_PORT,
+                                        t.sport,
+                                        snd_nxt,
+                                        rcv_nxt.wrapping_add(t.payload.len() as u32),
+                                        crate::net::TCP_PSH | crate::net::TCP_ACK,
+                                        &[],
+                                        t.payload,
+                                    );
+                                    rcv_nxt = rcv_nxt.wrapping_add(t.payload.len() as u32);
+                                    snd_nxt = snd_nxt.wrapping_add(t.payload.len() as u32);
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                        phase = 3;
+                                        printk(format_args!(
+                                            "rustux: tcp6: {}B data -> echoed",
+                                            t.payload.len()
+                                        ));
+                                        crate::log::drain(con);
+                                    }
+                                } else if phase == 3
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.flags & (crate::net::TCP_FIN | crate::net::TCP_ACK)
+                                        == crate::net::TCP_FIN | crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                {
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        SRV_PORT,
+                                        t.sport,
+                                        snd_nxt,
+                                        rcv_nxt.wrapping_add(1),
+                                        crate::net::TCP_FIN | crate::net::TCP_ACK,
+                                        &[],
+                                        &[],
+                                    );
+                                    rcv_nxt = rcv_nxt.wrapping_add(1);
+                                    snd_nxt = snd_nxt.wrapping_add(1);
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                        phase = 4;
+                                        printk(format_args!("rustux: tcp6: FIN -> FIN|ACK"));
+                                        crate::log::drain(con);
+                                    }
+                                } else if phase == 4
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.flags == crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                    && t.ack == snd_nxt
+                                {
+                                    printk(format_args!(
+                                        "rustux: tcp6: closed clean -> re-listening"
+                                    ));
+                                    crate::log::drain(con);
+                                    phase = 0;
+                                    peer_mac = [0; 6];
+                                }
+                            } else {
+                                // initiator: 0 wait SYN|ACK,
+                                // 1 wait echo, 2 wait FIN|ACK
+                                if phase == 0
+                                    && ndp_done
+                                    && to_us
+                                    && ip.src == peer
+                                    && ip.dst == us
+                                    && t.sport == SRV_PORT
+                                    && t.dport == our_port
+                                    && t.flags & (crate::net::TCP_SYN | crate::net::TCP_ACK)
+                                        == crate::net::TCP_SYN | crate::net::TCP_ACK
+                                    && t.ack == snd_nxt
+                                    && t.wnd != 0
+                                {
+                                    peer_mac = frm_mac;
+                                    rcv_nxt = t.seq.wrapping_add(1);
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        our_port,
+                                        SRV_PORT,
+                                        snd_nxt,
+                                        rcv_nxt,
+                                        crate::net::TCP_ACK,
+                                        &[],
+                                        &[],
+                                    );
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                    }
+                                    printk(format_args!("rustux: tcp6: SYN|ACK -> established"));
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        our_port,
+                                        SRV_PORT,
+                                        snd_nxt,
+                                        rcv_nxt,
+                                        crate::net::TCP_PSH | crate::net::TCP_ACK,
+                                        &[],
+                                        MSG,
+                                    );
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                        snd_nxt = snd_nxt.wrapping_add(MSG.len() as u32);
+                                        phase = 1;
+                                    }
+                                } else if phase == 1
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.sport == SRV_PORT
+                                    && t.dport == our_port
+                                    && t.flags & (crate::net::TCP_PSH | crate::net::TCP_ACK)
+                                        == crate::net::TCP_PSH | crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                    && t.ack == snd_nxt
+                                    && t.payload == MSG
+                                {
+                                    rcv_nxt = rcv_nxt.wrapping_add(t.payload.len() as u32);
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        our_port,
+                                        SRV_PORT,
+                                        snd_nxt,
+                                        rcv_nxt,
+                                        crate::net::TCP_FIN | crate::net::TCP_ACK,
+                                        &[],
+                                        &[],
+                                    );
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                        snd_nxt = snd_nxt.wrapping_add(1);
+                                        phase = 2;
+                                        printk(format_args!("rustux: tcp6: echo verified -> FIN"));
+                                        crate::log::drain(con);
+                                    }
+                                } else if phase == 2
+                                    && to_us
+                                    && ip.src == peer
+                                    && frm_mac == peer_mac
+                                    && t.flags & (crate::net::TCP_FIN | crate::net::TCP_ACK)
+                                        == crate::net::TCP_FIN | crate::net::TCP_ACK
+                                    && t.seq == rcv_nxt
+                                    && t.ack == snd_nxt
+                                {
+                                    let n = crate::net::build_tcp6(
+                                        &mut f,
+                                        peer_mac,
+                                        mac,
+                                        &us,
+                                        &peer,
+                                        our_port,
+                                        SRV_PORT,
+                                        snd_nxt,
+                                        rcv_nxt.wrapping_add(1),
+                                        crate::net::TCP_ACK,
+                                        &[],
+                                        &[],
+                                    );
+                                    if n != 0 {
+                                        let _ = tx_once(base, &f[..n.max(60)]);
+                                    }
+                                    conns += 1;
+                                    if conns < 2 {
+                                        // persistent-server proof:
+                                        // open a second connection
+                                        isn = crate::user::tcp_isn6(us, peer, our_port, SRV_PORT);
+                                        snd_nxt = isn.wrapping_add(1);
+                                        rcv_nxt = 0;
+                                        phase = 0;
+                                        printk(format_args!(
+                                            "rustux: tcp6: conn {conns} closed -> reconnect (isn {isn:#x})"
+                                        ));
+                                        crate::log::drain(con);
+                                    } else {
+                                        printk(format_args!(
+                                            "rustux: tcp6: conn {conns} closed clean (persistent server verified)"
+                                        ));
+                                        crate::log::drain(con);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // SAFETY: reposting a consumed descriptor.
+            unsafe {
+                (*ring.add(d)).sta = 0;
+                wr(base, RDT, d as u32);
+            }
+        }
+        i = i.wrapping_add(1);
+        if role == 0x01 {
+            rounds += 1;
+            if rounds.is_multiple_of(64_000_000) {
+                crate::log::printk(format_args!(
+                    "rustux: tcp6: ini hb r={rounds} ph={phase} seen={seen}"
+                ));
+                crate::log::drain(con);
+            }
+            if rounds == u32::MAX {
+                printk(format_args!("rustux: tcp6: no peer (down?)"));
+                crate::log::drain(con);
+                return;
+            }
+            // NDP resolve, then retransmit the outstanding segment
+            // for this phase.
+            if rounds.is_multiple_of(4_000_000) || (phase == 0 && rounds == 1) {
+                let n = if !ndp_done {
+                    crate::net::build_ns(&mut f, mac, &us, &peer)
+                } else {
+                    match phase {
+                        0 => crate::net::build_tcp6(
+                            &mut f,
+                            peer_mac,
+                            mac,
+                            &us,
+                            &peer,
+                            our_port,
+                            SRV_PORT,
+                            isn,
+                            0,
+                            crate::net::TCP_SYN,
+                            &[2, 4, 5, 180],
+                            &[],
+                        ),
+                        1 => crate::net::build_tcp6(
+                            &mut f,
+                            peer_mac,
+                            mac,
+                            &us,
+                            &peer,
+                            our_port,
+                            SRV_PORT,
+                            snd_nxt.wrapping_sub(MSG.len() as u32),
+                            rcv_nxt,
+                            crate::net::TCP_PSH | crate::net::TCP_ACK,
+                            &[],
+                            MSG,
+                        ),
+                        2 => crate::net::build_tcp6(
+                            &mut f,
+                            peer_mac,
+                            mac,
+                            &us,
+                            &peer,
+                            our_port,
+                            SRV_PORT,
+                            snd_nxt.wrapping_sub(1),
+                            rcv_nxt,
+                            crate::net::TCP_FIN | crate::net::TCP_ACK,
+                            &[],
+                            &[],
+                        ),
+                        _ => 0,
+                    }
+                };
+                if n != 0 {
+                    let _ = tx_once(base, &f[..n.max(60)]);
+                }
+            }
+        } else {
+            if i.is_multiple_of(64_000_000) {
+                crate::log::printk(format_args!(
+                    "rustux: tcp6: lis hb iters={i} ph={phase} frames={seen}"
+                ));
+                crate::log::drain(con);
+            }
+            // retransmit our outstanding reply while awaiting progress
+            if i.is_multiple_of(4_000_000) && peer_mac != [0; 6] {
+                let n = match phase {
+                    1 => crate::net::build_tcp6(
+                        &mut f,
+                        peer_mac,
+                        mac,
+                        &us,
+                        &peer,
+                        SRV_PORT,
+                        49152,
+                        isn,
+                        rcv_nxt,
+                        crate::net::TCP_SYN | crate::net::TCP_ACK,
+                        &[2, 4, 5, 180],
+                        &[],
+                    ),
+                    3 => crate::net::build_tcp6(
+                        &mut f,
+                        peer_mac,
+                        mac,
+                        &us,
+                        &peer,
+                        SRV_PORT,
+                        49152,
+                        snd_nxt.wrapping_sub(MSG.len() as u32),
+                        rcv_nxt,
+                        crate::net::TCP_PSH | crate::net::TCP_ACK,
+                        &[],
+                        MSG,
+                    ),
+                    4 => crate::net::build_tcp6(
+                        &mut f,
+                        peer_mac,
+                        mac,
+                        &us,
+                        &peer,
+                        SRV_PORT,
+                        49152,
+                        snd_nxt.wrapping_sub(1),
+                        rcv_nxt,
+                        crate::net::TCP_FIN | crate::net::TCP_ACK,
+                        &[],
+                        &[],
+                    ),
+                    _ => 0,
+                };
+                if n != 0 {
+                    let _ = tx_once(base, &f[..n.max(60)]);
+                }
+            }
+        }
+    }
+}
+
 // ---- live RX path: the socket layer's packet source ----------------
 
 /// Bring up the persistent RX ring the socket layer drains. Must run
@@ -2078,6 +2641,16 @@ fn drain_desc(d: usize) -> Option<([u8; 4], [u8; 6])> {
                 core::slice::from_raw_parts(p.add(14), len as usize - 14)
             };
             ip_demux(buf, m, 0);
+        } else if et == crate::net::ET_IPV6 {
+            let src_mac = unsafe {
+                core::slice::from_raw_parts(p.add(6), 6)
+            };
+            let mut m = [0u8; 6];
+            m.copy_from_slice(src_mac);
+            let buf = unsafe {
+                core::slice::from_raw_parts(p.add(14), len as usize - 14)
+            };
+            ip6_demux(buf, m, 0);
         }
     }
     // Repost: the consumed slot becomes the new one-descriptor gap.
@@ -2167,6 +2740,10 @@ fn virtio_rx_one() -> Option<([u8; 4], [u8; 6])> {
         let mut m = [0u8; 6];
         m.copy_from_slice(&fr[6..12]);
         ip_demux(&fr[14..n], m, 0);
+    } else if et == crate::net::ET_IPV6 {
+        let mut m = [0u8; 6];
+        m.copy_from_slice(&fr[6..12]);
+        ip6_demux(&fr[14..n], m, 0);
     }
     None
 }
@@ -2340,7 +2917,12 @@ fn lo_drain() {
             DEV_STATS[1][1].fetch_add(l as u64, Ordering::Relaxed);
             let mut m = [0u8; 6];
             m.copy_from_slice(&fr[6..12]);
-            ip_demux(&fr[14..l], m, tag);
+            let et = u16::from_be_bytes([fr[12], fr[13]]);
+            if et == crate::net::ET_IPV6 {
+                ip6_demux(&fr[14..l], m, tag);
+            } else {
+                ip_demux(&fr[14..l], m, tag);
+            }
         }
     }
     unsafe { *core::ptr::addr_of_mut!(LO_DRAIN) = false };
@@ -2412,6 +2994,291 @@ pub fn tcp_tx(
         return true;
     }
     tx_eth(&mut f[..n.max(60)])
+}
+
+// ---- TCP over IPv6 (rung 12) ----
+//
+// Wire path only: frame building (net::build_tcp6), NDP-gated
+// transmit, live-ring + loopback demux, closed-port RST. The socket
+// state machine lives with rung 01 (TCPSOCKS6, loopback-only today):
+// its tcp6_seg calls tcp_tx6 for non-loopback peers and its demux
+// entry plugs into ip6_demux's TCP arm via user::tcp_rx6 (see the
+// INTEGRATION seam there). This file never touches TCPSOCKS6.
+
+/// Our link-local address, EUI-64 from the live NIC MAC.
+pub fn our_ll() -> [u8; 16] {
+    let mac64 = OUR_MAC.load(Ordering::Relaxed);
+    let mac = mac64.to_be_bytes();
+    let mut m = [0u8; 6];
+    m.copy_from_slice(&mac[2..8]);
+    crate::net::ll_addr(m)
+}
+
+/// Loopback ::1.
+pub const IP6_LOOPBACK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// NDP neighbor cache: solicited-NA learnings only, 8 entries,
+/// FIFO eviction at slot 0. No SEND, no state machine — the same
+/// trust level as the ARP cache (an on-link spoofer can poison
+/// either; see the rung audit).
+static mut ND6: [Option<([u8; 16], [u8; 6])>; 8] = [const { None }; 8];
+
+/// Seam for rung 01: the only caller of nd6_lookup is route_mac6
+/// below, which no socket path calls yet in this tree — dead until
+/// tcp6_connect lands (same allow(dead_code) precedent as ahci/apic).
+#[allow(dead_code)]
+fn nd6_lookup(ip: [u8; 16]) -> Option<[u8; 6]> {
+    let c = unsafe { &*core::ptr::addr_of!(ND6) };
+    c.iter().flatten().find(|(a, _)| *a == ip).map(|(_, m)| *m)
+}
+
+fn nd6_learn(ip: [u8; 16], mac: [u8; 6]) {
+    let c = unsafe { &mut *core::ptr::addr_of_mut!(ND6) };
+    if let Some(slot) = c.iter_mut().flatten().find(|(a, _)| *a == ip) {
+        slot.1 = mac;
+        return;
+    }
+    if let Some(slot) = c.iter_mut().find(|s| s.is_none()) {
+        *slot = Some((ip, mac));
+        return;
+    }
+    c[0] = Some((ip, mac));
+}
+
+/// Route a destination IPv6 to a link-layer MAC: loopback/own
+/// link-local are static answers, on-link fe80::/10 resolves via
+/// NDP (NS + ring spin, like arp_resolve). Global addresses answer
+/// None — no v6 gateway exists yet, so the socket layer reports
+/// ENETUNREACH for them (rung 01's behavior, preserved).
+/// Seam for rung 01: no caller in this tree yet — tcp6_connect
+/// will call it for non-loopback peers (see tcp_rx6's comment).
+#[allow(dead_code)]
+pub fn route_mac6(dip: [u8; 16]) -> Option<[u8; 6]> {
+    let mac64 = OUR_MAC.load(Ordering::Relaxed);
+    let mac = mac64.to_be_bytes();
+    let mut m = [0u8; 6];
+    m.copy_from_slice(&mac[2..8]);
+    if dip == IP6_LOOPBACK || dip == our_ll() {
+        return Some(m);
+    }
+    // On-link: fe80::/10 only.
+    if !(dip[0] == 0xfe && dip[1] & 0xc0 == 0x80) {
+        return None;
+    }
+    if let Some(hit) = nd6_lookup(dip) {
+        return Some(hit);
+    }
+    if !nic_live() {
+        return None;
+    }
+    let us = our_ll();
+    let mut f = [0u8; 86];
+    let n = crate::net::build_ns(&mut f, m, &us, &dip);
+    if n == 0 || !tx_eth(&mut f[..n.max(60)]) {
+        return None;
+    }
+    for _ in 0..4_000_000u32 {
+        for d in 0..N_RX {
+            let _ = drain_desc(d);
+            if let Some(hit) = nd6_lookup(dip) {
+                return Some(hit);
+            }
+        }
+        // The reply may land on the other NIC — drain it too.
+        let _ = virtio_rx_one();
+        if let Some(hit) = nd6_lookup(dip) {
+            return Some(hit);
+        }
+        lo_drain();
+        if let Some(hit) = nd6_lookup(dip) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Transmit one TCP segment over IPv6 — or queue it for the
+/// loopback drain when the destination is this host (::1 or our
+/// link-local). Mirror of tcp_tx: shared TX_F build buffer, window
+/// patch + checksum re-seal, loopback via LO_Q, else tx_eth.
+/// Source address: ::1 for loopback peers, our link-local otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn tcp_tx6(
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 16],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+    wnd: u16,
+    txns: u8,
+) -> bool {
+    if !nic_live() {
+        return false;
+    }
+    let mac64 = OUR_MAC.load(Ordering::Relaxed);
+    let mac = mac64.to_be_bytes();
+    let mut m = [0u8; 6];
+    m.copy_from_slice(&mac[2..8]);
+    let src = if dst_ip == IP6_LOOPBACK {
+        IP6_LOOPBACK
+    } else {
+        our_ll()
+    };
+    let f = unsafe { &mut *core::ptr::addr_of_mut!(TX_F) };
+    let n = crate::net::build_tcp6(
+        f,
+        dst_mac,
+        m,
+        &src,
+        &dst_ip,
+        sport,
+        dport,
+        seq,
+        ack,
+        flags,
+        &[],
+        payload,
+    );
+    if n == 0 {
+        return false;
+    }
+    if wnd != 1460 {
+        // build_tcp6 fixes the advertised window at 1460 — same
+        // patch-and-reseal discipline as tcp_tx.
+        let t = 14 + 40; // eth + ip6
+        f[t + 14..t + 16].copy_from_slice(&wnd.to_be_bytes());
+        f[t + 16..t + 18].copy_from_slice(&[0, 0]);
+        let mut ck = crate::net::csum6(
+            &src,
+            &dst_ip,
+            (n - 14 - 40) as u32,
+            crate::net::NH_TCP,
+            &f[t..n],
+        );
+        // RFC 8200 s8.1: zero transmits as all-ones, like build_tcp6.
+        if ck == 0 {
+            ck = 0xffff;
+        }
+        f[t + 16..t + 18].copy_from_slice(&ck.to_be_bytes());
+    }
+    crate::user::TCP_OUT_SEGS.fetch_add(1, Ordering::Relaxed);
+    if flags & crate::net::TCP_RST != 0 {
+        crate::user::TCP_OUT_RSTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if dst_ip == IP6_LOOPBACK || dst_ip == our_ll() {
+        unsafe {
+            let q = &mut *core::ptr::addr_of_mut!(LO_Q);
+            let len = *core::ptr::addr_of!(LO_N);
+            if len < q.len() {
+                q[len].0[..n].copy_from_slice(&f[..n]);
+                q[len].1 = n as u16;
+                q[len].2 = txns;
+                *core::ptr::addr_of_mut!(LO_N) = len + 1;
+                dev_tx(1, n);
+            }
+        }
+        lo_drain();
+        return true;
+    }
+    tx_eth(&mut f[..n.max(60)])
+}
+
+/// IPv6 demux shared by the live ring and the loopback injector:
+/// `pkt` is the IPv6 packet (eth already stripped), `src_mac` the
+/// sender's link address, `lons` the netns tag (0 wire, sender's
+/// tag loopback). TCP arm first: unicast-to-us only, checksum
+/// validated before the parser sees the segment. NDP arm second:
+/// NS for us gets an NA (hop 255 enforced), well-formed NAs learn
+/// the neighbor cache. ICMPv6 echo stays demo-only (ipv6_selftest)
+/// — the live demux answers nothing else.
+pub fn ip6_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
+    let Some(ip) = crate::net::parse_ipv6(pkt) else {
+        return;
+    };
+    let us = our_ll();
+    if ip.next == crate::net::NH_TCP && (ip.dst == us || ip.dst == IP6_LOOPBACK) {
+        if crate::net::csum6_ok(crate::net::csum6(
+            &ip.src,
+            &ip.dst,
+            ip.payload.len() as u32,
+            crate::net::NH_TCP,
+            ip.payload,
+        )) {
+            if let Some(t) = crate::net::parse_tcp(ip.payload) {
+                crate::user::tcp_rx6(
+                    ip.src, src_mac, t.sport, t.dport, t.seq, t.ack, t.flags, t.payload, lons,
+                );
+            }
+        } else {
+            crate::user::TCP_CSUM_BAD.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
+    // NDP dst is NOT gated here: an NS arrives at the solicited-node
+    // multicast (ff02::1:ffxx:xxxx), never at `us` — gating on
+    // dst==us dropped every NS, so no live peer ever got an NA and
+    // route_mac6 spun 4M rounds to None (the selftest never saw it:
+    // it answers NS inline, bypassing this demux). The NS branch
+    // below names us by target, which is the RFC 4861 condition;
+    // the NA branch still requires unicast-to-us.
+    if ip.next != crate::net::NH_ICMPV6 {
+        return;
+    }
+    if !crate::net::csum6_ok(crate::net::csum6(
+        &ip.src,
+        &ip.dst,
+        ip.payload.len() as u32,
+        crate::net::NH_ICMPV6,
+        ip.payload,
+    )) {
+        return;
+    }
+    let Some(m) = crate::net::parse_icmp6(ip.payload) else {
+        return;
+    };
+    // RFC 4861: NDP messages with hop limit != 255 are not from a
+    // neighbor — drop silently.
+    if ip.hop != 255 {
+        return;
+    }
+    if m.ty == 135 {
+        // Neighbor Solicitation for us: target@rest[4..20], SLLA
+        // option@rest[20..28] (type 1, len 1). Unspecified source
+        // carries no SLLA to answer.
+        if m.rest.len() >= 28
+            && m.rest[4..20] == us
+            && ip.src != [0u8; 16]
+            && m.rest[20] == 1
+            && m.rest[21] == 1
+        {
+            let mac64 = OUR_MAC.load(Ordering::Relaxed);
+            let mac = mac64.to_be_bytes();
+            let mut sm = [0u8; 6];
+            sm.copy_from_slice(&mac[2..8]);
+            let mut f = [0u8; 86];
+            let n = crate::net::build_na(&mut f, src_mac, sm, &us, &ip.src);
+            if n != 0 {
+                let _ = tx_eth(&mut f[..n.max(60)]);
+            }
+        }
+    } else if m.ty == 136 {
+        // Neighbor Advertisement: target@rest[4..20] must name the
+        // sender, TLLA option@rest[20..28] (type 2, len 1) carries
+        // its MAC — learn it into the ND6 cache.
+        if ip.dst == us
+            && m.rest.len() >= 28
+            && m.rest[4..20] == ip.src
+            && m.rest[20] == 2
+            && m.rest[21] == 1
+        {
+            let mut tm = [0u8; 6];
+            tm.copy_from_slice(&m.rest[22..28]);
+            nd6_learn(ip.src, tm);
+        }
+    }
 }
 
 /// Route a destination IPv4 to a link-layer MAC: self/loopback and

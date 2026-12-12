@@ -398,6 +398,7 @@ fn put_ip6(
     f: &mut [u8],
     at: usize,
     plen: u16,
+    next: u8,
     hop: u8,
     src: &[u8; 16],
     dst: &[u8; 16],
@@ -405,7 +406,7 @@ fn put_ip6(
     f[at] = 0x60;
     f[at + 1..at + 4].copy_from_slice(&[0, 0, 0]);
     f[at + 4..at + 6].copy_from_slice(&plen.to_be_bytes());
-    f[at + 6] = NH_ICMPV6;
+    f[at + 6] = next;
     f[at + 7] = hop;
     f[at + 8..at + 24].copy_from_slice(src);
     f[at + 24..at + 40].copy_from_slice(dst);
@@ -429,7 +430,7 @@ pub fn build_ns(
     }
     let mc = solicited_node(target);
     let at = put_eth_v6(f, mcast_mac(&mc), src_mac);
-    put_ip6(f, at, 32, 255, us, &mc);
+    put_ip6(f, at, 32, NH_ICMPV6, 255, us, &mc);
     let ic = at + 40;
     f[ic] = 135;
     f[ic + 1] = 0;
@@ -455,7 +456,7 @@ pub fn build_na(
         return 0;
     }
     let at = put_eth_v6(f, dst_mac, src_mac);
-    put_ip6(f, at, 32, 255, us, dst);
+    put_ip6(f, at, 32, NH_ICMPV6, 255, us, dst);
     let ic = at + 40;
     f[ic] = 136;
     f[ic + 1] = 0;
@@ -489,7 +490,7 @@ pub fn build_echo6(
         return 0;
     }
     let at = put_eth_v6(f, dst_mac, src_mac);
-    put_ip6(f, at, plen as u16, 64, us, dst);
+    put_ip6(f, at, plen as u16, NH_ICMPV6, 64, us, dst);
     let ic = at + 40;
     f[ic] = ty;
     f[ic + 1] = 0;
@@ -721,9 +722,67 @@ pub fn build_tcp4(
     14 + total
 }
 
+/// Ethernet + IPv6 + TCP segment into `f`; returns frame length.
+/// The IPv6 twin of build_tcp4: fixed 40-byte header (no extension
+/// headers — callers never emit them), hop limit 64, checksum over
+/// the RFC 8200 pseudo-header via csum6 (next header = TCP, never
+/// zero — a v6 TCP checksum is mandatory). `options` must be a
+/// multiple of 4 and at most 40 bytes, like the v4 builder.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tcp6(
+    f: &mut [u8],
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src: &[u8; 16],
+    dst: &[u8; 16],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    options: &[u8],
+    payload: &[u8],
+) -> usize {
+    if !options.len().is_multiple_of(4) || options.len() > 40 {
+        return 0;
+    }
+    let hlen = 20 + options.len();
+    let Some(tlen) = hlen.checked_add(payload.len()) else {
+        return 0;
+    };
+    let Some(total) = tlen.checked_add(40) else {
+        return 0;
+    };
+    if total > u16::MAX as usize || f.len() < 14 + total {
+        return 0;
+    }
+    let at = put_eth_v6(f, dst_mac, src_mac);
+    put_ip6(f, at, tlen as u16, NH_TCP, 64, src, dst);
+
+    let t = at + 40;
+    f[t..t + 2].copy_from_slice(&sport.to_be_bytes());
+    f[t + 2..t + 4].copy_from_slice(&dport.to_be_bytes());
+    f[t + 4..t + 8].copy_from_slice(&seq.to_be_bytes());
+    f[t + 8..t + 12].copy_from_slice(&ack.to_be_bytes());
+    f[t + 12] = ((hlen / 4) as u8) << 4;
+    f[t + 13] = flags;
+    f[t + 14..t + 16].copy_from_slice(&1460u16.to_be_bytes()); // window
+    f[t + 16..t + 18].copy_from_slice(&[0, 0]); // checksum: zero first
+    f[t + 18..t + 20].copy_from_slice(&[0, 0]); // urg ptr
+    f[t + 20..t + hlen].copy_from_slice(options);
+    f[t + hlen..t + tlen].copy_from_slice(payload);
+    let ck = csum6(src, dst, tlen as u32, NH_TCP, &f[t..t + tlen]);
+    // RFC 8200 s8.1: a computed zero checksum is transmitted as
+    // all-ones — a zero field means "no checksum" to some stacks.
+    let ck = if ck == 0 { 0xffff } else { ck };
+    f[t + 16..t + 18].copy_from_slice(&ck.to_be_bytes());
+
+    14 + total
+}
+
 /// Boot-time wire-builder bounds self-test: proves oversized (`> u16::MAX`)
-/// payloads are rejected cleanly (`0`) across IPv4/IPv6/IPv8/UDP/TCP
-/// builders rather than emitting truncated header lengths.
+/// payloads are rejected cleanly (`0`) across IPv4/IPv6/IPv8/UDP/TCPv4/
+/// TCPv6 builders rather than emitting truncated header lengths.
 pub fn wire_bounds_selftest() -> bool {
     let f_len = 70_000usize;
     let buf_ptr = crate::kalloc::kmalloc_zalloc(f_len * 2);
@@ -747,6 +806,7 @@ pub fn wire_bounds_selftest() -> bool {
             && build_echo6(f, 128, a4.mac, a4.mac, &v6, &v6, 1, 1, pay) == 0
             && build_udp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 53, pay) == 0
             && build_tcp4(f, a4.mac, a4.mac, a4.ip, a4.ip, 1234, 80, 1, 1, TCP_ACK, &[], pay) == 0
+            && build_tcp6(f, a4.mac, a4.mac, &v6, &v6, 1234, 80, 1, 1, TCP_ACK, &[], pay) == 0
     };
     unsafe { crate::kalloc::kfree(buf_ptr) };
     ok
