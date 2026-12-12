@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 
 static int fails;
@@ -30,6 +31,8 @@ static int fails;
 #define IPC_RMID     0
 #define IPC_SET      1
 #define IPC_STAT     2
+#define IPC_INFO     3
+#define SHM_INFO     14
 #define SHM_RDONLY   010000
 #define SHM_RND      020000
 #define SHM_REMAP    040000
@@ -166,6 +169,94 @@ int main(void) {
     check((long)shmat(p1, 0, 0) == -1 && errno == EINVAL,
           "stale id -> EINVAL (gen mismatch)");
     if (p3 >= 0) shmctl(p3, IPC_RMID, 0);
+
+    // SHMALL: the system-wide shared-pages ceiling is 65536
+    // pages (256 MiB). The suite runs tests in parallel, so
+    // other tasks may hold live shared pages right now (ipctest
+    // keeps a SysV segment through its fork-share proof) — the
+    // cap counts ALL live shared pages, so never assume an empty
+    // table or a zero baseline. Read the baseline first via
+    // SHM_INFO, then fill exactly up to the cap from there.
+    // Gate 3 (base 03994eb) caught the last timing dependence:
+    // on the new base ipctest runs LATE (its fork-share proof
+    // prints at ~97s guest, vs ~49s in gate 1), so when this
+    // section runs (~49-51s) the SysV table can be EMPTY — and
+    // an empty table makes SHM_INFO/IPC_INFO return max_idx -1,
+    // which libc reports as -1/EPERM, failing the two read
+    // checks even though the structs were filled correctly
+    // (the later at-cap SHM_INFO, with segments live, passed).
+    // So mint one scratch segment FIRST: the table is then
+    // non-empty by construction, both INFO calls return >= 0,
+    // and the scratch page is just part of the baseline the
+    // fill math already accounts for. RMID it with the drain.
+    long scratch = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+    check(scratch >= 0, "scratch segment mints (non-empty table)");
+    unsigned char si0[40];
+    memset(si0, 0, sizeof si0);
+    errno = 0;
+    check(shmctl(0, SHM_INFO, si0) >= 0, "SHM_INFO baseline reads");
+    long base_tot = *(uint64_t *)(si0 + 8);
+    int base_used = *(int *)si0;
+    check(base_tot >= 0 && base_tot < 65536,
+          "SHM_INFO baseline below the cap");
+    int info[5] = {0};
+    errno = 0;
+    long ir = shmctl(0, IPC_INFO, info);
+    check(ir >= -1 && errno == 0 && info[4] == 65536,
+          "IPC_INFO reports shmall 65536");
+    check(info[0] == (16 << 20) && info[1] == 1 &&
+              info[2] == 256 && info[3] == 64,
+          "IPC_INFO shmmax/shmmin/shmmni/shmseg");
+
+    // Fill the cap exactly from the baseline: whole 16MiB
+    // segments until one no longer fits, then a remainder
+    // segment for the exact leftover. Mint-until-ENOSPC is the
+    // fill itself — if a parallel task frees mid-fill we just
+    // mint one more, the total still lands on the cap.
+    long fill[17];
+    int minted = 0;
+    for (int i = 0; i < 16; i++) {
+        fill[i] = shmget(IPC_PRIVATE, 16 << 20, IPC_CREAT | 0600);
+        if (fill[i] >= 0) minted++;
+        else break;
+    }
+    long live = base_tot + (long)minted * 4096;
+    long rem = 65536 - live;
+    long rem_id = -1;
+    if (rem > 0 && rem < 4096) {
+        rem_id = shmget(IPC_PRIVATE, rem * 4096, IPC_CREAT | 0600);
+        if (rem_id >= 0) live += rem;
+    }
+    check(live == 65536, "fill reaches the cap exactly");
+    unsigned char si[40];
+    memset(si, 0, sizeof si);
+    errno = 0;
+    check(shmctl(0, SHM_INFO, si) >= 0 &&
+              *(int *)si == base_used + minted + (rem_id >= 0 ? 1 : 0) &&
+              *(uint64_t *)(si + 8) == 65536,
+          "SHM_INFO used_ids / shm_tot 65536 at the cap");
+    errno = 0;
+    check(shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600) == -1 &&
+              errno == ENOSPC,
+          "one page past the cap -> ENOSPC");
+    errno = 0;
+    check(mmap(0, 16 << 20, PROT_READ | PROT_WRITE,
+               MAP_SHARED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
+              errno == ENOMEM,
+          "shared-anon mmap past the cap -> ENOMEM");
+    for (int i = 0; i < minted; i++)
+        if (fill[i] >= 0) shmctl(fill[i], IPC_RMID, 0);
+    if (rem_id >= 0) shmctl(rem_id, IPC_RMID, 0);
+    shmctl(scratch, IPC_RMID, 0);
+    // The cap counts live pages, not a high-water mark: after
+    // the RMIDs a small mint and a shared-anon mmap work again.
+    long after = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+    check(after >= 0, "mint works again after RMID drain");
+    if (after >= 0) shmctl(after, IPC_RMID, 0);
+    void *am = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    check(am != MAP_FAILED, "shared-anon mmap works after drain");
+    if (am != MAP_FAILED) munmap(am, 4096);
 
     printf("shmtest: %d failure%s\n", fails, fails == 1 ? "" : "s");
     return fails;
