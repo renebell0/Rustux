@@ -711,7 +711,7 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
     // Args 4-6 ride r10/r8/r9 per the syscall ABI (arg4 is r10,
     // never rcx — that's the CPU-clobbered return address).
     let (a4, a5, a6) = (ctx.r10, ctx.r8, ctx.r9);
-    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0xc000_003e) {
+    if let Some(r) = user::seccomp_gate(ctx, nr, a1, a2, a3, a4, a5, a6, 0xc000_003e) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
@@ -1129,7 +1129,7 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
         249 => sys_request_key(a1, a2, a3, a4),
         250 => sys_keyctl(a1, a2, a3, a4, a5),
         317 => user::sys_seccomp(a1, a2, a3, false),
-        165 => sys_mount(a1, a2, a3, a4),
+        165 => sys_mount(a1, a2, a3, a4, a5),
         430 => sys_fsopen(a1, a2),
         431 => sys_fsconfig(a1, a2, a3, a4, a5),
         432 => user::sys_fsmount(a1, a2, a3),
@@ -1238,7 +1238,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         ctx.rdi as u32 as u64,
         ctx.rbp as u32 as u64,
     );
-    if let Some(r) = user::seccomp_gate(nr, a1, a2, a3, a4, a5, a6, ctx.rip, 0x4000_0003) {
+    if let Some(r) = user::seccomp_gate(ctx, nr, a1, a2, a3, a4, a5, a6, 0x4000_0003) {
         ctx.rax = r;
         user::deliver_current(ctx);
         return;
@@ -1629,7 +1629,7 @@ extern "win64" fn handle_int80_body(c: *mut user::UCtx) {
         104 => user::sys_setitimer(a1, a2, a3, true),
         105 => user::sys_getitimer(a1, a2, true),
         // Filesystem/session classics — same arg shapes as x86_64.
-        21 => sys_mount(a1, a2, a3, a4),
+        21 => sys_mount(a1, a2, a3, a4, a5),
         52 => sys_umount2(a1, a2),
         61 => sys_chroot(a1),
         51 => sys_acct(a1),
@@ -2692,12 +2692,14 @@ fn sys_acct(path: u64) -> u64 {
     user::sys_acct(&name[..n])
 }
 
-/// mount(165): three user strings (source, target, fstype) then the
-/// flags word; data is ignored (no fstype consumes it).
-fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64) -> u64 {
+/// mount(165): three user strings (source, target, fstype), the
+/// flags word, then the option string — NULL data means "no
+/// options"; the tmpfs/ramfs parsers consume it.
+fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> u64 {
     let mut sb = [0u8; 257];
     let mut tb = [0u8; 257];
     let mut fb = [0u8; 257];
+    let mut db = [0u8; 257];
     let sn = match copy_user_path(src, &mut sb) {
         Ok(n) => n,
         Err(e) => return e,
@@ -2710,7 +2712,15 @@ fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64) -> u64 {
         Ok(n) => n,
         Err(e) => return e,
     };
-    user::sys_mount(&sb[..sn], &tb[..tn], &fb[..fn_], flags)
+    let dn = if data == 0 {
+        0
+    } else {
+        match copy_user_path(data, &mut db) {
+            Ok(n) => n,
+            Err(e) => return e,
+        }
+    };
+    user::sys_mount(&sb[..sn], &tb[..tn], &fb[..fn_], flags, &db[..dn])
 }
 
 /// quotactl(179): user `special` path string; id/addr are opaque

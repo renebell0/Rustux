@@ -1,0 +1,228 @@
+host MemTotal_kB=8189844
+OK   [defaults] fstype=tmpfs opts='' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=1023730 ffree=1023729
+OK   [size=1M] fstype=tmpfs opts='size=1M' :: type=tmpfs bsize=4096 blocks=256 bfree=256 bavail=256 files=1023730 ffree=1023729
+OK   [size=1024k] fstype=tmpfs opts='size=1024k' :: type=tmpfs bsize=4096 blocks=256 bfree=256 bavail=256 files=1023730 ffree=1023729
+OK   [size=1048576] fstype=tmpfs opts='size=1048576' :: type=tmpfs bsize=4096 blocks=256 bfree=256 bavail=256 files=1023730 ffree=1023729
+OK   [size=1g] fstype=tmpfs opts='size=1g' :: type=tmpfs bsize=4096 blocks=262144 bfree=262144 bavail=262144 files=1023730 ffree=1023729
+OK   [size=1%] fstype=tmpfs opts='size=1%' :: type=tmpfs bsize=4096 blocks=20475 bfree=20475 bavail=20475 files=1023730 ffree=1023729
+OK   [size=50%] fstype=tmpfs opts='size=50%' :: type=tmpfs bsize=4096 blocks=1023731 bfree=1023731 bavail=1023731 files=1023730 ffree=1023729
+OK   [size=0] fstype=tmpfs opts='size=0' :: type=tmpfs bsize=4096 blocks=0 bfree=0 bavail=0 files=1023730 ffree=1023729
+FAIL [size=1x] fstype=tmpfs opts='size=1x' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+FAIL [size=] fstype=tmpfs opts='size=' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+FAIL [size=-1M] fstype=tmpfs opts='size=-1M' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+OK   [nr_inodes=7] fstype=tmpfs opts='nr_inodes=7' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=7 ffree=6
+OK   [nr_inodes=0] fstype=tmpfs opts='nr_inodes=0' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=0 ffree=0
+OK   [nr_blocks=256] fstype=tmpfs opts='nr_blocks=256' :: type=tmpfs bsize=4096 blocks=256 bfree=256 bavail=256 files=1023730 ffree=1023729
+OK   [nr_blocks=256,size=2M] fstype=tmpfs opts='nr_blocks=256,size=2M' :: type=tmpfs bsize=4096 blocks=512 bfree=512 bavail=512 files=1023730 ffree=1023729
+OK   [mode=0700] fstype=tmpfs opts='mode=0700' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=1023730 ffree=1023729
+OK   [mode=777] fstype=tmpfs opts='mode=777' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=1023730 ffree=1023729
+FAIL [mode=888] fstype=tmpfs opts='mode=888' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+FAIL [mode=abc] fstype=tmpfs opts='mode=abc' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+FAIL [uid=1000,gid=1000] fstype=tmpfs opts='uid=1000,gid=1000' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+FAIL [uid=abc] fstype=tmpfs opts='uid=abc' :: errno=mount: /tmp/tmprec/mnt: failed to parse mount options 'rw,uid=abc': Invalid argument.
+FAIL [unknown=1] fstype=tmpfs opts='unknown=1' :: errno=mount: /tmp/tmprec/mnt: wrong fs type, bad option, bad superblock on none, missing codepage or helper program, or other error.
+OK   [nosuid] fstype=tmpfs opts='nosuid' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=1023730 ffree=1023729
+OK   [size=1M,mode=0700,nr_inodes=10] fstype=tmpfs opts='size=1M,mode=0700,nr_inodes=10' :: type=tmpfs bsize=4096 blocks=256 bfree=256 bavail=256 files=10 ffree=9
+OK   [size=1M,size=2M] fstype=tmpfs opts='size=1M,size=2M' :: type=tmpfs bsize=4096 blocks=512 bfree=512 bavail=512 files=1023730 ffree=1023729
+OK   [mpol=bind:0] fstype=tmpfs opts='mpol=bind:0' :: type=tmpfs bsize=4096 blocks=1023730 bfree=1023730 bavail=1023730 files=1023730 ffree=1023729
+OK   [ramfs-defaults] fstype=ramfs opts='' :: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+OK   [ramfs-size=1M] fstype=ramfs opts='size=1M' :: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+OK   [ramfs-mode=0700] fstype=ramfs opts='mode=0700' :: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+OK   [ramfs-unknown=1] fstype=ramfs opts='unknown=1' :: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+OK   [ramfs-nr_inodes=5] fstype=ramfs opts='nr_inodes=5' :: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+--- enforcement size=64K nr_inodes=4: type=tmpfs bsize=4096 blocks=16 bfree=16 bavail=16 files=4 ffree=3
+write 65K rc=1 : 65536 bytes (66 kB, 64 KiB) copied, 0.000290305 s, 226 MB/s
+big size=65536
+/home/hatch/workspace/rustux-team/tmpfs-ramfs/ports/tmpfs/record-host.sh: line 54: /tmp/tmprec/mnt/c: No space left on device
+create a,b,c (3 inodes + big) rc=1
+/home/hatch/workspace/rustux-team/tmpfs-ramfs/ports/tmpfs/record-host.sh: line 55: /tmp/tmprec/mnt/d: No space left on device
+cat: /tmp/tmprec/e4: No such file or directory
+create 4th extra file rc=1 : 
+truncate a to 100K rc=0 : 
+a size=102400
+after: type=tmpfs bsize=4096 blocks=16 bfree=0 bavail=0 files=4 ffree=0
+/home/hatch/workspace/rustux-team/tmpfs-ramfs/ports/tmpfs/record-host.sh: line 60: /tmp/tmprec/mnt/keepme: No space left on device
+0
+files after remount (expect 0)
+remount size=2M ok: type=tmpfs bsize=4096 blocks=512 bfree=512 bavail=512 files=1023730 ffree=1023729
+remount size=bad rc=32 : mount: /tmp/tmprec/mnt: mount point not mounted or bad option.
+remount unknown=1 rc=32 : mount: /tmp/tmprec/mnt: mount point not mounted or bad option.
+ramfs write 2M with size=1M rc=0 size=2097152
+ramfs statfs: type=ramfs bsize=4096 blocks=0 bfree=0 bavail=0 files=0 ffree=0
+size=2M,nr_blocks=256 -> blocks=256 bfree=256 files=1023730 ffree=1023729 (order test)
+nr_blocks=256,size=2M -> blocks=512 bfree=512 files=1023730 ffree=1023729
+uid=0,gid=0,mode=0700 OK: mntpoint mode=700 uid=0 gid=0
+truncate a 100K rc=0 size=102400
+write 40K at off 60K into truncated file rc=0 : 40960 bytes (41 kB, 40 KiB) copied, 0.000152458 s, 269 MB/s
+a size now 102400 bfree=6
+mkdirs ok, ffree=1023726
+hardlink rc=0 ffree=1023725
+size=1K -> blocks=1 bfree=1 files=1023730 ffree=1023729
+size=1k -> blocks=1 bfree=1 files=1023730 ffree=1023729
+size=4097 -> blocks=2 bfree=2 files=1023730 ffree=1023729
+size=4096 -> blocks=1 bfree=1 files=1023730 ffree=1023729
+size=u64max -> blocks=0 bfree=0 files=1023730 ffree=1023729
+nr_inodes=u64max FAIL: mount: /tmp/tmprec2/mnt: wrong fs type, bad option, bad superblock on tmpfs, missing codepage or helper program, or other error.
+size=' 1M' FAIL
+trailing comma OK: blocks=256 bfree=256 files=1023730 ffree=1023729
+OK size=18446744073709551615: blocks=0 files=1023730 ffree=1023729
+OK size=18446744073709551616: blocks=0 files=1023730 ffree=1023729
+FAIL nr_inodes=18446744073709551615: errno=22 (Invalid argument)
+OK size=0,nr_inodes=0: blocks=0 files=0 ffree=0
+nr_inodes=100 fresh ffree= 99
+after create a ffree= 98
+after hardlink ffree= 97
+after mkdir ffree= 96
+after symlink ffree= 95
+after mkfifo ffree= 94
+write1 6000 -> 6000
+write2 6000 -> 2192
+file size: 8192 bfree: 0
+fallocate raised errno 28
+OK size=16G: blocks=4194304 bfree=4194304 files=1023730
+OK size=100G: blocks=26214400 bfree=26214400 files=1023730
+OK size=17592186044416: blocks=4294967296 bfree=4294967296 files=1023730
+OK size=8796093022208: blocks=2147483648 bfree=2147483648 files=1023730
+OK size=4398046511104: blocks=1073741824 bfree=1073741824 files=1023730
+OK size=2199023255552: blocks=536870912 bfree=536870912 files=1023730
+OK size=1099511627776: blocks=268435456 bfree=268435456 files=1023730
+OK size=8G: blocks=2097152 bfree=2097152 files=1023730
+OK size=9G: blocks=2359296 bfree=2359296 files=1023730
+OK nr_inodes=4294967295: blocks=1023730 bfree=1023730 files=4294967295
+OK nr_inodes=4294967296: blocks=1023730 bfree=1023730 files=4294967296
+OK nr_inodes=2147483647: blocks=1023730 bfree=1023730 files=2147483647
+OK size=1T: blocks=268435456 bfree=268435456 files=1023730
+OK size=1P: blocks=274877906944 bfree=274877906944 files=1023730
+OK size=1E: blocks=281474976710656 bfree=281474976710656 files=1023730
+FAIL nr_inodes=18446744073709551614: errno=22
+FAIL nr_inodes=18446744073709551613: errno=22
+FAIL nr_inodes=9223372036854775807: errno=22
+a ino 2 b ino 2 nlink 2 ffree 97
+after unlink b ffree 98
+filled: size 8192
+write-after-full #0 raised errno 28
+write-after-full #1 raised errno 28
+write-after-full #2 raised errno 28
+nr_inodes=1099511627776: OK
+nr_inodes=1125899906842624: OK
+nr_inodes=1152921504606846976: FAIL 22
+nr_inodes=4611686018427387904: FAIL 22
+nr_inodes=9223372036854775806: FAIL 22
+nr_inodes=9223372036854775808: FAIL 22
+nr_inodes=1000000000000000000: FAIL 22
+nr_inodes=4294967297: OK
+after link ffree 97
+after unlink orig ffree 98 b ino 2
+nr_inodes=4503599627370495: OK files=4503599627370495
+nr_inodes=4503599627370496: OK files=4503599627370496
+nr_inodes=4503599627370497: OK files=4503599627370497
+nr_inodes=9007199254740992: OK files=9007199254740992
+nr_inodes=36028797018963968: FAIL 22
+nr_inodes=2251799813685248: OK files=2251799813685248
+nr_inodes=4503599627370495: OK files=4503599627370495
+nr_inodes=4503599627370496: OK files=4503599627370496
+nr_inodes=18014398509481983: OK
+nr_inodes=18014398509481984: FAIL 22
+nr_inodes=18014398509481985: FAIL 22
+nr_inodes=18015498021109760: FAIL 22
+OK nr_blocks=18014398509481983: blocks=18014398509481983 files=1023730
+OK nr_blocks=18014398509481984: blocks=18014398509481984 files=1023730
+FAIL nr_blocks=18446744073709551615: errno=22
+OK nr_blocks=0: blocks=0 files=1023730
+OK mode=0: blocks=1023730 files=1023730
+OK mode=07777: blocks=1023730 files=1023730
+OK mode=010000: blocks=1023730 files=1023730
+OK mode=7777: blocks=1023730 files=1023730
+FAIL mode=08: errno=22
+FAIL mode=0x1ff: errno=22
+FAIL uid=4294967295: errno=22
+FAIL uid=4294967296: errno=22
+FAIL uid=-1: errno=22
+FAIL uid=0,uid=1: errno=22
+FAIL gid=65534: errno=22
+OK size=1m: blocks=256 files=1023730
+FAIL size=1M : errno=22
+FAIL size= 1M: errno=22
+FAIL size=1MM: errno=22
+FAIL size=1.5M: errno=22
+FAIL size=+1M: errno=22
+OK size=010M: blocks=2048 files=1023730
+OK nr_inodes=010: blocks=1023730 files=8
+FAIL nr_inodes=+5: errno=22
+FAIL nr_inodes= 5: errno=22
+OK size=1m,size=2m: blocks=512 files=1023730
+FAIL huge=1: errno=22
+FAIL mpol=preferred:0: errno=22
+OK size=1M,mpol=bind:0,mode=0755: blocks=256 files=1023730
+OK mode=010000: blocks=1023730 files=1023730 mntmode=0o0 uid=0 gid=0
+OK mode=07777: blocks=1023730 files=1023730 mntmode=0o7777 uid=0 gid=0
+OK mode=077777: blocks=1023730 files=1023730 mntmode=0o7777 uid=0 gid=0
+OK mode=0: blocks=1023730 files=1023730 mntmode=0o0 uid=0 gid=0
+OK uid=0,uid=0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK gid=0,gid=0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK nr_inodes=0x10: blocks=1023730 files=16 mntmode=0o1777 uid=0 gid=0
+OK nr_inodes=0X10: blocks=1023730 files=16 mntmode=0o1777 uid=0 gid=0
+OK nr_inodes=010: blocks=1023730 files=8 mntmode=0o1777 uid=0 gid=0
+OK uid=0x0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK nr_blocks=0x100: blocks=256 files=1023730 mntmode=0o1777 uid=0 gid=0
+FAIL nr_blocks=18446744073709551614: errno=22
+FAIL nr_blocks=18446744073709551615: errno=22
+OK mpol=bind:0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+FAIL mpol=bind:0-1: errno=22
+OK mpol=interleave:0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK mpol=prefer:0: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+FAIL mpol=preferred: errno=22
+FAIL mpol=preferred:0: errno=22
+OK mpol=default: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK mpol=local: blocks=1023730 files=1023730 mntmode=0o1777 uid=0 gid=0
+FAIL mpol=bind: errno=22
+FAIL mpol=: errno=22
+FAIL mpol=bind:: errno=22
+FAIL mpol=bind:0,mpol=bind:1: errno=22
+OK size=1M,mpol=bind:0: blocks=256 files=1023730 mntmode=0o1777 uid=0 gid=0
+OK mpol=bind:0,size=1M: blocks=256 files=1023730 mntmode=0o1777 uid=0 gid=0
+nr_blocks=72057594037927936: OK blocks=72057594037927936
+nr_blocks=1152921504606846976: OK blocks=1152921504606846976
+nr_blocks=4611686018427387904: OK blocks=4611686018427387904
+nr_blocks=9223372036854775808: FAIL 22
+nr_blocks=18446744069414584320: FAIL 22
+nr_blocks=18442240474082181120: FAIL 22
+nr_blocks=18446742974197923840: FAIL 22
+nr_blocks=36028797018963968: OK blocks=36028797018963968
+nr_blocks=144115188075855872: OK blocks=144115188075855872
+umask=022 -> mode=1777
+umask=000 -> mode=1777
+umask=077 -> mode=1777
+umask=027 -> mode=1777
+mode=0755 explicit, umask 022 -> 755
+size=010M -> blocks=2048 (want 2048 if octal)
+size=08M FAIL
+size=0x10M OK blocks=4096
+size=0M OK blocks=0
+ramfs default mode=755
+ramfs mode=0700 -> 700
+ramfs mode=0777 -> 777
+ramfs uid=0,gid=0 -> uid=0 gid=0
+tmpfs mode=0755 -> 755
+ramfs 'size=bad' OK mode=755
+ramfs 'mode=888' FAIL
+ramfs 'mode=abc' FAIL
+ramfs 'uid=abc' FAIL
+ramfs 'nr_inodes=bad' OK mode=755
+ramfs 'mpol=zzz' OK mode=755
+ramfs 'size=1x' OK mode=755
+ramfs 'unknown' OK mode=755
+OK 'size=0K' blocks=0 files=1023730
+FAIL 'size=08'
+FAIL 'size=09'
+OK 'size=00M' blocks=0 files=1023730
+OK 'size=0' blocks=0 files=1023730
+FAIL 'size=0x'
+OK 'size=0x10' blocks=1 files=1023730
+OK 'size=010' blocks=1 files=1023730
+FAIL 'size=08M'
+FAIL 'size=0b10M'
+FAIL 'nr_inodes=08'
+FAIL 'nr_inodes=0x'
+FAIL 'size=1k '
+FAIL 'size= 1k'
