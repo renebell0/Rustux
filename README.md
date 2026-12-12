@@ -295,6 +295,8 @@ GNU bash and native `.exe` tasks in five days:
 
 | **Dec 10** | **The pointer arrives.** **run-620** enumerates every virtio-input function (new `pci::find_nth`), classifies by the EV_BITS capability bitmap, and feeds QEMU's `virtio-tablet-pci` into a second evdev node — `/dev/input/event1` (13:65) carries typed `(type, code, i32)` `input_event` records: `EV_ABS` `ABS_X`/`ABS_Y` scaled from the device's 0..32767 range into framebuffer pixels (vibeOS's round-trip `scale_abs`), `EV_KEY` buttons, `EV_REL` wheel, and `EV_SYN`/`SYN_REPORT` batch boundaries. `tools/ptrfeed.py` drives QMP `input-send-event` frames and `mousetest` proves the whole path in-suite — the RustuxOS compositor's existing decoder now gets a working mouse cursor with zero userland changes. |
 
+| **Dec 11** | **The killed child answers at once.** **run-634** fixes a flake in `oa2test` — `poll()` on a pidfd timed out even though the child had been SIGKILLed. Diagnosis with temporary probes showed the child Runnable, affine to all four CPUs, unheld and unpicked for 614–835 ticks: `pick_next` returns the first eligible task after `cur`, and with ~150 dense Runnable tasks the scan keeps finding another task first — pick starvation, not a lost poll wake. The fix delivers a fatal-default signal inline in `pend_one` when the target is Runnable, untraced, not suspended in a kernel frame, and not running or mid-switch on any CPU — exactly the pick-time outcome, just prompt. The clean-tree gate passes (`boot test: PASS`, 157 tasks, zero frame leak) with `oa2test` at 0 failures and the death landing on the same tick as the SIGKILL. |
+
 ## Acknowledgements
 
 - **Linus Torvalds** — for the Linux kernel itself
