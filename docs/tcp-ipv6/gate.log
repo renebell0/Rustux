@@ -1,0 +1,133 @@
+gate run 2: 2026-12-10T04:18:06Z
+=== make prerequisites ===
+gcc -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -O2 -Wl,-T,kernel/user/vdso.lds -Wl,--hash-style=both -Wl,-soname,linux-vdso.so.1 -Wl,-e,__vdso_clock_gettime -o kernel/user/vdso.so kernel/user/vdso.c
+/usr/bin/ld: warning: .note.gnu.build-id section discarded, --build-id ignored
+python3 tools/vdso-phdr.py kernel/user/vdso.so
+rm -f kernel/src/ext2_test.img
+dd if=/dev/zero of=kernel/src/ext2_test.img bs=1M count=4 2>/dev/null
+mkdir -p /tmp/ext2src
+printf 'hello ext2\n' > /tmp/ext2src/hi.txt
+mke2fs -q -t ext2 -b 1024 -I 256 -d /tmp/ext2src kernel/src/ext2_test.img
+PREREQ_EXIT=0
+=== clippy demo_net ===
+...   |
+386 | |     nseen: &mut u32,
+387 | | ) {
+    | |_^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: casting to the same type is unnecessary (`u64` -> `u64`)
+   --> kernel/src/main.rs:445:22
+    |
+445 |             let sz = node.size as u64;
+    |                      ^^^^^^^^^^^^^^^^ help: try: `node.size`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unnecessary_cast
+
+warning: casting to the same type is unnecessary (`u64` -> `u64`)
+   --> kernel/src/main.rs:547:46
+    |
+547 |         surgeon::set_image_span(base as u64, size as u64);
+    |                                              ^^^^^^^^^^^ help: try: `size`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unnecessary_cast
+
+warning: `kernel` (bin "kernel") generated 103 warnings (run `cargo clippy --fix --bin "kernel" -p kernel -- ` to apply 49 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.24s
+CLIPPY_DEMO_EXIT=0
+=== clippy plain ===
+    |
+547 |         surgeon::set_image_span(base as u64, size as u64);
+    |                                              ^^^^^^^^^^^ help: try: `size`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unnecessary_cast
+
+warning: `kernel` (bin "kernel") generated 104 warnings (run `cargo clippy --fix --bin "kernel" -p kernel -- ` to apply 49 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 32.60s
+CLIPPY_PLAIN_EXIT=0
+
+gate run 3 (retoma run-569): 2026-12-10T04:30Z approx, sin lock (no-build)
+=== fmt (rustfmt 1.100.1, por archivo propio) ===
+net.rs: 5 hunks, igual que baseline HEAD (5) — limpio
+e1000.rs heredado: 121 hunks vs 87 baseline — 34 nuevos, todos en lineas del rung
+e1000.rs tras formatear solo los 2 bloques nuevos del rung: 87 hunks = baseline exacto
+user.rs: no pasado por rustfmt (OOM documentado, rung 05)
+FMT_RUNG_CLEAN=1
+=== record/diff re-verificado ===
+ref_tcp6: 10 cases -> cases.json
+tcp6 wire diff: 10/10 cases match
+NOTA: diff.py exige rustc en PATH (export PATH="$HOME/.cargo/bin:$PATH");
+sin el, FileNotFoundError 'rustc' — la primera corrida de la retoma cayo ahi.
+=== ledger ===
+python3 tools/cve-ledger.py -> 806 CVEs, sin cambios
+=== pendiente con lock ===
+clippy full log (gate-clippy-full.log no existe), cargo test -p klib re-run,
+make build, make run exit 33 + frames (RAM 806 MB-1,2 GB < umbral 1,5 GB;
+lock en xhci al escribir esto; acquire tcp-ipv6 1800 s en curso)
+
+gate run 4 (retoma run-569, con lock tcp-ipv6): 2026-12-10T04:33Z
+=== make build (CARGO_BUILD_JOBS=1) ===
+MAKE_BUILD_EXIT=0 (272 s, con los fixes run-569 incluidos: NS demux, fmt, clippy)
+ext3/ext4_test.img regenerados por el build -> restaurados con git checkout
+=== clippy (full log: docs/tcp-ipv6/gate-clippy-full.log, AHORA EXISTE) ===
+demo_net: exit 0, kernel 100 warnings (antes 103); plain: exit 0, 100 (antes 104)
+0 warnings en lineas del rung en ambos modos (verificado por script de rangos)
+Fixes run-569: build_tcp6 manual_is_multiple_of -> is_multiple_of(4);
+#[allow(dead_code)] con comentario de seam en route_mac6, nd6_lookup, tcp_isn6
+(verificacion: 100/100; preexistentes: build_tcp4 673 mismo lint, ata/ext2 dead_code)
+=== cargo test -p klib ===
+331 passed, 0 failed (3.23 s)
+=== fmt ===
+net.rs 5 hunks = baseline; e1000.rs 87 = baseline
+=== record/diff ===
+tcp6 wire diff: 10/10 cases match
+=== tcp6test.S ===
+as + ld OK, 9384 bytes
+=== PENDIENTE ===
+make run exit 33 + frames: RAM disponible cayo 1543 -> 1221 MB durante el gate
+(umbral 1,5 GB); QEMU ajena PID 24002 (checkout principal, -m 1G) en curso; no forzado
+rust-anything formal: N/A sin ~/linux-ref (record/diff propio 10/10 es el equivalente)
+
+gate run 5 (run-639, retoma vía A, con lock tcp-ipv6): 2026-12-11/12
+Base 0c4163a (rebase: impl aplicado limpio; docs con conflictos
+resueltos a mano; ledger 806 -> 819 CVEs). Lock: ~2,5 h en cola
+(devpts + fix-surgeontest-fuzz); slot 1 tomado por regla de rancio
+del script (mtime devpts > 2 h). Ciclos MEMORY-JANITOR entre intentos.
+=== make build (CARGO_BUILD_JOBS=1) ===
+MAKE_BUILD_EXIT=0 (753 s)
+=== clippy ===
+demo_net: exit 0, kernel 99 warnings; plain: exit 0, 99 warnings
+0 warnings en lineas del rung en ambos modos (script de rangos
+contra el diff post-rebase)
+=== cargo test -p klib ===
+344 passed, 0 failed (331 baseline + 13 smp_balance de main)
+=== fmt ===
+net.rs 5 hunks = baseline 5; e1000.rs 88 = baseline 88 (base subio
+de 87 a 88 por rungs fusionados; 0 hunks nuevos del rung)
+=== record/diff ===
+tcp6 wire diff: 10/10 cases match (post-rebase; rustc via PATH del
+toolchain stable)
+=== tcp6test.S ===
+as + ld OK, 9384 bytes
+=== make run ===
+Intento 1: FAIL qemu exit 124 (timeout 1500; suite al ~90%,
+pipetest4 0 failures, guest 328,7 s; sin stall-watch de cuelgue —
+lento, no wedged). Intento 2: boot test: PASS (qemu exit 33),
+157 tasks, frames 171856 -> 171856 zero leak, log 3429 records
+3 dropped. nettest/tcptest/udptest/wgettest exit(0); dpkgtest
+0 failures; fstest exit(1) preexistente. FAILs residuales:
+pkttest 1, iotest 1 (statx 0644), thrtest 3 (SA_RESTART), pgtest 5
+(stop/cont), baltest (spread, flake aparcado), sigtimedwait,
+signalfd, tuntest — ninguno en la superficie v6.
+=== run-demo (tcp6_selftest) ===
+NO verificado: make run-demo paniega en boot por base preexistente
+(nv_msix selftest false: run-demo no adjunta NVMe; diff de
+nvdriver.rs/Makefile vs origin/main vacio). Ademas tcp6_selftest
+exige MAC de rol demo (:01/:02); el run plano usa MAC slirp y el
+run-demo no tiene NIC. La prueba en guest exige setup manual de
+dos guests; queda pendiente documentado, no bloqueante.
+Log: docs/tcp-ipv6/gate-run-demo-639.log. Detalle: RUN-639-NOTES.md.
+=== VEREDICTO run-639 ===
+GATE VERDE: make run PASS + cero leak + resto de gates en verde.
+Listo para PR de verificacion.

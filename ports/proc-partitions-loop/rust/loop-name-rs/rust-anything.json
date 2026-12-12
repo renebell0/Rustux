@@ -1,0 +1,61 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "/home/hatch/workspace/rustux-team/fix-partitions-panic/ports/proc-partitions-loop",
+  "unit": "wrappers.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "loop-name-rs",
+  "exports": [
+    {
+      "name": "wrap_loop_name",
+      "file": "wrappers.c",
+      "line": 69,
+      "params": [
+        {
+          "name": "i",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_loop_name(int64_t i)"
+    },
+    {
+      "name": "wrap_part_row",
+      "file": "wrappers.c",
+      "line": 80,
+      "params": [
+        {
+          "name": "i",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "sectors",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_part_row(int64_t i, uint64_t sectors)"
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}
