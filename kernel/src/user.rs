@@ -3426,6 +3426,49 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             t.state = TaskState::Runnable;
         }
     }
+    // run-634: a fatal-default signal to a Runnable target that is
+    // not running on any cpu, not mid-switch, and not suspended in
+    // a kernel frame dies inline. The pick-time delivery
+    // (deliver_for) can starve such a target for hundreds of ticks
+    // under a dense runqueue — pick_next returns the first eligible
+    // task after cur, and with ~150 Runnable tasks the scan keeps
+    // finding another task first (oa2test: a SIGKILLed child took
+    // 614-835 ticks to die, poll(5000) timing out; pick-audit showed
+    // it Runnable, affine, unheld and unpicked the whole time).
+    // The target has no live ctx anywhere, so inline maybe_deliver
+    // is exactly the pick-time outcome, just prompt. A running/held/
+    // kf-suspended target keeps the pick path (its ctx or kstack is
+    // live on some cpu), as does a ptraced one (delivery-stop
+    // choreography) and any non-fatal, masked or ignored disposition.
+    if t.state == TaskState::Runnable && t.tracer == 0 && t.kf_sp == 0 && !ignored {
+        let h = sigt(t)
+            .handlers
+            .get(sig as usize - 1)
+            .copied()
+            .unwrap_or(SIG_DFL);
+        let fatal = h == SIG_DFL
+            && !sig_default_stop(sig as usize)
+            && !sig_default_ignore(sig as usize);
+        if fatal && deliverable_now {
+            let tasks_tbl = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let on_cpu = |pid: u64, slots: &[usize; crate::smp::WORK_SLOTS]| {
+                slots.iter().any(|&ci| {
+                    ci != usize::MAX
+                        && tasks_tbl
+                            .get(ci)
+                            .and_then(|s| s.as_ref())
+                            .is_some_and(|x| x.pid == pid)
+                })
+            };
+            let running = on_cpu(t.pid, unsafe { &*core::ptr::addr_of!(CUR_I) });
+            let held = on_cpu(t.pid, unsafe { &*core::ptr::addr_of!(HELD_PREV) });
+            if !running && !held {
+                let mut c = t.ctx;
+                maybe_deliver(t, &mut c);
+                t.ctx = c;
+            }
+        }
+    }
     // A default-fatal delivery inside a maybe_deliver above (the
     // wake-block's or sigwait_end's on a stopped task) can take the
     // task straight to Exited — run the exit side now.
