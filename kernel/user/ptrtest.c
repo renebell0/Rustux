@@ -35,7 +35,9 @@ static void check(int ok, const char *what) {
 #define PT_ATTACH       16
 #define PT_DETACH       17
 #define PT_SYSCALL      24
+#define PT_SETOPTIONS   0x4200
 #define PT_GETSIGINFO   0x4202
+#define O_TRACESYSGOOD  0x1
 
 static long ptrace(long req, long pid, void *addr, void *data) {
     return syscall(101, req, pid, addr, data, 0, 0);
@@ -229,6 +231,10 @@ int main(int argc, char **argv) {
         int st;
         check(stopped_at(c, &st) && stop_sig(st) == SIGSTOP,
               "syscall: traceme signal-stop");
+        // run-568: syscall stops report SIGTRAP|0x80 only with
+        // PTRACE_O_TRACESYSGOOD armed — without it a plain SIGTRAP.
+        check(ptrace(PT_SETOPTIONS, c, 0, (void *)O_TRACESYSGOOD) == 0,
+              "syscall: SETOPTIONS(TRACESYSGOOD)");
         int sysstops = 0, exitc = 0;
         for (int i = 0; i < 16; i++) {
             check(ptrace(PT_SYSCALL, c, 0, 0) == 0,
@@ -259,6 +265,8 @@ int main(int argc, char **argv) {
         }
         int st;
         waitpid(c, &st, WUNTRACED);
+        check(ptrace(PT_SETOPTIONS, c, 0, (void *)O_TRACESYSGOOD) == 0,
+              "syscall: SETOPTIONS(TRACESYSGOOD) for orig_rax");
         long orig = -1;
         for (int i = 0; i < 16; i++) {
             ptrace(PT_SYSCALL, c, 0, 0);
@@ -272,6 +280,37 @@ int main(int argc, char **argv) {
         // detach — let it finish
         if (!WIFEXITED(st))
             ptrace(PT_DETACH, c, 0, 0), waitpid(c, &st, 0);
+    }
+
+    // ---------- syscall stops WITHOUT TRACESYSGOOD: plain SIGTRAP --
+    // run-568: without the option the entry stop is a plain SIGTRAP
+    // (stop_sig 5) and GETSIGINFO says signo=SIGTRAP, si_code=SIGTRAP.
+    {
+        pipe(pipe_fds);
+        pid_t c = fork();
+        if (c == 0) {
+            ptrace(PT_TRACEME, 0, 0, 0);
+            raise(SIGSTOP);
+            getpid();
+            _exit(0);
+        }
+        int st;
+        check(stopped_at(c, &st) && stop_sig(st) == SIGSTOP,
+              "syscall-plain: traceme signal-stop");
+        int plain = 0;
+        ptrace(PT_SYSCALL, c, 0, 0);
+        if (waitpid(c, &st, WUNTRACED) == c && WIFSTOPPED(st)
+            && stop_sig(st) == SIGTRAP) {
+            unsigned char si[128];
+            memset(si, 0, sizeof(si));
+            ptrace(PT_GETSIGINFO, c, 0, si);
+            plain = *(int *)si == SIGTRAP
+                && *(int *)(si + 8) == SIGTRAP;
+        }
+        check(plain, "syscall-plain: stop is SIGTRAP, si_code=SIGTRAP");
+        ptrace(PT_CONT, c, 0, 0);
+        check(waitpid(c, &st, 0) == c && WIFEXITED(st),
+              "syscall-plain: child exits cleanly");
     }
 
     // ---------- suppression: CONT(0) drops the stopped signal ------
