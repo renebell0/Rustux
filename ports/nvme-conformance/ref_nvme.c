@@ -115,19 +115,19 @@ uint64_t nvme_lbads(uint64_t ldsf) {
 /// Linux-encoded numbers and the legacy Rustux spellings classify.
 uint64_t nvme_ioctl_kind(uint64_t req) {
     switch (req) {
-    case 0x41B5ULL:
-    case 0xC0484E41ULL:
+    case 0x41B5:
+    case 0xC0484E41:
         return 1;
-    case 0x41B7ULL:
-    case 0xC0484E43ULL:
+    case 0x41B7:
+    case 0xC0484E43:
         return 2;
-    case 0x4E44ULL:
+    case 0x4E44:
         return 3;
-    case 0x4E45ULL:
+    case 0x4E45:
         return 4;
-    case 0x4E46ULL:
+    case 0x4E46:
         return 5;
-    case 0x4E40ULL:
+    case 0x4E40:
         return 6;
     default:
         return 0;

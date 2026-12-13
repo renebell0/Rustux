@@ -1,0 +1,714 @@
+{"fn": "nvme_dbl", "args": [-1, 100, 2], "ok": 5664}
+{"fn": "nvme_dbl", "args": [100, 7, 2], "ok": 7408}
+{"fn": "nvme_dbl", "args": [-1, -1, -2147483648], "ok": 4084}
+{"fn": "nvme_dbl", "args": [100, 0, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, 1, 1], "ok": 4136}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 1, 7], "ok": 3584}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 42, 0], "ok": 4256}
+{"fn": "nvme_dbl", "args": [255, 9223372036854775807, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-2147483648, 1, -100], "ok": 13835058056355909632}
+{"fn": "nvme_dbl", "args": [42, 7, -2147483648], "ok": 4460}
+{"fn": "nvme_dbl", "args": [-100, -1, 7], "ok": 18446744073709452800}
+{"fn": "nvme_dbl", "args": [1, 2147483647, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 42, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, -100, 42], "ok": 18445231145709735936}
+{"fn": "nvme_dbl", "args": [1, 9223372036854775807, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, 1, 0], "ok": 17179873276}
+{"fn": "nvme_dbl", "args": [-1, 255, 1], "ok": 6120}
+{"fn": "nvme_dbl", "args": [2, 100, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 2, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, 2, 100], "ok": 1649267445760}
+{"fn": "nvme_dbl", "args": [42, 255, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, 2, 42], "ok": 105553116270592}
+{"fn": "nvme_dbl", "args": [0, 2, 100], "ok": 549755817984}
+{"fn": "nvme_dbl", "args": [-100, 255, 0], "ok": 4316}
+{"fn": "nvme_dbl", "args": [100, 7, -100], "ok": 222264561664}
+{"fn": "nvme_dbl", "args": [-1, -100, 1], "ok": 3280}
+{"fn": "nvme_dbl", "args": [-100, 42, 2], "ok": 1568}
+{"fn": "nvme_dbl", "args": [2147483647, 2147483647, 100], "ok": 18446743249075834880}
+{"fn": "nvme_dbl", "args": [-1, -100, 7], "ok": 18446744073709503488}
+{"fn": "nvme_dbl", "args": [255, 2147483647, 100], "ok": 139912854638592}
+{"fn": "nvme_dbl", "args": [-100, -1, -100], "ok": 18446743857887449088}
+{"fn": "nvme_dbl", "args": [0, 1, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 100, 2], "ok": 7040}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 0, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 100, 0], "ok": 4488}
+{"fn": "nvme_dbl", "args": [42, 2147483647, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, -100, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-2147483648, 9223372036854775807, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, -1, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [1, 100, 100], "ok": 28037546512384}
+{"fn": "nvme_dbl", "args": [7, 7, 100], "ok": 5772436049920}
+{"fn": "nvme_dbl", "args": [42, -100, -100], "ok": 18446744056529686528}
+{"fn": "nvme_dbl", "args": [1, -1, 1], "ok": 4104}
+{"fn": "nvme_dbl", "args": [-100, 255, 100], "ok": 15118284886016}
+{"fn": "nvme_dbl", "args": [0, -1, -100], "ok": 18446744072635813888}
+{"fn": "nvme_dbl", "args": [2, 0, 0], "ok": 4112}
+{"fn": "nvme_dbl", "args": [0, -2147483648, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 42, 7], "ok": 24576}
+{"fn": "nvme_dbl", "args": [-2147483648, 1, 1], "ok": 18446744039349817352}
+{"fn": "nvme_dbl", "args": [2, -2147483648, 2], "ok": 18446744039349817408}
+{"fn": "nvme_dbl", "args": [1, 7, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [1, 100, -2147483648], "ok": 4504}
+{"fn": "nvme_dbl", "args": [7, 1, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 7, 2], "ok": 4176}
+{"fn": "nvme_dbl", "args": [255, -100, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, 9223372036854775807, -100], "ok": 4611686015206166528}
+{"fn": "nvme_dbl", "args": [100, -1, 2], "ok": 7280}
+{"fn": "nvme_dbl", "args": [255, -2147483648, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 2147483647, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 1, -100], "ok": 1073745920}
+{"fn": "nvme_dbl", "args": [1, 1, -100], "ok": 3221229568}
+{"fn": "nvme_dbl", "args": [-100, -2147483648, -2147483648], "ok": 18446744065119620320}
+{"fn": "nvme_dbl", "args": [100, 7, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 7, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 42, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -1, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [255, -100, 2], "ok": 10656}
+{"fn": "nvme_dbl", "args": [2147483647, 7, 2], "ok": 68719480912}
+{"fn": "nvme_dbl", "args": [-100, -2147483648, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, 7, 7], "ok": 14848}
+{"fn": "nvme_dbl", "args": [2, 42, -100], "ok": 49392128000}
+{"fn": "nvme_dbl", "args": [255, -100, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-2147483648, -100, 42], "ok": 18444984855105114112}
+{"fn": "nvme_dbl", "args": [42, 1, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, 0, 0], "ok": 4152}
+{"fn": "nvme_dbl", "args": [0, -2147483648, 42], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, 100, 2], "ok": 5920}
+{"fn": "nvme_dbl", "args": [-2147483648, 0, 7], "ok": 18446741874686300160}
+{"fn": "nvme_dbl", "args": [2, 9223372036854775807, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 2, 0], "ok": 4440}
+{"fn": "nvme_dbl", "args": [-100, 1, -2147483648], "ok": 3300}
+{"fn": "nvme_dbl", "args": [2147483647, 9223372036854775807, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 9223372036854775807, 7], "ok": 3584}
+{"fn": "nvme_dbl", "args": [1, 2, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, -1, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-100, -2147483648, -100], "ok": 16140900849747496960}
+{"fn": "nvme_dbl", "args": [-100, 1, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, 7, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [100, 0, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-100, -2147483648, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -100, 1], "ok": 3280}
+{"fn": "nvme_dbl", "args": [255, -100, 7], "ok": 214016}
+{"fn": "nvme_dbl", "args": [-100, 0, 42], "ok": 18443225636500672512}
+{"fn": "nvme_dbl", "args": [7, 100, -100], "ok": 122406572032}
+{"fn": "nvme_dbl", "args": [42, 1, 100], "ok": 23364622094336}
+{"fn": "nvme_dbl", "args": [0, 42, 2], "ok": 4768}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 2, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [100, 0, 100], "ok": 54975581392896}
+{"fn": "nvme_dbl", "args": [1, 2147483647, 7], "ok": 1099511632384}
+{"fn": "nvme_dbl", "args": [-1, 2, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 9223372036854775807, -100], "ok": 18446744072635813888}
+{"fn": "nvme_dbl", "args": [2147483647, -2147483648, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [255, -1, 2], "ok": 12240}
+{"fn": "nvme_dbl", "args": [7, 2147483647, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 0, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, -1, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [1, 2, 0], "ok": 4112}
+{"fn": "nvme_dbl", "args": [7, 255, -100], "ok": 288836554752}
+{"fn": "nvme_dbl", "args": [7, -2147483648, -2147483648], "ok": 18446744065119621176}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 7, 7], "ok": 6656}
+{"fn": "nvme_dbl", "args": [42, 7, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 2, 7], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, -100, 2], "ok": 2560}
+{"fn": "nvme_dbl", "args": [255, 100, 7], "ok": 316416}
+{"fn": "nvme_dbl", "args": [-1, 100, 42], "ok": 1724034232356864}
+{"fn": "nvme_dbl", "args": [0, -2147483648, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 1, 1], "ok": 4104}
+{"fn": "nvme_dbl", "args": [0, 9223372036854775807, 0], "ok": 4092}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -1, -100], "ok": 18446744070488330240}
+{"fn": "nvme_dbl", "args": [100, 255, 7], "ok": 237056}
+{"fn": "nvme_dbl", "args": [100, 255, 0], "ok": 5916}
+{"fn": "nvme_dbl", "args": [42, 42, -2147483648], "ok": 4600}
+{"fn": "nvme_dbl", "args": [2, 2147483647, 1], "ok": 17179873304}
+{"fn": "nvme_dbl", "args": [100, 0, 42], "ok": 3518437208887296}
+{"fn": "nvme_dbl", "args": [100, 2, 2], "ok": 7328}
+{"fn": "nvme_dbl", "args": [2147483647, -1, 0], "ok": 17179873268}
+{"fn": "nvme_dbl", "args": [42, 100, -100], "ok": 197568499712}
+{"fn": "nvme_dbl", "args": [7, -1, 7], "ok": 10752}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 2, 1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 100, -2147483648], "ok": 4488}
+{"fn": "nvme_dbl", "args": [-1, 2, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, 0, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [7, 9223372036854775807, 100], "ok": 3573412794368}
+{"fn": "nvme_dbl", "args": [1, -2147483648, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 9223372036854775807, 42], "ok": 18446726481523511296}
+{"fn": "nvme_dbl", "args": [255, 255, 100], "ok": 210281598816256}
+{"fn": "nvme_dbl", "args": [7, 42, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [1, 255, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 2, 42], "ok": 1512927999823872}
+{"fn": "nvme_dbl", "args": [-1, 2147483647, 7], "ok": 1099511630336}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 255, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-100, 2147483647, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 1, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [255, -100, 0], "ok": 5736}
+{"fn": "nvme_dbl", "args": [100, 100, -2147483648], "ok": 5296}
+{"fn": "nvme_dbl", "args": [2, -100, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 9223372036854775807, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, -1, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 255, 42], "ok": 4450823069241344}
+{"fn": "nvme_dbl", "args": [0, -2147483648, -2147483648], "ok": 18446744065119621120}
+{"fn": "nvme_dbl", "args": [2, 100, 42], "ok": 1829587348623360}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 2147483647, 42], "ok": 18446691297151422464}
+{"fn": "nvme_dbl", "args": [0, 2147483647, 2], "ok": 34359742448}
+{"fn": "nvme_dbl", "args": [2, -100, 7], "ok": 18446744073709506560}
+{"fn": "nvme_dbl", "args": [1, 0, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, 0, 2], "ok": 68719480800}
+{"fn": "nvme_dbl", "args": [100, 9223372036854775807, -100], "ok": 213674627072}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -2147483648, 42], "ok": 18446708889337466880}
+{"fn": "nvme_dbl", "args": [255, 2147483647, 7], "ok": 1099511892480}
+{"fn": "nvme_dbl", "args": [-1, 2147483647, 2], "ok": 34359742416}
+{"fn": "nvme_dbl", "args": [42, 9223372036854775807, 100], "ok": 22814866280448}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -1, 2], "ok": 4048}
+{"fn": "nvme_dbl", "args": [2, -100, 100], "ok": 18446717685430489088}
+{"fn": "nvme_dbl", "args": [100, -2147483648, 42], "ok": 3518437208887296}
+{"fn": "nvme_dbl", "args": [42, 2, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-2147483648, 2147483647, 0], "ok": 18446744065119621116}
+{"fn": "nvme_dbl", "args": [42, -1, -2147483648], "ok": 4428}
+{"fn": "nvme_dbl", "args": [100, 2, 7], "ok": 107520}
+{"fn": "nvme_dbl", "args": [-1, 1, 42], "ok": 18446726481523511296}
+{"fn": "nvme_dbl", "args": [-2147483648, 9223372036854775807, 100], "ok": 18446743798831648768}
+{"fn": "nvme_dbl", "args": [42, 2147483647, -100], "ok": 2305843098334269440}
+{"fn": "nvme_dbl", "args": [7, 2, 100], "ok": 4398046515200}
+{"fn": "nvme_dbl", "args": [-100, 2, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, 255, 42], "ok": 4450823069241344}
+{"fn": "nvme_dbl", "args": [2147483647, 0, 0], "ok": 17179873272}
+{"fn": "nvme_dbl", "args": [-1, 9223372036854775807, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 255, -100], "ok": 271656685568}
+{"fn": "nvme_dbl", "args": [-1, 42, 2], "ok": 4736}
+{"fn": "nvme_dbl", "args": [0, -1, 2], "ok": 4080}
+{"fn": "nvme_dbl", "args": [7, 42, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, -2147483648, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 2, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2147483647, 1, 42], "ok": 18446726481523511296}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -2147483648, 0], "ok": 18446744065119621112}
+{"fn": "nvme_dbl", "args": [42, 100, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [9223372036854775807, -1, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [42, 42, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [255, -2147483648, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [2, -2147483648, -100], "ok": 16140901068790829056}
+{"fn": "nvme_dbl", "args": [255, -2147483648, 100], "ok": 140187732545536}
+{"fn": "nvme_dbl", "args": [100, 9223372036854775807, 1], "ok": 5688}
+{"fn": "nvme_dbl", "args": [0, 1, 100], "ok": 274877911040}
+{"fn": "nvme_dbl", "args": [100, 1, 2147483647], "ok": 4096}
+{"fn": "nvme_dbl", "args": [255, 0, 100], "ok": 140187732545536}
+{"fn": "nvme_dbl", "args": [42, 1, 42], "ok": 1495335813779456}
+{"fn": "nvme_dbl", "args": [-2147483648, 9223372036854775807, 7], "ok": 18446741874686299648}
+{"fn": "nvme_dbl", "args": [255, 255, 7], "ok": 395776}
+{"fn": "nvme_dbl", "args": [-2147483648, 100, 0], "ok": 18446744056529686928}
+{"fn": "nvme_dbl", "args": [255, 0, 0], "ok": 6136}
+{"fn": "nvme_dbl", "args": [100, 0, 255], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-7, 100, 2], "ok": 5472}
+{"fn": "nvme_dbl", "args": [0, 100, 2], "ok": 5696}
+{"fn": "nvme_dbl", "args": [2147483648, 100, 2], "ok": 68719482432}
+{"fn": "nvme_dbl", "args": [-2147483649, 100, 2], "ok": 18446744004990080544}
+{"fn": "nvme_dbl", "args": [9007199254740993, 100, 2], "ok": 288230376151717472}
+{"fn": "nvme_dbl", "args": [9223372036854775807, 100, 2], "ok": 5664}
+{"fn": "nvme_dbl", "args": [-9223372036854775808, 100, 2], "ok": 5696}
+{"fn": "nvme_dbl", "args": [-1, -7, 2], "ok": 3952}
+{"fn": "nvme_dbl", "args": [-1, -1, 2], "ok": 4048}
+{"fn": "nvme_dbl", "args": [-1, 0, 2], "ok": 4064}
+{"fn": "nvme_dbl", "args": [-1, 2147483648, 2], "ok": 34359742432}
+{"fn": "nvme_dbl", "args": [-1, -2147483649, 2], "ok": 18446744039349817296}
+{"fn": "nvme_dbl", "args": [-1, 9007199254740993, 2], "ok": 144115188075859952}
+{"fn": "nvme_dbl", "args": [-1, 9223372036854775807, 2], "ok": 4048}
+{"fn": "nvme_dbl", "args": [-1, -9223372036854775808, 2], "ok": 4064}
+{"fn": "nvme_dbl", "args": [-1, 100, -7], "ok": 1152921504606851072}
+{"fn": "nvme_dbl", "args": [-1, 100, -1], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 100, 0], "ok": 4488}
+{"fn": "nvme_dbl", "args": [-1, 100, 2147483648], "ok": 4488}
+{"fn": "nvme_dbl", "args": [-1, 100, -2147483649], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 100, 9007199254740993], "ok": 4880}
+{"fn": "nvme_dbl", "args": [-1, 100, 9223372036854775807], "ok": 4096}
+{"fn": "nvme_dbl", "args": [-1, 100, -9223372036854775808], "ok": 4488}
+{"fn": "nvme_dbl_val", "args": [-1, -1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2147483647, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-1, 2147483647], "ok": 3}
+{"fn": "nvme_dbl_val", "args": [-100, 2147483647], "ok": 2147483551}
+{"fn": "nvme_dbl_val", "args": [7, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2, 2147483647], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [1, 9223372036854775807], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [255, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-100, 255], "ok": 156}
+{"fn": "nvme_dbl_val", "args": [2, -100], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [-1, 255], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2147483647, 2147483647], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-2147483648, -2147483648], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [100, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [255, 9223372036854775807], "ok": 255}
+{"fn": "nvme_dbl_val", "args": [100, -2147483648], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [7, 255], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [2, 255], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 2147483647], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-1, 100], "ok": 15}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [255, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [2147483647, -2147483648], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [1, 2147483647], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [1, 255], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [255, 2147483647], "ok": 255}
+{"fn": "nvme_dbl_val", "args": [2, 100], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, -2147483648], "ok": 9223372036854775807}
+{"fn": "nvme_dbl_val", "args": [42, -100], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [-1, -2147483648], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2147483647, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-1, 9223372036854775807], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [2147483647, 100], "ok": 47}
+{"fn": "nvme_dbl_val", "args": [2, 42], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [255, 100], "ok": 55}
+{"fn": "nvme_dbl_val", "args": [2147483647, -100], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [2, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, -2147483648], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 255], "ok": 128}
+{"fn": "nvme_dbl_val", "args": [-100, -100], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 2147483647], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [1, -1], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [100, -1], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [2, 7], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [2147483647, -1], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [7, 42], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [2147483647, 255], "ok": 127}
+{"fn": "nvme_dbl_val", "args": [-100, 9223372036854775807], "ok": 9223372036854775709}
+{"fn": "nvme_dbl_val", "args": [255, -1], "ok": 255}
+{"fn": "nvme_dbl_val", "args": [42, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [100, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 2147483647], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-100, 42], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [1, 7], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-100, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [100, 7], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [255, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, -1], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-1, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [100, 2147483647], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [7, -2147483648], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [2147483647, 7], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, -1], "ok": 9223372036854775807}
+{"fn": "nvme_dbl_val", "args": [100, 9223372036854775807], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [42, 9223372036854775807], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [1, -2147483648], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-1, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [7, 100], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [0, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, -100], "ok": 9223372036854775807}
+{"fn": "nvme_dbl_val", "args": [-1, 42], "ok": 15}
+{"fn": "nvme_dbl_val", "args": [2147483647, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 100], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [-1, 7], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [0, -100], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 42], "ok": 14}
+{"fn": "nvme_dbl_val", "args": [2, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-100, 100], "ok": 16}
+{"fn": "nvme_dbl_val", "args": [-2147483648, -1], "ok": 18446744071562067968}
+{"fn": "nvme_dbl_val", "args": [7, 9223372036854775807], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [100, 42], "ok": 16}
+{"fn": "nvme_dbl_val", "args": [42, 255], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [-100, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [255, 255], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [7, 2147483647], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 42], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [255, -100], "ok": 255}
+{"fn": "nvme_dbl_val", "args": [0, 42], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 255], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, -2147483648], "ok": 42}
+{"fn": "nvme_dbl_val", "args": [2, -2147483648], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [-2147483648, -100], "ok": 18446744071562067968}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 9223372036854775807], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [1, 100], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [2147483647, 9223372036854775807], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 2147483647], "ok": 3}
+{"fn": "nvme_dbl_val", "args": [255, 7], "ok": 3}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [7, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, -1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-1, -100], "ok": 99}
+{"fn": "nvme_dbl_val", "args": [0, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-100, -1], "ok": 18446744073709551516}
+{"fn": "nvme_dbl_val", "args": [2147483647, 42], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-1, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-100, -2147483648], "ok": 2147483548}
+{"fn": "nvme_dbl_val", "args": [7, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 100], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [7, -1], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [7, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [100, 100], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 42], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [100, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [7, -100], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [100, 255], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [255, -2147483648], "ok": 255}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 9223372036854775807], "ok": 9223372034707292161}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 100], "ok": 7}
+{"fn": "nvme_dbl_val", "args": [9223372036854775807, 255], "ok": 127}
+{"fn": "nvme_dbl_val", "args": [0, 9223372036854775807], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [255, 42], "ok": 3}
+{"fn": "nvme_dbl_val", "args": [-100, 2], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [-100, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [42, 7], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [2, -1], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [1, 2], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-2147483648, 100], "ok": 68}
+{"fn": "nvme_dbl_val", "args": [1, 1], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [1, -100], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [100, -100], "ok": 100}
+{"fn": "nvme_dbl_val", "args": [2, 9223372036854775807], "ok": 2}
+{"fn": "nvme_dbl_val", "args": [1, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [1, 42], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [-7, -1], "ok": 18446744073709551609}
+{"fn": "nvme_dbl_val", "args": [2147483648, -1], "ok": 2147483648}
+{"fn": "nvme_dbl_val", "args": [-2147483649, -1], "ok": 18446744071562067967}
+{"fn": "nvme_dbl_val", "args": [9007199254740993, -1], "ok": 9007199254740993}
+{"fn": "nvme_dbl_val", "args": [-9223372036854775808, -1], "ok": 9223372036854775808}
+{"fn": "nvme_dbl_val", "args": [-1, -7], "ok": 6}
+{"fn": "nvme_dbl_val", "args": [-1, 2147483648], "ok": 2147483647}
+{"fn": "nvme_dbl_val", "args": [-1, -2147483649], "ok": 2147483648}
+{"fn": "nvme_dbl_val", "args": [-1, 9007199254740993], "ok": 9007199254738944}
+{"fn": "nvme_dbl_val", "args": [-1, -9223372036854775808], "ok": 9223372036854775807}
+{"fn": "nvme_dsm_ranges", "args": [42, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, 100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, -1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, 42], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [100, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-1, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, -100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 42], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, 42], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, -1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [0, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-1, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [42, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, -1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 9223372036854775807], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [42, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [0, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, -100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-100, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, 7], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 2], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [255, 2], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [0, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [7, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 2], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-100, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-1, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, -100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-1, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [100, 100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [0, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [100, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [0, 42], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, 255], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, 1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 7], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [100, 7], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, 100], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [7, 2], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [255, -100], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [255, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 2], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9223372036854775807, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-1, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, 255], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [-1, 2147483647], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483648, -2147483648], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [255, 7], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 2147483647], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [255, -2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [100, 2], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [255, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [2, -1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 1], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 7], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-100, -1], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483647, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-7, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [2147483648, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-2147483649, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [9007199254740993, 9223372036854775807], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [-9223372036854775808, 9223372036854775807], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [42, -7], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [42, 2147483648], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, -2147483649], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, 9007199254740993], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [42, -9223372036854775808], "ok": 128}
+{"fn": "nvme_dsm_cmds", "args": [255], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [-1], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [42], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [9223372036854775807], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [-100], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [7], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [-2147483648], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [2], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [100], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [2147483647], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [-7], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [2147483648], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [-2147483649], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [9007199254740993], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [-9223372036854775808], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [7], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [42], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [-1], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [-2147483648], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [-100], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [100], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [255], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [9223372036854775807], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [2147483647], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [2], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [-7], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [2147483648], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [-2147483649], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [9007199254740993], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [-9223372036854775808], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [2147483647], "ok": 268435456}
+{"fn": "nvme_rw_cmds", "args": [9223372036854775807], "ok": 1152921504606846976}
+{"fn": "nvme_rw_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [7], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [-2147483648], "ok": 2305843008945258496}
+{"fn": "nvme_rw_cmds", "args": [-1], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [2], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [-100], "ok": 2305843009213693940}
+{"fn": "nvme_rw_cmds", "args": [100], "ok": 13}
+{"fn": "nvme_rw_cmds", "args": [255], "ok": 32}
+{"fn": "nvme_rw_cmds", "args": [42], "ok": 6}
+{"fn": "nvme_rw_cmds", "args": [-7], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [2147483648], "ok": 268435456}
+{"fn": "nvme_rw_cmds", "args": [-2147483649], "ok": 2305843008945258496}
+{"fn": "nvme_rw_cmds", "args": [9007199254740993], "ok": 1125899906842625}
+{"fn": "nvme_rw_cmds", "args": [-9223372036854775808], "ok": 1152921504606846976}
+{"fn": "nvme_cq_decode", "args": [9223372036854775807], "ok": 8791798185983}
+{"fn": "nvme_cq_decode", "args": [-1], "ok": 8791798185983}
+{"fn": "nvme_cq_decode", "args": [-2147483648], "ok": 0}
+{"fn": "nvme_cq_decode", "args": [42], "ok": 42}
+{"fn": "nvme_cq_decode", "args": [255], "ok": 255}
+{"fn": "nvme_cq_decode", "args": [2147483647], "ok": 8791798185983}
+{"fn": "nvme_cq_decode", "args": [-100], "ok": 8791798185884}
+{"fn": "nvme_cq_decode", "args": [1], "ok": 1}
+{"fn": "nvme_cq_decode", "args": [100], "ok": 100}
+{"fn": "nvme_cq_decode", "args": [2], "ok": 2}
+{"fn": "nvme_cq_decode", "args": [0], "ok": 0}
+{"fn": "nvme_cq_decode", "args": [7], "ok": 7}
+{"fn": "nvme_cq_decode", "args": [-7], "ok": 8791798185977}
+{"fn": "nvme_cq_decode", "args": [2147483648], "ok": 0}
+{"fn": "nvme_cq_decode", "args": [-2147483649], "ok": 8791798185983}
+{"fn": "nvme_cq_decode", "args": [9007199254740993], "ok": 1}
+{"fn": "nvme_cq_decode", "args": [-9223372036854775808], "ok": 0}
+{"fn": "nvme_lbads", "args": [9223372036854775807], "ok": 32768}
+{"fn": "nvme_lbads", "args": [1], "ok": 2}
+{"fn": "nvme_lbads", "args": [-1], "ok": 32768}
+{"fn": "nvme_lbads", "args": [42], "ok": 32768}
+{"fn": "nvme_lbads", "args": [2147483647], "ok": 32768}
+{"fn": "nvme_lbads", "args": [7], "ok": 128}
+{"fn": "nvme_lbads", "args": [100], "ok": 32768}
+{"fn": "nvme_lbads", "args": [0], "ok": 1}
+{"fn": "nvme_lbads", "args": [-2147483648], "ok": 32768}
+{"fn": "nvme_lbads", "args": [-100], "ok": 32768}
+{"fn": "nvme_lbads", "args": [255], "ok": 32768}
+{"fn": "nvme_lbads", "args": [2], "ok": 4}
+{"fn": "nvme_lbads", "args": [-7], "ok": 32768}
+{"fn": "nvme_lbads", "args": [2147483648], "ok": 32768}
+{"fn": "nvme_lbads", "args": [-2147483649], "ok": 32768}
+{"fn": "nvme_lbads", "args": [9007199254740993], "ok": 32768}
+{"fn": "nvme_lbads", "args": [-9223372036854775808], "ok": 32768}
+{"fn": "nvme_ioctl_kind", "args": [9223372036854775807], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [0], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [1], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [7], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [2], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-1], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-2147483648], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [255], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [42], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [2147483647], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [100], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-100], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-7], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [2147483648], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-2147483649], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [9007199254740993], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [-9223372036854775808], "ok": 0}
+{"fn": "nvme_dbl", "args": [0, 0, 0], "ok": 4096}
+{"fn": "nvme_dbl", "args": [0, 1, 0], "ok": 4100}
+{"fn": "nvme_dbl", "args": [1, 0, 0], "ok": 4104}
+{"fn": "nvme_dbl", "args": [1, 1, 0], "ok": 4108}
+{"fn": "nvme_dbl", "args": [1, 1, 4], "ok": 4288}
+{"fn": "nvme_dbl", "args": [0, 0, 15], "ok": 4096}
+{"fn": "nvme_dbl", "args": [3, 1, 15], "ok": 921600}
+{"fn": "nvme_dbl", "args": [65535, 1, 0], "ok": 528380}
+{"fn": "nvme_dbl_val", "args": [0, 16], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [15, 16], "ok": 15}
+{"fn": "nvme_dbl_val", "args": [16, 16], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [32, 32], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [33, 32], "ok": 1}
+{"fn": "nvme_dbl_val", "args": [5, 0], "ok": 0}
+{"fn": "nvme_dbl_val", "args": [0, 1], "ok": 0}
+{"fn": "nvme_dsm_ranges", "args": [0, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1024, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1025, 0], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [131072, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [131073, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [200000, 0], "ok": 128}
+{"fn": "nvme_dsm_ranges", "args": [1500, 1024], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [1500, 1500], "ok": 1}
+{"fn": "nvme_dsm_ranges", "args": [100, 200], "ok": 128}
+{"fn": "nvme_dsm_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_dsm_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [1024], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [1025], "ok": 2}
+{"fn": "nvme_dsm_cmds", "args": [1500], "ok": 2}
+{"fn": "nvme_dsm_cmds", "args": [2048], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [131072], "ok": 1}
+{"fn": "nvme_dsm_cmds", "args": [131073], "ok": 2}
+{"fn": "nvme_dsm_cmds", "args": [132096], "ok": 2}
+{"fn": "nvme_dsm_cmds", "args": [132097], "ok": 3}
+{"fn": "nvme_dsm_cmds", "args": [262144], "ok": 2}
+{"fn": "nvme_dsm_cmds", "args": [16777216], "ok": 128}
+{"fn": "nvme_dsm_cmds", "args": [16777217], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_wz_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [65535], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [65536], "ok": 1}
+{"fn": "nvme_wz_cmds", "args": [65537], "ok": 2}
+{"fn": "nvme_wz_cmds", "args": [131072], "ok": 2}
+{"fn": "nvme_wz_cmds", "args": [16777216], "ok": 256}
+{"fn": "nvme_wz_cmds", "args": [16777217], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [0], "ok": 0}
+{"fn": "nvme_rw_cmds", "args": [1], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [7], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [8], "ok": 1}
+{"fn": "nvme_rw_cmds", "args": [9], "ok": 2}
+{"fn": "nvme_rw_cmds", "args": [16], "ok": 2}
+{"fn": "nvme_rw_cmds", "args": [32768], "ok": 4096}
+{"fn": "nvme_cq_decode", "args": [0], "ok": 0}
+{"fn": "nvme_cq_decode", "args": [65535], "ok": 65535}
+{"fn": "nvme_cq_decode", "args": [65536], "ok": 65536}
+{"fn": "nvme_cq_decode", "args": [131072], "ok": 4294967296}
+{"fn": "nvme_cq_decode", "args": [2147483648], "ok": 0}
+{"fn": "nvme_cq_decode", "args": [4294967295], "ok": 8791798185983}
+{"fn": "nvme_cq_decode", "args": [2147549217], "ok": 65569}
+{"fn": "nvme_cq_decode", "args": [3735928559], "ok": 8065948696303}
+{"fn": "nvme_lbads", "args": [0], "ok": 1}
+{"fn": "nvme_lbads", "args": [1], "ok": 2}
+{"fn": "nvme_lbads", "args": [9], "ok": 512}
+{"fn": "nvme_lbads", "args": [12], "ok": 4096}
+{"fn": "nvme_lbads", "args": [14], "ok": 16384}
+{"fn": "nvme_lbads", "args": [15], "ok": 32768}
+{"fn": "nvme_lbads", "args": [16], "ok": 32768}
+{"fn": "nvme_lbads", "args": [255], "ok": 32768}
+{"fn": "nvme_ioctl_kind", "args": [0], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [16821], "ok": 1}
+{"fn": "nvme_ioctl_kind", "args": [16823], "ok": 2}
+{"fn": "nvme_ioctl_kind", "args": [3221217345], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [3221217347], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [20036], "ok": 3}
+{"fn": "nvme_ioctl_kind", "args": [20037], "ok": 4}
+{"fn": "nvme_ioctl_kind", "args": [20038], "ok": 5}
+{"fn": "nvme_ioctl_kind", "args": [20032], "ok": 6}
+{"fn": "nvme_ioctl_kind", "args": [3221217346], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [8837], "ok": 0}
+{"fn": "nvme_ioctl_kind", "args": [4735], "ok": 0}

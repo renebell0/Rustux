@@ -98,17 +98,37 @@ pub fn nvme_lbads(ldsf: u64) -> u64 {
     1u64 << ldsf.min(15)
 }
 
+/// Linux ioctl numbers are `_IO`/`_IOWR` encodings, not magic
+/// constants: `_IO(t, nr) = (t << 8) | nr` with the type byte `t`,
+/// and `_IOWR(t, nr, size) = (2 << 30) | (size << 16) | _IO(t, nr)`.
+/// The NVMe type byte is `b'N'`; the legacy Rustux spellings reuse
+/// the same shape with type byte `b'A'`.
+const fn io(t: u64, nr: u64) -> u64 {
+    (t << 8) | nr
+}
+
+/// `_IOWR('N', nr, 72)` — the 72-byte `nvme_passthru_cmd`.
+const fn iowr(nr: u64) -> u64 {
+    (2 << 30) | (72 << 16) | io(0x4E, nr)
+}
+
 /// Classify an ioctl request number: 0 unknown, 1 ADMIN_CMD,
 /// 2 IO_CMD, 3 RESET, 4 SUBSYS_RESET, 5 RESCAN, 6 ID. Both the
 /// Linux-encoded numbers and the legacy Rustux spellings classify.
 pub fn nvme_ioctl_kind(req: u64) -> u64 {
-    match req {
-        0x41B5 | 0xC0484E41 => 1,
-        0x41B7 | 0xC0484E43 => 2,
-        0x4E44 => 3,
-        0x4E45 => 4,
-        0x4E46 => 5,
-        0x4E40 => 6,
-        _ => 0,
+    if req == io(0x41, 0xB5) || req == iowr(0x41) {
+        1
+    } else if req == io(0x41, 0xB7) || req == iowr(0x43) {
+        2
+    } else if req == io(0x4E, 0x44) {
+        3
+    } else if req == io(0x4E, 0x45) {
+        4
+    } else if req == io(0x4E, 0x46) {
+        5
+    } else if req == io(0x4E, 0x40) {
+        6
+    } else {
+        0
     }
 }
