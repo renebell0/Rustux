@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**844 unique CVEs recorded.**
 
 ## klib ports
 
