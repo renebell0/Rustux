@@ -113,4 +113,12 @@
 - Slot 1 released after the gate (this resume).
 
 ## Bundle / PR draft
-- (fill in — bundle + draft written by this resume below once the docs commit lands)
+- Bundle: `~/workspace/rustux-push/virtio-mmio.bundle` (03994eb..HEAD,
+  verified with `git bundle verify`). PR draft:
+  `~/workspace/rustux-team/virtio-mmio-pr-draft.md` (English, xhci
+  format), citing the bundle HEAD. No push, no PR opened by this
+  resume — the push agent does that.
+- Final tree: HEAD = this commit (docs commit 8c3c747e + this notes
+  update). Diff vs 03994eb: 24 files + gate fixes (see `git diff
+  --stat 03994eb..HEAD`); zero target/ paths in the rung diff.
+  Untracked and NEVER committed: ports/virtio-mmio/rust/audit.jsonl.
