@@ -32,6 +32,10 @@ static int xmkdir(const char *p) { return syscall(83, p, 0777); }
 static long xpivot(const char *nr, const char *po) { return syscall(155, nr, po); }
 static long xchroot(const char *p) { return syscall(161, p); }
 static long xsetns(int fd, int t) { return syscall(308, fd, t); }
+static long xreadlink(const char *p, char *b, unsigned long n) {
+    return syscall(89, p, b, n);  // x86_64 readlink is 89 (85 is creat;
+                                  // 85 is readlink only on i386)
+}
 
 // probe: does /proc/mounts mention the path?
 static int mvisible(const char *path) {
@@ -266,12 +270,12 @@ int main(void) {
         {
             char path[64], lb[64];
             snprintf(path, sizeof(path), "/proc/%d/root", pf);
-            long n = syscall(85, path, lb, sizeof(lb) - 1);
+            long n = xreadlink(path, lb, sizeof(lb) - 1);
             check(n == 6 && memcmp(lb, "/mntch", 6) == 0);
         }
         {
             char lb[64];
-            long n = syscall(85, "/proc/self/root", lb, sizeof(lb) - 1);
+            long n = xreadlink("/proc/self/root", lb, sizeof(lb) - 1);
             check(n == 1 && lb[0] == '/');
         }
         check(open("/mntch/probe", O_RDONLY) >= 0);
