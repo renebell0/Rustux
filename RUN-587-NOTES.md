@@ -70,6 +70,28 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   verifying the install instead of fighting it. Coordinator confirmed
   2026-12-12 ~21:50 -03: qemu-system-x86_64, mformat, OVMF.fd present
   and verified — do NOT re-run apt-get install unless something is missing.
+- Lock attempts, night of 2026-12-12 → 2026-12-13 (continuation agent,
+  3 attempts, 0 builds — STOPPED per coordinator rule, do not expropriate
+  a live slot):
+  - Attempt 1: started ~22:46 -03, killed by SIGTERM ~23:05 -03 after
+    ~19 min (runtime terminated the backgrounded acquire when the agent
+    ended a turn with nothing_to_do; lesson: never end the turn while an
+    acquire is pending — keep polling). Slots then: run-613 + perf-sampling.
+  - Attempt 2: started ~23:05 -03, TIMEOUT 3600 s at ~00:06 -03, rc=1,
+    `timeout sin slot (RAM 4776 MB, 2 permisos ocupados)`. Both slots held
+    the whole hour: cve-ledger-validation (from 23:08 -03) + seq-buf
+    (from 23:06 -03). RAM swung 1501–4776 MB available.
+  - Attempt 3: started ~00:06 -03, TIMEOUT 3600 s at ~01:07 -03, rc=1,
+    `timeout sin slot (RAM 2301 MB, 2 permisos ocupados)`. Slot 1:
+    cve-ledger-validation until 01:01 -03 (113 min hold, released just
+    before the 2 h stale mark), then run-613 took it 01:01:52. Slot 2:
+    seq-buf → run-611 (~00:27) → rbtree (~00:49). RAM swung 1075–4917 MB.
+  - Cumulative for the rung: 6 lock attempts (3 previous agent + 3 this
+    night), ~5 h 20 m waiting, 0 kernel-gate builds. Base re-verified
+    still 03994eb at start of the night; toolchain re-verified
+    (cargo 1.100.1, rust-anything 5.2.0, qemu, mformat, OVMF
+    /usr/share/ovmf/OVMF.fd, linux-ref -rc3). No bundle, no PR draft —
+    both blocked on the green kernel gate.
 - RAM at gate start: ~3.8 GB available.
 
 ## Kernel gate plan (once the lock lands)
