@@ -895,6 +895,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-13216 | virtio-input rung (/dev/input/event0 device events): virtio.rs gains virtio-input — DEV_V… |  |
 | CVE-2026-13478 | installed-root pivot rung: the mounted ext2 root is copied whole into the RAM fs at boot… |  |
+| CVE-2026-138875 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
+| CVE-2026-138875 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
@@ -903,6 +905,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139274 | run-518 | fixed in-tree — shared sig_dispo_commit across native sigaction + ia32 sigaction_abi + signal(48): mask strip bits 8/18, ignore-shaped flush over all same-tgid tasks; audit also f… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
+| CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
+| CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
@@ -1177,6 +1181,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-72183 | run-509 | fixed in-tree — VERSION→11 (v10 quiet masks + v11 NNP flag both complete); create_ruleset: flags require NULL attr/size, size 8..=4096 (E2BIG >PAGE, EINVAL <8), word-wise zero-tai… |
 | CVE-2026-72183 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
 | CVE-2026-72188 | ports-errname | table GENERATED from the reference errno headers (x86-64 asm-generic) by resolving each upstream E() name — EDEADLOCK deduped per upstream's `#if EDEADLK != EDEADLK`, EINIT/EPROCL… |
+| CVE-2026-72225 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
+| CVE-2026-72225 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |

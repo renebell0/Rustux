@@ -202,6 +202,8 @@ into a flat ledger of 843 unique CVEs so far.
 into a flat ledger of 850 unique CVEs so far.
 >>>>>>> pw30
 >>>>>>> pw33
+into a flat ledger of 845 unique CVEs so far.
+>>>>>>> pw28
 
 into a flat ledger of 843 unique CVEs so far.
 >>>>>>> pw39
@@ -224,7 +226,10 @@ per-CPU runqueues are still absent), in-kernel
 filesystem writes
 (ext2/ext3/ext4 are read paths; installs write disk from a userspace
 mke2, and the installed root rehydrates into a RAM overlay — nothing
-writes back yet), mount/user namespaces, cgroups, capabilities,
+writes back yet; the JBD2 journal motor itself exists
+(`kernel/src/jbd2.rs`: transactions, commit, recovery, verified
+against Linux's own `e2fsck`/`debugfs`) but is not yet wired to the
+ext2 writer, the VFS or any syscall), mount/user namespaces, cgroups, capabilities,
 io_uring, USB, a GPU stack beyond the GOP framebuffer, and swap. Those
 are structural rungs, not syscalls — they are where the work goes next.
 
@@ -323,6 +328,8 @@ GNU bash and native `.exe` tasks in five days:
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 850 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw30
 >>>>>>> pw33
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 845 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+>>>>>>> pw28
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |
@@ -401,6 +408,9 @@ works of GPL-2.0-only kernel code.
 | **Dec 10** | **CVE ledger validation (run-604, rung 80).** The ledger's open `needs_validation` items get closed against code and upstream evidence: the run-557 stale-pty termios fallback is confirmed real and fixed in-tree (dead pty ends now fail closed with ENOTTY instead of rewriting the live console's termios); setaffinity's cred check, the fork/clone_vm slab-ref and shm-pin balance, the NVMe reset race (unreachable under the BKL), and the sched `to_ratio` u64 wrap are all verified upstream-exact or not-reachable; evdev's FF ENOSYS and QEMU ID_DEVID branches check out, while its oversized-buffer return values are a confirmed cosmetic divergence with a fix spec for rung 94; the cpio 070702 CRC is proven against an independent foreign producer; and the ext-write CVE classes are swept — CVE-2026-92499 covered in all three dir walks, the extent CVEs n/a, the do_split alias class mapped to a fix spec for rung 02. Seven items stay open, blocked on live boot or the owning rung. No build this rung: the build lock stayed contended and RAM stayed under the `make run` threshold, so the pty fix awaits compilation. |
 >>>>>>> prwork-33
 >>>>>>> pw33
+| **Dec 10** | **The ext3 journal motor lands.** **run-621** writes the full JBD2 engine (`kernel/src/jbd2.rs`: superblock parse/write, `format`, transactions with `begin`/`append`/`revoke`/`commit`/`checkpoint`, and a three-pass `recover` — scan, revoke collection, two-phase replay — with torn tails discarded and wraparound via checkpoint), proven against Linux itself: 11 host unit tests plus 3 oracle tests where `debugfs logdump` parses the motor's transactions and `e2fsck -fy` replays them, including a checksummed v3 journal with revoke. The gate caught four real bugs, among them a superblock checksum seeded with the UUID where Linux uses `~0` — bisected empirically against e2fsck over 12 variants. The motor is not yet wired to the ext2 writer, the VFS, or any syscall. |
+>>>>>>> prwork-28
+>>>>>>> pw28
 
 ## Acknowledgements
 

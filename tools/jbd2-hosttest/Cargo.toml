@@ -1,0 +1,11 @@
+[package]
+name = "jbd2-hosttest"
+version = "0.1.0"
+edition = "2021"
+description = "Host harness for the Rustux JBD2 journal: compiles the real kernel/src/jbd2.rs on std so cargo test can exercise it without QEMU, with Linux e2fsprogs as the oracle."
+publish = false
+
+[workspace]
+
+[dependencies]
+klib = { path = "../../klib" }
