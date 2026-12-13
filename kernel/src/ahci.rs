@@ -613,7 +613,6 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
     ));
     let s64a = capi.s64a;
     let pi = r32(PI);
-    crate::log::printk(format_args!("rustux: ahci: DBG PI={:#x}", pi));
     let mut n = 0usize;
     for p in 0..32usize {
         if pi & (1 << p) == 0 {
@@ -622,12 +621,6 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         // Always park firmware-started engines (OVMF leaves PxCLB/PxFB
         // pointing into BootServicesData RAM that our buddy reclaims).
         let detached = port_detach(p);
-        crate::log::printk(format_args!(
-            "rustux: ahci: DBG port {} detach={} ssts0={:#x}",
-            p,
-            detached,
-            r32(port_reg(p, PXSSTS))
-        ));
         if !detached {
             continue;
         }
@@ -690,10 +683,6 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
             // taskfile LBA mid/high — 0x14/0xEB is ATAPI).
             sig = probe_class(p, s64a);
         }
-        crate::log::printk(format_args!(
-            "rustux: ahci: DBG port {} up ssts={:#x} sig={:#x}",
-            p, ssts, sig
-        ));
         if sig == SIG_ATAPI {
             // Allocate once during init so the frames sit inside the
             // boot leak-check baseline, only publishing ATAPI_PORT if
@@ -714,10 +703,6 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
             continue;
         };
         if let Some(secs) = identify(p, &m) {
-            crate::log::printk(format_args!(
-                "rustux: ahci: DBG port {} identify ok secs={}",
-                p, secs
-            ));
             // Reuse the IDENTIFY scratch as this disk's permanent MEM
             // slot instead of leaking 4 frames per probed port, and
             // keep the IDENTIFY page for HDIO_GET_IDENTITY — m.buf
@@ -734,10 +719,6 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
             DISK_SECTORS[n].store(secs, Ordering::Relaxed);
             n += 1;
         } else {
-            crate::log::printk(format_args!(
-                "rustux: ahci: DBG port {} identify FAILED",
-                p
-            ));
             if port_detach(p) {
                 m.free();
             }
