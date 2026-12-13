@@ -27,6 +27,8 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdint.h>
+#include <dirent.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <sys/mman.h>
 
@@ -36,6 +38,26 @@ static void checkw(long w, const char *what) {
 }
 static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n", what); fails++; }
+}
+
+// Count live tasks other than self by enumerating /proc (numeric
+// entries) — same pattern as pidns2test's proc_scan. Returns -1 if
+// /proc is unreadable. Zombies still count (pre-reap /proc entries),
+// which is fine: the count is only a progress signal for the drain,
+// and the scan attempt itself runs every iteration regardless.
+static int proc_others(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return -1;
+    pid_t me = getpid();
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char *end = 0;
+        long v = strtol(e->d_name, &end, 10);
+        if (end && *end == 0 && end != e->d_name && v != me) n++;
+    }
+    closedir(d);
+    return n;
 }
 
 static long inject_ta(long mode, long type, long arg) {
@@ -80,6 +102,10 @@ static void cpuid7(uint32_t *ebx, uint32_t *ecx) {
 }
 
 int main(void) {
+    // Unbuffered stdout: a failing fuzz run must leave its summary/FAIL
+    // lines in the log — with stdio buffering, a 0-site run's small
+    // output died in the buffer (run 4c left zero surgeontest lines).
+    setvbuf(stdout, NULL, _IONBF, 0);
     // Gate probes: wrong magic / bad mode must be refused.
     errno = 0;
     long r = syscall(400, 0, 0, 0);
@@ -374,14 +400,38 @@ int main(void) {
         kill(bg, 9);
         waitpid(bg, &st, 0);
 
-        // Drain wait: in the full boot suite, wait for sibling test tasks
-        // to finish before mutating shared kernel .text.
-        for (int tries = 0; tries < 3600; tries++) {
+        // Drain wait (run-636): wait for sibling test tasks to finish
+        // before mutating shared kernel .text. The old fixed budget
+        // (3600x50ms = 180 s guest) expired under host load: guest-time
+        // task durations stretch when the host is shared, the suite tail
+        // outlasted the budget, the site table stayed empty and patch(0)
+        // failed EINVAL (0 sites) — while the scanner correctly kept
+        // refusing EAGAIN. The drain is now progress-based, not
+        // time-based: while siblings keep exiting (the /proc count
+        // drops), the suite is converging and the scan will succeed at
+        // the lull, however long the stretched tail takes; give up only
+        // after 120 s guest with no task exiting — a genuinely stuck
+        // transition. That matches the livepatch consistency model
+        // (Documentation/livepatch/livepatch.rst §3): a transition may
+        // stay pending indefinitely while tasks converge; wait or
+        // cancel, never force. The scan attempt runs every iteration,
+        // so a lull is caught immediately.
+        int last_n = proc_others();
+        int stasis = 0;
+        for (;;) {
             memset(cmd, 0, 32);
             cmd[0] = 4;
             errno = 0;
             w = write(fd2, cmd, 32);
             if (w == 32 || errno != EAGAIN) break;
+            int n = proc_others();
+            if (n >= 0 && n < last_n) {
+                last_n = n;
+                stasis = 0; // progress: a sibling exited — keep waiting
+            } else {
+                if (n >= 0) last_n = n;
+                if (++stasis >= 2400) break; // 2400x50ms = 120 s, no exits
+            }
             usleep(50000);
         }
         check(w == 32, "fuzz: scan accepted");
@@ -398,7 +448,13 @@ int main(void) {
                 if (pw == 32 || errno != EAGAIN) break;
                 usleep(10000);
             }
-            if (pw != 32) break;
+            if (pw != 32) {
+                // Diagnostic (run-636): distinguish scan-count-0 (EINVAL)
+                // from sole-tenant flap (EAGAIN after 100x10ms).
+                printf("surgeontest: fuzz patch site %ld failed w=%ld errno=%d\n",
+                       v, pw, errno);
+                break;
+            }
             if (v == 0) {
                 // Single-active-site EBUSY + owner-tgid EPERM proofs.
                 uint8_t dup[32] = {0};
