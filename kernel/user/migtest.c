@@ -5,6 +5,7 @@
  * migrate this very task to cpu1 within an AP-tick. Exit = failures. */
 #include <stdio.h>
 #include <errno.h>
+#include <sched.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
@@ -100,6 +101,88 @@ int main(void) {
         check(waitpid(c, &st, 0) == c, "waitpid child");
         check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
               "fork inherits cpu_mask");
+
+        /* run-593 M1: spin-migration of a CPU-bound task. Pin to
+         * {1} and spin WITHOUT yielding or blocking — the next
+         * timer tick must park cpu0 instead of resuming this task
+         * on a disallowed cpu, so an allowed cpu steals it. (In
+         * the live suite other runnable tasks may also cause the
+         * switch; the no-other-task case is proven by the port
+         * decision table in ports/migration-hardening/.) */
+        mask = 2;
+        check(syscall(SYS_setaffinity, 0, 8, &mask) == 0,
+              "setaffinity {1} pre-spin");
+        {
+            unsigned cpu = ~0u;
+            int moved = 0;
+            for (long i = 0; i < 2000000L; i++) {
+                syscall(SYS_getcpu, &cpu, 0, 0);
+                if (cpu == 1) { moved = 1; break; }
+            }
+            check(moved, "spin-migrated to cpu1 without yield/block");
+            check(cpu == 1, "getcpu still cpu1 after spin migration");
+        }
+
+        /* run-593 M4: rseq cpu_id follows the migration. glibc
+         * registered its own rseq area at startup (a second
+         * registration EBUSYs — see dyntest), and its
+         * sched_getcpu() reads the area's cpu_id fast path; the
+         * raw getcpu syscall (309) reads the live cpu. Before the
+         * fix the kernel never updated the area after
+         * registration, so the two disagreed (0 vs 1) once the
+         * task migrated. They must agree on the migrated cpu. */
+        {
+            unsigned raw = ~0u;
+            syscall(SYS_getcpu, &raw, 0, 0);
+            int libc_cpu = sched_getcpu();
+            printf("migtest: raw getcpu=%u glibc sched_getcpu=%d\n",
+                   raw, libc_cpu);
+            check(raw == 1 && libc_cpu == 1,
+                  "rseq cpu_id follows migration (glibc == raw == 1)");
+        }
+
+        /* run-593 M3: cross-task setaffinity migrates a spinning
+         * child. The child spins CPU-bound on whatever cpu it
+         * started on; the parent pins it to {1} from another
+         * task — the kick to its running cpu plus the tick park
+         * must move it within the spin bound. */
+        {
+            /* Start the child on cpu0 so the cross-task pin has
+             * real work to do: the parent floats back to {0}
+             * first (the child inherits the mask at fork). */
+            unsigned long m0 = 1;
+            check(syscall(SYS_setaffinity, 0, 8, &m0) == 0,
+                  "setaffinity {0} pre cross-task fork");
+            pid_t sc = fork();
+            if (sc == 0) {
+                unsigned cpu = ~0u;
+                for (long i = 0; i < 2000000L; i++) {
+                    syscall(SYS_getcpu, &cpu, 0, 0);
+                    if (cpu == 1) _exit(0);
+                }
+                _exit(2);
+            }
+            unsigned long m1 = 2;
+            check(syscall(SYS_setaffinity, sc, 8, &m1) == 0,
+                  "setaffinity {1} on spinning child");
+            int sst = 0;
+            check(waitpid(sc, &sst, 0) == sc, "waitpid spinning child");
+            check(WIFEXITED(sst) && WEXITSTATUS(sst) == 0,
+                  "spinning child migrated to cpu1 by cross-task setaffinity");
+        }
+
+        /* rseq agreement again after floating: wherever the task
+         * lands next, glibc and raw getcpu must agree. */
+        mask = 3;
+        check(syscall(SYS_setaffinity, 0, 8, &mask) == 0,
+              "setaffinity {0,1} pre-agreement");
+        for (int i = 0; i < 100; i++) syscall(SYS_sched_yield);
+        {
+            unsigned raw = ~0u;
+            syscall(SYS_getcpu, &raw, 0, 0);
+            check(sched_getcpu() == (int)raw,
+                  "rseq cpu_id agrees with raw getcpu while floating");
+        }
     } else {
         printf("migtest: UP build — migration checks skipped\n");
     }

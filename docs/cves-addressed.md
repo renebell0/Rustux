@@ -421,6 +421,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-48864 | virtio-net-ctrlq rung: handshake_modern generalised to handshake_modern_feat(common, acce… |  |
 | CVE-2022-48892 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2022-48892 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
+| CVE-2022-48892 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2022-48892 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2022-48892 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
 | CVE-2022-48921 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2022-48921 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2022-48923 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… |  |
@@ -625,6 +628,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-38613 | run-550 | fixed in-tree — kctx_switch naked 8-reg Win64 save + per-context rflags, KSlot state machine (CAS wake, absorbed races), kthread_spawn/block/wake, EXIT_SP respawn-clobber fix, sta… |
 | CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
+| CVE-2024-38613 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
 | CVE-2024-38636 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2024-39500 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-39510 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
@@ -636,6 +640,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-41098 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… |  |
 | CVE-2024-41932 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2024-41932 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
+| CVE-2024-41932 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2024-41932 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2024-41932 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
 | CVE-2024-42084 | run-514 | fixed in-tree — 11 dispatch arms reuse native impls (numbers coincide per syscall_32.tbl); 453 map_shadow_stack stays ENOSYS (no CET); older gaps surveyed = deliberate (obsolete A… |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2024-42136 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
@@ -643,6 +650,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2024-42245 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
+| CVE-2024-42245 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2024-42245 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2024-42245 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
 | CVE-2024-42318 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2024-42318 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2024-42318 | run-502 | fixed in-tree — VERSION→4; handled_access_net accepts TCP BIND/CONNECT only; NET_PORT rule type 2 (16B attr, ENOMSG empty, EINVAL unhandled/port>65535, EBUSY frozen, OR-merge same… |
