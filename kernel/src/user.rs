@@ -13067,6 +13067,14 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                 // The ring pages are the task's own fresh frames —
                 // zero-length backing => zero fill; perf_mmap_finish
                 // records where the ring landed after range_add.
+                // But only a validated shared ring may reach here
+                // (perf_slot set above): a perf fd that didn't go
+                // through shared-ring validation — MAP_PRIVATE —
+                // has no ring to back, so EINVAL (Linux perf_mmap
+                // requires MAP_SHARED).
+                if perf_slot.is_none() {
+                    return EINVAL;
+                }
                 (core::ptr::null(), 0)
             }
             _ => return ENODEV, // non-regular: pipes/sockets/dirs
