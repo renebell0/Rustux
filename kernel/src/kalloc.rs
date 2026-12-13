@@ -273,6 +273,31 @@ pub fn free_frame(p: u64) {
     unsafe { irq_restore(f) };
 }
 
+/// `__GFP_ZERO` (upstream `gfp_types.h` value; the C harness shim in
+/// `ports/lib-bitmap/linux/slab.h` uses the same constant).
+pub const __GFP_ZERO: u32 = 0x8000;
+
+/// `kmalloc_array(n, size, flags)` — `kmalloc(n * size)` with the
+/// upstream overflow check: a wrapping product returns NULL instead of
+/// allocating too little (`__kmalloc_array`). `__GFP_ZERO` selects the
+/// zeroing path.
+pub fn kmalloc_array(n: usize, size: usize, flags: u32) -> *mut u8 {
+    let Some(bytes) = n.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    if flags & __GFP_ZERO != 0 {
+        kmalloc_zalloc(bytes)
+    } else {
+        kmalloc(bytes)
+    }
+}
+
+/// `kmalloc_array_node(n, size, flags, node)` — Rustux is UMA: the node
+/// is ignored, exactly like the non-NUMA `kmalloc_array_node` fallback.
+pub fn kmalloc_array_node(n: usize, size: usize, flags: u32, _node: i32) -> *mut u8 {
+    kmalloc_array(n, size, flags)
+}
+
 /// kmalloc + zero-fill (Linux kzalloc).
 pub fn kmalloc_zalloc(size: usize) -> *mut u8 {
     let p = kmalloc(size);

@@ -30,6 +30,7 @@ pub mod list_sort;
 pub mod llist;
 pub mod maple_tree;
 pub mod math;
+pub mod mig;
 pub mod percpu_counter;
 pub mod prb;
 pub mod rbtree;
