@@ -43,6 +43,11 @@ _start:
     # records: "\.", "..", "proc", every flat member, plus the
     # implicit lib64/lib dirs. Other tasks can only ADD records
     # (VFiles/VDIRS are global) — so a >= floor, never ==.
+    # Floor arithmetic (rebase onto 03994eb): base 104 + idmaptest
+    # (run-561, in main) + capstest (this rung, run-613) = 106.
+    # NOTE: other lote-4 rungs also add initrd members; each merge
+    # must re-derive the floor (110 in the brief was stale: main's
+    # floor at rebase time was 105, not 110).
     lea -4096(%rsp), %rbx       # cursor
     xor %ebp, %ebp              # record count
 4:
