@@ -170,6 +170,10 @@ pub fn rx_desc_ok(sta: u8, len: u16) -> bool {
 /// 0xFEE00000 | dest<<12, data = vector. The vector-control word
 /// (masked) is written last by pci::msix_set, so a half-written
 /// entry can never fire.
+/// Pure helper kept for the port record (ports/e1000-conformance
+/// reproduces it bit-for-bit); the kernel programs the table through
+/// pci::msix_set, so this fn has no in-kernel caller by design.
+#[allow(dead_code)]
 pub fn msix_msg(dest: u8, vec: u8) -> (u32, u32, u32) {
     (0xfee0_0000 | (dest as u32) << 12, 0, vec as u32)
 }
