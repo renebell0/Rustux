@@ -25209,7 +25209,12 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
     // caller's ns:
     //   new_root mount       -> ""
     //   mount under new_root -> path minus "new_root/"
-    //   any other mount      -> "put_old_rel/" + path (root "" -> put_old_rel)
+    //   any other mount      -> "put_old_rel/" + path (root "" -> put_old_rel,
+    //                           NO trailing '/' — upstream attaches the old
+    //                           root mount exactly at put_old, and mount_exact
+    //                           compares stored bytes exactly, so "old/" would
+    //                           match neither has_mount("/old") nor a later
+    //                           pivot-back's mount_exact("/old")).
     // put_old_rel is op with the np prefix stripped ("old" above).
     // Two passes: validate every new length (ENAMETOOLONG, no
     // mutation) before committing, so a too-long re-prefix can't
@@ -25228,6 +25233,10 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
                 0
             } else if p.len() > np.len() && p[..np.len()] == *np && p[np.len()] == b'/' {
                 p.len() - np.len() - 1
+            } else if p.is_empty() {
+                // The old root itself ("") lands exactly at put_old_rel
+                // ("old"), never "old/" — see the comment above.
+                op_rel.len()
             } else {
                 op_rel.len() + 1 + p.len()
             };
@@ -25253,6 +25262,10 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
                 let rest = &p[np.len() + 1..];
                 nb[..rest.len()].copy_from_slice(rest);
                 rest.len()
+            } else if p.is_empty() {
+                // The old root itself ("") lands exactly at put_old_rel.
+                nb[..op_rel.len()].copy_from_slice(op_rel);
+                op_rel.len()
             } else {
                 nb[..op_rel.len()].copy_from_slice(op_rel);
                 nb[op_rel.len()] = b'/';
@@ -25306,6 +25319,13 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
 /// new_root loses the prefix; anything else on the old root gains
 /// "put_old_rel/". None when the result would overflow the 128-byte
 /// field — the caller then leaves that path untouched.
+/// "" stays "" (it does NOT gain the put_old_rel prefix, unlike the
+/// mount-table re-prefix above): upstream's chroot_fs_refs
+/// (fs/fs_struct.c, called at the end of path_pivot_root) moves an
+/// fs root/cwd to new_root exactly when it IS the old root — a dentry
+/// move, not a rename — so in this string model the new root is "".
+/// A non-empty path names a dentry under the old root, which is
+/// renamed under put_old_rel, hence the else branch below.
 fn fs_path_repivot(p: &[u8], np: &[u8], op_rel: &[u8], out: &mut [u8; 128]) -> Option<u8> {
     if p.is_empty() || p == np {
         return Some(0);
