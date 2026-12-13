@@ -19513,6 +19513,38 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 (-5i64) as u64
             } // EIO
         }
+        0x030d => {
+            // HDIO_GET_IDENTITY — the 512-byte IDENTIFY DEVICE page
+            // (struct hd_driveid) smartmontools/hdparm open with.
+            // Whole-disk AHCI sd nodes only (major 8, minor%16==0):
+            // a partition fd would escape the window, a PIIX disk
+            // keeps no IDENTIFY page (ata.rs probes LBA28 only),
+            // and anything else is ENOTTY like Linux on a
+            // non-ATA device. No hardware behind the node is ENXIO.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            let Some(v) = vfile(*i) else { return ENOTTY_ };
+            if v.fmt != 0o60000 || v.rdev >> 8 != 8 || v.rdev & 0xf != 0 {
+                return ENOTTY_;
+            }
+            let d = ((v.rdev & 0xff) / 16) as usize;
+            if crate::ata::sectors_d(d) > 0 {
+                return ENOTTY_; // PIIX disk: no IDENTIFY page kept
+            }
+            let mut id = [0u8; 512];
+            if !crate::ahci::identify_data(d, &mut id) {
+                return (-6i64) as u64; // ENXIO — node without hardware
+            }
+            if !range_ok_w(arg, 512) {
+                return EFAULT;
+            }
+            // SAFETY: validated 512-byte user window under cur cr3.
+            unsafe {
+                core::ptr::copy_nonoverlapping(id.as_ptr(), arg as *mut u8, 512);
+            }
+            0
+        }
         0x2285 => {
             // SG_IO — the sg(4) generic pass-through smartmontools
             // and friends use. Valid on /dev/sgN (char 21, minor =
