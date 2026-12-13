@@ -1,0 +1,12 @@
+host: Linux htch-runtime 7.0.0-56-generic #1 SMP PREEMPT_DYNAMIC Mon Dec  7 13:13:59 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+perf_event_paranoid=4
+--- live oracle attempt ---
+mode=plain fd=-1 errno=13 (Permission denied)
+mode=k fd=-1 errno=13 (Permission denied)
+--- uapi offsets (linux/perf_event.h) ---
+mmap_page size=1088 data_head=1024 data_tail=1032 data_offset=1040 data_size=1048 aux_head=1056
+attr size=136 wakeup_events=48 bp_type=52 clockid=92 sig_data=120 config3=128
+SAMPLE_IP=1 TID=2 TIME=4 ADDR=8 ID=40 STREAM_ID=200 CPU=80 PERIOD=100 CALLCHAIN=20 RAW=400
+RECORD SAMPLE=9 LOST=2 MMAP=1 COMM=3 EXIT=4 THROTTLE=5 UNTHROTTLE=6 FORK=7 READ=8
+MISC_USER=2 MISC_KERNEL=1 MISC_EXACT=4000
+IOC ENABLE=0x2400 DISABLE=0x2401 REFRESH=0x2402 RESET=0x2403 PERIOD=0x40082404 SET_OUTPUT=0x2405 ID=0x80082407 PAUSE_OUTPUT=0x40042409

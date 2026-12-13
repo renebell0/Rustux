@@ -169,6 +169,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2013-2094 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2013-2094 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
+| CVE-2013-2094 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2013-2094 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2013-2164 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
 | CVE-2013-4259 | run-392 | fixed in-tree — per-run `0700` `mktemp -d` directories (`EXIT`-cleaned) for QMP/HVC sockets, logs, and `cdroot`, `600`-cycle feeder windows in `hvcfeed.py` & `kbdfeed.py`, and `&… |
@@ -222,6 +224,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2015-8962 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… |  |
 | CVE-2015-8962 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… |  |
 | CVE-2015-9004 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
+| CVE-2015-9004 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2015-9004 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2016-0728 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
 | CVE-2016-0728 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
 | CVE-2016-0728 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
@@ -235,6 +239,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-5195 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2016-6753 | process groups + sessions + job control: Task.pgid/sid/did_exec, TaskState::Stopped, Wait… | run-63 scoped audit: 4 confirmed all fixed — (c1) no-runnable teardown/hang: Stopped made "no runnable != run over" false, and hlt-idle kernel frames skipped poll_expire/rx_drain/… |
 | CVE-2016-6786 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
+| CVE-2016-6786 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2016-6786 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2016-7911 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2016-7914 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
@@ -274,6 +280,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-4915 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2017-5426 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
 | CVE-2017-6001 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
+| CVE-2017-6001 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2017-6001 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2017-7308 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
 | CVE-2017-7472 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
 | CVE-2017-7472 | keyctl trio (add_key 248 / request_key 249 / keyctl 250): a real keys/keyrings subsystem… |  |
@@ -411,6 +419,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-1304 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
 | CVE-2022-1729 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2022-1729 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
+| CVE-2022-1729 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2022-1729 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2022-2585 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2022-29582 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2022-29582 | run-562 | fixed in-tree — no heap request objects (fixed 8-slot pend table, SQE copied once at park), OFD-index + pipe-id guards on retry, slot cleared before -ECANCELED post, CQ full bumps… |
@@ -786,6 +796,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-37747 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2025-37747 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
 | CVE-2025-37747 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
+| CVE-2025-37747 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2025-37747 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
@@ -832,6 +844,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38550 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2025-38551 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
 | CVE-2025-38551 | virtio-net datapath rung: virtio.rs refactored to a shared Vq split-ring (blk+net); net_i… |  |
+| CVE-2025-38563 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2025-38563 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2025-38595 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
 | CVE-2025-38651 | run-502 | fixed in-tree — VERSION→4; handled_access_net accepts TCP BIND/CONNECT only; NET_PORT rule type 2 (16B attr, ENOMSG empty, EINVAL unhandled/port>65535, EBUSY frozen, OR-merge same… |
 | CVE-2025-38651 | run-507 | fixed in-tree — VERSION→9, LL_FS_KNOWN bits 0..=16; RESOLVE_UNIX file-right classification; ll_resolve_unix_denied ports unmask_scoped_access (outermost-aligned hierarchy-node equ… |
@@ -1021,6 +1035,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-23234 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2026-23238 | loop-device rung: /dev/loop-control (misc 10:237, LOOP_CTL_GET_FREE 0x4C82 answers first… | window-bound class (off/lim saturating_sub+min — span<=backing); lifetime class (fixed in-run: OFD pin prevents VFile slot aliasing); recursion class (Dev backing EINVAL — no loop… |
+| CVE-2026-23248 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2026-23248 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2026-23253 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-23253 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-23361 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
@@ -1197,6 +1213,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64283 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-64294 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2026-64294 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
+| CVE-2026-64300 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2026-64300 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2026-64318 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… |  |
 | CVE-2026-64318 | GPT-partition rung: protective-MBR 0xEE detect -> gpt_scan parses the LBA-1 header (EFI P… |  |
 | CVE-2026-64318 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… |  |
