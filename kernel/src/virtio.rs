@@ -1862,6 +1862,9 @@ const CFG_EV_BITS: u8 = 0x11;
 const CFG_ABS_INFO: u8 = 0x12;
 
 /// Device-reported identity + capabilities for one virtio-input
+/// Virtio-input caps: (name, name_len, ids, evbits, keybits, ledbits).
+type VInputCaps = ([u8; 64], usize, (u16, u16, u16, u16), [u8; 4], [u8; 96], [u8; 2]);
+
 /// function, read through `read` (modern MMIO or legacy I/O):
 /// name (ID_NAME), devids (ID_DEVIDS subsel 0..3), evbits built
 /// driver-style (drivers/virtio/virtio_input.c: EV_SYN always set,
@@ -1872,16 +1875,16 @@ const CFG_ABS_INFO: u8 = 0x12;
 /// the id and to the PS/2 fallback for the bitmaps.
 fn vinput_caps_read(
     read: impl Fn(u8, u8, &mut [u8]) -> usize,
-) -> (
-    [u8; 64],
-    usize,
-    (u16, u16, u16, u16),
-    [u8; 4],
-    [u8; 96],
-    [u8; 2],
-) {
+) -> VInputCaps {
     let mut name = [0u8; 64];
-    let nsz = read(CFG_ID_NAME, 0, &mut name).min(63);
+    let n = read(CFG_ID_NAME, 0, &mut name).min(63);
+    // The device reports the field size, which may include the
+    // trailing NUL (or padding): the name the ioctls answer with
+    // is the C string, so its length is the first NUL (Linux
+    // virtio_input keeps dev->name as a NUL-terminated string and
+    // EVIOCGNAME returns its strlen — a raw size here made
+    // EVIOCGNAME answer 22 for a 21-char name).
+    let nsz = name[..n].iter().position(|&b| b == 0).unwrap_or(n);
     let mut id = (0x06u16, 0x1af4u16, 0x1052u16, 1u16); // BUS_VIRTUAL, virtio vendor/product, v1
     for (i, v) in [&mut id.0, &mut id.1, &mut id.2, &mut id.3]
         .into_iter()
@@ -1924,28 +1927,14 @@ fn vinput_caps_read(
 /// Caps over the modern (MMIO) transport.
 fn vinput_caps_modern(
     dev: u64,
-) -> (
-    [u8; 64],
-    usize,
-    (u16, u16, u16, u16),
-    [u8; 4],
-    [u8; 96],
-    [u8; 2],
-) {
+) -> VInputCaps {
     vinput_caps_read(|sel, sub, out| vin_cfg_modern(dev, sel, sub, out))
 }
 
 /// Caps over the legacy (I/O) transport.
 fn vinput_caps_legacy(
     io: u16,
-) -> (
-    [u8; 64],
-    usize,
-    (u16, u16, u16, u16),
-    [u8; 4],
-    [u8; 96],
-    [u8; 2],
-) {
+) -> VInputCaps {
     vinput_caps_read(|sel, sub, out| vin_cfg_legacy(io, sel, sub, out))
 }
 

@@ -18994,16 +18994,18 @@ fn ev_len_for(rdev: u32) -> usize {
     } else {
         crate::kbd::ptr_ev_len()
     }
+}
+
 /// EVIOCGRAB owner (task pid, 0 = free). A grab is per-device, not
 /// per-fd: while held, only the owner's reads see events. The owner
 /// is reaped lazily when it no longer exists (a grabbed device must
 /// not stay grabbed after its owner dies — Linux releases the grab
 /// on the client's close/exit).
-static mut EV_GRAB: u32 = 0;
+static mut EV_GRAB: u64 = 0;
 
 /// Drop a stale grab whose owner task is gone. Returns the live
 /// owner pid, or 0.
-fn ev_grab_owner() -> u32 {
+fn ev_grab_owner() -> u64 {
     let owner = unsafe { EV_GRAB };
     if owner == 0 {
         return 0;
@@ -19025,7 +19027,7 @@ fn ev_grab_owner() -> u32 {
 /// May this task's reads see queued events (grab-free, or the
 /// grabber itself)? Non-grabbers block/EAGAIN like a device whose
 /// queue is empty for them.
-fn ev_visible_to(pid: u32) -> bool {
+fn ev_visible_to(pid: u64) -> bool {
     let owner = ev_grab_owner();
     owner == 0 || owner == pid
 }
@@ -20145,7 +20147,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 }
                 _ => return ENOTTY_,
             };
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             let n = ((namelen + 1) as u64).min(cap); // incl. NUL
             if n == 0 {
                 return EINVAL;
@@ -20264,7 +20266,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !ofd_is_evdev(o) {
                 return ENOTTY_;
             }
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             let st = crate::kbd::ev_key_state();
             let mut bytes = [0u8; 96];
             for (i, w) in st.iter().enumerate() {
@@ -20277,7 +20279,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !ofd_is_evdev(o) {
                 return ENOTTY_;
             }
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             let led = crate::kbd::ev_led();
             ev_copy_bits(arg, cap, &led.to_ne_bytes())
         }
@@ -20286,7 +20288,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !ofd_is_evdev(o) {
                 return ENOTTY_;
             }
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             if cap == 0 {
                 return 0;
             }
@@ -20302,7 +20304,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !ofd_is_evdev(o) {
                 return ENOTTY_;
             }
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             if cap == 0 {
                 return 0;
             }
@@ -20327,7 +20329,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 return ENOTTY_;
             }
             let ev = (r & 0xff) - 0x20;
-            let cap = ((req >> 16) & 0x3fff) as u64;
+            let cap = (req >> 16) & 0x3fff;
             match ev {
                 0 => {
                     let b = crate::kbd::ev_evbits();
@@ -20369,7 +20371,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             EINVAL
         }
-        0x40044580 | 0x40044581 | 0x80044584 => {
+        0x40304580 | 0x40044581 | 0x80044584 => {
             // EVIOCSFF / EVIOCRMFF / EVIOCGEFFECTS — no force
             // feedback device: ENOSYS (needs_validation).
             if !ofd_is_evdev(o) {
@@ -31618,6 +31620,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 let src = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
                 let mut u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
                 u.write_bytes(src) as u64
+            }
             // /dev/input/event0 — write() injects input_event
             // records (Linux evdev_write -> input_inject_event):
             // whole records only (else EINVAL), EV_KEY 0..2 and
@@ -31625,13 +31628,13 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             // anything else EINVAL. Injected events wake blocked
             // readers and pollers like device events.
             0xd40 => {
-                if len % 24 != 0 {
+                if !len.is_multiple_of(24) {
                     return (-22i64) as u64; // EINVAL
                 }
                 let mut off = 0usize;
                 while off < len as usize {
                     // SAFETY: [buf, buf+len) validated above.
-                    let p = unsafe { (buf + off as u64) as *const u8 };
+                    let p = (buf + off as u64) as *const u8;
                     let (ty, code, val) = unsafe {
                         (
                             (p.add(16) as *const u16).read_unaligned(),
@@ -43148,14 +43151,15 @@ fn poll_revents(t: &Task, fd: i32, events: u16) -> u16 {
     let Some(oi) = fdt(t).fds[fd as usize] else {
         return POLLNVAL;
     };
-    ofd_revents(t.pending, oi, events)
+    ofd_revents(t.pending, oi, events, t.pid)
 }
 
 /// The task-light core: revents of an OPEN FILE DESCRIPTION. epoll
 /// pins the OFD, so its scan evaluates this directly — the fd
 /// number only matters at ctl time. `pend` is the polling task's
-/// signal mask (signalfd readiness is per-reader).
-fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
+/// signal mask (signalfd readiness is per-reader); `pid` is the
+/// polling task's pid (the evdev grab check is per-reader).
+fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
     let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
     let Some(o) = ofds.get(oi as usize).and_then(|s| s.as_ref()) else {
         return POLLNVAL;
@@ -43239,7 +43243,7 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
                 // for this task (a grab on event0 by another task
                 // hides them); writable always (ioctls, not a byte
                 // stream).
-                if (rd != 0xd40 || ev_visible_to(t.pid)) && ev_len_for(rd) > 0 {
+                if (rd != 0xd40 || ev_visible_to(pid)) && ev_len_for(rd) > 0 {
                     POLLIN | POLLOUT
                 } else {
                     POLLOUT
@@ -43517,7 +43521,7 @@ fn ofd_revents(pend: u32, oi: u16, events: u16) -> u16 {
             let mut r = 0;
             if let Some(inst) = eps.get(*ei).and_then(|s| s.as_ref()) {
                 for e in inst.ents.iter().flatten() {
-                    let x = ofd_revents(pend, e.ofd, e.events as u16);
+                    let x = ofd_revents(pend, e.ofd, e.events as u16, pid);
                     if x != 0 && x & POLLNVAL == 0 {
                         r = POLLIN;
                         break;
@@ -45668,7 +45672,7 @@ fn epoll_scan(t: &Task, ei: usize, out: u64, max: u64) -> u64 {
         // EPOLL* readiness bits alias POLL* 1:1 through EPOLLRDHUP
         // (both 0x2000); ET/ONESHOT/WAKEUP/EXCLUSIVE live above
         // bit 16 and are flags, not readiness.
-        let r = ofd_revents(t.pending, e.ofd, e.events as u16);
+        let r = ofd_revents(t.pending, e.ofd, e.events as u16, t.pid);
         // NVAL means the interest's OFD is dead — the purge in
         // ofd_release normally beats this; either way Linux would
         // never report EPOLLNVAL to epoll_wait.

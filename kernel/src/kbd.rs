@@ -79,7 +79,6 @@ static mut CAP_NAME_LEN: usize = 0;
 static mut CAP_ID: (u16, u16, u16, u16) = (0x11, 1, 1, 1); // BUS_I8042, vendor 1, product 1, version 1
 static mut CAP_EV: [u8; 4] = [0x03, 0, 0x12, 0]; // EV_SYN|EV_KEY, EV_LED, EV_REP
 static mut CAP_LED: [u8; 2] = [0x07, 0]; // NUM|CAPS|SCROLL
-static mut CAPS_FROM_VIRTIO: bool = false;
 
 /// PS/2 fallback keybits: every keycode the set-1/E0 decoder can
 /// emit (1..=0x46 plain incl. Caps/Num/Scroll, 0x57..=0x58 F11/F12,
@@ -111,24 +110,20 @@ static mut CAP_KEY: [u8; 96] = default_keybits();
 pub fn ev_set_caps(name: &[u8], id: (u16, u16, u16, u16), ev: &[u8], key: &[u8], led: &[u8]) {
     unsafe {
         let n = name.len().min(63);
-        CAP_NAME[..n].copy_from_slice(&name[..n]);
+        // SAFETY: n <= 63 < 64, single-threaded boot-time init.
+        core::ptr::copy_nonoverlapping(name.as_ptr(), core::ptr::addr_of_mut!(CAP_NAME).cast(), n);
         CAP_NAME_LEN = n;
         CAP_ID = id;
         if ev.len() >= 4 {
-            CAP_EV.copy_from_slice(&ev[..4]);
+            core::ptr::copy_nonoverlapping(ev.as_ptr(), core::ptr::addr_of_mut!(CAP_EV).cast(), 4);
         }
         if key.len() >= 96 {
-            CAP_KEY.copy_from_slice(&key[..96]);
+            core::ptr::copy_nonoverlapping(key.as_ptr(), core::ptr::addr_of_mut!(CAP_KEY).cast(), 96);
         }
         if led.len() >= 2 {
-            CAP_LED.copy_from_slice(&led[..2]);
+            core::ptr::copy_nonoverlapping(led.as_ptr(), core::ptr::addr_of_mut!(CAP_LED).cast(), 2);
         }
-        CAPS_FROM_VIRTIO = true;
     }
-}
-
-pub fn ev_caps_from_virtio() -> bool {
-    unsafe { CAPS_FROM_VIRTIO }
 }
 pub fn ev_name() -> ([u8; 64], usize) {
     unsafe {
@@ -170,7 +165,7 @@ pub fn ev_key_state() -> [u64; 12] {
 
 fn ev_stamp() -> (u64, u64) {
     let t = crate::apic::TICKS.load(Ordering::Relaxed);
-    (t / 100, (t % 100) as u64 * 10_000)
+    (t / 100, (t % 100) * 10_000)
 }
 
 fn ev_push_rec(ty: u16, code: u16, val: i32) {
