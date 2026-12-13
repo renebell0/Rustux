@@ -83,7 +83,6 @@ const CH_PREFETCH: u32 = 1 << 7;
 
 /// ATA commands we issue.
 const ATA_IDENTIFY: u8 = 0xec;
-const ATA_IDENTIFY_PACKET: u8 = 0xa1;
 /// FLUSH CACHE EXT — non-data command, commits the write cache.
 const ATA_FLUSH_EXT: u8 = 0xea;
 const ATA_READ_DMA_EXT: u8 = 0x25;
@@ -516,15 +515,7 @@ fn issue_once(p: usize, m: &PortMem, cmd: u8, lba: u64, count: u16, write: bool)
 /// `klib::ahci_parse::parse_identify`: LBA48 words 100-103 when word
 /// 83 bit 10 says LBA48 is supported, else the LBA28 words 60-61.
 fn identify(p: usize, m: &PortMem) -> Option<u64> {
-    identify_cmd(p, m, ATA_IDENTIFY)
-}
-
-/// Same as `identify`, but with an explicit command byte: ATAPI
-/// devices answer IDENTIFY PACKET DEVICE (0xA1, ATA8-ACS §7.7) and
-/// abort plain IDENTIFY (0xEC). Success alone classifies the port —
-/// the packet page itself is not parsed here.
-fn identify_cmd(p: usize, m: &PortMem, cmd: u8) -> Option<u64> {
-    if !issue(p, m, cmd, 0, 1, false) {
+    if !issue(p, m, ATA_IDENTIFY, 0, 1, false) {
         return None;
     }
     // SAFETY: m.buf is our frame, filled by the HBA.
@@ -542,11 +533,15 @@ fn identify_cmd(p: usize, m: &PortMem, cmd: u8) -> Option<u64> {
 /// when neither answers. The probe scratch is freed (after a
 /// detach, like the other failure paths); the caller's store path
 /// allocates its own and re-runs IDENTIFY, which is idempotent.
-/// If the error FIS carries no signature (QEMU completes the abort
-/// without a D2H FIS, or run_slot0 returns on TFES before the FIS
-/// DMA lands — IS_ERR includes TFES), fall back to IDENTIFY PACKET
-/// DEVICE (0xA1, ATA8-ACS §7.7): it succeeds on ATAPI and aborts on
-/// ATA, so success alone classifies the port.
+/// If the error FIS carries no signature, fall back to an INQUIRY
+/// packet (SCSI opcode 0x12) on the proven PACKET transport
+/// (`issue_packet`, the same path the CDROM ioctls use): a packet
+/// device answers it, a plain ATA device cannot. Gate 7 proved the
+/// FIS path dead on this QEMU: the aborted IDENTIFY left our own
+/// H2D FIS in m.fis (`27 80 ec 00 00 00 00 40`, TFD 0x441 =
+/// DRDY+ERR, error 0x04 ABRT) — no D2H FIS is ever delivered for
+/// the abort — and IDENTIFY PACKET DEVICE (0xA1) failed too, so
+/// both are gone; the packet probe is the only classifier left.
 fn probe_class(p: usize, s64a: bool) -> u32 {
     let Some(m) = PortMem::alloc(s64a) else {
         return 0xffff_ffff;
@@ -560,29 +555,17 @@ fn probe_class(p: usize, s64a: bool) -> u32 {
             let f = phys_ptr(m.fis);
             (*f.add(5), *f.add(6))
         };
-        // TEMPORARY diagnostic for gate 7: what did the aborted
-        // IDENTIFY actually leave in the FIS buffer?
-        let (b0, b1, b2, b3, b4, b5, b6, b7) = unsafe {
-            let f = phys_ptr(m.fis);
-            (
-                *f,
-                *f.add(1),
-                *f.add(2),
-                *f.add(3),
-                *f.add(4),
-                *f.add(5),
-                *f.add(6),
-                *f.add(7),
-            )
-        };
-        crate::log::printk(format_args!(
-            "rustux: ahci: DBG port {} probe fis={:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} tfd={:#x}",
-            p, b0, b1, b2, b3, b4, b5, b6, b7,
-            r32(port_reg(p, PXTFD))
-        ));
-        if lbam == 0x14 && lbah == 0xeb {
-            SIG_ATAPI
-        } else if identify_cmd(p, &m, ATA_IDENTIFY_PACKET).is_some() {
+        // INQUIRY (36 bytes) on the PACKET transport; success alone
+        // classifies — the page itself is not parsed here. The FIS
+        // check stays first (free when the FIS did land) and
+        // short-circuits the packet attempt.
+        let mut cdb = [0u8; 12];
+        cdb[0] = 0x12; // INQUIRY
+        cdb[4] = 36; // allocation length
+        let mut inq = [0u8; 36];
+        let atapi = (lbam == 0x14 && lbah == 0xeb)
+            || issue_packet(p, &m, &cdb, &mut inq);
+        if atapi {
             SIG_ATAPI
         } else {
             0xffff_ffff
