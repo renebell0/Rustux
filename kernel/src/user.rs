@@ -681,6 +681,38 @@ impl DirPath {
     }
 }
 
+/// What a /proc/<pid>/{uid_map,gid_map,setgroups} fd writes to —
+/// captured at open (the opener's creds, per upstream's
+/// file_ns_capable on the opener, R4/R17). `leaf`: 0 = uid_map,
+/// 1 = gid_map, 2 = setgroups; u8::MAX = not a map file. `ns` is
+/// the TARGET userns slot FROZEN at open (upstream's seq_file
+/// binds the ns at open, not the task): a task that unshares
+/// after opening still writes at its OLD ns — opening
+/// /proc/self/uid_map before unshare names the init ns, whose
+/// write EPERMs (no parent). The slot is pinned at open
+/// (usertab_share) and released at OFD teardown so a reaped
+/// target can't free it under a live fd.
+#[derive(Clone, Copy)]
+struct ProcMap {
+    leaf: u8,
+    /// Target userns slot, frozen at open.
+    ns: u8,
+    /// Opener's userns slot, kuid, kgid, and effective-cap bool —
+    /// file_ns_capable walks from the TARGET ns up to this ns.
+    opener_ns: u8,
+    opener_euid: u32,
+    opener_egid: u32,
+    opener_cap_eff: bool,
+}
+const PROC_MAP_NONE: ProcMap = ProcMap {
+    leaf: u8::MAX,
+    ns: 0,
+    opener_ns: 0,
+    opener_euid: 0,
+    opener_egid: 0,
+    opener_cap_eff: false,
+};
+
 /// The object an fd slot names — Linux's inode-level identity.
 enum FdKind {
     /// fd 0: reads return EOF, writes fail EBADF.
@@ -760,38 +792,6 @@ enum FdKind {
     /// A POSIX message queue descriptor — queue state lives in
     /// MQUEUES[id]; the descriptor only carries accmode/nonblock.
     MQueue(usize),
-/// What a /proc/<pid>/{uid_map,gid_map,setgroups} fd writes to —
-/// captured at open (the opener's creds, per upstream's
-/// file_ns_capable on the opener, R4/R17). `leaf`: 0 = uid_map,
-/// 1 = gid_map, 2 = setgroups; u8::MAX = not a map file. `ns` is
-/// the TARGET userns slot FROZEN at open (upstream's seq_file
-/// binds the ns at open, not the task): a task that unshares
-/// after opening still writes at its OLD ns — opening
-/// /proc/self/uid_map before unshare names the init ns, whose
-/// write EPERMs (no parent). The slot is pinned at open
-/// (usertab_share) and released at OFD teardown so a reaped
-/// target can't free it under a live fd.
-#[derive(Clone, Copy)]
-struct ProcMap {
-    leaf: u8,
-    /// Target userns slot, frozen at open.
-    ns: u8,
-    /// Opener's userns slot, kuid, kgid, and effective-cap bool —
-    /// file_ns_capable walks from the TARGET ns up to this ns.
-    opener_ns: u8,
-    opener_euid: u32,
-    opener_egid: u32,
-    opener_cap_eff: bool,
-}
-const PROC_MAP_NONE: ProcMap = ProcMap {
-    leaf: u8::MAX,
-    ns: 0,
-    opener_ns: 0,
-    opener_euid: 0,
-    opener_egid: 0,
-    opener_cap_eff: false,
-};
-
     /// A generated /proc file — contents are rendered into a
     /// kernel frame at open (Linux's seq_file snapshot model), so
     /// reads and stats see one consistent image even if the task
@@ -5317,9 +5317,8 @@ struct UserTab {
     users: u8,
     /// Parent userns slot (u8::MAX = none, init ns only).
     parent: u8,
-    /// Creator's kuid/kgid at creation (ns->owner/group).
+    /// Creator's kuid at creation (ns->owner).
     owner: u32,
-    owner_gid: u32,
     uid_ext: [UserExtent; USER_MAX_EXTENTS],
     gid_ext: [UserExtent; USER_MAX_EXTENTS],
     n_uid: u8,
@@ -5334,7 +5333,6 @@ const USER_EMPTY: UserTab = UserTab {
     users: 0,
     parent: u8::MAX,
     owner: 0,
-    owner_gid: 0,
     uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
     gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
     n_uid: 0,
@@ -5354,7 +5352,6 @@ fn user_root() -> u8 {
             users: 1,
             parent: u8::MAX,
             owner: 0,
-            owner_gid: 0,
             uid_ext: {
                 let mut e = [USER_EXT_EMPTY; USER_MAX_EXTENTS];
                 e[0] = UserExtent {
@@ -5399,7 +5396,7 @@ fn usertab_release(i: u8) {
 
 /// Allocate a fresh user namespace: parent slot, creator kuid/kgid,
 /// flag inherited from the parent. Maps start empty (R2).
-fn usertab_alloc_new(parent: u8, owner: u32, owner_gid: u32) -> Option<u8> {
+fn usertab_alloc_new(parent: u8, owner: u32) -> Option<u8> {
     user_root();
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
     let parent_flag = ts[parent as usize].setgroups_allowed;
@@ -5408,7 +5405,6 @@ fn usertab_alloc_new(parent: u8, owner: u32, owner_gid: u32) -> Option<u8> {
             users: 1,
             parent,
             owner,
-            owner_gid,
             uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
             gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
             n_uid: 0,
@@ -5492,11 +5488,26 @@ fn user_map_gid(slot: u8, id: u32) -> Option<u32> {
 }
 
 /// Recompute the effective caps after a successful euid change
-/// (R20): effective = permitted AND euid-is-0-in-own-ns. A
+/// (R20): effective = permitted AND euid-is-0-in-own-ns. Plus
+/// upstream cap_emulate_setxuid rule 1 (security/commoncap.c):
+/// set*uid from any of {r,e,s}uid == 0 to all three != 0 clears
+/// permitted AND effective — in the collapsed model the single
+/// prm bool is cleared when none of the new triple is
+/// 0-in-own-ns. Without this a root task that setuids to nobody
+/// keeps cap_prm and hands it to its CLONE_NEWUSER children,
+/// whose capget then reports a full permitted set (run-608 gate:
+/// body_nobodychild failed exactly its capget check). A
 /// nobody-parent's child (cap_prm false) stays capped-out even
 /// as euid 0 in its ns; a root-parent's child keeps full caps.
 fn caps_recompute_eff(t: &mut Task) {
-    t.cap_eff = t.cap_prm && user_unmap_uid(t.userni, t.uid) == 0;
+    let root = user_unmap_uid(t.userni, t.uid) == 0;
+    if !root
+        && user_unmap_uid(t.userni, t.ruid) != 0
+        && user_unmap_uid(t.userni, t.suid) != 0
+    {
+        t.cap_prm = false;
+    }
+    t.cap_eff = t.cap_prm && root;
 }
 
 /// Exec's cap recompute (R20, collapsed file-caps model): both
@@ -16577,7 +16588,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         None
     };
     let nutsi = if flags & CLONE_NEWUTS != 0 {
-        let Some(n) = utstab_dup(t.utsi) else {
+        let Some(n) = utstab_dup(t.utsi, t.userni) else {
             if let Some(x) = nsigh {
                 sigtab_release(x);
             }
@@ -16594,7 +16605,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         None
     };
     let nipci = if flags & CLONE_NEWIPC != 0 {
-        let Some(n) = ipctab_dup(t.ipci) else {
+        let Some(n) = ipctab_dup(t.ipci, t.userni) else {
             if let Some(x) = nutsi {
                 utstab_release(x);
             }
@@ -16614,7 +16625,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         None
     };
     let nnetni = if flags & CLONE_NEWNET != 0 {
-        let Some(n) = nettab_dup(t.netni) else {
+        let Some(n) = nettab_dup(t.netni, t.userni) else {
             if let Some(x) = nipci {
                 ipctab_release(x);
             }
@@ -16637,7 +16648,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         None
     };
     let nmnti = if flags & CLONE_NEWNS != 0 {
-        let Some(n) = mnttab_dup(t.mnti) else {
+        let Some(n) = mnttab_dup(t.mnti, t.userni) else {
             if let Some(x) = nnetni {
                 nettab_release(x);
             }
@@ -16689,7 +16700,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         // and starts with empty maps (R2); the creator's caps are
         // KEPT — unshare grants nothing (R8). R12 already gated
         // creation above.
-        let Some(n) = usertab_alloc_new(t.userni, t.uid, t.egid) else {
+        let Some(n) = usertab_alloc_new(t.userni, t.uid) else {
             if let Some(x) = nmnti {
                 mnttab_release(x);
             }
@@ -21981,12 +21992,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             } else {
                 ns_owner(k, i)
             };
-            let fd = anon_fd(FdKind::NsFd { k: NSK_USER, i: oi }, false);
-            if (fd as i64) < 0 {
-                fd
-            } else {
-                fd as u64
-            }
+            anon_fd(FdKind::NsFd { k: NSK_USER, i: oi }, false)
         }
         0xb702 => {
             let FdKind::NsFd { k, i } = &o.kind else {
@@ -22000,12 +22006,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if parent == u8::MAX {
                 return EINVAL;
             }
-            let fd = anon_fd(FdKind::NsFd { k: NSK_USER, i: parent }, false);
-            if (fd as i64) < 0 {
-                fd
-            } else {
-                fd as u64
-            }
+            anon_fd(FdKind::NsFd { k: NSK_USER, i: parent }, false)
         }
         0xb703 => {
             let FdKind::NsFd { k, .. } = &o.kind else {
@@ -33231,12 +33232,12 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 return EFAULT;
             }
             let r = match map.leaf {
-                0 => proc_map_write(map, &kb[..take], len, o.pos, false),
-                1 => proc_map_write(map, &kb[..take], len, o.pos, true),
-                _ => proc_setgroups_write(map, &kb[..take], len, o.pos),
+                0 => proc_map_write(map, &kb[..take], len, o.pos as u64, false),
+                1 => proc_map_write(map, &kb[..take], len, o.pos as u64, true),
+                _ => proc_setgroups_write(map, &kb[..take], len, o.pos as u64),
             };
             if (r as i64) >= 0 {
-                o.pos += r;
+                o.pos += r as usize;
             }
             return r;
         }
@@ -35942,7 +35943,7 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .find(|f| {
                 **f == leaf2 && **f != b"fd" && **f != b"fdinfo" && **f != b"task" && **f != b"ns"
             })
-            .map(|f| ProcEnt::Task(tslot, *f));
+            .map(|f| ProcEnt::Task(tslot, f));
     }
     // /proc/<pid>/ns/<type> — named children, not numbered: the
     // six namespace kinds we implement, nothing deeper.
@@ -67512,7 +67513,7 @@ pub fn fork(
     // writes its maps. The child's caps copy the creator's (R8);
     // without a map the child still runs as overflow 65534.
     let cuserni = if newuser {
-        match usertab_alloc_new(p.userni, p.uid, p.egid) {
+        match usertab_alloc_new(p.userni, p.uid) {
             Some(i) => i,
             None => {
                 pidtab_release(cpidni);
@@ -68008,7 +68009,7 @@ fn clone_vm(
     // so a threaded clone never mints a userns and keeps the
     // parent's slot (the child still inherits the creator's caps).
     let cuserni = if newuser && !thread {
-        match usertab_alloc_new(p.userni, p.uid, p.egid) {
+        match usertab_alloc_new(p.userni, p.uid) {
             Some(i) => i,
             None => {
                 pidtab_release(cpidni);

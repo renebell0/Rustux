@@ -108,14 +108,13 @@ static int clone_child_fn(void *arg) {
     return cf;
 }
 
-static pid_t spawn_mapped_child(struct child_ctx *c, int (*body)(int *cf)) {
-    static char stk[65536];
+static pid_t spawn_mapped_child_stk(struct child_ctx *c, int (*body)(int *cf), char *stk, size_t stk_n) {
     int go[2], rep[2];
     if (pipe(go) != 0 || pipe(rep) != 0) return -1;
     c->rd = go[0];
     c->wr = rep[1];
     c->body = body;
-    pid_t p = clone(clone_child_fn, stk + sizeof stk,
+    pid_t p = clone(clone_child_fn, stk + stk_n,
                     CLONE_NEWUSER | SIGCHLD, c, 0, 0, 0);
     if (p < 0) {
         close(go[0]); close(go[1]); close(rep[0]); close(rep[1]);
@@ -127,6 +126,11 @@ static pid_t spawn_mapped_child(struct child_ctx *c, int (*body)(int *cf)) {
     c->rd = go[1]; // parent's write end (go)
     c->wr = rep[0]; // parent's read end (report)
     return p;
+}
+
+static pid_t spawn_mapped_child(struct child_ctx *c, int (*body)(int *cf)) {
+    static char stk[65536];
+    return spawn_mapped_child_stk(c, body, stk, sizeof stk);
 }
 
 // Parent side: write uid_map/gid_map/setgroups for `pid` with the
@@ -152,7 +156,9 @@ static int release_child(struct child_ctx *c, int *cf_out) {
     (void)!write(c->rd, &b, 1);
     close(c->rd);
     int got = -1;
-    if (read(c->wr, &got, 1) != 1) got = -1;
+    unsigned char rb = 0;
+    if (read(c->wr, &rb, 1) != 1) got = -1;
+    else got = rb;
     close(c->wr);
     int st;
     if (waitpid(c->pid, &st, 0) != c->pid) return -1;
@@ -286,8 +292,14 @@ static int body_two_extent(int *cf) {
     (void)cf;
     int f = 0, e = 0;
     if (getuid() != 0) f++;
+    // Nested spawn MUST use its own stack: this body itself runs
+    // on spawn_mapped_child's static stk, so handing the same
+    // buffer to the grandchild as its stack lets the grandchild
+    // clobber the parent's live frames — the parent segfaulted
+    // deterministically on return (run-608 gate, rip in .bss).
+    static char stk_nested[65536];
     struct child_ctx cb;
-    pid_t b = spawn_mapped_child(&cb, NULL);
+    pid_t b = spawn_mapped_child_stk(&cb, NULL, stk_nested, sizeof stk_nested);
     if (b <= 0) return f + 1;
     char bp[64];
     map_path(bp, sizeof bp, b, "uid_map");
