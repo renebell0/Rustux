@@ -144,6 +144,24 @@ Lectura:
   estructural. Si el 2.º también expira, se reporta bloqueado por
   lock con dueños y RAM.
 - Acquire #2 lanzado 03:10 UTC (3600 s).
+- Acquire #2 EXPIRÓ 04:11 UTC sin slot: ACQUIRE2_EXIT=1,
+  "timeout sin slot (RAM 3489 MB, 2 permisos ocupados)".
+  Dueños al cierre: run-613 (slot 1) + run-610 (slot 2).
+  Carreras perdidas durante #2: slot 2 libre 03:23 -> lo tomó
+  run-611 (RAM 125 MB en ese instante, janitor lo abrió a 5270 MB
+  pero tarde); slot 1 libre ~04:02 (cve-ledger liberó tras su 3.er
+  QEMU) -> lo tomó run-613. cve-ledger-validation encadenó 3 QEMU
+  bajo el mismo lock (02:56, 03:18, 03:54). seq-buf hizo 2 gates,
+  run-611 1 gate (ipc-namespaces). Espera total: 2 acquires x 3600 s
+  = 2 h sin slot; contención de 5+ agentes (run-606 en cola desde
+  02:10, run-610, run-611, run-613, rbtree) por 2 slots, carrera
+  pura cada 15 s sin cola justa.
+- RESULTADO: BLOQUEADO POR LOCK. El gate DIAG NO se corrió (ningún
+  swap-gate-*.log existe). No hay bundle ni PR draft. Estado listo
+  para retomar en cuanto haya slot: HEAD con DIAG commiteado, base
+  03994eb, toolchain instalado, notas al día. Retoma: verificar base
+  (rebase si main avanzó), janitor, acquire, make build, make run
+  (timeout 5400), log swap-gate-*.log.
 
 ## Pasos pendientes (actualizado)
 1. ~~Rebase~~ HECHO. 2. ~~Toolchain~~ REINSTALADO 2026-12-13.
