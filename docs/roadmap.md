@@ -160,8 +160,10 @@ already builds them in userspace — record against those harnesses.
 Done: `lib/llist.c`+`llist.h` (531 cases) → `klib::llist` index-model
 (atomics sequential); `lib/seq_buf.c`+`seq_buf.h` (599 cases) →
 `klib::seqbuf` + `klib::fmt` interim mini-vsnprintf (real printf lands
-with `lib/vsprintf.c`). Skipped: seq_buf_print_seq/path/bprintf
-(seq_file/d_path/CONFIG_BINARY_PRINTF deps).
+with `lib/vsprintf.c`). Run-581 closes the skip: seq_buf_print_seq
+(SeqFile sink model) / seq_buf_path (d_path model + seq_mangle_path)
+/ seq_buf_bprintf (vbin/bstr_printf over the mini-printer) — 6
+wrappers; gate pending build lock at doc time.
 `lib/rhashtable.c`+`rhashtable.h`+`bucket_locks.c` (1111 cases) →
 `klib::rhashtable`: caller-owned `&mut [u64]` dense arena, canonical
 addresses via `idx()`, locks/RCU/workqueues sequential, rhltable

@@ -32,6 +32,13 @@
 
 extern uintptr_t kshim_ptr_base;	/* %p bias: base of the data pool */
 
+/* CONFIG_BINARY_PRINTF (vsprintf_bin.c): the binary-printf pair.
+ * Declared here because seq_buf.c's seq_buf_bprintf() calls
+ * bstr_printf(); vbin_printf()/bprintf() are the record side. */
+int vbin_printf(u32 *bin_buf, size_t size, const char *fmt, va_list args);
+int bstr_printf(char *buf, size_t size, const char *fmt, const u32 *bin_buf);
+int bprintf(u32 *bin_buf, size_t size, const char *fmt, ...);
+
 struct kshim_fmtbuf {
 	char *buf;
 	size_t size;

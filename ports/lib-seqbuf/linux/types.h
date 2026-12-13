@@ -28,8 +28,14 @@ typedef u16 __be16;
 typedef u32 __be32;
 typedef u64 __be64;
 
-/* seq_buf.h prototypes reference this VFS type; the port harness never
- * instantiates it (seq_buf_path is out of scope, needs d_path). */
+/* seq_buf.h prototypes reference this VFS type; the harness models it
+ * as a resolved-path string in linux/seq_file.h (seq_buf_path's
+ * d_path() model). */
 struct path;
+
+/* Harness config: the binary-printf pair is ON — seq_buf_bprintf()
+ * and vbin/bstr_printf() are compiled in (lib/vsprintf.c's
+ * CONFIG_BINARY_PRINTF). Other ports put their CONFIG_ here too. */
+#define CONFIG_BINARY_PRINTF 1
 
 #define BITS_PER_LONG 64
