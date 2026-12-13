@@ -1129,7 +1129,13 @@ int main(void) {
             clock_gettime(CLOCK_MONOTONIC, &b);
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
-            _exit(r == 0 && ms >= 1900 && ms < 2400 ? 0 : 1);
+            /* run-598 re-gate diagnostic: 3 = EINTR surfaced (the
+               lost wakeup), 4 = returned early, else ms/100 =
+               parent-sleep stretch past the bound. */
+            if (r != 0) _exit(3);
+            if (ms < 1900) _exit(4);
+            if (ms >= 2400) _exit(ms / 100 > 90 ? 90 : ms / 100);
+            _exit(0);
         }
         close(sp2[1]);
         char srb2 = 0;
@@ -1145,7 +1151,10 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        int wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont nanosleep resumes to original deadline");
 
@@ -1202,7 +1211,10 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "cont+pending-handler poll -> EINTR (restart converted)");
 
@@ -1244,7 +1256,10 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont epoll_wait -> EINTR (never resumes)");
     }
