@@ -78,6 +78,33 @@ pub fn find_nth(vendor: u16, device: u16, n: usize) -> Option<(u8, u8, u8)> {
     None
 }
 
+/// Locate a function by PCI class code (config 0x08, bits 31:8
+/// = class/subclass/prog-if). Class-code scans bind whole device
+/// classes -- xHCI (0x0c0330) -- instead of one vendor/device pair.
+pub fn find_class(class: u32) -> Option<(u8, u8, u8)> {
+    for bus in 0..=255u8 {
+        for dev in 0..32u8 {
+            let mut f = 0u8;
+            loop {
+                let id = read32(bus, dev, f, 0);
+                let v = id as u16;
+                if v == 0xffff || v == 0 {
+                    break;
+                }
+                if read32(bus, dev, f, 0x08) >> 8 == class {
+                    return Some((bus, dev, f));
+                }
+                let hdr = read8(bus, dev, f, 0x0e);
+                if (f == 0 && hdr & 0x80 == 0) || f == 7 {
+                    break;
+                }
+                f += 1;
+            }
+        }
+    }
+    None
+}
+
 /// Command-register bits the PCI spec defines.
 pub const CMD_IO_SPACE: u16 = 1;
 pub const CMD_MEM_SPACE: u16 = 1 << 1;

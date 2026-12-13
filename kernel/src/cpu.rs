@@ -1010,6 +1010,7 @@ stub!(stub_irq_vnet, "0xf4");
 stub!(stub_irq_nvme, "0xf5");
 stub!(stub_irq_ipi, "0xf6");
 stub!(stub_irq_uart, "0xf8");
+stub!(stub_irq_xhci, "0xf9");
 stub!(stub_irq_spurious, "0xff");
 
 /// AP LAPIC timer — may preempt a resident user task, so it needs
@@ -1223,7 +1224,7 @@ pub fn init() {
         core::arch::asm!("mov cr4, {}", in(reg) cr4);
     }
 
-    let gates: [(usize, u64, u8); 31] = [
+    let gates: [(usize, u64, u8); 32] = [
         (0, stub_de as *const () as u64, 0),
         (1, stub_db as *const () as u64, 0),
         (2, stub_nmi as *const () as u64, 0),
@@ -1254,6 +1255,7 @@ pub fn init() {
         (0xf6, stub_irq_ipi as *const () as u64, 0),
         (0xf7, stub_irq_aptimer as *const () as u64, 0),
         (0xf8, stub_irq_uart as *const () as u64, 0),
+        (0xf9, stub_irq_xhci as *const () as u64, 0),
         (0xff, stub_irq_spurious as *const () as u64, 0),
     ];
     for v in 0..256 {
