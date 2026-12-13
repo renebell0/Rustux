@@ -5,8 +5,7 @@
 # loopback pair. Exit code = failing check number (0 = pass).
 #
 # Recorded host-Linux values live in docs/af-inet6/cases.jsonl.
-# Three documented divergences are asserted as-implemented:
-#  - IPV6_V6ONLY defaults to 1 here (Linux defaults 0);
+# Two documented divergences are asserted as-implemented:
 #  - sendto() with an explicit address on a connect()ed UDP socket
 #    answers EISCONN (-106), matching this tree's UDPv4 arm.
 #  - accept4() with SOCK_NONBLOCK answers EINVAL (-22), not
@@ -163,7 +162,9 @@ _start:
     syscall
     cmp $-97, %rax
     jne e14
-    # --- 15: getsockopt(A, IPPROTO_IPV6=41, V6ONLY=26) -> 1 ---
+    # --- 15: getsockopt(A, IPPROTO_IPV6=41, V6ONLY=26) -> 0 ---
+    # V6ONLY defaults to 0 like Linux since run-641 dual-stack
+    # (the run-639/640 divergence of default 1 is removed).
     mov %r12d, %edi
     mov $41, %esi
     mov $26, %edx
@@ -174,7 +175,7 @@ _start:
     syscall
     test %rax, %rax
     jnz e15
-    cmpl $1, optval(%rip)
+    cmpl $0, optval(%rip)
     jne e15
     # --- 16: setsockopt(A, 41, 26, 1) -> 0; get -> 1 ---
     mov %r12d, %edi

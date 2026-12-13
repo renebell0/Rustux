@@ -206,12 +206,13 @@ into a flat ledger of 845 unique CVEs so far.
 >>>>>>> pw28
 into a flat ledger of 848 unique CVEs so far.
 >>>>>>> pw21
+>>>>>>> pw11
 
 into a flat ledger of 843 unique CVEs so far.
 >>>>>>> pw39
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
-Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Still missing: automatic SMP load
+Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Dual-stack (run-641) adds v4-mapped addresses (`::ffff:a.b.c.d`) with `IPV6_V6ONLY` (default 0, Linux default) over the IPv4 transport, proved by `dual6test`. Still missing: automatic SMP load
 balancing (run-561: tasks now carry a balancer-owned home CPU with
 spawn placement to the least-loaded allowed CPU, a periodic 100 ms
 balance pass, and home-preferring picks with work stealing) and
@@ -334,6 +335,8 @@ GNU bash and native `.exe` tasks in five days:
 >>>>>>> pw28
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 848 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw21
+| **Dec 10** | **AF_INET6 goes dual-stack.** **run-600** wires the socket family: `socket(AF_INET6)` with IPv4-mapped addresses (`::ffff:a.b.c.d`, `::`, `::1`) riding the IPv4 transport, `IPV6_V6ONLY` (default 0) refusing mapped addresses when set, `sockaddr_in6` on bind/connect/sendto/recvfrom/getsockname/getpeername/accept, and accepted TCP children inheriting the listener's dual-stack shape — pure-v6 loopback/link-local now work over the wire (run-639/640 merged); only global-unicast pure-v6 has no route (`ENETUNREACH`). `dual6test` proves it end to end over loopback; the pure-logic port (`ports/dual-stack/`) diffs 288/288 against its C reference and Python oracle (gate PASSED). Kernel gate green after the 2026-12-12 rebase onto 03994eb: klib 344/344, clippy 0 in diff, `make build` exit 0, `make run` PASS (exit 33), `dual6test` 64/64 ok, `inet6test`/`udp6test` exit(0), zero frame leak. |
+>>>>>>> pw11
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |
