@@ -5469,6 +5469,16 @@ struct VFile {
     /// Minted by memfd_create — born unlinked (never path-reachable)
     /// and the only files F_ADD_SEALS/F_GET_SEALS accept.
     memfd: bool,
+    /// Minted by memfd_secret(447) — a secretmem inode, NOT a
+    /// memfd: no seals API (F_ADD/GET_SEALS EINVAL), no read/write
+    /// path (EINVAL), no pread/pwrite/lseek (ESPIPE), ftruncate
+    /// only grows (EINVAL otherwise), MAP_PRIVATE EINVAL,
+    /// PROT_EXEC EPERM, mode 0600, fd link "/secretmem (deleted)".
+    /// Upstream's secretmem has no read_iter/write_iter/llseek and
+    /// no fallocate op; the only working access is a MAP_SHARED
+    /// mapping, which Rustux answers ENODEV (no file writeback —
+    /// the same honest refusal every file-backed MAP_SHARED gets).
+    secret: bool,
     /// Handle generation — stamped at slot mint from VGEN. A
     /// name_to_handle_at f_handle carries it; open_by_handle_at
     /// rejects slot-reuse aliases (the ESTALE contract).
@@ -5497,6 +5507,30 @@ const F_SEAL_SHRINK: u8 = 0x02;
 const F_SEAL_GROW: u8 = 0x04;
 const F_SEAL_WRITE: u8 = 0x08;
 const F_SEAL_FUTURE_WRITE: u8 = 0x10;
+/// F_SEAL_EXEC (0x20): the file may never be executed — set at
+/// birth by MFD_NOEXEC_SEAL, addable via F_ADD_SEALS (which drags
+/// SHRINK|GROW|WRITE|FUTURE_WRITE along, CVE-2026-63952's
+/// implied-seal order, host-verified: ADD(EXEC) alone lands 0x3e).
+/// Enforced at exec time upstream, never at mmap/mprotect
+/// (host-verified: RX mappings of an EXEC-sealed memfd map fine).
+const F_SEAL_EXEC: u8 = 0x20;
+
+/// memfd_check_seals_mode (include/linux/memfd.h, shared by
+/// shmem_setattr and shmem_set_acl since CVE-2026-99579): while a
+/// memfd carries F_SEAL_EXEC, ANY change to its exec bits is
+/// EPERM — adding them (the ACL bypass) or removing them.
+/// Host-verified on 7.0.0-56: fchmod 0755 on a NOEXEC_SEAL memfd
+/// (mode 0666) EPERMs, fchmod 0644 passes, fchmod 0700 EPERMs;
+/// on an ADD-EXEC memfd (mode 0777) fchmod 0755 passes (no exec
+/// change) while fchmod 0600 EPERMs. The ACL vector itself is
+/// n/a by construction here — fs_setxattr never syncs the mode
+/// from an ACL (no posix_acl_chmod) — but chmod/fchmod is live
+/// and guarded at both call sites below.
+fn memfd_exec_seal_blocks(v: &VFile, new_mode: u64) -> bool {
+    v.memfd
+        && v.seals & F_SEAL_EXEC != 0
+        && ((v.mode as u64 & 0o111) ^ (new_mode & 0o111)) != 0
+}
 
 /// Slot of the live VFile named `path`, or None.
 fn vfile_find(path: &[u8]) -> Option<usize> {
@@ -5615,6 +5649,7 @@ fn vfile_create_anon(path: &[u8]) -> u64 {
         ctime_ns: 0,
         seals: 0,
         memfd: false,
+        secret: false,
         gen: vgen(),
     };
     v.name[..path.len()].copy_from_slice(path);
@@ -12441,9 +12476,11 @@ const RNG_X: u8 = 4;
 /// explicitly — RNG_R|RNG_W on it must NOT pass.
 const RNG_RES: u8 = 8;
 /// mseal'd — sealed ranges reject layout-mutating ops (munmap,
-/// mprotect, mremap, MAP_FIXED-over, madvise DONTNEED/FREE, brk
-/// shrink) with EPERM. The bit rides `ofl` through every split so
-/// sealing survives partial range ops.
+/// mprotect, mremap, MAP_FIXED-over, brk shrink) with EPERM, and
+/// discard advice (DONTNEED/FREE/REMOVE/DONTFORK/WIPEONFORK) on
+/// sealed *read-only* ranges only — upstream's can_madvise_modify:
+/// a sealed writable range still discards. The bit rides `ofl`
+/// through every split so sealing survives partial range ops.
 const RNG_SEAL: u8 = 16;
 
 /// Is `[va, va+len)` wholly inside a mapped user range? This is THE
@@ -12678,6 +12715,21 @@ fn range_sealed(t: &Task, a: u64, b: u64) -> bool {
         .any(|&(lo, hi, fl)| lo < b && hi > a && fl & RNG_SEAL != 0)
 }
 
+/// Any sealed range entry overlapping [a,b) that is NOT writable?
+/// Upstream's can_madvise_modify (mm/madvise.c): a sealed VMA only
+/// refuses *discard* advice, and only when the mapping is anonymous
+/// and read-only — a writable sealed range may still be discarded
+/// (host-verified: DONTNEED/FREE succeed and discard on a sealed
+/// PROT_READ|PROT_WRITE anon range). Rustux ranges don't record
+/// anon-vs-file-backed, so this is the writable half of the rule;
+/// a read-only file-backed sealed range EPERMs here where upstream
+/// would permit the discard — a fail-closed divergence.
+fn range_sealed_nowrite(t: &Task, a: u64, b: u64) -> bool {
+    t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| lo < b && hi > a && fl & RNG_SEAL != 0 && fl & RNG_W == 0)
+}
+
 /// OR RNG_SEAL into every committed range intersecting [a,b),
 /// splitting edges like range_protect. Callers pre-check capacity
 /// via protect_entry_count. RES pieces are left alone.
@@ -12903,7 +12955,22 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
         // ENODEV under a CLONE_VM-shared mm (a second thread's
         // mapping would corrupt the per-task VMA ledger) and always
         // ENODEV file-backed (no writeback exists to write against).
-        if flags & MAP_ANON == 0 || mm_is_shared(t.pml4) {
+        if flags & MAP_ANON == 0 {
+            // One exception precedes the ENODEV: secretmem refuses
+            // PROT_EXEC outright (EPERM, host-verified — upstream's
+            // exec check outranks the shared check).
+            if prot & 4 != 0 {
+                let secret = match ofd(t, fd).map(|o| &o.kind) {
+                    Some(FdKind::Ram(i)) => vfile(*i).is_some_and(|v| v.secret),
+                    _ => false,
+                };
+                if secret {
+                    return (-1i64) as u64; // EPERM
+                }
+            }
+            return ENODEV;
+        }
+        if mm_is_shared(t.pml4) {
             return ENODEV;
         }
         return shm_mmap(t, addr, len, prot, flags);
@@ -12927,6 +12994,16 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
         backing = Some(match &o.kind {
             FdKind::File(d) => (d.as_ptr(), d.len()),
             FdKind::Ram(i) => match vfile(*i) {
+                // secretmem maps only MAP_SHARED upstream; a private
+                // mapping is EINVAL, an exec one EPERM (host-verified
+                // on both — the exec check outranks the shared one).
+                Some(v) if v.secret => {
+                    return if prot & 4 != 0 {
+                        (-1i64) as u64 // EPERM
+                    } else {
+                        EINVAL
+                    };
+                }
                 Some(v) => (v.data as *const u8, v.len),
                 None => return EBADF,
             },
@@ -15495,6 +15572,11 @@ pub fn sys_copy_file_range(
             FdKind::File(d) => (CfrSrc::File(d.as_ptr()), d.len() as u64, pos),
             FdKind::Ram(i) => {
                 let Some(v) = vfile(*i) else { return EBADF };
+                // secretmem has no read path — copy_file_range out
+                // of it is EINVAL upstream (no read_iter).
+                if v.secret {
+                    return EINVAL;
+                }
                 (CfrSrc::Ram(*i), v.len as u64, pos)
             }
             _ => return ESPIPE_,
@@ -15520,6 +15602,11 @@ pub fn sys_copy_file_range(
     };
     const EPERM_: u64 = (-1i64) as u64;
     let Some(dv) = vfile(dst_i) else { return EBADF };
+    // secretmem has no write path — copy_file_range into it is
+    // EINVAL upstream (no write_iter).
+    if dv.secret {
+        return EINVAL;
+    }
     if dv.seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
         return EPERM_; // fd_pwrite's seal gate
     }
@@ -16578,6 +16665,9 @@ pub fn sys_splice(fd_in: u64, off_in: u64, fd_out: u64, off_out: u64, len: u64, 
         let (p, l) = match &o.kind {
             FdKind::File(d) => (d.as_ptr(), d.len()),
             FdKind::Ram(i) => match vfile(*i) {
+                // secretmem has no read path — splice out of it is
+                // EINVAL upstream (no read_iter).
+                Some(v) if v.secret => return EINVAL,
                 Some(v) => (v.data as *const u8, v.len),
                 None => return EBADF,
             },
@@ -16704,6 +16794,11 @@ pub fn sys_splice(fd_in: u64, off_in: u64, fd_out: u64, off_out: u64, len: u64, 
             }
             let Some(v) = vfile(f.vi) else { return EBADF };
             const EPERM_: u64 = (-1i64) as u64;
+            // secretmem has no write path — splice into it is
+            // EINVAL upstream (no write_iter).
+            if v.secret {
+                return EINVAL;
+            }
             if v.seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
                 return EPERM_;
             }
@@ -16997,6 +17092,11 @@ pub fn sys_fallocate(fd: u64, mode: u64, off: i64, len: i64) -> u64 {
     };
     let i = *i;
     let Some(v) = vfile(i) else { return EBADF };
+    // secretmem has no fallocate op upstream — EOPNOTSUPP
+    // (host-verified).
+    if v.secret {
+        return (-95i64) as u64; // EOPNOTSUPP
+    }
     // Landlock WRITE_FILE on the inode's path — fallocate extends
     // i_size exactly like ftruncate, so it takes the same gate.
     // An unlinked inode (memfd, deleted-while-open) isn't mediated.
@@ -17244,17 +17344,23 @@ pub fn sys_ioprio_get(which: u64, who: u64) -> u64 {
 /// it for bad ranges, only for a bad fd (EBADF for unreadable
 /// or non-regular descriptors). No page cache exists to warm.
 pub fn sys_readahead(fd: u64, _off: i64, _len: u64) -> u64 {
+    const EINVAL_: u64 = (-22i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
-    match ofd(t, fd).map(|o| (&o.kind, o.accmode)) {
-        Some((FdKind::File(_), a)) | Some((FdKind::Ram(_), a)) => {
-            if a == 1 {
-                EBADF
-            } else {
-                0
-            }
+    let Some(o) = ofd(t, fd) else { return EBADF };
+    if o.accmode == 1 {
+        return EBADF;
+    }
+    if let FdKind::Ram(i) = &o.kind {
+        // secretmem has no read path upstream — readahead EINVALs
+        // (host-verified).
+        if vfile(*i).is_some_and(|v| v.secret) {
+            return EINVAL_;
         }
-        Some(_) => EBADF,
-        None => EBADF,
+        return 0;
+    }
+    match &o.kind {
+        FdKind::File(_) => 0,
+        _ => EBADF,
     }
 }
 
@@ -17825,8 +17931,13 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     if addr < ulo || hi > uhi || !range_committed(t, addr, hi) {
         return ENOMEM_;
     }
-    // Content-mutating advice EPERMs on a sealed range like Linux.
-    if matches!(advice, 4 | 8 | 9) && range_sealed(t, addr, hi) {
+    // Discard advice EPERMs on a sealed read-only range like Linux
+    // (can_madvise_modify: FREE/DONTNEED/REMOVE/DONTFORK/WIPEONFORK
+    // count as discard; DONTFORK/WIPEONFORK are accepted-inert here
+    // but still denied on a sealed read-only range, matching the
+    // observable upstream outcome). A sealed *writable* range
+    // discards fine (host-verified).
+    if matches!(advice, 4 | 8 | 9 | 10 | 18) && range_sealed_nowrite(t, addr, hi) {
         return (-1i64) as u64; // EPERM — mseal'd range
     }
 
@@ -18003,11 +18114,15 @@ pub fn sys_mlockall(flags: u64) -> u64 {
 
 /// mseal(addr, len, flags): seal a fully-committed range against
 /// layout-mutating syscalls. flags must be 0; addr page-aligned;
-/// len rounds up like the other mm calls. Linux answers ENOENT
-/// (not ENOMEM) when the range isn't fully mapped. The seal bit
-/// rides `ofl` through splits so partial ops keep coverage.
+/// len rounds up like the other mm calls (host-verified: an
+/// unaligned len seals the rounded range, it does not EINVAL).
+/// Linux answers ENOMEM when the range isn't fully mapped
+/// (host-verified on 7.0: wild, just-unmapped, hole-spanning and
+/// overflowing addresses all ENOMEM — the old ENOENT claim was
+/// wrong). The seal bit rides `ofl` through splits so partial ops
+/// keep coverage.
 pub fn sys_mseal(addr: u64, len: u64, flags: u64) -> u64 {
-    const ENOENT_: u64 = (-2i64) as u64;
+    const ENOMEM_: u64 = (-12i64) as u64;
     const EPERM_: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EPERM_ };
     if flags != 0 || addr & (PAGE - 1) != 0 {
@@ -18022,10 +18137,10 @@ pub fn sys_mseal(addr: u64, len: u64, flags: u64) -> u64 {
     let hi = end.saturating_add(PAGE - 1) & !(PAGE - 1);
     let (ulo, uhi) = user_window(t);
     if addr < ulo || hi > uhi || hi < addr {
-        return ENOENT_;
+        return ENOMEM_;
     }
     if !range_committed(t, addr, hi) {
-        return ENOENT_;
+        return ENOMEM_;
     }
     if protect_entry_count(t, addr, hi) > MAX_RANGES {
         return (-12i64) as u64; // ENOMEM
@@ -31372,6 +31487,11 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 return EBADF; // O_WRONLY
             }
             let Some(v) = vfile(*i) else { return EBADF };
+            // secretmem has no read_iter upstream — read() is EINVAL
+            // (host-verified), even at len 0.
+            if v.secret {
+                return EINVAL;
+            }
             let avail = v.len.saturating_sub(o.pos);
             let n = core::cmp::min(len as usize, avail);
             if n == 0 {
@@ -31691,12 +31811,17 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         if o.accmode == 0 {
             return EBADF; // O_RDONLY
         }
+        let Some(v) = vfile(*i) else { return EBADF };
+        // secretmem has no write_iter upstream — write() is EINVAL
+        // (host-verified), even at len 0.
+        if v.secret {
+            return EINVAL;
+        }
         // A zero-length write is a pure no-op — no grow, no len
         // extension, no pointer validation (Linux semantics).
         if len == 0 {
             return 0;
         }
-        let Some(v) = vfile(*i) else { return EBADF };
         const EPERM_: u64 = (-1i64) as u64;
         // F_SEAL_WRITE / F_SEAL_FUTURE_WRITE freeze contents; with
         // no shared writable file mappings both reduce to "writes
@@ -31864,6 +31989,9 @@ pub fn sys_sendfile(out_fd: u64, in_fd: u64, off_va: u64, count: u64, compat: bo
         let (p, l) = match &o.kind {
             FdKind::File(d) => (d.as_ptr(), d.len()),
             FdKind::Ram(i) => match vfile(*i) {
+                // secretmem has no read path — sendfile out of it
+                // is EINVAL upstream (no read_iter).
+                Some(v) if v.secret => return EINVAL_,
                 Some(v) => (v.data as *const u8, v.len),
                 None => return EBADF_,
             },
@@ -38786,16 +38914,28 @@ fn opath_mint(t: &mut Task, path: &[u8], link: bool, cloexec: bool) -> u64 {
 /// reclaims it at last close (dup/fork/SCM_RIGHTS shares keep it
 /// alive). MFD_ALLOW_SEALING leaves the inode's seal set empty;
 /// without it the file carries F_SEAL_SEAL from birth so no seal
-/// can ever be added — Linux's opt-in sealing contract. The name
-/// is a display label, not a path: Linux allows 249 bytes and shows
+/// can ever be added — Linux's opt-in sealing contract — EXCEPT
+/// MFD_NOEXEC_SEAL, which births the file with F_SEAL_EXEC alone
+/// (0x20, host-verified) instead of F_SEAL_SEAL. MFD_EXEC is
+/// accepted (exec-allowed, the default); EXEC|NOEXEC_SEAL together
+/// EINVAL upstream (host-verified). A NOEXEC_SEAL birth is stamped
+/// mode 0666 (exec bits stripped at birth, host-verified); a plain
+/// memfd is born 0777 — and while F_SEAL_EXEC stands, any chmod/
+/// fchmod that would change the exec bits EPERMs (CVE-2026-99579,
+/// memfd_check_seals_mode). The name is a display label,
+/// not a path: Linux allows 249 bytes and shows
 /// "/memfd:<name> (deleted)" in fd links; our 128-byte name slot
 /// truncates the label (the inode still answers correctly — the
-/// label is cosmetic). HUGETLB/EXEC flags are an honest EINVAL —
-/// no hugetlbfs or exec-scope machinery exists to honor them.
+/// label is cosmetic). MFD_HUGETLB is an honest EINVAL — no
+/// hugetlbfs machinery exists to honor it.
 pub fn fd_memfd_create(name: u64, flags: u64) -> u64 {
     const MFD_CLOEXEC: u64 = 1;
     const MFD_ALLOW_SEALING: u64 = 2;
-    if flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING) != 0 {
+    const MFD_NOEXEC_SEAL: u64 = 8;
+    const MFD_EXEC: u64 = 16;
+    if flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC) != 0
+        || flags & (MFD_EXEC | MFD_NOEXEC_SEAL) == (MFD_EXEC | MFD_NOEXEC_SEAL)
+    {
         return EINVAL;
     }
     // strndup_user discipline: NUL must land inside the 249-byte
@@ -38833,10 +38973,19 @@ pub fn fd_memfd_create(name: u64, flags: u64) -> u64 {
         let Some(v) = vfile(i) else { return EBADF };
         v.unlinked = true;
         v.memfd = true;
-        if flags & MFD_ALLOW_SEALING == 0 {
+        if flags & MFD_ALLOW_SEALING == 0 && flags & MFD_NOEXEC_SEAL == 0 {
             v.seals = F_SEAL_SEAL;
         }
-        vfile_stamp(v, 0o100777, 0);
+        if flags & MFD_NOEXEC_SEAL != 0 {
+            v.seals |= F_SEAL_EXEC;
+        }
+        // NOEXEC_SEAL births mode 0666 (exec stripped), plain 0777.
+        let birth_mode = if flags & MFD_NOEXEC_SEAL != 0 {
+            0o100666
+        } else {
+            0o100777
+        };
+        vfile_stamp(v, birth_mode, 0);
     }
     // Mint the OFD + fd slot — the fd_open tail, minus path lookup.
     let Some(t) = cur_mut() else { return EBADF };
@@ -38895,19 +39044,28 @@ fn memfd_mint_ofd(
     fi as u64
 }
 
-/// memfd_secret(flags): an anonymous secret-backed file — the same
-/// unlinked O_RDWR Ram inode memfd_create mints, minus the name
-/// label and opt-in sealing (Linux secretmem implements no seals;
-/// born with F_SEAL_SEAL so F_ADD_SEALS can't attach one either).
-/// "Secret" means no kernel page-table alias and hibernation-out
-/// upstream; our RAM fs never aliases file bytes into kernel maps
-/// to begin with, so the distinction is documentary. flags must be
+/// memfd_secret(flags): an anonymous secretmem file — a distinct
+/// inode kind from memfd_create, NOT a memfd in disguise. Upstream
+/// (mm/secremem.c, host-verified on 7.0): mode 0600, fd link
+/// "/secretmem (deleted)", no seals API at all (F_ADD/GET_SEALS
+/// EINVAL), no read/write path (no read_iter/write_iter — EINVAL,
+/// even at len 0), no positioned I/O or lseek (no llseek — ESPIPE),
+/// ftruncate only ever grows (same-size and shrink EINVAL),
+/// no fallocate op (EOPNOTSUPP), readahead/sendfile/splice from it
+/// EINVAL, and mmap only as MAP_SHARED — MAP_PRIVATE EINVAL,
+/// PROT_EXEC EPERM in either form. The MAP_SHARED mapping itself
+/// is Rustux's honest ENODEV: no file writeback exists to back a
+/// shared file mapping (the same refusal every file-backed
+/// MAP_SHARED gets). "Secret" means no kernel page-table alias
+/// and hibernation-out upstream; our RAM fs never aliases file
+/// bytes into kernel maps to begin with, so the distinction is
+/// the closed I/O surface above, not the backing. flags must be
 /// 0 — Linux EINVALs nonzero since none is defined yet.
 pub fn fd_memfd_secret(flags: u64) -> u64 {
     if flags != 0 {
         return EINVAL;
     }
-    let i = vfile_create_anon(b"memfd_secret:");
+    let i = vfile_create_anon(b"secretmem");
     if (i as i64) < 0 {
         return i;
     }
@@ -38915,9 +39073,8 @@ pub fn fd_memfd_secret(flags: u64) -> u64 {
     {
         let Some(v) = vfile(i) else { return EBADF };
         v.unlinked = true;
-        v.memfd = true;
-        v.seals = F_SEAL_SEAL;
-        vfile_stamp(v, 0o100777, 0);
+        v.secret = true;
+        vfile_stamp(v, 0o100600, 0);
     }
     let Some(t) = cur_mut() else { return EBADF };
     memfd_mint_ofd(t, LL_MASK_ALL, i, false, 2, false)
@@ -39769,6 +39926,7 @@ pub fn fs_linkat(old: &[u8], new: &[u8], flags: u64) -> u64 {
         ctime_ns: 0,
         seals: 0,
         memfd: false,
+        secret: false,
         gen: vgen(), // aliases never mint handles (vfile_real wins)
                      // — stamped anyway so the field is never 0
     };
@@ -40251,6 +40409,11 @@ pub fn fd_ftruncate(fd: u64, len: u64) -> u64 {
     {
         return EPERM_;
     }
+    // secretmem only ever grows: shrink and same-size truncate are
+    // EINVAL upstream (host-verified on both).
+    if v.secret && len <= v.len as u64 {
+        return EINVAL;
+    }
     let mut nm = [0u8; 128];
     nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
     let r = vfile_truncate(v, len);
@@ -40277,6 +40440,9 @@ fn chmod_obj(p: &[u8], mode: u64) -> u64 {
         let cuid = cur_mut().map_or(0, |t| t.uid);
         if cuid != 0 && cuid != v.uid {
             return (-1i64) as u64; // EPERM — owner or CAP_FOWNER
+        }
+        if memfd_exec_seal_blocks(v, mode) {
+            return (-1i64) as u64; // EPERM — F_SEAL_EXEC (CVE-2026-99579)
         }
         v.mode = (mode & 0o7777) as u16;
         v.ctime = s;
@@ -40337,6 +40503,9 @@ pub fn fd_chmod(fd: u64, mode: u64) -> u64 {
             }
             if t.uid != 0 && t.uid != v.uid {
                 return (-1i64) as u64; // EPERM — owner or CAP_FOWNER
+            }
+            if memfd_exec_seal_blocks(v, mode) {
+                return (-1i64) as u64; // EPERM — F_SEAL_EXEC (CVE-2026-99579)
             }
             v.mode = (mode & 0o7777) as u16;
             v.ctime = s;
@@ -40799,6 +40968,9 @@ pub fn fd_lseek(fd: u64, off: i64, whence: u64) -> u64 {
         // window; Linux's mem_lseek is fixed-sizeless too).
         FdKind::ProcMem(_) => 0,
         FdKind::Ram(i) => match vfile(*i) {
+            // secretmem is unseekable upstream (no llseek) — ESPIPE
+            // (host-verified), for every whence.
+            Some(v) if v.secret => return ESPIPE,
             Some(v) => v.len,
             None => return EBADF,
         },
@@ -40871,6 +41043,9 @@ pub fn fd_pread(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
         FdKind::File(d) => (d.as_ptr(), d.len()),
         FdKind::Proc { buf, len, .. } => (*buf as *const u8, *len),
         FdKind::Ram(i) => match vfile(*i) {
+            // secretmem is unseekable upstream (no llseek) — pread
+            // answers ESPIPE (host-verified).
+            Some(v) if v.secret => return ESPIPE_,
             Some(v) => (v.data as *const u8, v.len),
             None => return EBADF,
         },
@@ -40919,10 +41094,15 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
         }
         FdKind::Ram(i) => {
             let i = *i;
+            let Some(v) = vfile(i) else { return EBADF };
+            // secretmem is unseekable upstream — pwrite answers
+            // ESPIPE (host-verified), before the len==0 no-op.
+            if v.secret {
+                return ESPIPE_;
+            }
             if len == 0 {
                 return 0;
             }
-            let Some(v) = vfile(i) else { return EBADF };
             let Some(need) = (pos as usize).checked_add(len as usize) else {
                 return EINVAL;
             };
@@ -41624,14 +41804,18 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             let Some(v) = vfile(vfile_real(i)) else {
                 return EBADF;
             };
-            // Seals are a memfd-only API — every other fd EINVALs.
+            // Seals are a memfd-only API — every other fd EINVALs
+            // (a secretmem inode included: upstream implements no
+            // seals on it, so it EINVALs rather than answering
+            // F_SEAL_SEAL/EPERM like a born-sealed memfd).
             if !v.memfd
                 || arg
                     & !(F_SEAL_SEAL
                         | F_SEAL_SHRINK
                         | F_SEAL_GROW
                         | F_SEAL_WRITE
-                        | F_SEAL_FUTURE_WRITE) as u64
+                        | F_SEAL_FUTURE_WRITE
+                        | F_SEAL_EXEC) as u64
                     != 0
             {
                 return EINVAL;
@@ -41639,7 +41823,16 @@ pub fn sys_fcntl(ctx: &UCtx, fd: u64, cmd: u64, arg: u64) -> u64 {
             if v.seals & F_SEAL_SEAL != 0 {
                 return EPERM_;
             }
-            v.seals |= arg as u8;
+            // F_SEAL_EXEC drags SHRINK|GROW|WRITE|FUTURE_WRITE with
+            // it (host-verified: ADD(EXEC) alone lands seals 0x3e —
+            // CVE-2026-63952's implied-seal order). MFD_NOEXEC_SEAL
+            // at creation sets EXEC alone (0x20); only the fcntl
+            // path implies the rest.
+            let mut add = arg as u8;
+            if add & F_SEAL_EXEC != 0 {
+                add |= F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE;
+            }
+            v.seals |= add;
             0
         }
         F_GET_SEALS => {
