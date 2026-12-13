@@ -184,6 +184,23 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   gate 3 (if it persists with disks found, investigate; if gone,
   it was wait/timing-related).
 
+## Kernel gate 3 (2026-12-13 ~02:31–02:41 -03) — FAILED, COMRESET not enough either
+
+- Same slot 1 hold. klib 353/353, clippy RC=0 (touched lines clean),
+  make build RC=0. make run: `boot test: PASS (qemu exit 33)`,
+  161 tasks, **frames 171831 -> 171831 zero leak** (gate-2 1-frame
+  leak gone — timing-related, not a real leak). Guest time 117 s.
+- Boot log still `ahci: 0 disk(s)`; blktest still 16, sgtest 5.
+  Residuals vary run to run (iotest 1→0, mntnstest 1→0, pgtest 3→1)
+  — flakes, not this rung. dpkgtest 6 (documented flake).
+- STOP guessing: three hypotheses (no wait / passive wait / COMRESET)
+  all failed, so the failing stage is unknown — the log cannot tell
+  "no link" from "detach failed" from "identify failed". Next step
+  is TEMPORARY per-port diagnostics in `ahci::init` (DBG printks:
+  PI, per-port detach result + SSTATUS before link-up, SSTATUS +
+  SIG after, identify ok/FAILED), one diagnostic gate, then remove
+  them before the final commit.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
