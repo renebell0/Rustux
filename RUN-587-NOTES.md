@@ -94,6 +94,69 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
     both blocked on the green kernel gate.
 - RAM at gate start: ~3.8 GB available.
 
+## Kernel gate 1 (2026-12-13 ~02:00–02:13 -03) — FAILED, root cause found, fix in progress
+
+- Lock attempt 7 (this session): acquire started ~01:08 -03 (killed by a
+  runtime restart ~01:12, restarted ~01:12), slot 1 acquired ~02:00 -03
+  (RAM 2439 MB; run-613 released 01:37, run-612 took slot 1, run-610
+  held slot 2 the whole time). MEMORY-JANITOR before the gate: 2326 MB
+  → 3 GB pressure → 3403 MB after.
+- klib: **353 passed, 0 failed** (9/9 ahci_parse). clippy first run
+  RC=101 — NOT a code failure: `cargo clippy` ran before `make build`,
+  so the generated `vdso.so` / `ext2_test.img` / `hello.elf` did not
+  exist yet (3 `couldn't read` errors). Re-run after `make build`:
+  **RC=0**; 211 warnings total, all pre-existing in untouched code
+  (klib bitmap.rs 14, nv-rs-core 96, kernel 98); touched lines clean —
+  ahci.rs and ahci_parse.rs zero warnings, user.rs rung hunk is lines
+  19411–19448 and no warning falls in it (nearest 18601 / 19845).
+- make build: RC=0. make run: `boot test: PASS (qemu exit 33)`,
+  161 tasks, **frames 171831 -> 171831 zero leak**, RUN_RC=0.
+- BUT blktest: **16 failures**, exit(16) — the rung's own test:
+  - Rung-owned (5): `fstat S_IFBLK 8:0`, `HDIO_GET_IDENTITY`,
+    `identify model non-blank`, `identify LBA48 supported`,
+    `identify LBA48 == size`.
+  - Same root cause (4): `open sdb`, `open sdb1` (blktest) +
+    sgtest 5 failures (open /dev/sdb, SG_IO, open /dev/sdb1).
+  - Same root cause (7): CD ioctls — LOCKDOOR 1/0, READTOCHDR,
+    READTOCENTRY track1/leadout, leadout lba sane, READMODE1
+    sector16, PVD CD001 magic, TOCENTRY null EFAULT.
+  - Residuals (not this rung — see below): iotest 1, dpkgtest 6
+    (documented flake, parked), mntnstest 1, pgtest 3.
+- Root cause (verified in code + boot log, not guessed): boot log
+  `ahci: CAP 0xc0141f05 6 ports 32 slots sss=false ...` then
+  `ahci: 0 disk(s) on 0x810c4000`. The rung's new `hba_reset()`
+  (GHC.HR, added this rung; pre-rung init on 03994eb had no reset)
+  drops every PHY link, and init read PxSSTS DET immediately after
+  with no wait (the link-up wait only ran when CAP.SSS, false here)
+  → DET != 3 on every port → all ports skipped as empty → NDISKS=0,
+  ATAPI_PORT unset. Downstream cascade, all deterministic from
+  NDISKS=0: /dev mint (`ata::sectors()==0` → AHCI branch mints
+  nothing) leaves the virtio-scsi disk minted as /dev/sda (major
+  65:0, sdbase=0) — so blktest's sda reads hit the scsi disk (hence
+  BLKGETSIZE64/pread/pwrite all ok on the wrong disk), fstat 8:0
+  fails, no /dev/sdb exists, HDIO answers nothing (identify_data
+  false), atapi_cmd false → all CD ioctls fail.
+- Docs read for the fix (Ale's docs-first rule):
+  - AHCI 1.3.1 §10.4.3 (HBA reset: GHC.HR self-clears within 1 s;
+    reset re-initializes the HBA including port state machines) and
+    §10.3.2 (staggered spin-up / SUD); §3.3.7/§6.2.2.1 CLO already
+    recorded above.
+  - Linux v7.4-rc3 (~/linux-ref, the C original): `ahci_reset_controller`
+    (drivers/ata/libahci.c:984 — set HOST_RESET, poll to clear ≤1 s,
+    re-enable AHCI, restore registers); port probing never trusts DET
+    immediately after a reset — it goes through `ahci_hardreset` →
+    `sata_link_hardreset` → `sata_link_debounce`
+    (drivers/ata/libata-sata.c:235 — "Make sure SStatus reaches stable
+    state, determined by holding the same value where DET is not 1 for
+    @duration polled every @interval, before @timeout").
+  - What must happen: after the HBA reset, wait boundedly for
+    PxSSTS DET==3 on every implemented port before the DET check;
+    SUD stays SSS-only. Fix: hoist the link-up wait out of the
+    `if capi.sss` branch in `ahci::init` (same 2,000,000-spin bound
+    already used by `port_comreset` for the same DET==3 wait).
+- Fix committed as a separate commit on rung/ahci-conformance (see
+  git log); re-gate pending on the same slot 1 hold.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
