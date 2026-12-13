@@ -191,25 +191,8 @@ Every rung is also security-reviewed: a scoped audit of the diff plus a
 check of that subsystem's published kernel CVEs — each gets a written
 verdict in [docs/cve-matrix.md](docs/cve-matrix.md) (structurally
 absent, explicitly mitigated, or a documented divergence), gathered
-into a flat ledger of 846 unique CVEs so far.
-into a flat ledger of 844 unique CVEs so far.
->>>>>>> pw34
-into a flat ledger of 847 unique CVEs so far.
->>>>>>> pw25
->>>>>>> pw38
-into a flat ledger of 843 unique CVEs so far.
->>>>>>> pw40
-into a flat ledger of 850 unique CVEs so far.
->>>>>>> pw30
->>>>>>> pw33
-into a flat ledger of 845 unique CVEs so far.
->>>>>>> pw28
-into a flat ledger of 848 unique CVEs so far.
->>>>>>> pw21
->>>>>>> pw11
+into a flat ledger of 889 unique CVEs so far.
 
-into a flat ledger of 843 unique CVEs so far.
->>>>>>> pw39
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
 Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Dual-stack (run-641) adds v4-mapped addresses (`::ffff:a.b.c.d`) with `IPV6_V6ONLY` (default 0, Linux default) over the IPv4 transport, proved by `dual6test`. Still missing: automatic SMP load
@@ -225,7 +208,6 @@ automatically; run-584 now measures the imbalance — real `/proc/loadavg`,
 `sysinfo` loads, and a `/proc/sched_load` feed with the busiest/idle cpus
 and a migratable count — so the balancer has numbers to consume;
 per-CPU runqueues are still absent), in-kernel
->>>>>>> pw25
 filesystem writes
 (ext2/ext3/ext4 are read paths; installs write disk from a userspace
 mke2, and the installed root rehydrates into a RAM overlay — nothing
@@ -314,29 +296,12 @@ GNU bash and native `.exe` tasks in five days:
 | **Dec 10** | **seq_buf closes its skipped trio.** **run-581** ports the three functions the lib/seq_buf.c port skipped: `seq_buf_print_seq` (a minimal `seq_file` sink model with upstream's verbatim `seq_write`, strict `<` — an exact fill overflows), `seq_buf_path` (a `d_path` model that places the resolved path end-anchored in the tail, plus verbatim `seq_mangle_path` octal escaping), and `seq_buf_bprintf` (`vbin_printf`/`bstr_printf` following upstream's binary-arg layout, rendered through the interim mini-printer) — six wrappers in the bridge, `Arg::Null` rendering `(null)` for `%s`, and klib adoption (`SeqFile`, `SeqBuf::print_seq`/`path`/`bprintf`, `fmt::vbin_printf`/`bstr_printf`) with ten new tests mirroring the C selftest. Gate and `make run` still pending: the build lock stayed with another rung for the whole session. |
 | **Dec 7** | **Tasks get real cpu affinity — and APs get real preemption.** **run-558** turns the hard cpu pin into `Task.cpu_mask` — Linux's `cpus_allowed` — with working `sched_setaffinity`/`sched_getaffinity` (+ i386 variants) in upstream errno order, a caller-uid permission check, and lazy migration (a running task finishes on a disallowed cpu until it blocks; the next pick honors the mask, and masked APs get kicked so a Runnable steal is immediate). AP-resident tasks get real timer ticks too — a full-frame LAPIC tick path (`ap_tick`) that bills utime, snapshots the context, delivers pending signals (a fatal one kills under the tick), and round-robins under the BKL — before this, an AP task that never syscall'd was unpreemptible and its signals never arrived. The rung also flushed two latent bugs SMP timing exposed: cpu0's boot spawn/launch/reap paths touched the shared task table and kalloc with no lock while APs scanned it under the BKL (torn ~1KB Task reads — the mass spawn/crash wave), and `sched_launch` had fallen through into `kframe_yield` since long before SMP, panicking the first time an AP reaped slot 0 before cpu0 launched. `migtest` proves the mask model end-to-end; `cputest` stays green pinned on cpu 1. Follow-up **run-558b** fixed the intermittent end-of-run frame leak CI caught: `fork()` built the child as a function-local `Task` through the whole eager mm copy, so a surgeon kill abandoning the syscall frame mid-copy evaporated the half-built page-table hierarchy — unreachable by any teardown. The child now inserts into the task table before the copy in a non-schedulable `Forking` state (the copy runs atomic under the BKL — yield-window scan visibility corrupted in validation), and a dying parent's exit bookkeeping sweeps mid-construction children with the exact inverse of construction. Null-hypothesis HEAD leaks in 3/5 runs; the fixed build is zero-leak across all completions. **run-559** fixes the RustuxOS kernel panic (`fdt` index FDI_NONE) that killed every desktop boot a second after init spawned its children — end-of-run semantics declared a poll-blocked init "over", `reap_all` reaped it still-visible, and the unix-socket OFD close's `wake_pollers` rescanned the half-reaped task; `launch()` had the twin hole, treating an AP-claimed spawn as "no runnable" and reaping it mid-execution on another cpu. `reap_all` now removes the task before release, poll waits count terminal only when nothing external can wake them (deadline/timerfd/evdev/IRQ-fed OFDs revive), and `launch` idles like `block_switch` instead of returning early — the idle ppoll desktop now stays alive and `make run` still terminates on its stdin-bound shells. **run-560** raises the SysV shm ceiling for the RustuxOS VMO redesign — the direct x86_64 nrs (shmget=29/shmat=30/shmctl=31/shmdt=67, full-u64 shmat) were wired since run-307, so the real gap was limits: 256 segments (the u8 slot-index bound), 64 VMAs per task, 16 MiB per segment — one 1280x800x4 window buffer now fits a single sysv segment. |
 | **Dec 7** | **Tasks get real cpu affinity — and APs get real preemption.** **run-558** turns the hard cpu pin into `Task.cpu_mask` — Linux's `cpus_allowed` — with working `sched_setaffinity`/`sched_getaffinity` (+ i386 variants) in upstream errno order, a caller-uid permission check, and lazy migration (a running task finishes on a disallowed cpu until it blocks; the next pick honors the mask, and masked APs get kicked so a Runnable steal is immediate). AP-resident tasks get real timer ticks too — a full-frame LAPIC tick path (`ap_tick`) that bills utime, snapshots the context, delivers pending signals (a fatal one kills under the tick), and round-robins under the BKL — before this, an AP task that never syscall'd was unpreemptible and its signals never arrived. The rung also flushed two latent bugs SMP timing exposed: cpu0's boot spawn/launch/reap paths touched the shared task table and kalloc with no lock while APs scanned it under the BKL (torn ~1KB Task reads — the mass spawn/crash wave), and `sched_launch` had fallen through into `kframe_yield` since long before SMP, panicking the first time an AP reaped slot 0 before cpu0 launched. `migtest` proves the mask model end-to-end; `cputest` stays green pinned on cpu 1. Follow-up **run-558b** fixed the intermittent end-of-run frame leak CI caught: `fork()` built the child as a function-local `Task` through the whole eager mm copy, so a surgeon kill abandoning the syscall frame mid-copy evaporated the half-built page-table hierarchy — unreachable by any teardown. The child now inserts into the task table before the copy in a non-schedulable `Forking` state (the copy runs atomic under the BKL — yield-window scan visibility corrupted in validation), and a dying parent's exit bookkeeping sweeps mid-construction children with the exact inverse of construction. Null-hypothesis HEAD leaks in 3/5 runs; the fixed build is zero-leak across all completions. **run-559** fixes the RustuxOS kernel panic (`fdt` index FDI_NONE) that killed every desktop boot a second after init spawned its children — end-of-run semantics declared a poll-blocked init "over", `reap_all` reaped it still-visible, and the unix-socket OFD close's `wake_pollers` rescanned the half-reaped task; `launch()` had the twin hole, treating an AP-claimed spawn as "no runnable" and reaping it mid-execution on another cpu. `reap_all` now removes the task before release, poll waits count terminal only when nothing external can wake them (deadline/timerfd/evdev/IRQ-fed OFDs revive), and `launch` idles like `block_switch` instead of returning early — the idle ppoll desktop now stays alive and `make run` still terminates on its stdin-bound shells. **run-560** raises the SysV shm ceiling for the RustuxOS VMO redesign — the direct x86_64 nrs (shmget=29/shmat=30/shmctl=31/shmdt=67, full-u64 shmat) were wired since run-307, so the real gap was limits: 256 segments (the u8 slot-index bound), 64 VMAs per task, 16 MiB per segment — one 1280x800x4 window buffer now fits a single sysv segment. **run-573** hardens `memfd_secret` + `mseal`: `F_SEAL_EXEC` lands (`MFD_EXEC`/`MFD_NOEXEC_SEAL`, NOEXEC_SEAL births seals `0x20` + mode `0666`, ADD EXEC implies all four seals `0x3e`), `memfd_secret` becomes a true secretmem inode (mode `0600`, host-verified errno gates on every I/O path), `mseal` over unmapped memory is `ENOMEM`, `madvise` honors the sealed-range rule, and `chmod`/`fchmod` refuse any exec-bit change while `F_SEAL_EXEC` stands (CVE-2026-99579, fixed in-run) — port record/diff 252/252, `memfdtest` + `msltest` 0 failures in-guest; `make run` exit 33 still pending (nettest wedged on a slirp-DNS timeout in base code, environmental). |
->>>>>>> pw36
 | **Dec 10** | **CI boot job: two red runs on main, two root causes, fixed in-repo (run-603).** The audit (live GitHub API) shows the four other CI jobs green in both failing runs — only `QEMU boot test (make run)` fails. Run-559 exited 33 with a green suite, yet the boot job failed: the end-of-run summary lines never reached the serial log, dropped by the lossy printk ring (4 KiB text, 64 descriptors) in the final exit burst — so the summary (`tasks:`/`leakprobe:`/`log:`) now writes straight to the console via a new `log::emit_direct`/`kdirect!` (same timestamp stamp, same safety profile as the drain), keeping the CI greps byte-identical. Run-560 hung outright: nettest fell into a timeout-less `recvfrom()` after its DNS poll failed, parking the suite forever — it now returns its failure count instead, and `make run` wraps QEMU in `timeout 900` so a hung guest fails fast locally too. The boot job uploads `boot.log` on failure. No RISC-V/LoongArch/TDX matrix exists in the repo (five x86-64-only jobs, no `strategy.matrix`; the kernel targets `x86_64-unknown-uefi` only) — those arches are a porting program, not a CI fix. Gate pending (build lock + RAM): local `cargo test`/clippy/build/`make run` and the verification PR. |
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 846 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 844 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw34
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 847 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw25
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 889 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 | **Dec 10** | **e1000 TX/RX DMA + MSI-X conformance (run-585).** The driver already worked, so the rung checked it against the Intel 82574 datasheet rev 3.3 and fixed what it found: `tx_once` rewrote TDH=0 on every frame with the transmitter enabled (§10.2.6.7 — now TCTL.EN is cleared first), `rx_init` rewrote the RX base on every selftest with the receiver enabled (§10.2.5.8 — now programmed once), RCTL gains SECRC (FCS stripped, §10.2.5.1), IVAR gains the Other-cause entry (§10.2.4.9), TXDCTL bit 22 is set (§10.2.6.11), and every RX repost goes through a fenced `rx_repost`. The port records 531 cases against the datasheet-derived C reference with diff 531/531 and gate PASSED; `e1kctest` proves the wire effects from userspace (TX DMA deltas, RX at boot, MSI-X on vector 243). Kernel gate (`make run`, clippy, klib) pending on the build lock. |
->>>>>>> pw38
 | **Dec 10** | **AHCI/SATA conformity (run-587, rung 91).** The AHCI driver gets its spec pass: best-effort GHC.HR HBA reset + BOHC BIOS/OS handoff before programming ports, CAP.SSS staggered spin-up (PxCMD.SUD + link-up wait), u64 sector counts (the old u32 table read every disk over 2 TiB as 0 sectors), one COMRESET + retry per failed command, and the IDENTIFY page kept per disk behind HDIO_GET_IDENTITY (0x030d) on whole-disk sd nodes. The pure model lives in `klib/src/ahci_parse.rs` and is proven against an independent C reference in `ports/ahci/` (record 224, diff 224/224, gate passed); blktest gains a real `/dev/sda` section (DMA roundtrip, size trio, HDIO model/LBA48 agreement). NCQ, port multipliers and MSI stay out of scope — single-slot polled DMA by design. |
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 843 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw39
 | **Dec 10** | **evdev conformance (run-591, rung 94).** virtio input → evdev closes the gaps the survey found: stamped `EV_SYN`-terminated packets, live key/LED/repeat state, the full ioctl set (`EVIOCGVERSION`/`ID`/`NAME`/`REP`/`KEYCODE`/`KEY`/`LED`/`SW`/`PROP`/`BIT`/`ABS`/`FF`/`GRAB`/`CLOCKID`), real `FIONREAD`, `write()` event injection, and virtio config reads for the device name/id/capabilities (the old name select `0x08` read empty — the right one is `0x01`). New `evtest` C test plus an independent Python-model-vs-C-reference port (`ports/evdev/`, diff 470/470). Audit caught a real bug pre-gate: the LED state was a `u8` while `LED_MAX` is `0x0f`. |
->>>>>>> pw40
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 850 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw30
->>>>>>> pw33
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 845 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw28
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 848 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
->>>>>>> pw21
 | **Dec 10** | **AF_INET6 goes dual-stack.** **run-600** wires the socket family: `socket(AF_INET6)` with IPv4-mapped addresses (`::ffff:a.b.c.d`, `::`, `::1`) riding the IPv4 transport, `IPV6_V6ONLY` (default 0) refusing mapped addresses when set, `sockaddr_in6` on bind/connect/sendto/recvfrom/getsockname/getpeername/accept, and accepted TCP children inheriting the listener's dual-stack shape — pure-v6 loopback/link-local now work over the wire (run-639/640 merged); only global-unicast pure-v6 has no route (`ENETUNREACH`). `dual6test` proves it end to end over loopback; the pure-logic port (`ports/dual-stack/`) diffs 288/288 against its C reference and Python oracle (gate PASSED). Kernel gate green after the 2026-12-12 rebase onto 03994eb: klib 344/344, clippy 0 in diff, `make build` exit 0, `make run` PASS (exit 33), `dual6test` 64/64 ok, `inet6test`/`udp6test` exit(0), zero frame leak. |
->>>>>>> pw11
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |
@@ -360,77 +325,23 @@ GNU bash and native `.exe` tasks in five days:
 
 | **Dec 12** | **SysV shm gains its SHMALL total cap (run-582).** run-560 raised the per-segment ceilings but left no system-wide total: one task could mint 256×16 MiB (~1M pages) and starve the buddy allocator. `SHMALL_PAGES = 65536` (256 MiB) now caps every shared page — SysV segments and `MAP_SHARED` anon alike — with `shmget` past it failing `ENOSPC` (upstream `newseg`'s errno) and the mmap path `ENOMEM`; `shmctl` gains `IPC_INFO` (shminfo incl. shmall) and `SHM_INFO` (used_ids/shm_tot), both answered before id resolution and returning `max_idx`. Deliberate divergence from upstream, documented in code: Linux counts only SysV pages in shmall/shm_tot, Rustux counts all shared pages, matching the `nr_shmem` discipline — otherwise the anon mint bypasses the ceiling. `shmtest` proves the cap by filling from the live baseline (the suite runs tests in parallel, so no empty-table assumption) and draining back to minting. |
 | **Dec 12** | **The surgeontest fuzz flake is fixed at its root — and the wedge that blocked it is gone (run-636).** The cross-site fuzz scan drain waited on a fixed 180 s budget for a simultaneous lull across all ~157 suite tasks; under shared-TCG host load the stretched suite tail outlasted it, the site table stayed empty and patch(0) failed EINVAL (0 sites) while the scanner correctly kept refusing EAGAIN — bimodal 0-or-256 across ~30 runs, never partial. The drain is now progress-based (`kernel/user/surgeontest.c` only): it polls /proc every iteration and keeps waiting while siblings keep exiting, giving up only after 120 s guest with no task exiting — the livepatch consistency model (wait or cancel, never force), with unbuffered stdout and a patch-errno printf as permanent diagnostics. The two earlier 0-site gate failures were proven by a per-iteration diagnostic to be a kernel printk/log wedge (log frozen at `[ 11.230]`, 10 pid lines vs ~1666 healthy, /proc and the reaper alive) — exactly what the run-638 printk-wedge fix addresses, merged as PR #8 into the `03994eb` base this gate rebases onto. Gate3 on `03994eb`: klib 344/344, clippy exit 0, `make run` x3 PASS (exit 33, 256 sites, 256 clean, 0 failures each; frames 171823 -> 172110 / 171823 / 171822 — the 287-frame run-1 outlier did not reproduce). Residuals are base flakes outside the surface (SMP spread, an 8-line userfaultfd family in run 2 only, one acct line in run 3). The sweep records 4 new ftrace/tracing-race CVEs as N/A by construction; the ledger climbs 842 → 845. |
->>>>>>> prwork-19
 
-## Acknowledgements
-- **Linus Torvalds** — for the Linux kernel itself
-  ([torvalds/linux](https://github.com/torvalds/linux)), the reference this
-  project reimplements unit by unit.
-- **[@erkamyaman_ng](https://x.com/erkamyaman_ng)** — for
-  [rust-anything](https://github.com/erkamyaman/rust-anything), the
-  record/diff/gate porting toolchain that drives every verified port here.
-## Layout
-- `kernel/` — the kernel itself; a `#![no_std]` UEFI application today
-- `ports/` — per-unit work areas: extracted C harness + the verified Rust crate
-- `docs/` — [kernel-map.md](docs/kernel-map.md) (subsystem inventory),
-  [roadmap.md](docs/roadmap.md) (port order),
-  [cve-matrix.md](docs/cve-matrix.md) (per-rung CVE rationale),
-  [cves-addressed.md](docs/cves-addressed.md) (flat ledger of every CVE
-  checked and protected against — regenerated by
-  [tools/cve-ledger.py](tools/cve-ledger.py))
-- [HANDOVER.md](HANDOVER.md) — per-rung continuation notes + ABI matrix
-- `test/zorin/` — real-OS acceptance fixtures + ladder (see `test/zorin/README.md`)
-## Build & test (Ubuntu 24.04 / Zorin OS 18.1)
-Verified on Zorin OS 18.1 (Ubuntu 24.04 base) with gcc 13.3, QEMU 8.2.2 + OVMF,
-cargo 1.100 via rustup:
-```sh
-rustup target add x86_64-unknown-uefi
-sudo apt install qemu-system-x86 ovmf mtools gcc make
-cargo test -p klib   # 327 unit tests for the ported klib modules
-make run             # builds kernel.efi -> esp.img, boots under OVMF in QEMU;
-                     # PASS when the kernel exits QEMU with status 33
-make run-bash        # solo image: an interactive -bash login shell on
-                     # the serial console — type into the terminal
-make run-apt         # real apt-get update + install hello-traditional
-                     # over slirp; dpkg unpacks under a kernel pty
-make run-iso         # builds rustux-demo.iso, installs it to target.img
-                     # in one QEMU session, then boots the installed disk
-./boot-demo.sh iso   # same ISO demo with a visible QEMU window
-make run-ttout       # solo image: the TOSTOP/SIGTTOU write-gate test
-                     # (must own the machine; see HANDOVER run-91)
-```
-The kernel prints its boot proofs to COM1 and to a GOP framebuffer text
-console (VGA 8x16 font from `lib/fonts/font_8x16.c`), runs its NIC
-datapath and protocol self-tests live (ARP round-trip, IPv4 ping against
-QEMU slirp, MSI-X receive interrupt), then exits via `isa-debug-exit` —
-a `-display gtk` QEMU window shows the boot logo and the kernel's own
-console output.
-Rustux is GPL-2.0-only (`LICENSE`): its ported units are derivative
-works of GPL-2.0-only kernel code.
 | **Dec 9-10 (team wave 2)** | **TCP over IPv6 gets its wire path (rung 12, run-569 retoma).** While rung 01 wires the `AF_INET6` socket family, this rung lands the wire underneath it: `build_tcp6` (Eth+IPv6+TCP, RFC 8200 pseudo-header checksum, zero transmits as all-ones), `tcp_tx6` with NDP-gated `route_mac6` and an 8-entry neighbor cache, `ip6_demux` (TCP arm + NS→NA with hop-255 enforcement) wired into the live ring, the loopback drain and the virtio path, plus a `tcp6_selftest` (NDP + full handshake + data + FIN, two connections) and the `tcp_rx6` integration seam where the socket state machine plugs in. Proof is a host record/diff harness: an independent RFC reference builder vs the real `net.rs`, 10/10 frames byte-exact (re-verified in the retoma). Gate run-569 (with the build lock): `make build` exit 0, clippy exit 0 in both modes (100/100 warnings, 0 in the rung's own lines), `cargo test -p klib` 331/331 PASS, fmt clean in the rung's own lines (e1000.rs back to the 87-hunk baseline after the retoma fixed 34 new hunks), plus two real fixes found in review — a live-NS drop in `ip6_demux` (NS arrives at the solicited-node multicast, never unicast) and 4 clippy warnings in rung lines. Run-639 gate green: `make run` PASS (qemu exit 33, 157 tasks, frames 171856 -> 171856 zero leak); record/diff 10/10; clippy/klib/fmt clean. Still open: the in-guest `tcp6_selftest` (needs the manual two-guest demo setup with role MACs) and the formal rust-anything port gate (no `~/linux-ref`); `make run-demo` itself panics on a pre-existing base bug (nv_msix selftest: no NVMe device in the demo QEMU line). |
 | **Dec 10** | **io_uring goes async (run-562).** The synchronous motor (Nov 27) gains a real async completion engine: ops that would block park their SQE copy in a bounded per-ring in-flight queue (8 slots, `-EAGAIN` past it) instead of parking the submitting task; a `wake_pollers` retry sweep completes parked pipe READ/WRITE and POLL_ADD when fd state changes, the tick fires parked TIMEOUTs (`-ETIME`), and `io_uring_enter` with `GETEVENTS` blocks until `min_complete` CQEs land — with real `POLL_REMOVE`/`ASYNC_CANCEL` (cancelled ops complete `-ECANCELED`, unknown targets answer `-ENOENT`), with a `TIMEOUT_REMOVE` that finds parked timeouts, and the merged 44-op `REGISTER_PROBE` table from run-596. Six new `urtest` sub-tests cover parked read/poll, cancel, poll-remove, timeout + `GETEVENTS`, and a cross-task fork wake. |
 | **Dec 10** | **The lib/rbtree port closes its thin surface.** run-578 (rung 64) lands the remainder named in the roadmap: `rbtree_postorder_for_each_entry_safe` / `rb_entry_safe`, `RB_EMPTY_ROOT`, and multi-field `RB_DECLARE_CALLBACKS` (max + sum over the subtree) — 2122/2122 differential cases, gate passed, klib 333/333. The scoped audit caught one real bug pre-build (a `tidx()` applied to an entry pointer, fixed with a dedicated `teidx()`); the sweep adds CVE-2026-74344 (BPF rbtree teardown UAF) and CVE-2026-139280 (nft_set_rbtree range-completion UAF), both consumer-side, taking the ledger to 844 unique CVEs. `make run` stays pending on RAM (1.172 GB available vs the 1.5 GB threshold). |
->>>>>>> prwork-39
->>>>>>> pw39
 | **Dec 10** | **USB gets its host controller.** **run-592** brings up xHCI (rung 27): PCI class-code probe, dword-only capability reads (byte reads decode a phantom controller on QEMU — the first bring-up attempt hit exactly that), stop+reset, CONFIG/DCBAAP/CRCR/ERST-ERDP programming, and a live ring proof on QEMU's `qemu-xhci` — No-Op plus Enable Slot (slot 1) plus Disable Slot, all completing with code 1, zero stray events. MSI-X vector 0 lands on `IRQ_XHCI` (0xf9 — the UART rung took 0xf8 during the rebase); the receive-path proof reads 0 IRQs on QEMU while the poll path always delivers the completion, so it is recorded as a follow-up, not a gate. |
 | **Dec 10** | **CVE ledger validation (run-604, rung 80).** The ledger's open `needs_validation` items get closed against code and upstream evidence: the run-557 stale-pty termios fallback is confirmed real and fixed in-tree (dead pty ends now fail closed with ENOTTY instead of rewriting the live console's termios); setaffinity's cred check, the fork/clone_vm slab-ref and shm-pin balance, the NVMe reset race (unreachable under the BKL), and the sched `to_ratio` u64 wrap are all verified upstream-exact or not-reachable; evdev's FF ENOSYS and QEMU ID_DEVID branches check out, while its oversized-buffer return values are a confirmed cosmetic divergence with a fix spec for rung 94; the cpio 070702 CRC is proven against an independent foreign producer; and the ext-write CVE classes are swept — CVE-2026-92499 covered in all three dir walks, the extent CVEs n/a, the do_split alias class mapped to a fix spec for rung 02. Seven items stay open, blocked on live boot or the owning rung. No build this rung: the build lock stayed contended and RAM stayed under the `make run` threshold, so the pty fix awaits compilation. |
->>>>>>> prwork-33
->>>>>>> pw33
 | **Dec 10** | **The ext3 journal motor lands.** **run-621** writes the full JBD2 engine (`kernel/src/jbd2.rs`: superblock parse/write, `format`, transactions with `begin`/`append`/`revoke`/`commit`/`checkpoint`, and a three-pass `recover` — scan, revoke collection, two-phase replay — with torn tails discarded and wraparound via checkpoint), proven against Linux itself: 11 host unit tests plus 3 oracle tests where `debugfs logdump` parses the motor's transactions and `e2fsck -fy` replays them, including a checksummed v3 journal with revoke. The gate caught four real bugs, among them a superblock checksum seeded with the UUID where Linux uses `~0` — bisected empirically against e2fsck over 12 variants. The motor is not yet wired to the ext2 writer, the VFS, or any syscall. |
->>>>>>> prwork-28
->>>>>>> pw28
+| **Dec 12-13** | **PID namespaces close their pgid/sid + init-protection gaps (run-609).** `getpgrp`/`getpgid`/`getsid` render via `pid_val_in_viewer` (0 for leaders outside the ns), `setsid` returns the caller-visible id, `setpgid`/`kill(-pgid)`/`wait4(-pgid)`/`waitid` translate selectors via `vpid_in`, and the ns init drops DFL signals (`ns_init_drops`, `SIGNAL_UNKILLABLE` — only a handler-armed signal reaches it, except `SIGKILL`/`SIGSTOP` from an ancestor ns); `pidfd_getfd`/`process_madvise`/`process_mrelease` stay ptrace-gated upstream (the CVE-2026-143175 `-EREMOTE` rule covers the pidfd namespace ioctls only). Proven by `pidns5test` (clone `CLONE_NEWPID`, group kill/wait by vpid, orphan reparenting to init, two-phase init protection, pidfd cross-ns gate): gate green — build exit 0, clippy clean in the touched ranges, klib 344/344, `make run` boot PASS (qemu exit 33), frames 171823 → 171823 zero leak, `lstest` exit(0); the phase-2 handler race was closed with a handshake (init writes "armed" after `signal()`, A polls before `kill`) instead of a fixed sleep. |
 
 ## Acknowledgements
-
 - **Linus Torvalds** — for the Linux kernel itself
   ([torvalds/linux](https://github.com/torvalds/linux)), the reference this
   project reimplements unit by unit.
 - **[@erkamyaman_ng](https://x.com/erkamyaman_ng)** — for
   [rust-anything](https://github.com/erkamyaman/rust-anything), the
   record/diff/gate porting toolchain that drives every verified port here.
-
 ## Layout
-
 - `kernel/` — the kernel itself; a `#![no_std]` UEFI application today
 - `ports/` — per-unit work areas: extracted C harness + the verified Rust crate
 - `docs/` — [kernel-map.md](docs/kernel-map.md) (subsystem inventory),
@@ -441,16 +352,12 @@ works of GPL-2.0-only kernel code.
   [tools/cve-ledger.py](tools/cve-ledger.py))
 - [HANDOVER.md](HANDOVER.md) — per-rung continuation notes + ABI matrix
 - `test/zorin/` — real-OS acceptance fixtures + ladder (see `test/zorin/README.md`)
-
 ## Build & test (Ubuntu 24.04 / Zorin OS 18.1)
-
 Verified on Zorin OS 18.1 (Ubuntu 24.04 base) with gcc 13.3, QEMU 8.2.2 + OVMF,
 cargo 1.100 via rustup:
-
 ```sh
 rustup target add x86_64-unknown-uefi
 sudo apt install qemu-system-x86 ovmf mtools gcc make
-
 cargo test -p klib   # 327 unit tests for the ported klib modules
 make run             # builds kernel.efi -> esp.img, boots under OVMF in QEMU;
                      # PASS when the kernel exits QEMU with status 33
@@ -464,14 +371,12 @@ make run-iso         # builds rustux-demo.iso, installs it to target.img
 make run-ttout       # solo image: the TOSTOP/SIGTTOU write-gate test
                      # (must own the machine; see HANDOVER run-91)
 ```
-
 The kernel prints its boot proofs to COM1 and to a GOP framebuffer text
 console (VGA 8x16 font from `lib/fonts/font_8x16.c`), runs its NIC
 datapath and protocol self-tests live (ARP round-trip, IPv4 ping against
 QEMU slirp, MSI-X receive interrupt), then exits via `isa-debug-exit` —
 a `-display gtk` QEMU window shows the boot logo and the kernel's own
 console output.
-
 Rustux is GPL-2.0-only (`LICENSE`): its ported units are derivative
 works of GPL-2.0-only kernel code.
-| **Dec 9-10 (team wave 2)** | **TCP over IPv6 gets its wire path (rung 12, run-569 retoma).** While rung 01 wires the `AF_INET6` socket family, this rung lands the wire underneath it: `build_tcp6` (Eth+IPv6+TCP, RFC 8200 pseudo-header checksum, zero transmits as all-ones), `tcp_tx6` with NDP-gated `route_mac6` and an 8-entry neighbor cache, `ip6_demux` (TCP arm + NS→NA with hop-255 enforcement) wired into the live ring, the loopback drain and the virtio path, plus a `tcp6_selftest` (NDP + full handshake + data + FIN, two connections) and the `tcp_rx6` integration seam where the socket state machine plugs in. Proof is a host record/diff harness: an independent RFC reference builder vs the real `net.rs`, 10/10 frames byte-exact (re-verified in the retoma). Gate run-569 (with the build lock): `make build` exit 0, clippy exit 0 in both modes (100/100 warnings, 0 in the rung's own lines), `cargo test -p klib` 331/331 PASS, fmt clean in the rung's own lines (e1000.rs back to the 87-hunk baseline after the retoma fixed 34 new hunks), plus two real fixes found in review — a live-NS drop in `ip6_demux` (NS arrives at the solicited-node multicast, never unicast) and 4 clippy warnings in rung lines. Run-639 gate green: `make run` PASS (qemu exit 33, 157 tasks, frames 171856 -> 171856 zero leak); record/diff 10/10; clippy/klib/fmt clean. Still open: the in-guest `tcp6_selftest` (needs the manual two-guest demo setup with role MACs) and the formal rust-anything port gate (no `~/linux-ref`); `make run-demo` itself panics on a pre-existing base bug (nv_msix selftest: no NVMe device in the demo QEMU line). |
+
