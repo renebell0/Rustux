@@ -134,3 +134,59 @@ rung, as recorded in HANDOVER run-586:
   time across the two resume agents: ~6 h of acquire waits, 0 s of
   gate run. The rung itself remains in the verified 2026-12-12 state
   (port gate passed, docs complete).
+
+## Retoma 2026-12-13 ~07:32–12:28 UTC (04:32–09:28 -03) — BLOCKED on build lock again (3rd resume agent)
+
+- State re-verified at resume: HEAD `102feee1`, base upstream/main still
+  `03994eb` (merge-base == upstream/main), linux-ref v7.4-rc3
+  (`EXTRAVERSION = -rc3`), rust-anything 5.2.0. QEMU toolchain present
+  (qemu-system-x86_64, mformat, /usr/share/ovmf/OVMF.fd); /dev/kvm
+  absent (TCG). Only untracked file: audit.jsonl (not committed, per
+  precedent). No code changed in this resume.
+- MEMORY-JANITOR: /tmp was wiped by runtime restarts twice this session;
+  the script was recreated from scratch both times
+  (/tmp/memory-janitor.py, oom_score_adj=1000, 256 MB chunks, stop on
+  MemoryError / MemAvailable <80 MB / 3 GB). It ran 5 times: clean full
+  runs to 3072 MB at 07:33 (MemAvailable 3676 -> 2518 MB), 10:33
+  (334 -> 4916 MB), 11:11 (1932 -> 4941 MB) and 11:27
+  (1459 -> 6554 MB); OOM-killed (by design) at 08:35 (1861 -> 3256 MB),
+  09:16 (2321 -> 3072 MB) and 09:31 (1485 -> 3024 MB). Cache was the
+  only thing it could free; the binding constraint was slots, not RAM.
+- Kernel gate NEVER STARTED: no build slot obtained in 3 counted
+  TIMEOUT attempts (3600 s each), per task instruction — stop and
+  report. Two further acquires were killed by runtime restarts and do
+  NOT count per the coordinator's rule (log empty, no slot taken).
+  - Attempt 1 (~07:33–08:34 UTC): full 3600 s TIMEOUT, exit 1
+    ("timeout sin slot (RAM 1861 MB, 2 permisos ocupados)").
+    Holders at timeout: e1000-conformance (slot 1) / run-609 (slot 2).
+    Slot churn during the wait: ptrace-opts -> run-611 ->
+    e1000-conformance (slot 1); run-609 -> run-606 -> run-609 (slot 2).
+  - Attempt 2 (~08:35–09:31 UTC): killed by runtime restart after
+    ~56 min; exec log empty, no slot taken. NOT COUNTED. Holders at
+    kill: ahci-conformance (slot 1) / run-609 (slot 2). Relaunched
+    ~09:31–10:32 UTC: full 3600 s TIMEOUT, exit 1 ("timeout sin slot
+    (RAM 334 MB, 2 permisos ocupados)"). Holders at timeout:
+    virtio-mmio (slot 1) / run-591 (slot 2). Slot churn during the
+    relaunch: e1000-conformance -> ahci-conformance -> virtio-mmio
+    (slot 1); run-609 -> run-610 -> run-591 (slot 2). Slot 2 stood
+    FREE ~09:16 for ~2 min but RAM was 2321–3072 MB, below the
+    3300 MB slot-2 gate; run-610 took it when RAM rose to 5673 MB.
+  - Attempt 3 (~10:33–11:27 UTC): killed by runtime restart after
+    ~53 min; exec log empty, no slot taken. NOT COUNTED. Holders at
+    kill: run-608 (slot 1) / dual-stack (slot 2). Relaunched
+    ~11:28–12:28 UTC: full 3600 s TIMEOUT, exit 1 ("timeout sin slot
+    (RAM 502 MB, 2 permisos ocupados)"). Holders at timeout: run-608
+    (slot 1) / dual-stack (slot 2). Slot 2 stood FREE ~11:10–11:11
+    and slot 1 FREE ~11:23–11:25; both were taken by other waiters
+    (dual-stack, run-608) before this acquire's 15 s poll cycle
+    could grab them — the same race lost 3 times this session.
+    Both holders had live QEMU running at 11:03 (verified by ps),
+    so neither slot was stealable as stale.
+- NOT DONE (blocked, for the next resume): kernel gate (klib, clippy,
+  build, make run), git bundle, PR draft. Cumulative lock-blocked
+  time across the three resume agents: ~9 h of acquire waits, 0 s of
+  gate run. The rung itself remains in the verified 2026-12-12 state
+  (port gate passed, docs complete). Contention note for the
+  coordinator: with 5+ agents on 2 slots and no fair queue, a waiter
+  can lose every freed slot to a faster poll cycle even with RAM
+  above threshold; the 15 s acquire poll is the losing race.
