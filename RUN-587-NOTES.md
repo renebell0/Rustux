@@ -237,6 +237,75 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   unread and the port skipped. DBG lines kept for the confirming
   gate, then removed.
 
+## Kernel gate 5 (2026-12-13 ~03:06–03:41 -03) — TIMED OUT on a base zaptest race, NOT the rung
+
+- klib 353/353, clippy RC=0, build RC=0. make run: boot PASS, but
+  **RUN_RC=124 — `timeout 900` killed QEMU**. No `tasks: N ran`
+  summary, no qemu exit 33, frames line never printed (leak status
+  unknown for this run). blktest 16, sgtest 5, pkttest 1, iotest 1 —
+  the 0-disk signature unchanged (still `ahci: 0 disk(s)`).
+- DBG output still: `port 0 up ssts=0x113 sig=0xffffffff`,
+  `port 2 up ssts=0x113 sig=0xffffffff`. The TFD wait (fix 3) exits
+  without the D2H FIS having populated SIG — either TFD was already
+  0 (poll exits immediately, wrong condition) or the FIS never
+  arrives post-reset. Fix 4 below stops trusting PxSIG at all.
+- The timeout's cause, established from the log (NOT the rung):
+  zaptest NEVER exited in gate 5 (0 `zaptest exit` lines; gate 4b
+  had 6: pids 332/370/156 exit(0), 538/579/617 exit(37)). At the
+  end only 4 tasks were alive: zaptest pid 586 Blocked Futex,
+  zaptest pid 151 Blocked PipeRead(16) (pipe r=1 w=1 avail=0),
+  kbdtest + rsh Blocked Stdin. `user::launch()` returns only when
+  the last task exits (main.rs:2311 prints the summary after it),
+  so the run could never complete. zaptest tests exit_group /
+  execve thread-group teardown (zaptest.c phases 1–4: detached
+  futex-parked worker must be zapped by the leader's exit/execve);
+  the stuck pair is the parent waiting on the pipe for a worker tid
+  while a thread parks in cond_wait — a scheduler/execve-teardown
+  race in the base kernel. The rung touches none of that code
+  (AHCI init at boot, HDIO arm, blktest section); gates 1–4b all
+  passed zaptest. 1 hang in 5 runs = base flake, documented, not
+  chased (maintainer criterion: own surface green + residuals
+  documented).
+- Consequence, not a second failure: surgeontest's cross-site fuzz
+  needs the sole-tenant gate — op 4 scan is refused EAGAIN while
+  any sibling test task is live. Its drain wait polled 3600x50ms
+  (~167s→339s, the silent stretch) and never got accepted because
+  zaptest stayed live: `FAIL: fuzz: scan accepted`,
+  `cross-site fuzz 0 sites`, `FAIL: fuzz: meaningful site count`,
+  `surgeontest: FAILURES`, exit(2) at 339.24s. In gates 1–4b it
+  found 256 sites, 256 clean. The 0 sites follow from the zaptest
+  hang; no surgeon/AHCI link.
+
+## Fix 4 — classify by command probe, never trust PxSIG (commit pending)
+
+- Docs read first (Ale's docs-first rule): linux-ref v7.4-rc3,
+  `drivers/ata/libata-core.c:1072` `ata_dev_classify` — device type
+  comes from the taskfile LBA mid/high registers: 0x00/0x00 = ATA,
+  0x14/0xEB = ATAPI (0x69/0x96 PMP, 0x3c/0xc3 SEMB). The taskfile
+  comes from the D2H FIS: `ata_tf_from_fis` reads
+  `tf->lbam = fis[5]; tf->lbah = fis[6]` (libata-sata.c ~line 200).
+  What the doc says must happen: when the signature register is
+  unreliable, classify from the command response's taskfile, not
+  from PxSIG.
+- New helper `probe_class(p, s64a) -> u32` in kernel/src/ahci.rs
+  (after `identify()`): allocates a temporary PortMem; IDENTIFY
+  success → SIG_ATA; on failure reads the error D2H FIS LBA
+  mid/high bytes (m.fis bytes 5,6) → 0x14/0xEB → SIG_ATAPI, else
+  0xffffffff; detaches the port and frees the scratch (caller's
+  store path allocates its own and re-runs IDENTIFY, which is
+  idempotent). Soundness verified before committing: `issue_once`
+  zeroes m.fis (256 bytes) before building the H2D FIS (ahci.rs
+  line 460) and the HBA writes the received D2H FIS into m.fis
+  (PxFB points at it), so a failed IDENTIFY leaves either the
+  error D2H FIS or zeros there — zeros are not ATAPI, port skipped,
+  correct. The detach+free mirrors the existing failure path in
+  `init` (same `if port_detach(p) { m.free(); }` guard).
+- Call site in `init()` scan loop: after the DET check, if
+  `sig != SIG_ATA && sig != SIG_ATAPI`, set
+  `sig = probe_class(p, s64a)`; the DBG "up" line now prints the
+  resolved sig. Existing SIG-valid paths (ATAPI branch, ATA store
+  path) unchanged.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
