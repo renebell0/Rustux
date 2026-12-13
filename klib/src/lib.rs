@@ -32,6 +32,7 @@ pub mod math;
 pub mod percpu_counter;
 pub mod prb;
 pub mod rbtree;
+pub mod rcu;
 pub mod radix_tree;
 pub mod rhashtable;
 pub mod seqbuf;
