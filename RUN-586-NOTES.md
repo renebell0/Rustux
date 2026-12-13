@@ -99,3 +99,38 @@ rung, as recorded in HANDOVER run-586:
 - NOT DONE (blocked, for the next resume): kernel gate (klib, clippy,
   build, make run), git bundle, PR draft. No code was changed in this
   resume; tree is exactly the verified 2026-12-12 state + this note.
+
+## Retoma 2026-12-13 ~02:15–04:31 -03 — BLOCKED on build lock again (2nd resume agent)
+
+- State re-verified at resume: HEAD `70e04ff1`, base upstream/main still
+  `03994eb` (merge-base == upstream/main), fork/main == `03994eb`,
+  linux-ref v7.4-rc3 (`EXTRAVERSION = -rc3`), rust-anything 5.2.0.
+  QEMU toolchain present (qemu-system-x86_64, mformat,
+  /usr/share/ovmf/OVMF.fd). Only untracked file: audit.jsonl (not
+  committed, per precedent). No code changed in this resume.
+- MEMORY-JANITOR ran once at start (clean 12-chunk run to 3072 MB,
+  MemAvailable 5858 MB after); /tmp was wiped by a later runtime
+  restart (janitor script gone — recreate before the next gate).
+- Kernel gate NEVER STARTED: no build slot obtained in 3 acquire
+  attempts (3600 s each), per task instruction — stop and report.
+  - Attempt 1 (~02:16–02:44 -03): killed by runtime restart after
+    ~28 min; exec log empty, no slot taken. Holders at kill:
+    ahci-conformance (slot 1) / virtio-snd (slot 2).
+  - Attempt 2 (~02:44–03:44 -03): full 3600 s TIMEOUT, exit 1
+    ("timeout sin slot (RAM 3797 MB, 2 permisos ocupados)").
+    Holders at timeout: ahci-conformance / virtio-snd.
+  - Attempt 3 (~03:45–04:31 -03): killed by runtime restart after
+    ~46 min; exec log empty, no slot taken. Holders at kill:
+    ptrace-opts (slot 1) / run-609 (slot 2).
+  - Slot churn observed: ahci-conformance held slot 1 from 05:00 UTC
+    for 2 h until the script's own stale-cleanup freed it at 07:00:29
+    UTC — run-606 took it in the same second (fair queue, faster
+    waiter); then ptrace-opts ~07:24. Slot 2 cycled
+    migration-hardening -> virtio-snd -> memfd-mseal -> run-609.
+    RAM swung 929–5858 MB; never the binding constraint while both
+    slots were held.
+- NOT DONE (blocked, for the next resume): kernel gate (klib, clippy,
+  build, make run), git bundle, PR draft. Cumulative lock-blocked
+  time across the two resume agents: ~6 h of acquire waits, 0 s of
+  gate run. The rung itself remains in the verified 2026-12-12 state
+  (port gate passed, docs complete).
