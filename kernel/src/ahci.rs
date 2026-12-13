@@ -571,30 +571,32 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         if !port_detach(p) {
             continue;
         }
-        // Link-up wait — every port, not just SSS. Two reasons
-        // share one wait: (1) AHCI §10.4.3 HBA reset (done above)
-        // drops every PHY link, and PxSSTS DET only returns to 3
-        // after the OOB/COMRESET exchange the device side drives —
-        // reading DET right after the reset sees 0/1 and the port
-        // is skipped as empty (gate 1: `0 disk(s)`, /dev/sda then
-        // resolves to the virtio-scsi disk, HDIO/CD ioctls fail);
-        // libata does the same wait as `sata_link_debounce`
-        // (libata-sata.c:235 — SStatus must reach a stable state
-        // before DET is trusted) after every reset/hardreset.
-        // (2) Staggered spin-up (AHCI §10.3.2): with CAP.SSS the
-        // device stays spun down until the driver sets PxCMD.SUD.
-        // SUD is SSS-only; the DET wait runs regardless.
+        // Link-up: the HBA reset above drops every PHY link, and
+        // QEMU does not re-establish them on its own — a passive
+        // wait for DET==3 after the reset still sees 0 disks (gate
+        // 2). The driver must drive COMRESET itself (PxSCTL.DET=1),
+        // exactly like libata: `ahci_reset_controller` (libahci.c)
+        // is followed by per-port `ahci_hardreset` →
+        // `sata_link_hardreset`, which asserts COMRESET, releases
+        // it, then debounces SStatus (`sata_link_debounce`,
+        // libata-sata.c:235) before DET is trusted. A port whose
+        // link is already up skips the COMRESET via a short poll.
+        // SUD stays SSS-only and goes first so a spun-down device
+        // can come up at all (AHCI §10.3.2).
         if capi.sss {
             let cmd = port_reg(p, PXCMD);
             w32(cmd, r32(cmd) | CMD_SUD);
         }
         let mut up = false;
-        for _ in 0..2_000_000u32 {
+        for _ in 0..200_000u32 {
             if r32(port_reg(p, PXSSTS)) & 0xf == 3 {
                 up = true;
                 break;
             }
             core::hint::spin_loop();
+        }
+        if !up {
+            up = port_comreset(p);
         }
         if !up {
             continue;

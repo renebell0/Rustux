@@ -157,6 +157,33 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
 - Fix committed as a separate commit on rung/ahci-conformance (see
   git log); re-gate pending on the same slot 1 hold.
 
+## Kernel gate 2 (2026-12-13 ~02:13–02:31 -03) — FAILED, passive wait insufficient
+
+- Same slot 1 hold (run-610 released, migration-hardening took slot 2).
+  klib 353/353 (tail only logged), clippy RC=0 (touched lines clean —
+  no ahci.rs / ahci_parse.rs warnings, no user.rs warning in
+  19411–19448), make build RC=0.
+- make run: `boot test: PASS (qemu exit 33)`, 161 tasks, but
+  **frames 171831 -> 171830 (LEAK, 1 frame)** vs gate 1's zero leak;
+  guest time 156 s vs 53 s (the 6× 2M-spin MMIO waits burn TCG time).
+  blktest still **16 failures**, sgtest still 5 — and the boot log
+  still says `ahci: 0 disk(s)`. The passive DET==3 wait after the
+  reset does NOT bring the links up on this QEMU: the device side
+  never initiates the OOB exchange on its own here.
+- Docs re-read for fix 2 (same sources): libata `ahci_hardreset` →
+  `sata_link_hardreset` (drivers/ata/libata-sata.c) ACTIVELY asserts
+  COMRESET (SCR_CONTROL DET=1), releases it, then debounces SStatus
+  — it never just waits. What must happen: after the HBA reset, the
+  driver must drive COMRESET per port (PxSCTL.DET=1) when DET != 3.
+  Fix 2: short DET==3 poll first (link already up → skip), else
+  `port_comreset(p)` (the existing helper: stop, clear SError,
+  DET=1, release, wait DET==3 ≤2M spins) and skip the port only if
+  that fails. SUD stays SSS-only and first.
+- Fix 2 committed separately; re-gate 3 pending. The 1-frame leak
+  is unexplained yet — no allocation in the wait path; re-check on
+  gate 3 (if it persists with disks found, investigate; if gone,
+  it was wait/timing-related).
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
