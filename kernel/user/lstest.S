@@ -39,15 +39,21 @@ _start:
     inc %r15d
 3:
     mov %rax, %r13              # bytes returned
-    # walk the reclen chain — the archive guarantees 106 root
+    # walk the reclen chain — the archive guarantees 107 root
     # records: "\.", "..", "proc", every flat member, plus the
     # implicit lib64/lib dirs. Other tasks can only ADD records
     # (VFiles/VDIRS are global) — so a >= floor, never ==.
-    # Floor arithmetic (rebase onto 03994eb): base 104 + idmaptest
-    # (run-561, in main) + capstest (this rung, run-613) = 106.
+    # Floor arithmetic (rebase onto 77a84364): main floor 106 +
+    # capstest (this rung, run-613) = 107. capstest falls inside
+    # the 4096 B getdents prefix (index 117 of the root stream);
+    # the union-repaired Makefile's other members (loadtest,
+    # e1kctest, evtest, runqtest, tmpfstest, dual6test) all fall
+    # past it. Real prefix count, computed from the mkinitrd order
+    # and reclen=align8(20+namelen): 130 records saturate the
+    # buffer exactly (185 root names total) — the floor is a loose
+    # lower bound, kept by the +1-per-new-member convention.
     # NOTE: other lote-4 rungs also add initrd members; each merge
-    # must re-derive the floor (110 in the brief was stale: main's
-    # floor at rebase time was 105, not 110).
+    # must re-derive the floor.
     lea -4096(%rsp), %rbx       # cursor
     xor %ebp, %ebp              # record count
 4:
@@ -58,7 +64,7 @@ _start:
     add %r13, %rax              # buf end
     cmp %rax, %rbx
     jb 4b
-    cmp $106, %ebp
+    cmp $107, %ebp
     jae 5f
     inc %r15d
 5:
