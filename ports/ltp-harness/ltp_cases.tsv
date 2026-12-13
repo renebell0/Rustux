@@ -1,0 +1,26 @@
+# LTP harness v0 case table — one row per ltptest.c check().
+# Columns: id, syscall(s), args, expected, tags.
+# The binary is the authority (same static-PIE ELF runs on host Linux
+# and under QEMU Rustux); this table is the human-readable index and
+# the source for run-diff.sh's case count (20).
+id	syscall	args	expected	tags
+getpid-positive	getpid	—	> 0	identity
+uid-gid-match	getuid/geteuid/getgid/getegid	—	uid==euid && gid==egid	identity
+getppid-child	getppid	fork child	ppid == parent pid	identity
+fork-waitpid-exit-0	fork/wait4	—	child exits 0, waitpid reaps it	process
+file-roundtrip	open/write/lseek/read/close	/tmp_ltp O_RDWR|O_CREAT|O_TRUNC	"hello" round-trips	files
+lseek-set-end	lseek	/tmp_ltp	SEEK_END==5, SEEK_SET==0	files
+fstat-size-mode	fstat	/tmp_ltp	size==5 && S_ISREG	files
+access-fok-rok	access	/tmp_ltp	F_OK==0 && R_OK==0	files
+dup-dup2	dup/dup2	/tmp_ltp	dup!=fd, dup2(fd,10)==10	files
+unlink-enoent	unlink/open	/tmp_ltp	unlink==0, open→ENOENT	files
+mkdir-eexist	mkdir	/tmp_ltp_d	0 then EEXIST	dirs
+getcwd-absolute	getcwd	—	absolute path (starts with /)	dirs
+rmdir-remkdir	rmdir/mkdir	/tmp_ltp_d	rmdir, mkdir, rmdir all 0	dirs
+open-missing-enoent	open	/definitely-missing-ltp	ENOENT	errno
+open-dir-wronly-eisdir	open	/ O_WRONLY	EISDIR	errno
+read-badfd-ebadf	read	fd 99	EBADF	errno
+write-badfd-ebadf	write	fd 99	EBADF	errno
+brk-grows	brk	sbrk(4096)	break grows	memory
+mmap-anon	mmap/munmap	4096 PROT_READ|PROT_WRITE MAP_ANON	write/read byte, munmap==0	memory
+nanosleep-0	nanosleep	{0,0}	== 0	time
