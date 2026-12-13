@@ -204,11 +204,11 @@ into a flat ledger of 850 unique CVEs so far.
 >>>>>>> pw33
 into a flat ledger of 845 unique CVEs so far.
 >>>>>>> pw28
-into a flat ledger of 848 unique CVEs so far.
+into a flat ledger of 888 unique CVEs so far.
 >>>>>>> pw21
 >>>>>>> pw11
 
-into a flat ledger of 843 unique CVEs so far.
+into a flat ledger of 888 unique CVEs so far.
 >>>>>>> pw39
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
@@ -333,7 +333,7 @@ GNU bash and native `.exe` tasks in five days:
 >>>>>>> pw33
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 845 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw28
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 848 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 888 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw21
 | **Dec 10** | **AF_INET6 goes dual-stack.** **run-600** wires the socket family: `socket(AF_INET6)` with IPv4-mapped addresses (`::ffff:a.b.c.d`, `::`, `::1`) riding the IPv4 transport, `IPV6_V6ONLY` (default 0) refusing mapped addresses when set, `sockaddr_in6` on bind/connect/sendto/recvfrom/getsockname/getpeername/accept, and accepted TCP children inheriting the listener's dual-stack shape — pure-v6 loopback/link-local now work over the wire (run-639/640 merged); only global-unicast pure-v6 has no route (`ENETUNREACH`). `dual6test` proves it end to end over loopback; the pure-logic port (`ports/dual-stack/`) diffs 288/288 against its C reference and Python oracle (gate PASSED). Kernel gate green after the 2026-12-12 rebase onto 03994eb: klib 344/344, clippy 0 in diff, `make build` exit 0, `make run` PASS (exit 33), `dual6test` 64/64 ok, `inet6test`/`udp6test` exit(0), zero frame leak. |
 >>>>>>> pw11
