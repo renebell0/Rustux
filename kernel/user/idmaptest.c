@@ -145,7 +145,12 @@ int main(void) {
     check(write_fails_eperm("/proc/self/gid_map", "0 0 1"));
     check(write_fails_eperm("/proc/self/setgroups", "deny"));
 
-    // ---- G: a setuid/setgid child sees its real ids, caps unchanged ----
+    // ---- G: a setuid/setgid child sees its real ids; the caps
+    // follow the setuid fixup (upstream cap_emulate_setxuid rules
+    // 1-2: root -> all-nonzero clears permitted AND effective;
+    // host probe: CapPrm 0, CapEff 0 after setuid(1000)). The old
+    // "caps unchanged" expectation was the collapsed model (no
+    // fixup) and is wrong per upstream — run-613 gate 1.
     {
         int pfd[2];
         check(pipe(pfd) == 0);
@@ -164,7 +169,8 @@ int main(void) {
             if (!status_gids(cst, &cr, &ce, &cs, &cfu)) cf++;
             else if (cr != 1000 || ce != 1000 || cs != 1000 || cfu != 1000) cf++;
             unsigned long long ccap;
-            if (!status_cap(cst, "CapEff", &ccap) || ccap != 0x1ffffffffffULL) cf++;
+            if (!status_cap(cst, "CapEff", &ccap) || ccap != 0) cf++;
+            if (!status_cap(cst, "CapPrm", &ccap) || ccap != 0) cf++;
             if (read_all("/proc/self/uid_map", cbuf, sizeof cbuf) <= 0) cf++;
             else if (strcmp(cbuf, "         0          0 4294967295\n") != 0) cf++;
             // EPERM is not a root-only artifact: the dropped child

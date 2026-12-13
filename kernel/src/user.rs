@@ -4475,6 +4475,24 @@ pub struct Task {
     reqkey_mode: u8,
     /// prctl PR_SET_NO_NEW_PRIVS — sticky bit, fork-inherited.
     nnp: bool,
+    /// Linux capability sets (rung 26, K1 — the real model that
+    /// replaces the collapsed "every task is full root" behavior):
+    /// effective (checked by capable()), permitted, inheritable,
+    /// bounding (exec ceiling + inheritable-add limit) and ambient.
+    /// All are u64, bits 0..=CAP_LAST_CAP (40); out-of-range bits
+    /// are stored verbatim like upstream (capset bit 41 is kept).
+    /// Fork/clone copy them; exec recalculates them (cap_exec_recalc).
+    cap_effective: u64,
+    cap_permitted: u64,
+    cap_inheritable: u64,
+    cap_bounding: u64,
+    cap_ambient: u64,
+    /// prctl securebits (SECBIT_*): NOROOT, NO_SETUID_FIXUP,
+    /// KEEP_CAPS (doubles as the PR_SET_KEEPCAPS flag — the two
+    /// move together upstream), NO_CAP_AMBIENT_RAISE, each with
+    /// its LOCKED pair bit. Fork-inherited; KEEP_CAPS clears on
+    /// exec unless locked.
+    securebits: u32,
     /// prctl PR_SET_PDEATHSIG — signal posted to this task when its
     /// real parent THREAD dies (Linux forget_original_parent). 0 =
     /// none. Cleared at fork/clone/thread-create (Linux clears it
@@ -12951,6 +12969,12 @@ fn load(img: &[u8]) -> Option<Task> {
         session_ring: u16::MAX,
         reqkey_mode: 0,
         nnp: false,
+        cap_effective: CAP_FULL_MASK,
+        cap_permitted: CAP_FULL_MASK,
+        cap_inheritable: 0,
+        cap_bounding: CAP_FULL_MASK,
+        cap_ambient: 0,
+        securebits: 0,
         pdeathsig: 0,
         child_subreaper: false,
         seccomp: 0,
@@ -25047,8 +25071,16 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
-        return EPERM_; // CAP_SYS_ADMIN
+    // CAP_SYS_ADMIN — the K1 proof gate: the first uid == 0 check
+    // migrated to capable() (K2 migrates the rest, one family
+    // at a time, with a negative test per family). BOTH halves are
+    // the check: capable_task() is upstream cap_capable() (the
+    // caller's effective set), ll_cap_allow() is the LSM hook
+    // (Landlock's capable() — a layer denying CAPABILITY_USE must
+    // deny even a root task with the bit effective; dropping
+    // either half reopens lltest's cap child, run-613 gate 1).
+    if !capable_task(t, CAP_SYS_ADMIN) || !ll_cap_allow(t, CAP_SYS_ADMIN) {
+        return EPERM_;
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
         Ok(x) => x,
@@ -29060,24 +29092,27 @@ pub fn sys_setuid(uid: u64) -> u64 {
     let Some(new) = user_map_uid(t.userni, uid as u32) else {
         return EINVAL_;
     };
-    if t.cap_eff {
-        // CAP_SETUID: root's setuid rewrites all three slots — but
-        // only when the new uid is outside the caller's own triple
-        // (upstream capable() is what lets root reach a foreign uid;
-        // a value already held needs no capability).
-        if new != t.ruid && new != t.uid && new != t.suid && !ll_cap_allow(t, CAP_SETUID) {
+    let (or, oe, os) = (t.ruid, t.uid, t.suid);
+    if t.uid == 0 || capable_task(t, CAP_SETUID) {
+        // CAP_SETUID: root's setuid rewrites all three slots. A
+        // foreign uid still needs the capability even for root —
+        // and the Landlock half too: a layer denying CAPABILITY_USE
+        // must deny even with the bit effective.
+        if new != t.ruid && new != t.uid && new != t.suid
+            && (!capable_task(t, CAP_SETUID) || !ll_cap_allow(t, CAP_SETUID))
+        {
             return EPERM_;
         }
 
         t.uid = new;
         t.ruid = new;
         t.suid = new;
-        caps_recompute_eff(t);
+        cap_setuid_fixup(t, or, oe, os);
         return 0;
     }
     if new == t.ruid || new == t.uid || new == t.suid {
         t.uid = new;
-        caps_recompute_eff(t);
+        cap_setuid_fixup(t, or, oe, os);
         return 0;
     }
     EPERM_ // unprivileged: only ruid/euid/suid are reachable
@@ -29148,7 +29183,7 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     }) else {
         return EINVAL_;
     };
-    if !t.cap_eff {
+    if oe != 0 && !capable_task(t, CAP_SETUID) {
         // Unprivileged: every rewritten slot must already hold one
         // of the process's own ruid/euid/suid values.
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
@@ -29168,7 +29203,7 @@ pub fn sys_setreuid(ruid: u64, euid: u64) -> u64 {
     if !kr || (!ke && ne != or) {
         t.suid = ne;
     }
-    caps_recompute_eff(t);
+        cap_setuid_fixup(t, or, oe, os);
     0
 }
 /// setregid(114): mirrors setreuid on the gid slots — -1 keeps;
@@ -29248,7 +29283,7 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     }) else {
         return EINVAL_;
     };
-    if !t.cap_eff {
+    if oe != 0 && !capable_task(t, CAP_SETUID) {
         for v in [nr, ne, ns] {
             if v != or && v != oe && v != os {
                 return EPERM_;
@@ -29265,7 +29300,7 @@ pub fn sys_setresuid(ruid: u64, euid: u64, suid: u64) -> u64 {
     t.ruid = nr;
     t.uid = ne;
     t.suid = ns;
-    caps_recompute_eff(t);
+        cap_setuid_fixup(t, or, oe, os);
     0
 }
 /// setresgid(119): mirrors setresuid on the gid triple — -1 keeps a
@@ -29548,23 +29583,170 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
     0
 }
 
-/// The full capability mask: bits 0..=CAP_LAST_CAP (40) — every
-/// task runs with this set in the collapsed capability model
-/// (capget's answer, /proc/<pid>/status CapPrm/CapEff/CapBnd).
-/// A real-capability rung will replace the single mask with
-/// per-task effective/permitted/inheritable/bounding/ambient sets.
+/// Capability model (rung 26, K1). Every rule here was recorded
+/// against host Linux 7.0.0-56-generic before porting (record log:
+/// ~/workspace/rustux-team/capabilities-record-host.log, 15 cases,
+/// 96 checks, all PASS) — the oracle, not the 2016 man page, is
+/// the authority where they differ (notably the exec root rule).
+/// CAP_FULL_MASK and the /proc status Cap* lines are vendored from
+/// rung 0 (namespaces worktree, rung 04, uncommitted at 2026-12-10):
+/// the mask is shared, the status lines now read the task's sets.
 const CAP_FULL_MASK: u64 = 0x1ff_ffff_ffff;
+/// Highest real capability number (CAP_CHECKPOINT_RESTORE = 40).
+const CAP_LAST_CAP: u32 = 40;
+/// Securebits (linux/securebits.h): each setting is a value bit
+/// plus a LOCKED pair bit; a locked setting cannot change.
+const SECBIT_NOROOT: u32 = 0x1;
+const SECBIT_NOROOT_LOCKED: u32 = 0x2;
+const SECBIT_NO_SETUID_FIXUP: u32 = 0x4;
+const SECBIT_NO_SETUID_FIXUP_LOCKED: u32 = 0x8;
+const SECBIT_KEEP_CAPS: u32 = 0x10;
+const SECBIT_KEEP_CAPS_LOCKED: u32 = 0x20;
+const SECBIT_NO_CAP_AMBIENT_RAISE: u32 = 0x40;
+const SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED: u32 = 0x80;
 
-/// capget(125)/capset(126): the collapsed capability model —
-/// each task reports its OWN inherited sets (run-608, U1): eff =
-/// prm = the full mask when the task's cap bool is set, 0 when
-/// clear; inheritable = 0. A nobody-parent's child reads 0 even
-/// as euid 0 in its ns (R8); a root-parent's child reads full.
-/// /proc/<pid>/status still shows the cred's FULL sets (the host
-/// quirk: status and capget disagree for that child). The header
-/// is versioned: 0x19980330 fills one u32s, 0x20071026/0x20080522
-/// fill two; an unknown version EINVALs AND writes the
-/// preferred version back, like Linux.
+/// capable(cap): the privilege predicate — the bit in the caller's
+/// effective set. Gates migrate to this one family at a time (K2);
+/// this rung migrates only mount (sys_mount), as the K1 proof.
+/// NOTE: rung 86 (Landlock ABI v13, run-566, unmerged) has its own
+/// capable() in its worktree — designed against base here, a merge
+/// must reconcile the two.
+/// Unused today: every K1 call site already holds the task and uses
+/// capable_task(); this stays as the K2 migration entry point.
+#[allow(dead_code)]
+pub fn capable(cap: u32) -> bool {
+    cur_mut().is_some_and(|t| capable_task(t, cap))
+}
+
+/// capable() against an explicit task (gate sites that already hold
+/// the task — avoids a second cur_mut() borrow).
+pub fn capable_task(t: &Task, cap: u32) -> bool {
+    cap <= CAP_LAST_CAP && t.cap_effective & (1u64 << cap) != 0
+}
+
+/// Read one task's five capability sets by pid (0 = caller).
+/// Returns None when the pid does not resolve to a live task.
+fn caps_of_pid(pid: u64) -> Option<(u64, u64, u64, u64, u64)> {
+    if pid == 0 {
+        let t = cur_mut()?;
+        return Some((
+            t.cap_effective,
+            t.cap_permitted,
+            t.cap_inheritable,
+            t.cap_bounding,
+            t.cap_ambient,
+        ));
+    }
+    let g = vpid_resolve(pid)?;
+    let i = task_slot_by_pid(g)?;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks[i].as_ref().map(|t| {
+        (
+            t.cap_effective,
+            t.cap_permitted,
+            t.cap_inheritable,
+            t.cap_bounding,
+            t.cap_ambient,
+        )
+    })
+}
+
+/// cap_emulate_setuid — Linux's setuid capability fixup, applied
+/// after the uid slots have been rewritten (or, oe, os = the old
+/// triple). Recorded on host:
+/// - euid 0 -> nonzero: effective clears (permitted survives while
+///   any of ruid/euid/suid is still 0 — the partial-setresuid case).
+/// - euid nonzero -> 0: effective = permitted (permitted is NOT
+///   reset to the bounding set — probe D: small P stays small).
+/// - any of r/e/s was 0 and all three are nonzero now: permitted
+///   clears too, unless KEEP_CAPS (PR_SET_KEEPCAPS / SECBIT_KEEP_CAPS).
+/// - SECBIT_NO_SETUID_FIXUP suppresses the whole fixup.
+fn cap_setuid_fixup(t: &mut Task, or: u32, oe: u32, os: u32) {
+    if t.securebits & SECBIT_NO_SETUID_FIXUP != 0 {
+        return;
+    }
+    let (nr, ne, ns) = (t.ruid, t.uid, t.suid);
+    if oe == 0 && ne != 0 {
+        t.cap_effective = 0;
+    } else if oe != 0 && ne == 0 {
+        t.cap_effective = t.cap_permitted;
+    }
+    if (or == 0 || oe == 0 || os == 0) && nr != 0 && ne != 0 && ns != 0 {
+        if t.securebits & SECBIT_KEEP_CAPS == 0 {
+            t.cap_permitted = 0;
+        }
+        t.cap_effective = 0;
+    }
+}
+
+/// Capability recalculation on exec — the execve() transformation
+/// (capabilities(7)) with no file capabilities (Rustux has no
+/// security.capability xattr yet, and no setuid binaries modeled),
+/// so F_P = F_I = 0 and the file is not privileged, EXCEPT the
+/// root rule, which the 2016 man page states as "file sets are
+/// all ones" but host Linux 7.0.0 does NOT do (probes a–m in the
+/// record log: root exec of a cap-less file keeps P, masked by
+/// the bounding set — P' = P & B, never a regain of dropped caps):
+///   euid == 0: F_I = P, F_P = P unless SECBIT_NOROOT.
+///   euid != 0: F_I = F_P = 0.
+///   P' = (P_I & F_I) | (F_P & B) | P_A'; E' = P' if root else P_A';
+///   P_A' = P_A (file not privileged), pruned to P'.
+/// no_new_privs does not change any of this on the host (root
+/// exec stays full with NNP=1); it only gates file capabilities,
+/// which do not exist here yet. KEEP_CAPS clears on exec unless
+/// locked (securebits.h comment).
+fn cap_exec_recalc(t: &mut Task) {
+    let root = t.uid == 0;
+    let noroot = t.securebits & SECBIT_NOROOT != 0;
+    let f_p = if root && !noroot { t.cap_permitted } else { 0 };
+    let f_i = if root { t.cap_permitted } else { 0 };
+    let mut new_prm = (t.cap_inheritable & f_i) | (f_p & t.cap_bounding);
+    let mut new_amb = t.cap_ambient;
+    new_prm |= new_amb;
+    new_amb &= new_prm;
+    t.cap_permitted = new_prm;
+    t.cap_effective = if root { new_prm } else { new_amb };
+    t.cap_ambient = new_amb;
+    if t.securebits & SECBIT_KEEP_CAPS != 0 && t.securebits & SECBIT_KEEP_CAPS_LOCKED == 0 {
+        t.securebits &= !SECBIT_KEEP_CAPS;
+    }
+}
+
+/// PR_SET_SECUREBITS validation (recorded on host): values with
+/// bits above 0xFFF are EPERM, and a locked pair's value bit
+/// cannot change while its LOCKED bit is set (clearing the lock
+/// itself is EPERM too). Unrelated pairs stay settable while
+/// another pair is locked; unknown low bits (0x100..0x800) are
+/// stored verbatim.
+fn securebits_set(old: u32, new: u64) -> Result<u32, u64> {
+    const EPERM_: u64 = (-1i64) as u64;
+    // The mask check runs on the full prctl argument — truncating
+    // to u32 first would swallow a high bit (e.g. bit 32) silently.
+    if new & !0xFFF != 0 {
+        return Err(EPERM_);
+    }
+    let new = new as u32;
+    for (v, l) in [
+        (SECBIT_NOROOT, SECBIT_NOROOT_LOCKED),
+        (SECBIT_NO_SETUID_FIXUP, SECBIT_NO_SETUID_FIXUP_LOCKED),
+        (SECBIT_KEEP_CAPS, SECBIT_KEEP_CAPS_LOCKED),
+        (SECBIT_NO_CAP_AMBIENT_RAISE, SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED),
+    ] {
+        if old & l != 0 && new & (v | l) != old & (v | l) {
+            return Err(EPERM_);
+        }
+    }
+    Ok(new)
+}
+
+/// capget(125)/capset(126): the task's real capability sets —
+/// get reports the target's effective/permitted/inheritable
+/// (pid 0 = caller; any live pid may be read); set enforces the
+/// kernel's subset rules on the caller's own sets. The header is
+/// versioned: 0x19980330 fills one u32 triple, 0x20071026/
+/// 0x20080522 fill two; an unknown version EINVALs AND writes
+/// the preferred version back, like Linux (both calls — the old
+/// capset did not write it back; the host oracle says it does).
 pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
@@ -29572,31 +29754,22 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
     if !range_ok(hdrp, 8) {
         return EFAULT_;
     }
-    let Some(t) = cur_mut() else { return ESRCH_ };
-    let h = read_task_u64(t.pml4, hdrp).unwrap_or(0);
-    let ver = h as u32;
-    let pid = (h >> 32) as u32 as i32;
-    if !matches!(ver, 0x19980330 | 0x20071026 | 0x20080522) {
-        write_task_u32(t.pml4, hdrp, 0x20080522);
-        return EINVAL_;
-    }
-    if pid < 0 || (pid != 0 && vpid_resolve(pid as u64).is_none()) {
-        return ESRCH_;
-    }
-    // The target's own sets — pid 0 is the caller. A peer task's
-    // sets are visible through the same vpid resolution; the
-    // cred's full sets (status) are deliberately NOT what this
-    // reports (R8).
-    let (eff, prm) = if pid == 0 {
-        (t.cap_eff, t.cap_prm)
-    } else {
-        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-        match vpid_resolve(pid as u64)
-            .and_then(|g| tasks.iter().flatten().find(|x| x.pid == g))
-        {
-            Some(tt) => (tt.cap_eff, tt.cap_prm),
-            None => return ESRCH_,
+    let (pml4, ver, pid) = {
+        let Some(t) = cur_mut() else { return ESRCH_ };
+        let h = read_task_u64(t.pml4, hdrp).unwrap_or(0);
+        let ver = h as u32;
+        let pid = (h >> 32) as u32 as i32;
+        if !matches!(ver, 0x19980330 | 0x20071026 | 0x20080522) {
+            write_task_u32(t.pml4, hdrp, 0x20080522);
+            return EINVAL_;
         }
+        if pid < 0 {
+            return ESRCH_;
+        }
+        (t.pml4, ver, pid)
+    };
+    let Some((eff, prm, inh, _bnd, _amb)) = caps_of_pid(pid as u64) else {
+        return ESRCH_;
     };
     if datap != 0 {
         let words = if ver == 0x19980330 { 1u64 } else { 2 };
@@ -29604,26 +29777,40 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> u64 {
             return EFAULT_;
         }
         for i in 0..words {
-            let e = if eff {
-                if i == 0 { 0xffff_ffff } else { 0x1ff }
+            let e = if i == 0 {
+                (eff & 0xffff_ffff) as u32
             } else {
-                0
+                (eff >> 32) as u32
             };
-            let p = if prm {
-                if i == 0 { 0xffff_ffff } else { 0x1ff }
+            let p = if i == 0 {
+                (prm & 0xffff_ffff) as u32
             } else {
-                0
+                (prm >> 32) as u32
             };
-            write_task_u32(t.pml4, datap + i * 12, e);
-            write_task_u32(t.pml4, datap + i * 12 + 4, p);
-            write_task_u32(t.pml4, datap + i * 12 + 8, 0);
+            let ih = if i == 0 {
+                (inh & 0xffff_ffff) as u32
+            } else {
+                (inh >> 32) as u32
+            };
+            write_task_u32(pml4, datap + i * 12, e);
+            write_task_u32(pml4, datap + i * 12 + 4, p);
+            write_task_u32(pml4, datap + i * 12 + 8, ih);
         }
     }
     0
 }
-/// capset(126): same version gate; Linux EPERMs any pid but the
-/// caller's own, EFAULTs a missing datap. Accepts the write
-/// inertly — nothing can drop below the full set anyway.
+/// capset(126): same version gate (writes the preferred version
+/// back on EINVAL, like capget); EPERMs any pid but the caller's
+/// own (no cross-task CAP_SETPCAP yet — fail-closed); EFAULTs a
+/// missing datap. The subset rules, recorded on host:
+///   new_prm ⊆ old_prm | old_inh   (the bounding set does NOT
+///     feed capset — a dropped permitted cap cannot come back)
+///   new_eff ⊆ new_prm
+///   new_inh ⊆ old_inh | old_prm, and bits ADDED to inheritable
+///     must be in the bounding set (bits already there survive
+///     a bounding-set drop).
+/// Out-of-range bits (>40) are stored verbatim like upstream.
+/// Ambient is pruned to the new permitted set.
 pub fn sys_capset(hdrp: u64, datap: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
@@ -29637,6 +29824,7 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> u64 {
     let ver = h as u32;
     let pid = (h >> 32) as u32 as i32;
     if !matches!(ver, 0x19980330 | 0x20071026 | 0x20080522) {
+        write_task_u32(t.pml4, hdrp, 0x20080522);
         return EINVAL_;
     }
     if pid != 0 && pid as u64 != t.pid {
@@ -29647,6 +29835,28 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> u64 {
     if datap == 0 || !range_ok(datap, need) {
         return EFAULT_;
     }
+    let pml4 = t.pml4;
+    let rd = |off: u64| read_task_u32(pml4, datap + off).unwrap_or(0) as u64;
+    let new_eff = rd(0) | (if ver == 0x19980330 { 0 } else { rd(12) << 32 });
+    let new_prm = rd(4) | (if ver == 0x19980330 { 0 } else { rd(16) << 32 });
+    let new_inh = rd(8) | (if ver == 0x19980330 { 0 } else { rd(20) << 32 });
+    let (old_prm, old_inh, old_bnd) = (t.cap_permitted, t.cap_inheritable, t.cap_bounding);
+    if new_prm & !(old_prm | old_inh) != 0 {
+        return EPERM_;
+    }
+    if new_eff & !new_prm != 0 {
+        return EPERM_;
+    }
+    if new_inh & !(old_inh | old_prm) != 0 {
+        return EPERM_;
+    }
+    if new_inh & !old_inh & !old_bnd != 0 {
+        return EPERM_;
+    }
+    t.cap_effective = new_eff;
+    t.cap_permitted = new_prm;
+    t.cap_inheritable = new_inh;
+    t.cap_ambient &= new_prm;
     0
 }
 
@@ -29732,6 +29942,7 @@ pub fn sys_sched_getaffinity(pid: u64, size: u64, mask: u64) -> u64 {
 /// prctl(option, ...): PR_SET_NAME (15) truncates into the task's
 /// 15-byte name like Linux comm; everything else is honest EINVAL.
 pub fn sys_prctl(op: u64, a2: u64, a3: u64) -> u64 {
+    const EPERM: u64 = (-1i64) as u64;
     let Some(t) = cur_mut() else { return EINVAL };
     match op {
         15 => {
@@ -29833,6 +30044,82 @@ pub fn sys_prctl(op: u64, a2: u64, a3: u64) -> u64 {
             // SAFETY: validated writable user range (4 bytes).
             unsafe { (a2 as *mut u32).write_unaligned(t.pdeathsig as u32) };
             0
+        }
+        7 => (t.securebits & SECBIT_KEEP_CAPS != 0) as u64, // PR_GET_KEEPCAPS
+        8 => {
+            // PR_SET_KEEPCAPS — 0/1 only; moves the SECBIT_KEEP_CAPS
+            // bit (the two are one flag upstream: setting keepcaps
+            // shows up in PR_GET_SECUREBITS as 0x10, and vice versa).
+            if a2 > 1 {
+                return EINVAL;
+            }
+            if a2 == 1 {
+                t.securebits |= SECBIT_KEEP_CAPS;
+            } else {
+                t.securebits &= !SECBIT_KEEP_CAPS;
+            }
+            0
+        }
+        23 => {
+            // PR_CAPBSET_READ — bit > 40 is EINVAL (recorded).
+            if a2 > CAP_LAST_CAP as u64 {
+                return EINVAL;
+            }
+            (t.cap_bounding >> a2) & 1
+        }
+        24 => {
+            // PR_CAPBSET_DROP — clears the bounding bit only; the
+            // live sets keep the bit (a later exec re-masks them).
+            if a2 > CAP_LAST_CAP as u64 {
+                return EINVAL;
+            }
+            t.cap_bounding &= !(1u64 << a2);
+            0
+        }
+        27 => t.securebits as u64, // PR_GET_SECUREBITS
+        28 => {
+            // PR_SET_SECUREBITS — EPERM on bits above 0xFFF or on
+            // changing a locked pair (see securebits_set).
+            match securebits_set(t.securebits, a2) {
+                Ok(v) => {
+                    t.securebits = v;
+                    0
+                }
+                Err(e) => e,
+            }
+        }
+        47 => {
+            // PR_CAP_AMBIENT — arg2 is the op, arg3 the capability.
+            // A cap > 40 is EINVAL before the op dispatch.
+            if a3 > CAP_LAST_CAP as u64 {
+                return EINVAL;
+            }
+            let bit = 1u64 << a3;
+            match a2 {
+                1 => (t.cap_ambient & bit != 0) as u64, // IS_SET
+                2 => {
+                    // RAISE needs the cap in permitted AND
+                    // inheritable, and SECBIT_NO_CAP_AMBIENT_RAISE
+                    // must be clear — else EPERM.
+                    if t.securebits & SECBIT_NO_CAP_AMBIENT_RAISE != 0
+                        || t.cap_permitted & bit == 0
+                        || t.cap_inheritable & bit == 0
+                    {
+                        return EPERM;
+                    }
+                    t.cap_ambient |= bit;
+                    0
+                }
+                3 => {
+                    t.cap_ambient &= !bit;
+                    0
+                }
+                4 => {
+                    t.cap_ambient = 0;
+                    0
+                }
+                _ => EINVAL,
+            }
         }
         _ => EINVAL,
     }
@@ -32025,6 +32312,12 @@ pub fn nt_thread_create(
         session_ring: p.session_ring,
         reqkey_mode: p.reqkey_mode,
         nnp: p.nnp,
+        cap_effective: p.cap_effective,
+        cap_permitted: p.cap_permitted,
+        cap_inheritable: p.cap_inheritable,
+        cap_bounding: p.cap_bounding,
+        cap_ambient: p.cap_ambient,
+        securebits: p.securebits,
         pdeathsig: 0,
         child_subreaper: p.child_subreaper,
         seccomp: p.seccomp,
@@ -39106,12 +39399,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     // into the READER's userns (from_kuid_munged —
                     // unmapped reads 65534); fsuid = euid, fsgid =
                     // egid — no setfsuid/setfsgid exists to
-                    // diverge them. Cap* reports the collapsed
-                    // capability model: the FULL mask, always —
-                    // the host quirk (R8): status shows the cred's
-                    // full sets even for a task whose capget reads
-                    // 0. A future real-capability rung reads these
-                    // from the task instead.
+                    // diverge them. Cap* reads the task's real sets
+                    // (rung 26).
                     let rns = cur_mut().map(|c| c.userni).unwrap_or(0);
                     s.printf(
                         b"Name:\t%s\nState:\t%c\nTgid:\t%d\nPid:\t%d\n\
@@ -39132,11 +39421,11 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                             Arg::U(user_unmap_gid(rns, t.egid) as u64),
                             Arg::U(user_unmap_gid(rns, t.sgid) as u64),
                             Arg::U(user_unmap_gid(rns, t.egid) as u64),
-                            Arg::U(0),
-                            Arg::U(CAP_FULL_MASK),
-                            Arg::U(CAP_FULL_MASK),
-                            Arg::U(CAP_FULL_MASK),
-                            Arg::U(0),
+                            Arg::U(t.cap_inheritable),
+                            Arg::U(t.cap_permitted),
+                            Arg::U(t.cap_effective),
+                            Arg::U(t.cap_bounding),
+                            Arg::U(t.cap_ambient),
                         ],
                     );
                 }
@@ -66141,12 +66430,7 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     t.wait_tv32 = false;
     t.suid = t.uid; // exec snapshots the effective uid into the saved slot
     t.sgid = t.egid; // the gid half of the same snapshot
-    // Exec recomputes both cap sets from euid-in-own-ns (R20,
-    // collapsed file-caps model): euid 0 in the task's own ns
-    // keeps full caps, anything else drops both to empty. A
-    // nobody-parent's child that execs as in-ns root stays
-    // capped-out (its cap_prm was already false).
-    caps_exec_reset(t);
+    cap_exec_recalc(t); // execve capability transformation (rung 26)
     t.did_exec = true; // pgid/sid persist; parent setpgid now EACCES
     if let Some(p) = &pe_img {
         if !pe_load_inner(t, p, img) {
@@ -69071,6 +69355,12 @@ pub fn fork(
         session_ring: p.session_ring,
         reqkey_mode: p.reqkey_mode,
         nnp: p.nnp,
+        cap_effective: p.cap_effective,
+        cap_permitted: p.cap_permitted,
+        cap_inheritable: p.cap_inheritable,
+        cap_bounding: p.cap_bounding,
+        cap_ambient: p.cap_ambient,
+        securebits: p.securebits,
         pdeathsig: 0,
         child_subreaper: false,
         seccomp: p.seccomp,
@@ -69582,6 +69872,12 @@ fn clone_vm(
         session_ring: p.session_ring,
         reqkey_mode: p.reqkey_mode,
         nnp: p.nnp,
+        cap_effective: p.cap_effective,
+        cap_permitted: p.cap_permitted,
+        cap_inheritable: p.cap_inheritable,
+        cap_bounding: p.cap_bounding,
+        cap_ambient: p.cap_ambient,
+        securebits: p.securebits,
         pdeathsig: 0,
         child_subreaper: if thread { p.child_subreaper } else { false },
         seccomp: p.seccomp,
