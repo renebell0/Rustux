@@ -1,0 +1,134 @@
+{
+  "classes": [],
+  "crate_name": "wrappers-rs",
+  "exports": [
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 678,
+      "name": "wrap_vsprintf_seq",
+      "native_return": "uint64_t",
+      "params": [
+        {
+          "name": "seed",
+          "native_type": "uint64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "bsz_i",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "nops_i",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "uint64_t wrap_vsprintf_seq(uint64_t seed, int64_t bsz_i, int64_t nops_i)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 795,
+      "name": "wrap_vsprintf_fmt",
+      "native_return": "uint64_t",
+      "params": [
+        {
+          "name": "seed",
+          "native_type": "uint64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "bsz_i",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "uint64_t wrap_vsprintf_fmt(uint64_t seed, int64_t bsz_i)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "file": "wrappers.c",
+      "is_async": false,
+      "is_generator": false,
+      "line": 816,
+      "name": "wrap_vsprintf_strtox",
+      "native_return": "uint64_t",
+      "params": [
+        {
+          "name": "seed",
+          "native_type": "uint64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        },
+        {
+          "name": "bsz_i",
+          "native_type": "int64_t",
+          "optional": false,
+          "rest": false,
+          "ts_type": "int"
+        }
+      ],
+      "prototype": "uint64_t wrap_vsprintf_strtox(uint64_t seed, int64_t bsz_i)",
+      "returns": "int",
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "js_only": [
+    {
+      "file": "wrappers.c",
+      "line": 148,
+      "name": "printk",
+      "reason": "is variadic"
+    },
+    {
+      "file": "wrappers.c",
+      "line": 452,
+      "name": "kshim_vsnprintf",
+      "reason": "is variadic"
+    },
+    {
+      "file": "wrappers.c",
+      "line": 462,
+      "name": "kshim_vsprintf",
+      "reason": "is variadic"
+    },
+    {
+      "file": "wrappers.c",
+      "line": 472,
+      "name": "kshim_vscnprintf",
+      "reason": "is variadic"
+    },
+    {
+      "file": "wrappers.c",
+      "line": 482,
+      "name": "kshim_vformat_inner",
+      "reason": "is variadic and passes a pointer (`struct va_format*`): ownership must be designed"
+    }
+  ],
+  "kind": "c-abi",
+  "language": "c",
+  "root": "/home/hatch/workspace/rustux-team/vsprintf/ports/lib-vsprintf",
+  "schema": "rust-anything/bridge@1",
+  "unit": "wrappers.c"
+}

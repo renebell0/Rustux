@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**844 unique CVEs recorded.**
 
 ## klib ports
 
@@ -778,6 +778,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38465 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2025-38465 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2025-38485 | run-403 | fixed in-tree — capability-gated `nt_terminate_thread` (`0`/`-2`/self `task_exit`, dead-handle `STATUS_SUCCESS` preserving exit code, live `NTH_THREAD` two-phase teardown + `NT_TH… |
+| CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2025-38549 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-38550 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2025-38550 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -944,6 +947,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31555 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-31613 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
+| CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2026-31667 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-31669 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-31669 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |

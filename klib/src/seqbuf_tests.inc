@@ -289,16 +289,27 @@ fn groupsize_negative_resets() {
 
 #[test]
 fn vprintf_huge_width_clamped() {
-    // kernel clamps field width to FIELD_WIDTH_MAX (2^23-1): a hostile
-    // fmt can't overflow the parse or hang in an unbounded pad loop.
+    // The real printf engine (kernel lib/vsprintf.c) clamps field width
+    // to FIELD_WIDTH_MAX (2^23-1) and precision to PRECISION_MAX, but the
+    // literal is parsed by skip_atoi, whose i32 multiply WRAPS: 19 nines
+    // wrap to -1981284353, which clamps to -FIELD_WIDTH_MAX, and a
+    // negative width pads nothing. Verified against the C harness
+    // (vsprintf-gate3): "%9999999999999999999d" -> n=1, "7";
+    // "%.9999999999999999999s" -> n=0 (precision wraps negative,
+    // clamped to 0). The old interim shim saturated the parse instead,
+    // which is why this test used to expect 8388607 / 3.
     let mut dst = [0u8; 64];
     let n = crate::fmt::vsnprintf(&mut dst, b"%9999999999999999999d", &[Arg::I(7)]);
+    assert_eq!(n, 1);
+    assert_eq!(&dst[..1], b"7");
+    // A width that fits i32 but exceeds FIELD_WIDTH_MAX clamps positive.
+    let n = crate::fmt::vsnprintf(&mut dst, b"%10000000d", &[Arg::I(7)]);
     assert_eq!(n, (1 << 23) - 1); // would-be length = clamped width
     // buffer is filled and NUL-terminated, no panic
     assert_eq!(dst[63], 0);
     let mut dst2 = [0u8; 64];
     let n2 = crate::fmt::vsnprintf(&mut dst2, b"%.9999999999999999999s", &[Arg::S(b"abc")]);
-    assert_eq!(n2, 3); // precision clamp only affects the pad bound
+    assert_eq!(n2, 0);
 }
 
 #[test]
@@ -375,5 +386,9 @@ fn hex_dump_prefix_address() {
     let mut s = SeqBuf::new(&mut backing);
     let data = [0xabu8; 4];
     assert_eq!(s.hex_dump(b"", 1, 16, 1, &data, 0x1000, 4, false), 0);
-    assert_eq!(s.as_slice(), b"0x1000: ab ab ab ab\n");
+    // DUMP_PREFIX_ADDRESS prints "%p" (kernel lib/hexdump.c print_hex_dump),
+    // and the kernel %p is the SipHash of the pointer, 16 hex digits, no
+    // 0x prefix -- not the raw address the interim shim printed.
+    // 000000007835ba40 is the C-verified %p hash of 0x1000.
+    assert_eq!(s.as_slice(), b"000000007835ba40: ab ab ab ab\n");
 }
