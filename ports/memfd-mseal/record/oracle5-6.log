@@ -1,0 +1,22 @@
+=== oracle5 (fchmod on EXEC-sealed memfd, host 7.0.0-56) ===
+birth mode=0666 seals=0x20
+fchmod 0755 on EXEC-sealed -> -1 errno=1 Operation not permitted
+  mode now=0666
+fchmod 0644 on EXEC-sealed -> 0 errno=0 Success
+  mode now=0644
+fchmod 0700 on EXEC-sealed -> -1 errno=1 Operation not permitted
+  mode now=0644
+fchmod 0755 on plain memfd -> 0 errno=0 Success
+mf3 seals=0x3e
+fchmod 0755 after ADD EXEC -> 0 errno=0 Success
+  mode now=0755
+=== oracle6 (birth vs ADD EXEC, exec-bit-change rule) ===
+A birth seals=0x20 mode=0666
+A fchmod 0700 -> -1 errno=1
+A mode now=0666
+B after ADD EXEC r=0 seals=0x3e mode=0777
+B fchmod 0700 -> -1 errno=1
+B mode now=0777
+C fchmod 0600 -> -1 errno=1
+C fchmod 0700 -> -1 errno=1
+C mode now=0777 seals=0x3e

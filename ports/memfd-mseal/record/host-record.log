@@ -1,0 +1,108 @@
+host: 7.0.0-56-generic
+== oracle1 ==
+== memfd_create mode/flags ==
+  info memfd mode=0777
+  info MFD_EXEC -> fd=4 errno=0 Success
+  info MFD_NOEXEC_SEAL -> fd=4 errno=0 Success
+  info NOEXEC_SEAL seals=0x20
+  info EXEC|NOEXEC_SEAL -> fd=-1 errno=22 Invalid argument
+== memfd_secret ==
+  ok   secret flags!=0 EINVAL
+  ok   secret flags==0 ok
+  info secret mode=0600 size=0
+  info secret fd link: /secretmem (deleted)
+  info secret F_GET_SEALS -> -1 errno=22 Invalid argument
+  info secret F_ADD_SEALS WRITE -> -1 errno=22 Invalid argument
+  FAIL secret write ok (errno=22 Invalid argument)
+  ok   secret ftruncate grow ok
+  FAIL secret ftruncate shrink ok (errno=22 Invalid argument)
+  info secret MAP_SHARED RW -> 0x7278ffedd000 errno=22 Invalid argument
+  info secret MAP_PRIVATE R -> 0xffffffffffffffff errno=22 Invalid argument
+  info secret MAP_PRIVATE RX -> 0xffffffffffffffff errno=1 Operation not permitted
+  info secret content after shared write: 
+== memfd seals vs shared mappings ==
+  ok   shared RW map before seals
+  info ADD SEAL_WRITE with live shared RW map -> -1 errno=16 Device or resource busy
+  info ADD SEAL_FUTURE_WRITE with live shared RW map -> 0 errno=0 Success
+  info content after map-write post-seal: Xata
+  info shared RW map on WRITE-sealed -> 0xffffffffffffffff errno=1 Operation not permitted
+  info shared R map on WRITE-sealed -> 0x7278ffedd000 errno=0 Success
+  info shared RW map on FUTURE_WRITE-sealed -> 0xffffffffffffffff errno=1 Operation not permitted
+== mseal edges ==
+  ok   mmap 192K
+  FAIL mseal unaligned len EINVAL (errno=0 Success)
+  ok   mseal 1 page ok
+  ok   unmap middle page (hole)
+  info mseal spanning hole -> -1 errno=12 Cannot allocate memory
+  info mseal exactly the hole -> -1 errno=12 Cannot allocate memory
+  info madvise REMOVE sealed -> -1 errno=22 Invalid argument
+  info madvise DONTFORK sealed -> 0 errno=0 Success
+  info madvise WIPEONFORK sealed -> 0 errno=0 Success
+  info madvise FREE sealed -> 0 errno=0 Success
+  info madvise DONTNEED sealed -> 0 errno=0 Success
+  info madvise MERGEABLE sealed -> 0 errno=0 Success
+  info mprotect partial-overlap sealed -> -1 errno=1 Operation not permitted
+  info write to unsealed page after failed mprotect: 9 (9=untouched)
+  info munmap partial-overlap sealed -> -1 errno=1 Operation not permitted
+  info unsealed page still mapped after failed munmap: read=9 errno=0
+  info MAP_FIXED_NOREPLACE over sealed -> 0xffffffffffffffff errno=17 File exists
+  info mseal across 2 VMAs diff prot -> 0 errno=0 Success
+  info mremap shrink sealed (no MAYMOVE) -> 0xffffffffffffffff errno=1 Operation not permitted
+  info mseal overflow addr -> -1 errno=12 Cannot allocate memory
+  info mseal len0 unaligned addr -> -1 errno=22 Invalid argument
+oracle: 3 failure(s) / 10 checks
+== oracle2 ==
+== secretmem mmap matrix ==
+secret fd=3
+  read empty secret -> -1 errno=22 Invalid argument
+  ftruncate 4096 -> 0 errno=0 Success
+  mmap PRIVATE RW     -> 0xffffffffffffffff errno=22 Invalid argument
+  mmap PRIVATE R      -> 0xffffffffffffffff errno=22 Invalid argument
+  mmap PRIVATE W      -> 0xffffffffffffffff errno=22 Invalid argument
+  mmap SHARED RW      -> 0x7521368d5000 errno=0 Success
+    wrote via map, readback=Q
+  mmap SHARED R       -> 0x7521368d5000 errno=0 Success
+  mmap PRIVATE X      -> 0xffffffffffffffff errno=1 Operation not permitted
+  mmap PRIVATE RX     -> 0xffffffffffffffff errno=1 Operation not permitted
+  mmap PRIVATE RWX    -> 0xffffffffffffffff errno=1 Operation not permitted
+  pwrite -> -1 errno=29 Illegal seek
+  pread -> -1 errno=29 Illegal seek
+== mseal unmapped errno ==
+  mseal wild unmapped -> -1 errno=12 Cannot allocate memory
+  mseal just-unmapped -> -1 errno=12 Cannot allocate memory
+== madvise DONTNEED on sealed: content effect ==
+  madvise DONTNEED sealed -> 0 errno=0 Success; a[0]=0 (7=kept,0=discarded)
+  madvise FREE sealed -> 0 errno=0 Success; a[0]=0
+  madvise DONTFORK sealed -> 0 errno=0 Success
+  madvise DONTNEED unsealed -> 0 errno=0; a[0x1000]=914892634 (0=discarded)
+  smaps sealed flag 'sl' present on sealed vma: 1
+== oracle3 ==
+ADD_SEALS F_SEAL_EXEC on sealable memfd -> 0 errno=0 Success
+  seals now=0x3e
+exec plain memfd -> exit=0 (0=ok)
+exec NOEXEC_SEAL memfd -> exit=127 errno-ish (126/127=fail expected)
+execveat EMPTY_PATH NOEXEC_SEAL -> exit=126 (126=fail expected)
+secret lseek -> -1 errno=29 Illegal seek
+secret lseek END -> -1 errno=29 Illegal seek
+secret SHARED RWX -> 0xffffffffffffffff errno=1 Operation not permitted
+secret SHARED RX -> 0xffffffffffffffff errno=1 Operation not permitted
+secret ftruncate to 0 (from 4096) -> -1 errno=22 Invalid argument
+secret ftruncate same size -> -1 errno=22 Invalid argument
+== oracle4 ==
+NOEXEC_SEAL seals=0x20
+mmap RX on NOEXEC_SEAL memfd -> 0x747c956dc000 errno=0 Success
+mmap X SHARED on NOEXEC_SEAL memfd -> 0x747c956dc000 errno=0 Success
+mmap R on NOEXEC_SEAL memfd -> 0x747c956dc000 errno=0 Success
+mprotect -> RX on NOEXEC_SEAL mapping -> 0 errno=0 Success
+mmap RX before ADD EXEC -> 0x747c956dc000
+ADD_SEALS EXEC with live RX map -> 0 errno=0 Success seals=0x3e
+secret fallocate -> -1 errno=95 Operation not supported
+secret sendfile -> -1 errno=22 Invalid argument
+secret readahead -> -1 errno=22 Invalid argument
+secret size=4096 mode=0600
+== micro ==
+NOEXEC_SEAL only seals=0x20
+NOEXEC_SEAL|ALLOW seals=0x20
+EXEC only seals=0x1
+EXEC|ALLOW seals=0x0
+ADD EXEC|WRITE seals=0x3e r=0

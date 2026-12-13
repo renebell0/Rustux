@@ -50,7 +50,7 @@ int main(void) {
     check(syscall(SYS_mseal, a, 0, 0) == 0, "mseal len 0");
     errno = 0;
     check(syscall(SYS_mseal, (void *)0x7f0000000000UL, 0x1000, 0) < 0
-          && errno == ENOENT, "mseal unmapped ENOENT");
+          && errno == ENOMEM, "mseal unmapped ENOMEM");
 
     // ---- seal coverage ----
     check(syscall(SYS_mseal, a, 0x10000, 0) == 0,
@@ -64,9 +64,11 @@ int main(void) {
     errno = 0;
     check(mprotect(a, 0x1000, PROT_READ) < 0 && errno == EPERM,
           "mprotect sealed EPERM");
-    errno = 0;
-    check(madvise(a, 0x1000, MADV_DONTNEED) < 0 && errno == EPERM,
-          "madvise DONTNEED sealed EPERM");
+    // Discard advice on a sealed WRITABLE range still works
+    // (upstream can_madvise_modify) — and zeroes the page.
+    check(madvise(a, 0x1000, MADV_DONTNEED) == 0 && a[0] == 0,
+          "madvise DONTNEED sealed RW discards");
+    a[0] = 7;
     errno = 0;
     check(syscall(SYS_mremap, a, 0x8000, 0x10000, MREMAP_MAYMOVE,
                   0) < 0 && errno == EPERM,
@@ -80,6 +82,44 @@ int main(void) {
     check(madvise(a, 0x1000, MADV_NORMAL) == 0,
           "madvise NORMAL ok on seal");
     check(a[0] == 7, "sealed page still readable");
+
+    // ---- discard advice on a sealed READ-ONLY range EPERMs ----
+    char *ro = mmap(0, 0x2000, PROT_READ,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(ro != MAP_FAILED, "mmap RO range");
+    check(syscall(SYS_mseal, ro, 0x2000, 0) == 0, "mseal RO range");
+    errno = 0;
+    check(madvise(ro, 0x1000, MADV_DONTNEED) < 0 && errno == EPERM,
+          "madvise DONTNEED sealed RO EPERM");
+    errno = 0;
+    check(madvise(ro, 0x1000, MADV_FREE) < 0 && errno == EPERM,
+          "madvise FREE sealed RO EPERM");
+    errno = 0;
+    check(madvise(ro, 0x1000, MADV_REMOVE) < 0 && errno == EPERM,
+          "madvise REMOVE sealed RO EPERM");
+    errno = 0;
+    check(madvise(ro, 0x1000, MADV_DONTFORK) < 0 && errno == EPERM,
+          "madvise DONTFORK sealed RO EPERM");
+    errno = 0;
+    check(madvise(ro, 0x1000, MADV_WIPEONFORK) < 0 && errno == EPERM,
+          "madvise WIPEONFORK sealed RO EPERM");
+    check(madvise(ro, 0x1000, MADV_NORMAL) == 0,
+          "madvise NORMAL sealed RO ok");
+    errno = 0;
+    check(munmap(ro, 0x2000) < 0 && errno == EPERM,
+          "munmap sealed RO EPERM");
+
+    // ---- mseal over a hole ENOMEMs; overflow ENOMEMs ----
+    char *h = mmap(0, 0x3000, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(h != MAP_FAILED, "mmap hole range");
+    check(munmap(h + 0x1000, 0x1000) == 0, "unmap hole middle");
+    errno = 0;
+    check(syscall(SYS_mseal, h, 0x3000, 0) < 0 && errno == ENOMEM,
+          "mseal spanning hole ENOMEM");
+    errno = 0;
+    check(syscall(SYS_mseal, (void *)0x7ffffffff000UL, 0x2000, 0) < 0
+          && errno == ENOMEM, "mseal overflow ENOMEM");
 
     // ---- partial seal: the unsealed half still unmmaps ----
     check(syscall(SYS_mseal, a + 0x10000, 0x8000, 0) == 0,
@@ -102,6 +142,16 @@ int main(void) {
                   MREMAP_MAYMOVE | MREMAP_FIXED, b + 0x4000) < 0
           && errno == EPERM,
           "mremap FIXED onto seal EPERM");
+
+    // ---- mremap shrink of a sealed range EPERMs ----
+    char *e = mmap(0, 0x4000, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(e != MAP_FAILED, "mmap shrinkable");
+    check(syscall(SYS_mseal, e, 0x4000, 0) == 0, "seal shrink range");
+    errno = 0;
+    check((void *)syscall(SYS_mremap, e, 0x4000, 0x2000, 0, 0)
+          == (void *)-1 && errno == EPERM,
+          "mremap shrink sealed EPERM");
 
     // ---- cachestat(451) ----
     int fd = open("/msl_cs", O_CREAT | O_RDWR, 0600);
