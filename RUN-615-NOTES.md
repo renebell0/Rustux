@@ -119,6 +119,6 @@
   format), citing the bundle HEAD. No push, no PR opened by this
   resume — the push agent does that.
 - Final tree: HEAD = this commit (docs commit 8c3c747e + this notes
-  update). Diff vs 03994eb: 24 files + gate fixes (see `git diff
+  update). Diff vs 03994eb: 28 files, +4175/-19 (see `git diff
   --stat 03994eb..HEAD`); zero target/ paths in the rung diff.
   Untracked and NEVER committed: ports/virtio-mmio/rust/audit.jsonl.
