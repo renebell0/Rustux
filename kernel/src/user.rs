@@ -13016,7 +13016,6 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             }
             return shm_mmap(t, addr, len, prot, flags);
         }
-        }
     }
     if len == 0 || prot > 7 || (flags & MAP_PRIVATE == 0 && perf_slot.is_none()) {
         return EINVAL;
