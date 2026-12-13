@@ -703,6 +703,15 @@ int main(void) {
               "pivot: rustux under old");
         check(has_mount("proc", "/old/proc", "proc", "ro"),
               "pivot: proc under old");
+        // The return put_old must be mkdir'd at its POST-pivot name
+        // BEFORE any path-based check on it: dirs live in the global
+        // ramfs and are not re-rooted with their filesystem
+        // (flat-model limit, documented run-606 — only the mount
+        // table moves; file reachability under /old stays pre-pivot),
+        // so statfs("/old") needs the post-pivot dir to exist first
+        // (on host Linux /t_pv/old IS /old after the pivot).
+        check(mkdir("/old", 0755) == 0 && mkdir("/old/tp", 0755) == 0,
+              "mkdir /old/tp");
         check(statfs("/old", &sf) == 0 && sf.f_type == RAMFS_MAGIC,
               "statfs /old -> ramfs after pivot");
         check(statfs("/old/proc", &sf) == 0 && sf.f_type == PROC_MAGIC,
@@ -711,13 +720,6 @@ int main(void) {
               "mountinfo: tmpfs is root after pivot");
         check(mi_contains(" 0:0 / /old rw,relatime - rustux rustux rw"),
               "mountinfo: rustux at /old after pivot");
-        // The return put_old must be mkdir'd at its POST-pivot name:
-        // dirs live in the global ramfs and are not re-rooted with
-        // their filesystem (flat-model limit, documented run-606 —
-        // only the mount table moves; file reachability under /old
-        // stays pre-pivot).
-        check(mkdir("/old", 0755) == 0 && mkdir("/old/tp", 0755) == 0,
-              "mkdir /old/tp");
         // pivot back to restore the suite's world: new_root is the
         // old root (now "/old"), put_old "/old/tp" — the tmpfs root
         // lands at "/tp".

@@ -171,6 +171,13 @@ int main(void) {
             xmkdir("/mntcwd");
             if (chdir("/mntcwd") != 0) _exit(32);
             if (xpivot("/mntpv", "/mntpv/old") != 0) _exit(33);
+            // return put_old mkdir'd at its POST-pivot name, BEFORE
+            // any path-based check on it: dirs live in the global
+            // ramfs, not re-rooted — run-606 — so statfs("/old")
+            // needs the post-pivot dir to exist first (on host Linux
+            // /mntpv/old IS /old after the pivot).
+            xmkdir("/old");
+            xmkdir("/old/tp");
             // cwd was on the old root, outside new_root -> /old/...
             if (!getcwd(cwd, sizeof(cwd))
                 || strcmp(cwd, "/old/mntcwd") != 0) _exit(34);
@@ -189,10 +196,8 @@ int main(void) {
                 _exit(41);
             if (statfs("/old/proc", &sf) != 0 || sf.f_type != PROC_MAGIC)
                 _exit(42);
-            // return put_old mkdir'd at its POST-pivot name (dirs
-            // live in the global ramfs, not re-rooted — run-606)
-            xmkdir("/old");
-            xmkdir("/old/tp");
+            // pivot back: /old and /old/tp were mkdir'd right after
+            // the forward pivot (see above).
             if (xpivot("/old", "/old/tp") != 0) _exit(43);
             if (!mi_self_contains(" 0:0 / / rw,relatime - rustux rustux rw"))
                 _exit(44);  // rustux back as root
