@@ -38,29 +38,231 @@ const OUTQ_SIZE: usize = 24;
 static mut OUTQ: [u8; OUTQ_SIZE] = [0; OUTQ_SIZE];
 static mut OUTQ_LEN: usize = 0;
 
-/// evdev ring: (Linux keycode, press/release) pairs for
-/// /dev/input/event0. Single producer (`poll`, consumer context) and
-/// single consumer (evdev read, syscall context) — the same
-/// serialized-context discipline as OUTQ. Overflow drops, matching
-/// the IRQ ring's policy.
-const EVR_SIZE: usize = 64;
-static mut EVR: [(u16, u8); EVR_SIZE] = [(0, 0); EVR_SIZE];
+/// evdev record: (sec, usec, type, code, value), timestamped at push
+/// from the tick clock (the same monotonic source as user::now, so a
+/// record's stamp is its queue time, not its read time — Linux
+/// stamps at input_event() time). Linux always terminates a key
+/// packet with EV_SYN/SYN_REPORT, so the ring stores the SYN as its
+/// own entry: a 24-byte read then returns exactly one record, and a
+/// 48-byte read returns a whole key packet.
+const EVR_SIZE: usize = 128;
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_MSC: u16 = 4;
+const EV_LED: u16 = 0x11;
+const SYN_REPORT: u16 = 0;
+const KEY_MAX: usize = 0x2ff;
+const LED_MAX: usize = 0x0f;
+static mut EVR: [(u64, u64, u16, u16, i32); EVR_SIZE] = [(0, 0, 0, 0, 0); EVR_SIZE];
 static mut EVR_LEN: usize = 0;
 
-fn ev_push(code: u16, val: u8) {
+/// Live key state, EVIOCGKEY layout: bit `code` of a 768-bit mask
+/// (KEY_MAX 0x2ff → 12 u64s, 96 bytes). Set on press/repeat, cleared
+/// on release — the same state input_dev->key[] carries upstream.
+static mut KEY_STATE: [u64; 12] = [0; 12];
+/// Live LED state, EVIOCGLED layout: bit per LED_* (NUM 0, CAPS 1,
+/// SCROLL 2, … up to LED_MAX 0x0f — hence u16, not u8: a u8 shift
+/// by a code above 7 would panic in debug builds). Written by
+/// EV_LED injection and by the virtio device.
+static mut LED_STATE: u16 = 0;
+/// Autorepeat delay/period (ms), EVIOCGREP/EVIOCSREP. Defaults are
+/// upstream's (250, 33); the driver never repeats on its own — these
+/// are reported state only, like atkbd's.
+static mut REP: [u32; 2] = [250, 33];
+
+/// Device capabilities, installed by the virtio-input probe from the
+/// device's own config (EVBITS/KEYBITS/LEDBITS selects) when present,
+/// else the PS/2 fallback below. EVIOCGBIT answers come from here,
+/// never from a hardcoded table in the ioctl path.
+static mut CAP_NAME: [u8; 64] = [0; 64];
+static mut CAP_NAME_LEN: usize = 0;
+static mut CAP_ID: (u16, u16, u16, u16) = (0x11, 1, 1, 1); // BUS_I8042, vendor 1, product 1, version 1
+static mut CAP_EV: [u8; 4] = [0x03, 0, 0x12, 0]; // EV_SYN|EV_KEY, EV_LED, EV_REP
+static mut CAP_LED: [u8; 2] = [0x07, 0]; // NUM|CAPS|SCROLL
+
+/// PS/2 fallback keybits: every keycode the set-1/E0 decoder can
+/// emit (1..=0x46 plain incl. Caps/Num/Scroll, 0x57..=0x58 F11/F12,
+/// 0x60..=0x6f E0 keypad/nav, 125/126 meta). Computed, not tabled.
+const fn default_keybits() -> [u8; 96] {
+    let mut b = [0u8; 96];
+    let mut i = 0usize;
+    while i < 5 {
+        let (lo, hi) = match i {
+            0 => (1usize, 0x46usize),
+            1 => (0x57usize, 0x58usize),
+            2 => (96usize, 111usize),
+            3 => (125usize, 125usize),
+            _ => (126usize, 126usize),
+        };
+        let mut c = lo;
+        while c <= hi {
+            b[c / 8] |= 1u8 << (c % 8);
+            c += 1;
+        }
+        i += 1;
+    }
+    b
+}
+static mut CAP_KEY: [u8; 96] = default_keybits();
+
+/// Install device-reported capabilities (virtio-input config). A
+/// short/empty bitmap keeps the PS/2 fallback for that bitmap.
+pub fn ev_set_caps(name: &[u8], id: (u16, u16, u16, u16), ev: &[u8], key: &[u8], led: &[u8]) {
+    unsafe {
+        let n = name.len().min(63);
+        // SAFETY: n <= 63 < 64, single-threaded boot-time init.
+        core::ptr::copy_nonoverlapping(name.as_ptr(), core::ptr::addr_of_mut!(CAP_NAME).cast(), n);
+        CAP_NAME_LEN = n;
+        CAP_ID = id;
+        if ev.len() >= 4 {
+            core::ptr::copy_nonoverlapping(ev.as_ptr(), core::ptr::addr_of_mut!(CAP_EV).cast(), 4);
+        }
+        if key.len() >= 96 {
+            core::ptr::copy_nonoverlapping(key.as_ptr(), core::ptr::addr_of_mut!(CAP_KEY).cast(), 96);
+        }
+        if led.len() >= 2 {
+            core::ptr::copy_nonoverlapping(led.as_ptr(), core::ptr::addr_of_mut!(CAP_LED).cast(), 2);
+        }
+    }
+}
+pub fn ev_name() -> ([u8; 64], usize) {
+    unsafe {
+        if CAP_NAME_LEN == 0 {
+            // No virtio device reported a name: the PS/2 fallback.
+            let mut n = [0u8; 64];
+            n[..20].copy_from_slice(b"Rustux PS/2 keyboard");
+            return (n, 20);
+        }
+        (CAP_NAME, CAP_NAME_LEN)
+    }
+}
+pub fn ev_id() -> (u16, u16, u16, u16) {
+    unsafe { CAP_ID }
+}
+pub fn ev_evbits() -> [u8; 4] {
+    unsafe { CAP_EV }
+}
+pub fn ev_keybits() -> [u8; 96] {
+    unsafe { CAP_KEY }
+}
+pub fn ev_ledbits() -> [u8; 2] {
+    unsafe { CAP_LED }
+}
+pub fn ev_led() -> u16 {
+    unsafe { LED_STATE }
+}
+pub fn ev_rep() -> [u32; 2] {
+    unsafe { REP }
+}
+pub fn ev_set_rep(delay: u32, period: u32) {
+    unsafe {
+        REP = [delay, period];
+    }
+}
+pub fn ev_key_state() -> [u64; 12] {
+    unsafe { KEY_STATE }
+}
+
+fn ev_stamp() -> (u64, u64) {
+    let t = crate::apic::TICKS.load(Ordering::Relaxed);
+    (t / 100, (t % 100) * 10_000)
+}
+
+fn ev_push_rec(ty: u16, code: u16, val: i32) {
     unsafe {
         if EVR_LEN < EVR_SIZE {
-            EVR[EVR_LEN] = (code, val);
+            let (sec, usec) = ev_stamp();
+            EVR[EVR_LEN] = (sec, usec, ty, code, val);
             EVR_LEN += 1;
         }
     }
 }
 
+fn key_state_set(code: u16, val: i32) {
+    let c = code as usize;
+    if c > KEY_MAX {
+        return;
+    }
+    unsafe {
+        if val == 0 {
+            KEY_STATE[c / 64] &= !(1u64 << (c % 64));
+        } else {
+            KEY_STATE[c / 64] |= 1u64 << (c % 64);
+        }
+    }
+}
+
+/// Push one PS/2 key event and its SYN_REPORT terminator (the
+/// input-core input_sync() the PS/2 path has no device to supply).
+/// Drops the whole pair when fewer than two slots are free, so a
+/// reader never sees a KEY without its SYN.
+fn ev_push(code: u16, val: u8) {
+    unsafe {
+        if EVR_LEN + 2 > EVR_SIZE {
+            return;
+        }
+    }
+    key_state_set(code, val as i32);
+    ev_push_rec(EV_KEY, code, val as i32);
+    ev_push_rec(EV_SYN, SYN_REPORT, 0);
+}
+
 /// External key events — the virtio-input driver feeds the same
 /// ring the PS/2 decoder does (Linux merges every keyboard into
-/// the evdev stream the same way).
-pub fn ev_push_ext(code: u16, val: u8) {
-    ev_push(code, val);
+/// the evdev stream the same way). The device stream already
+/// carries its own EV_SYN records (QEMU emits one per event), so
+/// EV_KEY is queued bare here — the drain appends a trailing SYN
+/// if a batch ends without one (input_sync-after-batch).
+pub fn ev_push_ext(ty: u16, code: u16, val: i32) {
+    match ty {
+        EV_KEY => {
+            if code as usize > KEY_MAX || !(0..=2).contains(&val) {
+                return;
+            }
+            key_state_set(code, val);
+            ev_push_rec(EV_KEY, code, val);
+        }
+        EV_SYN => {
+            if code > 2 {
+                return;
+            }
+            ev_push_rec(EV_SYN, code, 0);
+        }
+        EV_MSC => ev_push_rec(EV_MSC, code, val),
+        EV_LED => {
+            if code as usize > LED_MAX || !(0..=1).contains(&val) {
+                return;
+            }
+            unsafe {
+                if val != 0 {
+                    LED_STATE |= 1u16 << code;
+                } else {
+                    LED_STATE &= !(1u16 << code);
+                }
+            }
+            ev_push_rec(EV_LED, code, val);
+        }
+        _ => {} // EV_REL/EV_ABS and the rest: no such device here
+    }
+}
+
+/// Set-1 scancode (+0x100 for E0) -> Linux input-event keycode, or
+/// None when the decoder cannot emit that scancode. Mirrors the
+/// tables poll() uses, so EVIOCGKEYCODE and the event stream agree.
+pub fn ev_keycode(scancode: u32) -> Option<u16> {
+    if scancode & 0x100 != 0 {
+        return match (scancode & 0xff) as u8 {
+            0x1c | 0x1d | 0x35 | 0x38 | 0x47 | 0x48 | 0x49 | 0x4b | 0x4d | 0x4f | 0x50 | 0x51
+            | 0x52 | 0x53 | 0x5b | 0x5c => Some(ev_e0((scancode & 0xff) as u8)),
+            _ => None,
+        };
+    }
+    let c = scancode as u8;
+    if (1..=0x46).contains(&c) || (0x57..=0x58).contains(&c) {
+        Some(c as u16)
+    } else {
+        None
+    }
 }
 
 /// Queued evdev records — the blocking read checks this before
@@ -124,23 +326,24 @@ pub fn ptr_ev_pop() -> Option<(u16, u16, i32)> {
     }
 }
 
-/// /dev/input/event0 read source — one (keycode, value) or None.
-pub fn ev_pop() -> Option<(u16, u8)> {
+/// /dev/input/event0 read source — one stamped record or None.
+pub fn ev_pop() -> Option<(u64, u64, u16, u16, i32)> {
     unsafe {
         if EVR_LEN == 0 {
             return None;
         }
         let e = EVR[0];
         core::ptr::copy(
-            core::ptr::addr_of!(EVR).cast::<(u16, u8)>().add(1),
-            core::ptr::addr_of_mut!(EVR).cast::<(u16, u8)>(),
+            core::ptr::addr_of!(EVR)
+                .cast::<(u64, u64, u16, u16, i32)>()
+                .add(1),
+            core::ptr::addr_of_mut!(EVR).cast::<(u64, u64, u16, u16, i32)>(),
             EVR_LEN - 1,
         );
         EVR_LEN -= 1;
         Some(e)
     }
 }
-
 /// E0 extended make code -> Linux input-event keycode.
 fn ev_e0(code: u8) -> u16 {
     match code {

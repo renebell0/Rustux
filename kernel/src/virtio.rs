@@ -1774,6 +1774,9 @@ pub fn console_init() -> bool {
 // ring behind /dev/input/event1 — EV_ABS ABS_X/ABS_Y are scaled
 // from the device range into framebuffer pixels the way vibeOS did,
 // so the compositor can use the values directly.
+// Events ride the wire typed: EV_SYN closes each packet, EV_MSC/
+// EV_LED ride along; a batch ending mid-packet gets its SYN appended
+// by the drain (input_sync-after-batch), so readers never see a bare KEY.
 
 /// Transitional virtio-input / modern-only id (QEMU resolves
 /// `virtio-keyboard-pci` to the non-transitional variant on q35 —
@@ -1823,6 +1826,118 @@ fn vin_cfg_modern(dev_va: u64, sel: u8, subsel: u8, out: &mut [u8]) -> usize {
     }
     n
 }
+/// Read one virtio-input config item over the legacy I/O transport
+/// — same select/subsel/size/payload layout as vin_cfg_modern.
+fn vin_cfg_legacy(io: u16, sel: u8, subsel: u8, out: &mut [u8]) -> usize {
+    outb(io + R_CFG, sel);
+    outb(io + R_CFG + 1, subsel);
+    let n = (inb(io + R_CFG + 2) as usize).min(out.len());
+    for (i, b) in out.iter_mut().enumerate().take(n) {
+        *b = inb(io + R_CFG + 8 + i as u16);
+    }
+    n
+}
+
+/// virtio-input event types (include/uapi/linux/input-event-codes.h).
+const EV_SYN: u16 = 0;
+const EV_REL: u16 = 2;
+const EV_MSC: u16 = 4;
+const EV_SW: u16 = 5;
+const EV_LED: u16 = 0x11;
+const EV_SND: u16 = 0x12;
+const EV_REP: u16 = 0x14;
+const EV_FF: u16 = 0x15;
+
+/// virtio-input config selects (include/uapi/linux/virtio_input.h,
+/// v7.4-rc3; drivers/virtio/virtio_input.c): EV_BITS (0x11) takes
+/// subsel = event type and returns that type's bitmap; ABS_INFO
+/// (0x12) takes subsel = axis. The old 0x08 name select was wrong
+/// (no such select — the run-279 boot log's empty name is the
+/// evidence). The pre-rebase KEY_BITS 0x12 / LED_BITS 0x16 selects
+/// were wrong too: 0x12 is ABS_INFO in this header, and per-type
+/// bitmaps come from EV_BITS + subsel.
+const CFG_ID_NAME: u8 = 0x01;
+const CFG_ID_DEVIDS: u8 = 0x03;
+const CFG_EV_BITS: u8 = 0x11;
+const CFG_ABS_INFO: u8 = 0x12;
+
+/// Device-reported identity + capabilities for one virtio-input
+/// Virtio-input caps: (name, name_len, ids, evbits, keybits, ledbits).
+type VInputCaps = ([u8; 64], usize, (u16, u16, u16, u16), [u8; 4], [u8; 96], [u8; 2]);
+
+/// function, read through `read` (modern MMIO or legacy I/O):
+/// name (ID_NAME), devids (ID_DEVIDS subsel 0..3), evbits built
+/// driver-style (drivers/virtio/virtio_input.c: EV_SYN always set,
+/// one EV_BITS probe per type, the bit set when the device answers
+/// with a size > 0), keybits (EV_BITS subsel EV_KEY), ledbits
+/// (EV_BITS subsel EV_LED). Any item the device does not report
+/// (size 0) falls back to the QEMU virtio-keyboard defaults for
+/// the id and to the PS/2 fallback for the bitmaps.
+fn vinput_caps_read(
+    read: impl Fn(u8, u8, &mut [u8]) -> usize,
+) -> VInputCaps {
+    let mut name = [0u8; 64];
+    let n = read(CFG_ID_NAME, 0, &mut name).min(63);
+    // The device reports the field size, which may include the
+    // trailing NUL (or padding): the name the ioctls answer with
+    // is the C string, so its length is the first NUL (Linux
+    // virtio_input keeps dev->name as a NUL-terminated string and
+    // EVIOCGNAME returns its strlen — a raw size here made
+    // EVIOCGNAME answer 22 for a 21-char name).
+    let nsz = name[..n].iter().position(|&b| b == 0).unwrap_or(n);
+    let mut id = (0x06u16, 0x1af4u16, 0x1052u16, 1u16); // BUS_VIRTUAL, virtio vendor/product, v1
+    for (i, v) in [&mut id.0, &mut id.1, &mut id.2, &mut id.3]
+        .into_iter()
+        .enumerate()
+    {
+        let mut b = [0u8; 2];
+        if read(CFG_ID_DEVIDS, i as u8, &mut b) >= 2 {
+            *v = u16::from_le_bytes(b);
+        }
+    }
+    let mut evbits = [0u8; 4];
+    evbits[0] = 0x01; // EV_SYN — input_register_device always sets it
+    let mut any_type = false;
+    for ty in [
+        EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW, EV_LED, EV_SND, EV_REP, EV_FF,
+    ] {
+        let mut b = [0u8; 128];
+        if read(CFG_EV_BITS, ty as u8, &mut b) > 0 {
+            any_type = true;
+            evbits[(ty / 8) as usize] |= 1 << (ty % 8);
+        }
+    }
+    if !any_type {
+        // No type probe answered at all (a device that does not
+        // implement EV_BITS subsel queries): fall back to the PS/2
+        // keyboard shape, as the pre-rebase code did.
+        evbits = [0x03, 0, 0x12, 0];
+    }
+    let mut keybits = [0u8; 96];
+    if read(CFG_EV_BITS, EV_KEY as u8, &mut keybits) == 0 {
+        keybits = crate::kbd::ev_keybits();
+    }
+    let mut ledbits = [0u8; 2];
+    if read(CFG_EV_BITS, EV_LED as u8, &mut ledbits) == 0 {
+        ledbits = [0x07, 0];
+    }
+    (name, nsz, id, evbits, keybits, ledbits)
+}
+
+/// Caps over the modern (MMIO) transport.
+fn vinput_caps_modern(
+    dev: u64,
+) -> VInputCaps {
+    vinput_caps_read(|sel, sub, out| vin_cfg_modern(dev, sel, sub, out))
+}
+
+/// Caps over the legacy (I/O) transport.
+fn vinput_caps_legacy(
+    io: u16,
+) -> VInputCaps {
+    vinput_caps_read(|sel, sub, out| vin_cfg_legacy(io, sel, sub, out))
+}
+
 
 /// Scale a raw ABS value in [min,max] into [0,size) with rounding —
 /// QEMU encodes `pixel * 0x7fff / size`, so this round-trips to
@@ -1849,6 +1964,7 @@ pub fn vinput_drain() -> usize {
         let used = d.q.used_idx();
         let mut guard = 0usize;
         let mut any = false;
+        let mut need_syn = false;
         while d.seen != used && guard < N_VIN {
             guard += 1;
             let (id, _len) = d.q.used_entry(d.seen as usize);
@@ -1867,10 +1983,28 @@ pub fn vinput_drain() -> usize {
                 )
             };
             if d.kind == VIN_KBD {
-                if ty == EV_KEY {
-                    crate::kbd::ev_push_ext(code, val.min(2) as u8);
-                    VIN_EVENTS.fetch_add(1, Ordering::Relaxed);
-                    got += 1;
+                // Type-preserving passthrough into the evdev ring:
+                // EV_KEY counts as a drained key event, EV_SYN
+                // closes the packet, EV_MSC/EV_LED ride along;
+                // anything else drops as before. A batch ending
+                // mid-packet gets its SYN appended below
+                // (input_sync-after-batch).
+                match ty {
+                    EV_KEY => {
+                        crate::kbd::ev_push_ext(EV_KEY, code, val.min(2) as i32);
+                        VIN_EVENTS.fetch_add(1, Ordering::Relaxed);
+                        got += 1;
+                        need_syn = true;
+                    }
+                    EV_SYN => {
+                        crate::kbd::ev_push_ext(EV_SYN, code, 0);
+                        need_syn = false;
+                    }
+                    EV_MSC | EV_LED => {
+                        crate::kbd::ev_push_ext(ty, code, val as i32);
+                        need_syn = true;
+                    }
+                    _ => {}
                 }
             } else {
                 // Pointer device: every record type is meaningful
@@ -1891,6 +2025,10 @@ pub fn vinput_drain() -> usize {
             d.q.put_desc(id, bufs + (id * VIN_BUFSZ) as u64, VIN_BUFSZ as u32, DESC_WRITE, 0);
             d.q.avail_push(id as u16);
             any = true;
+        }
+        // A batch ending mid-packet gets its SYN (input_sync-after-batch).
+        if need_syn {
+            crate::kbd::ev_push_ext(EV_SYN, 0, 0);
         }
         if any {
             d.q.notify();
@@ -1927,9 +2065,6 @@ fn vinput_probe_one(
     bdf: Option<(u8, u8, u8)>,
     name: &mut [u8; 32],
 ) -> usize {
-    const CFG_NAME: u8 = 0x08;
-    const CFG_EV_BITS: u8 = 0x11;
-    const CFG_ABS_INFO: u8 = 0x12;
     let nsz: usize;
     let mut abs = [(0i32, 32767i32); 2];
     let mut is_ptr = false;
@@ -1954,7 +2089,7 @@ fn vinput_probe_one(
             return 0;
         };
         let mut w = [0u8; 128];
-        nsz = vin_cfg_modern(vc.dev, CFG_NAME, 0, &mut w).min(32);
+        nsz = vin_cfg_modern(vc.dev, CFG_ID_NAME, 0, &mut w).min(32);
         name[..nsz].copy_from_slice(&w[..nsz]);
         // Classify: EV_ABS capability bit set → pointer.
         let nbits = vin_cfg_modern(vc.dev, CFG_EV_BITS, EV_ABS as u8, &mut w);
@@ -1971,6 +2106,13 @@ fn vinput_probe_one(
             }
         }
         cw8(vc.common + C_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
+        // Keyboard only: install the device-reported identity and
+        // capability bitmaps for the evdev ioctls (EVIOCGID/NAME/
+        // BIT). A pointer device leaves the keyboard caps alone.
+        if !is_ptr {
+            let caps = vinput_caps_modern(vc.dev);
+            crate::kbd::ev_set_caps(&caps.0[..caps.1], caps.2, &caps.3, &caps.4, &caps.5);
+        }
         evq = e;
     } else {
         let Some((io, _)) = probe_io(DEV_VINPUT) else {
@@ -1979,7 +2121,7 @@ fn vinput_probe_one(
         if !handshake(io) {
             return 0;
         }
-        outb(io + R_CFG, CFG_NAME);
+        outb(io + R_CFG, CFG_ID_NAME);
         outb(io + R_CFG + 1, 0);
         nsz = (inb(io + R_CFG + 2) as usize).min(32);
         for (i, b) in name.iter_mut().enumerate().take(nsz) {
@@ -1990,6 +2132,9 @@ fn vinput_probe_one(
             return 0;
         };
         outb(io + R_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
+        // Legacy fallback is keyboard-only; install its caps too.
+        let caps = vinput_caps_legacy(io);
+        crate::kbd::ev_set_caps(&caps.0[..caps.1], caps.2, &caps.3, &caps.4, &caps.5);
         evq = e;
     }
     let Some(bufs) = kalloc::alloc_frames(0) else {
