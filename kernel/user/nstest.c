@@ -97,16 +97,19 @@ int main(void) {
     check(dir_has_all("/proc/self/ns", kinds, 7),
           "getdents /proc/self/ns lists all seven kinds");
     readlink0("/proc/self/ns/uts", lk, sizeof lk);
-    check(strncmp(lk, "ns:uts:[", 7) == 0, "uts link is ns:uts:[ino]");
+    check(strncmp(lk, "uts:[", 5) == 0, "uts link is uts:[ino]");
     readlink0("/proc/self/ns/pid", lk, sizeof lk);
-    check(strncmp(lk, "ns:pid:[", 7) == 0, "pid link is ns:pid:[ino]");
+    check(strncmp(lk, "pid:[", 5) == 0, "pid link is pid:[ino]");
     readlink0("/proc/self/ns/net", lk, sizeof lk);
-    check(strncmp(lk, "ns:net:[", 7) == 0, "net link is ns:net:[ino]");
+    check(strncmp(lk, "net:[", 5) == 0, "net link is net:[ino]");
     // The user kind exists now (run-608, U1).
     check(open("/proc/self/ns/user", O_RDONLY) >= 0,
           "ns/user exists");
     readlink0("/proc/self/ns/user", lk, sizeof lk);
-    check(strncmp(lk, "ns:user:[", 8) == 0, "user link is ns:user:[ino]");
+    check(strncmp(lk, "user:[", 6) == 0, "user link is user:[ino]");
+    // A bogus kind name is not an ns entry.
+    check(open("/proc/self/ns/bogus", O_RDONLY) < 0,
+          "ns/bogus does not exist");
     check(open("/proc/self/ns/uts/extra", O_RDONLY) < 0,
           "ns/uts/extra does not exist");
 
@@ -351,8 +354,8 @@ int main(void) {
              "child-of-setns pid link equals gc's (joined N)");
         CCHK(strcmp(post_ino, l1) == 0,
              "own pid ns link now names children-target N");
-        CCHK(strncmp(l2, "ns:pid:[", 7) == 0,
-             "child link still ns:pid form");
+        CCHK(strncmp(l2, "pid:[", 5) == 0,
+             "child link still pid:[ino] form");
         char flag = '?';
         if (read(yp[0], &flag, 1) != 1) flag = '?';
         CCHK(flag == 'Y', "gc sees joined child as /proc/2");

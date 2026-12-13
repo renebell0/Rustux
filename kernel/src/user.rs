@@ -22960,6 +22960,16 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 FdKind::Mount(_) | FdKind::FsCtx(_) => 0u64,
                 FdKind::File(d) => d.len().saturating_sub(o.pos) as u64,
                 FdKind::Proc { len, .. } => len.saturating_sub(o.pos) as u64,
+                // cgroupfs interface files render on read, kernfs-
+                // style: FIONREAD is the rendered length past the
+                // current position (same render the read path does).
+                FdKind::CgFile { node, file, .. } => {
+                    let (node, file) = (*node, *file);
+                    let mut tmp = [0u8; 4096];
+                    let mut s = klib::seqbuf::SeqBuf::new(&mut tmp);
+                    cg_fill(node, file, &mut s);
+                    s.used().saturating_sub(o.pos) as u64
+                },
                 // mem is a VA window, not a stream — no readable
                 // count exists to report; kmsg likewise (the shared
                 // cursor's pending bytes aren't this fd's to size).
@@ -24916,7 +24926,7 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         // proc files stat as read-only regulars; the rendered
         // length is the honest size of this snapshot. `mode` is
         // the proc inode's own st_mode captured at open.
-        FdKind::Proc { buf, len, mode, .. } => (*mode as u64, *len as u64, buf / 4096),,
+        FdKind::Proc { buf, len, mode, .. } => (*mode as u64, *len as u64, buf / 4096),
         // cgroupfs interface files stat as kernfs regulars: size 0
         // (they render on read), mode from the open; the inode is
         // synthetic (0xC600_0000 | node<<8 | (file+1)), shared with
@@ -26099,14 +26109,18 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
     if !dir_exists(p) {
         return ENOENT_;
     }
-    if mount_exact(p).is_some() {
-        return EBUSY_;
-    }
+    // Unknown fstype answers ENODEV before the mount-point check:
+    // Linux resolves the filesystem type first (do_new_mount's
+    // get_fs_type), so a bogus type on an already-mounted target
+    // is ENODEV, not EBUSY (cgtest's bad-fstype probe).
     let is_ramfs = fstype == b"ramfs";
     // cgroup2 (run-614) mounts alongside tmpfs/ramfs: the unified
     // hierarchy's fstype, magic 0x63677270 ("cgrp").
     if fstype != b"tmpfs" && !is_ramfs && fstype != b"cgroup2" {
         return ENODEV_; // unknown fstype to the mounter
+    }
+    if mount_exact(p).is_some() {
+        return EBUSY_;
     }
     // Parse the option string before minting anything: a bad
     // tmpfs option fails the mount (EINVAL), like Linux.
@@ -41346,8 +41360,9 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
             Some(fd_link_name(&o.kind, out))
         }
         ProcEnt::Ns(slot, k) => {
-            // ns:<type>:[<ino>] — upstream's nsfs link text; the
-            // ino packs kind+slot like ofd_stat_shape's.
+            // <type>:[<ino>] — upstream's nsfs link text (no "ns:"
+            // prefix: /proc/self/ns/cgroup reads "cgroup:[ino]");
+            // the ino packs kind+slot like ofd_stat_shape's.
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
             let t = tasks.get(slot)?.as_ref()?;
             let i = task_ns_slot(t, k);
@@ -41355,7 +41370,6 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
                 return None;
             }
             let mut s = klib::seqbuf::SeqBuf::new(out);
-            s.puts(b"ns:");
             s.putmem(NS_NAMES[k as usize]);
             s.puts(b":[");
             s.printf(b"%d", &[klib::fmt::Arg::U(((k as u64) << 32) | i as u64)]);
@@ -48409,8 +48423,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
                 0
             }
         }
-        // File, dir and proc reads never block (EOF reads return 0).
-        FdKind::File(_) | FdKind::Dir(_) | FdKind::Proc { .. } => POLLIN,
+        // File, dir, proc and cgroupfs reads never block (EOF reads
+        // return 0; cgroup files render synchronously on read).
+        FdKind::File(_) | FdKind::Dir(_) | FdKind::Proc { .. } | FdKind::CgFile { .. } => POLLIN,
         // A RAM file is a regular file: reads never block at EOF and
         // writes never block — Linux polls both ready always.
         FdKind::Ram(_) => POLLIN | POLLOUT,
