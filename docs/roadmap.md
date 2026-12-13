@@ -124,7 +124,6 @@ the data-structure frees through a shared `RcuState` is the follow-up.
 Remaining thin surface for a later
 pass: `rbtree_postorder_for_each_entry_safe`/`rb_entry_safe` macros,
 `RB_EMPTY_ROOT` inline (trivial), multi-field `RB_DECLARE_CALLBACKS`.
->>>>>>> pw23
 
 `lib/string.c` done (8038/8038 differential cases, gate passed): all 34
 functions — case-insensitive compares, strcpy/stpcpy/strcat/strncat/strlcat,

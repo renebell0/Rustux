@@ -118,7 +118,6 @@ Adopted so far (in klib): math/div64/gcd/int-pow/lcm/primes, bcd, bitops, bitmap
   0 confirmed, NV-47-1/2/3/4 (SMAP/SMEP, per-task stacks, FS/GS, frame
   reclaim — all gated on the future task model).
 
-
 ## 2026-07-17 — initrd/cpio loader (run-48)
 - `kernel/src/cpio.rs`: hostile-input newc (070701/070702) parser, fail-closed.
   Verified-NUL filename terminator (CVE-2024-53142 class), bounded fields,
@@ -472,7 +471,6 @@ the task model now supports fork/clone/wait as the next rung.
   sentinel-halt, can't fire in practice; si_addr/cr2 not reported
   to userspace — UART line only; kernel faults halt unconditionally).
 
-
 ## per-task FPU/SSE state (commit pending, audit run-60)
 
 - The scheduler's UCtx covered GPRs only: enabling SSE without
@@ -501,7 +499,6 @@ the task model now supports fork/clone/wait as the next rung.
   so hostile user data can never shape an fxrstor pointer;
   CR4.OSXMMEXCPT enables #XM which fault_die already maps to
   SIGFPE).
-
 
 ## fault-driven signal delivery (commit pending, audit run-61)
 
@@ -535,7 +532,6 @@ the task model now supports fork/clone/wait as the next rung.
   signal delivers ahead of the fault signal, fault stays pending --
   acceptable ordering; nested fault frames bounded only by the
   user stack, as Linux).
-
 
 ## newfstatat (commit pending, audit run-62)
 
@@ -1096,7 +1092,6 @@ the task model now supports fork/clone/wait as the next rung.
 - thrtest proves: shared disposition readback both directions, getpid==leader tgid / gettid==clone tid, ctid futex join, waitpid(thread)->ECHILD, EINVAL pairings.
 - Divergences: exec sighand-reset edits the shared table (Linux unshares on de_thread); leader reap isn't delayed to group exit; no CLONE_FS/SYSVSEM yet.
 
-
 ## run-79 — Debian stub batch (umask/sysinfo/times/getrusage/statfs/getgroups/affinity/prctl/vfork/reboot)
 
 The miscellaneous-ABI rung for the Debian path: ten small syscalls that minimal userspace needs, all real implementations not panics. umask is a per-task field (default 022, masked 0777, inherited through fork and clone_vm — the fs_struct's umask until CLONE_FS shares it). sysinfo reports real uptime and freeram; times/getrusage report honest tick-derived counters; statfs/fstatfs answer RAMFS_MAGIC + 4KiB blocks; getgroups is empty; sched_getaffinity reports CPU0; prctl implements PR_SET_NAME into comm[16]; vfork is plain fork (parent-pause contract is a no-op on the single-CPU model); reboot gates on Linux's magic pair then CAD_ON/OFF no-ops while real RB_* commands drive a 0xCF9 chipset reset.
@@ -1212,17 +1207,8 @@ substitution, pipelines, globs, redirects, and external exec of
 Real-binary-caught ABI bug: glibc wait wrappers zero-extend
 `mov edi,-1` to 0xffffffff — dispatching wait4s
 
-## run-86 — real Debian dash: dynamic userspace end-to-end + wait4 pid_t ABI fix
-
-A real `dash` 0.5.12 binary (Debian amd64 .deb via apt download) now
-boots inside Rustux: staged as `bin/dash` (support file, not
-auto-spawned), it loads through the run-85 PT_INTERP path — real
-ld.so, real libc.so.6. `dashtest.elf` drives it through pipes:
-vfork+exec `dash -c` scripts covering builtins, expansion,
-substitution, pipelines, globs, redirects, and external exec of
 `/init`.
 
-Real-binary-caught ABI bug: glibc wait wrappers zero-extend
 `mov edi,-1` to 0xffffffff — dispatching wait4's pid arg raw made
 wait4(-1) search pid 4294967295 -> ECHILD -> dash exited 255 on a
 bare external command. syscall.rs now passes `a1 as i32 as i64`
@@ -1485,7 +1471,6 @@ sigsuspend/ppoll/sigpending CVEs on record — the class is the
 signal-check-then-sleep race itself, which the atomic
 swap-check-block section eliminates. CVE ledger: 99.
 
-
 run-94 — epoll: create(213)/create1(291)/ctl(233)/wait(232)/pwait(281)
 ---------------------------------------------------------------------
 
@@ -1538,10 +1523,8 @@ file — n/a, OFD-index pins purged at teardown), CVE-2013-7446
 (epoll_ctl UAF — n/a, no heap epitem), CVE-2023-54019 (per-file
 waitqueue UAF — n/a, none exist). CVE ledger: 102.
 
-
 run-95 — anon-inode semaphores: eventfd(284)/eventfd2(290),
 timerfd_create(283)/settime(286)/gettime(287)
----------------------------------------------------------------------
 
 The rest of glibc's event-loop toolkit. eventfd is a u64 kernel
 semaphore behind a new FdKind::Eventfd: write adds (u64::MAX is
@@ -2151,17 +2134,6 @@ nt_commit_window: inside a reservation it splits the entry
 call-supplied protection — protect is finally honored, not
 just bookkeeping — at unowned VA its
 
-run-114 — NT virtual-memory reserve/commit split: VirtualAlloc
-finally behaves like real Windows memory. MEM_RESERVE places an
-RNG_RES ledger entry (bit 8) that holds VA with zero frames —
-a 1 GiB reservation costs nothing — carrying the placeholder
-protection in the access bits for honest AllocationProtect;
-range_check now excludes RNG_RES explicitly so placeholder
-bits can never pass a user-pointer probe into unmapped pages.
-MEM_COMMIT walks the window piecewise through
-nt_commit_window: inside a reservation it splits the entry
-(remnants keep RNG_RES|placeholder) and maps pages with the
-call-supplied protection — protect is finally honored, not
 just bookkeeping — at unowned VA it's an implicit
 reserve+commit, and over committed pages it's the no-op
 re-commit Windows allows. MEM_DECOMMIT lands as its own path:
@@ -2208,12 +2180,7 @@ GetExitCodeThread/NtQueryInformationThread (ThreadBasicInformation:
 ExitStatus or STILL_ACTIVE, TebBase, ClientId pid/tid).
 The subtle one: this kernels
 
-Run-115 (this session): real NT threads and per-thread TLS.
 CreateThread now builds a genuine CLONE_VM-shaped task - shared
-pml4 via mm_share, shared files/sighand/fs table refs, own kernel
-stack, and one contiguous committed VA window per thread holding
-[user stack | TEB | TLS copy] so the range ledger spends exactly
-one entry per live thread (the first design spent three and the
 32-slot ledger died after ~10 creates; dead threads windows are
 reclaimed on the next create via owner bookkeeping). The new task
 gets a unique pid under the shared tgid, rip=start, rcx=param
@@ -2703,7 +2670,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
   registry/env/console-input services; Linux side lacks fchmodat2/
   statx-class syscalls and settimeofday.
 
-
 ## run-127 — NT filesystem/path services (RUX_PATH 0x100)
 
 - nt_pathop subs 0-10 over the shared VFS: Get/SetCurrentDirectory,
@@ -2719,7 +2685,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
   canonicalisation, attrs/type/eof/flush, gms, name — 63 tasks,
   frames 108421 -> 108421 zero leak, qemu exit 33.
 - Next: registry/env/console-input or Linux statx-class syscalls.
-
 
 ## run-128 — statx(2), NR 332
 
@@ -2738,7 +2703,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
   diff — no futex/sched changes; watch it).
 - Next: showcase ladder — htop needs full /proc/<pid>/stat fields +
   TIOCGWINSZ + termios output; then slirp net -> wget -> apt.
-
 
 ## run-129 — htop milestone: fbcon terminal emulator + extended kbd + 1MiB ustack
 
@@ -2957,7 +2921,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
   range-validated, mode checks fail-closed. needs_validation: none.
   Inherited gap still open: pipe OFDs ignore O_NONBLOCK.
 - lstest floor 49->52 (linktest + dpkgtest + implicit sbin record).
-- Env note: push still needs creds on this VM.
 - Next: apt-get prerequisites (method URIs, /var layout, more coreutils
   surface — apt wants stty/dirname/head etc.) or alarm/setitimer to
   quiet busybox's enosys nr37; pipe O_NONBLOCK remains a small rung.
@@ -3020,8 +2983,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
   against Linux (EOF/EPIPE/EFAULT/EINTR precede the EAGAIN branch).
   needs_validation: none.
 - lstest floor 53->54 (nbtest).
-- Env note: push still needs creds on this VM.
-- Next: apt-get prerequisites (method URIs, /var layout, more
   coreutils surface — apt wants stty/dirname/head etc.).
 ## run-136 — real Debian `apt-get update` end-to-end over slirp
 
@@ -3757,7 +3718,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
       overlaps intended block space and whether d000 is a para or a
       DOS16M logical-seg handle resolved via kernel tables.
     * Debug trap z0 narrows to fetch_eip in [0xc0000,0xf0000).
-    * Default path unchanged; all new behavior still behind SELMAP.
     * run-156/157 (dosemu.c, continues 154/155):
     * Mirror fix landed: file[0x8c000..] -> lin[0xcc000..] (para cc00+)
       resolves the d000-table blocks; 0x87f0 confirmed base-0x2000 para
@@ -3818,7 +3778,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
       dispatcher's swap.
     * Probes added: [lidt]/[lgdt] print ea+ds+ibuf; [seg] logs sel==0xa0
       always; [waf2] watch 0xaf0-0xb00.
-    * Default path unchanged; tools/dosemu untracked.
     * run-159 fix (dosemu.c): kernrm (para/sel 0x448) is a 64KB CIRCULAR
       segment — `448:eip -> file[(eip+0x4680)&0xffff]`. Verified via two
       anchors: 448:0x0c3a -> file 0x52ba (allocator, uses [0x1202]/[0x97c])
@@ -3848,7 +3807,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
       decode the [si] rec + es:[bx] stack-struct layout and how the
       dispatcher links them (bx at 0x10212 = 0x6(bp) arg).
     * Probes: [h448] dumps eiphist when 448: first execs >0x10000.
-    * Default path unchanged; tools/dosemu untracked.
     * run-159b analysis (dosemu.c): the task-frame poison (esp=ffffffXX /
       eax=d22b) traced to `mov sp,[0x0f50]` at `18:cf0` (file 0x1070,
       relocated kernrm para 0x18 = mem 0x180). With ds=0x20 (kernrm data
@@ -3868,7 +3826,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
       dispatch pusha-frame -> mov sp,[0x0f50]=0. Probes: [rst] dumps
       es:[bx] stack-struct in 2238:249d8-24c40; [wf50] watches
       0xf40-0xf70 + 0x1130-0x1170.
-    * Default path unchanged; tools/dosemu untracked.
     * run-159c analysis (dosemu.c): [0x0f50] semantics decoded. It is the
       task-switch SP slot — ONE global the kernpm swaps tasks through.
       Writers: `mov [0xf50],bp` at file 0x90c4 (app-LAUNCH: builds iret
@@ -3892,7 +3849,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
       Next: find why resume 0x23070 runs with no prior launch — is the
       app supposed to first-run via 0x90c4 iret, and did the dispatch
       reach it? grep the dispatch-call chain into 0x23020/0x90c4.
-    * Default path unchanged; tools/dosemu untracked.
     * run-160 decode (dosemu.c, REA/objdump): [0x0f50] semantics FULLY
       resolved via 16-bit disasm of DOOM.EXE (objdump -b binary -m i8086).
       [0xf50] = the PM kernel's SERVICE-STACK SP slot (a pure stack-switch
@@ -3959,7 +3915,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
         the PM kernel should reflect back to kernrm 0x807a before the first
         task dispatch. 0x4b90 routine (ends call 0x802f @0x4c7e) is the
         upstream trigger.
-      * tools/dosemu untracked; default path unchanged.
     * run-162 decode (dosemu.c, [svc-entry] widened to 0x27e2f-0x27f00 +
       0x285c0-0x28700, objdump -m i8086 full call-chain):
       * 0x802f runs at 21bd:625f (mem 0x27e2f = file 0x802f; 21bd: & 2238:
@@ -3989,7 +3944,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
         Or must the emulator reflect PM int21 -> kernrm 0x807a to launch?
         0x1de3 gate-trampoline: mov ss,[cs:0];mov sp,[ss:0xf50] — [0xf50]
         pairs with a cs:0 stack-selector = per-gate svc stack.
-      * tools/dosemu untracked; default path unchanged.
     * run-163/164 fixes (dosemu.c): TWO verified wins — run went 3.6K ->
       268M+ insns, into real PM DOOM-load code:
       * FIX-A [0xf50] svc-stack seed (soft_int int21 override): [0xf50] is
@@ -4028,7 +3982,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
         DOS4GW expects populated is empty. int15/88 already returns
         0x3c00=15MB ext; xms_top=0x1e00000. Suspect a HMA/1MB-boundary
         far-table or the direct A20-boundary probe region unpopulated.
-      * tools/dosemu untracked; default path unchanged.
 
 ### run-165 — direct-mode bypass runs REAL DOOM _cstart; CMOVcc added
   * The error string decoded: stack holds "ended memory" + "not a
@@ -4065,7 +4018,6 @@ run-123 — thread-lifetime DllMain notifications (DllMain reason 2/3)
     DOS16M resident kernel + int-svc machinery wired in, OR ints treated
     as no-op irets if spurious probes.
   * Audit: safe-anything scoped 0 findings; cve.now no dosemu matches.
-  * tools/dosemu untracked; default path unchanged.
 
 ### run-166 — DOS16M kernel-svc mechanism mapped; wall is kernel ctx state
   * Closed fixup forensics for good: DOS4GW skips internal fixups when
@@ -4432,14 +4384,12 @@ Divergences still open: i386 old-style stat/lstat/fstat (106/107/108,
 __old_kernel_stat) unwired — modern glibc never uses them; stat64
 32-bit time fields truncate past 2038 (statx carries 64-bit times).
 
-Suite: make run PASS exit 33 — 74 tasks incl. ia32test exit(0) and
 uname exit(0) printing "Rustux"; frames 213330 -> 213330 zero leak on
 the clean run. ptytest slave-write EIO flake seen again (its 2-frame
 leak rides with the failing run) — unchanged run-138 item.
 Audit: scoped quick run (run-3). No findings; every arm routes to an
 already-validated implementation or writes a fixed-size struct into a
 range_ok_w range, padding always zeroed. Parent performed hunt/critic
-inline (rate limit) — no independent clean-coverage claim.
 Follow-on: ia32 fork/clone/execve/wait4 + ia32 signal frames (also
 makes run-173's slot-source fix validation plan executable), then
 timeval32/iovec32 shims.
@@ -4482,7 +4432,6 @@ for those is what this rung ships.
   or an image-GiB reservation; then re-land ia32 fork/clone/execve/
   wait4 + ia32 signal frames.
 
-Suite: make run PASS exit 33 — 74 tasks incl. ia32test exit(0) and
 uname exit(0); frames 213331 -> 213331 zero leak.
 Audit: scoped quick run (run-4). No findings: both changes only
 restore supervisor-only kernel mappings or reject user mappings.
@@ -4690,8 +4639,6 @@ to a fresh absolute path exits 1, while plain external commands
 work. Next investigation: ash's pipeline setup (two forks +
 pipe/dup2/close) and absolute-path creation in the RAM fs.
 
-Verified: PASS exit 33, 75 tasks, frames 213333 -> 213333 zero leak,
-both ia32test tasks exit 0, motd text on the console.
 Audit: scoped quick run (run-12) — the arm is a one-liner onto the
 audited vfork path.
 
@@ -4761,7 +4708,6 @@ test and here). Next session: trace the two `cat` children (their
 exe becomes "cat") — the hang is likely a pipe read that never wakes,
 or the second fork blocking behind vfork's parent wait.
 
-Verified: PASS exit 33, 75 tasks, frames 213333 -> 213333 zero leak,
 both ia32test tasks exit 0 (plain + redirect cases).
 Audit: scoped quick run (run-14) — the arm is a one-liner onto the
 audited pipe implementation.
@@ -5080,7 +5026,6 @@ this was a real ABI bug but not the pipeline blocker. Every kernel
 primitive a pipeline needs is now covered by the run-198/199/200
 guards, so the remaining difference is shell-internal.
 
-Verified: 2 boots PASS exit 33, 75 tasks, frames X -> X zero leak,
 ia32test exit 0.
 
 ## run-202 — ia32 rt_sigprocmask: accept both sigset sizes
@@ -5152,7 +5097,6 @@ prctl(PR_GET_NAME = 16) and getting EINVAL — we only implemented
 PR_SET_NAME (15). Added PR_GET_NAME: writes the task name into a
 16-byte NUL-padded user buffer, gated by range_ok_w(a2, 16).
 
-Verified: 2 boots PASS exit 33, 75 tasks, frames X -> X zero leak,
 ia32test exit 0.
 
 ## run-206 — BIOS boot path regression (bisected, OPEN)
@@ -5570,7 +5514,6 @@ Enter:
 
     install: writing 48 MiB image to /dev/sda ...
     install: verify disk lseek=0 read=512 [eb 3c 90 4d]
-             img  lseek=0 read=512 [eb 3c 90 4d]
     install: verify first sector: ok
 
 and the host image file holds eb 3c 90 4d at offset 0.
@@ -5633,7 +5576,6 @@ now OURS, which is the hook the layout choice needs.
 
 Verified on a real q35+SATA install:
 
-    install: verify first sector: ok
     install: partition table written (1 x FAT16, 98304 sectors)
     disk 446: 80 00 01 00 | 06 | fe ff ff | 00000000 | 00800100
 
@@ -5811,9 +5753,6 @@ instead of `&[u8]`, so the SAME code can read an in-memory image (the
 tests) or a block device (a root partition). MemIo implements it for a
 byte slice; the tests use that and all still pass:
 
-  rustux: ext2: real image true hi.txt ino=12
-  rustux: ext2: content true bytes 11
-
 The conversion also TIGHTENED a bound: parse_super now refuses
 log_block_size > 2, so block_size <= 4096 == MAX_BLOCK. The old code
 allowed up to 64 KiB blocks while buffering only 4096 bytes — a real
@@ -5867,7 +5806,6 @@ Fixture (host): mke2fs -t ext2 -b 1024 -I 256 -F root.img (16 MiB),
 debugfs writes motd.txt (inode 12), then dd into a 64 MiB disk at
 LBA 2048 (1 MiB). Booted with that disk attached:
 
-  rustux: ext2: disk adapter len>0 true refuses non-ext2 true
   rustux: ext2: disk1 mounted at 1MiB block=1024 entries=4 walked=true
 
 disk1 is the ext2 disk; the walk found 4 entries (., .., lost+found,
@@ -5944,7 +5882,6 @@ prerequisite of livemenu.elf (it is #included), so formatter fixes
 were silently not rebuilt — a class of "stale build" bug worth
 remembering.
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: make the ext2 root the actual ROOT (pivot into it), then populate
 it from userspace and add the layout UI.
 
@@ -5961,7 +5898,6 @@ The installer seeds the root with a README; booting the installed disk:
 
     rustux: ext2: disk0p1 type=0x83 MOUNTED lba=98304 block=1024
             entries=4 walked=true README=17B
-    rustux: sched: launch livemenu (pid 1)
 
 entries went 3 -> 4 and the kernel read the file the installer wrote.
 That is the whole loop carrying DATA: partition -> format -> write file
@@ -5985,7 +5921,6 @@ explicit "yes":
 Anything else prints "install: cancelled - nothing was written" and
 returns before a byte is touched. Verified in a live boot.
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: a real layout choice (ESP/root sizes), then the directory tree,
 then pivoting into the root.
 
@@ -6003,7 +5938,6 @@ Verified: choosing 64 produced a root entry of 131072 sectors
     root size in MiB (Enter = all 208): 64
     partition table written (ESP at 2048 +96256, root at 98304 +131072)
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: a directory tree in the root (so /bin, /etc exist), then pivot.
 
 ## run-240 — the installed root is a real TREE, not a flat listing
@@ -6017,14 +5951,12 @@ fsck before the installer used it.
 The installer seeds README (root) and etc/motd; booting the installed
 disk:
 
-    rustux: ext2: disk0p1 type=0x83 MOUNTED lba=98304 block=1024
             entries=5 walked=true etc/motd=19B
 
 entries went 4 -> 5 and the kernel followed the two-level path
 / -> etc -> motd and read the file. So the root is a directory tree the
 kernel can navigate, not a flat set of files.
 
-Suite PASS exit 33, 75 tasks, frames 212295 -> 212295 zero leak.
 NEXT: pivot into the root (mount it AS /), then populate a real tree
 from the initrd, then the partition editor.
 
@@ -6041,7 +5973,6 @@ VERIFIED: a 100 KiB file passes e2fsck with 0 issues, `debugfs stat`
 shows `(IND):364, (12-99):276-363`, and the dump is byte-identical to
 the source. Base format still clean at 16 MiB and 212992 blocks.
 
-Suite PASS exit 33, 75 tasks, frames 212295 -> 212295 zero leak.
 NEXT: place real files from the initrd into the root (busybox is ~1 MB,
 so double-indirect is needed for it), then pivot.
 
@@ -6056,7 +5987,6 @@ VERIFIED: a 1 MiB file (busybox-sized) passes e2fsck with 0 issues and
 dumps back byte-identical; the 100 KiB and base-16 MiB cases stay
 clean. So the formatter can now hold the real initrd payload.
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: read the initrd's files from userspace and place them into the
 root (the installer already reads /hd.img, so the mechanism exists),
 then pivot into it.
@@ -6096,8 +6026,6 @@ initrd-live.cpio on the host (130 entries, only bin/busybox matches).
 So the mechanism is right and the payload list is the only thing to
 grow when more of the live initrd becomes part of the installed root.
 
-Suite PASS exit 33, 75 tasks, frames 212295 -> 212295 zero leak.
-
 ## run-245 — arbitrary directory depth in the formatter
 
 mke2 creates directories from file paths at any depth
@@ -6123,7 +6051,6 @@ The loop is complete in the way that matters: booting the installed
 disk, the kernel mounts its ext2 root, reads /bin/busybox (2,858,424
 bytes) out of it, and EXECUTES it —
 
-    rustux: ext2: disk0p1 type=0x83 MOUNTED lba=98304 block=1024
             entries=6 walked=true etc/motd=19B
     rustux: ext2: ran /bin/busybox from the root true
     Rustux                      <- busybox's uname applet, run from the root
@@ -6137,7 +6064,6 @@ the ELF loader a partial image).
 So the installed system is not just a filesystem the kernel can read —
 it is a system the kernel can run programs from.
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: make it pid 1 (pivot), place the rest of the payload, then the
 partition editor.
 
@@ -6162,7 +6088,6 @@ size, so a short read can't be booted.
 That completes the arc: partition -> format ext2 -> place files -> mount
 -> execute -> BOOT FROM IT.
 
-Suite PASS exit 33, 75 tasks, frames 212293 -> 212293 zero leak.
 NEXT: place the fuller payload (29 MiB in the live initrd), give the
 root an /etc and an init script, then the partition editor.
 
@@ -6185,7 +6110,6 @@ VERIFIED: the install completes without a fault, e2fsck on the
 installed root reports 0 issues, and debugfs lists both libraries at
 their real paths.
 
-Suite PASS exit 33, 75 tasks, frames 212295 -> 212295 zero leak.
 NEXT: extend the list to the rest of the 29 MiB payload, add an init
 script, then the partition editor.
 
@@ -6212,8 +6136,6 @@ script, then the partition editor.
    resolution consult the mounted ext2 root (with /proc, /dev layered
    over it) instead of the initrd. Everything below that is proven —
    mount, read, execute — so this is a VFS change, not a filesystem one.
-
-Suite PASS exit 33, 75 tasks, frames 212295 -> 212295 zero leak.
 
 ## run-250 — copy-up: the installed root's /etc becomes visible
 
@@ -9496,7 +9418,6 @@ scope.
   post-insn rip and restart_apply refuses on a mismatched frame
   (a same-site later frame is same-nr by libc's per-wrapper insns,
   so legitimate replay is preserved).
-- Gates: PASS 127 tasks zero leak, zero FAIL, all rewritten + new
   checks green (gate-352j); the earlier "pause() interrupted"
   hang was a pre-existing test race (handler landing in the
   >20ms fork->pause window) — hardened to skip pause when the
@@ -10114,7 +10035,6 @@ scope.
   NEXT RUNG NOTE: emit-side unix_fp_emit->scm_emit
   reentrancy (pre-existing) + conn-teardown stranding
   parked waiters (C-3) — natural run-361.
-
 
 ## run-361 — conn teardown order: wake waiters before freeing
 
@@ -11823,7 +11743,6 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - `x86dec` PATCH VERIFIER & `ft2test` (`klib/src/x86dec.rs`, `kernel/user/ft2test.c`): extended `touches_rsp_dest` to cover all 2-byte `0x0F` `RSP`-writing opcodes (`CMOVcc`, `IMUL`, `XADD`, `CMPXCHG`, `BSWAP`, `RDRAND`/`RDSEED`, `MOVZX`/`MOVSX`, `POPCNT`/`BSF`/`BSR`/`LZCNT`/`TZCNT`, `LSS`/`LFS`/`LGS`, `BTx` -> `InsnClass::Stack`), classified `CLD`/`STD` (`0xFC`/`0xFD`) and `WRFSBASE`/`WRGSBASE` (`F3 0F AE /2..3`) as `InsnClass::Privileged` (`CVE-2026-98273`, `CVE-2026-98856`, `CVE-2026-99498` classes), added `cargo test -p klib x86dec` proofs, and replaced fixed `400ms` sleeps before `kill(fk, SIGUSR1)` in `ft2test.c` with deterministic `/proc/<fk>/stat == 'S'` polling.
 - Audit (`~/security-audit-skill/linux-rust/run-396`, scoped `standard`): validators PASS (`CVE-2026-98273`, `CVE-2026-98856`, `CVE-2026-99498`). Verified: `cargo test -p klib x86dec` 4/4 ok; isolated HEAD worktree `make run` PASS (exit 33), literal `0` `FAIL` lines across all 145 tasks, `2832` records `0 dropped`, frames `207121 -> 207121` zero leak.
 
-
 ## run-397 — TCP `sk_err`/`SO_ERROR` per-cause errno latch, consume-once parity & SYN-retry/accept-queue teardown folds
 
 - LATCHED `sk_err` (`kernel/src/user.rs`): new `err: i32` field on `TcpSock` replaces derived `dead -> ECONNREFUSED` SO_ERROR reporting. `tcp_reset()`'s three-way errno split is honored exactly — `SynSent -> ECONNREFUSED(111)`, `CloseWait -> EPIPE(32)`, `Closed ->` early return (no latch), default `ECONNRESET(104)`; SYN-timeout latches `ETIMEDOUT(110)` at both bounds (`poll_expire`'s internal `wait_len` arm AND `tcp_retx`'s `MAX_TRIES` exhaustion — the latter covers the user-`SO_SNDTIMEO`-first case where connect already answered EAGAIN and the handshake previously stalled in SynSent forever); `tcp_abort_connect` latches 104. Every `err=` write is paired with `dead=true` in the same critical section.
@@ -11956,7 +11875,6 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - `TEST UPDATES`: `nbtest`/`nettest` fills went capacity-aware (64KiB rings); `pipetest5` gains 17 `psz` checks — default/rounding/EPERM/EBUSY/data-preservation/non-pipe-EBADF plus the parked-writer-wake proof (full ring + forked 8KiB blocking write + grow to 128KiB → child completes).
 - cve-now: `CVE-2022-0847` (Dirty Pipe — n/a, kernel-owned zeroed frames never alias page cache), `CVE-2023-52672` (the wr_wait wake class — folded), `CVE-2026-31507`/`CVE-2026-98228` (SMC splice double-free / MIPS ordering — n/a). Verified: `make run` PASS (exit 33), 145 tasks, frames `207117 -> 207117` zero leak, `2874` records `0 dropped`, literal `0` FAIL lines incl. previously-corrupted `dpkgtest` 0 failures, all 17 `psz` proofs ok, clippy clean on touched regions.
 
-
 ## run-422 — ptrace proof completion: the 'nanosleep wedge' was test arithmetic, not a kernel bug
 
 - Investigation outcome (`kernel/user/credtest.c` only — kernel byte-identical): run-418's cross-uid ptrace proof was needs_validation because every choreography design apparently 'wedged' the boot. Syscall-entry instrumentation plus per-pid iteration-rate analysis proved there was no wedge at all: each `nanosleep(1ms)` costs a full 10ms tick plus round-robin wake latency (~12 iterations/sec under suite load), so the original 6000-iteration victim loop needed ~8 minutes and the tracer's 15000-iteration poll ~20 — QEMU was simply killed hours of loop-time early. Loop bounds now 300/400/60 — the whole dance completes in seconds.
@@ -12044,7 +11962,6 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - PROOF (`credtest`): existing stub-era proofs reordered/rewired for real storage (round-trip after one entry, list restored empty after); new matrix — root setgroups/getgroups round-trip + EINVAL/EFAULT edges, fork inheritance, uid-1000 child reads a gid-200 0640 file through the surviving supplementary group, control without the group EACCES, egid-class read after setresgid(200,200,0) + getresgid triple verification, unprivileged setgid(500) EPERM — `credtest: 0 failures` across two boots, boot PASS (exit 33), frames `207091 -> 207091` zero leak, literal zero-FAIL boots, clippy clean on the diff.
 - Audit (`/tmp/audit-431`, scoped standard): one fixed-in-flight finding (the egid-privilege confusion), zero remaining; errata — unix-socket stored creds still report gid 0 for peers (cosmetic, no enforcement consumer), no setgid-bit exec (structurally absent like suid-exec), threads copy parent creds at clone.
 
-
 ## run-432 — SIGIO coverage completion: AF_UNIX sockets + TCP lifecycle edges
 
 - `SIGIO/FOWN` coverage (`kernel/src/user.rs`, `kernel/user/nettest.c`): run-429's delivery machinery only fired on pipes + UDP/TCP data; this rung wires every remaining socket readiness/error transition the run-429 coverage critic flagged. AF_UNIX: `unix_dgram_push` (queued AND both parked-receiver direct-delivery arms — restructured `return true`→`delivered`+`break` so the scan fires outside the tasks borrow, matching udp_rx's function-top placement), the dgram ECONNRESET notify, the `unix_wake` stream-conn funnel (per-sock scan inside the existing epoll_edge loop — covers data push, drain, side death, shutdown), `unix_connect`'s fast-path enqueue and `unix_wake_conn`'s waker enqueue (listener-readable + connector-writable edges; deferred via `SIGIO_UIS[MAX_TASKS]` static so `sigio_scan` never runs inside the `tasks.iter_mut` sweep), and `fd_shutdown`'s peer-mask + self trailing state_change. TCP: SynSent→Estab connect completion (the classic arm-before-connect pattern), SynRecv→Estab backlog push (listener readable), LastAck→Closed non-orphan, SYN-timeout in both `poll_expire` and `tcp_retx`, all three `fd_shutdown` TCP arms, `tcp_listener_hangup`, `tcp_abort_connect`. UDP `fd_shutdown` trailing edge added for symmetry.
@@ -12060,7 +11977,6 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - Audit (`/tmp/audit-432`, scoped standard): one fixed-in-review finding (mask fallback), zero remaining; errata — vdirs/archive carry no ACLs, default ACLs (directory inheritance) unimplemented, no drop-equivalent-ACL micro-optimization on chmod, MAX_XATTRS=48 quota is shared and availability-only.
 - cve-now: CVE-2014-8989 counted as carrier; CVE-2016-1237 (nfsd ACL-set bypass) reviewed — n/a, no nfsd; the write-authorization shape matches its fix direction.
 - SESSION INCIDENT (documented for all future rungs): the first implementation was DESTROYED by `git reset --hard` in the worktree after upstream took the run-432 number mid-flight — the work was uncommitted and `git branch -f` captured the base commit, not the working tree. The entire rung was reconstructed verbatim from the session transcript. RULE: commit work-in-progress in the worktree BEFORE any reset/rebase/renumber operation — an uncommitted worktree is one command away from total loss.
-
 
 ## run-434 — setgid-directory group inheritance + the CVE-2018-13405 nonmember gate
 
@@ -12215,7 +12131,6 @@ itself gets subtree-swapped (candidate 1/4) or double-swapped.
 - Fix (test-side only): drain the capture queue AFTER arming O_ASYNC but BEFORE releasing the child's send — pkttest `while recvfrom(p,...) > 0` (p already O_NONBLOCK), tuntest `F_GETFL`-save → `|O_NONBLOCK` → drain → restore (preserves the armed flag — a `F_SETFL,0` would have wiped O_ASYNC). Post-arm placement is load-bearing: anything drained already noted → its deferred `sigio_scan` sees the armed owner → SIGIO counts; anything after queues into a clean ring.
 - Residual (accepted, matches Linux): a genuinely zero-arrival window still fails both checks — that IS a real kernel break and should stay red.
 - Scoped audit (`~/security-audit-skill/linux-rust/run-451`, quick): hunter clean — 2 LOW. Folded: unchecked `fcntl` could leave the drain on a blocking fd → guarded `fl3 >= 0 && F_SETFL(...) == 0`. Recorded errata: frames arriving between arm and drain completion can still fire SIGIO/poll-wake "vacuously" (inherent to ETH_P_ALL + deferred drain, pre-dates diff; poll still requires real queued data at return). cve-now `packet socket ring buffer drop SIGIO lost wakeup` sweep empty — test-only, no carrier.
-
 
 ## run-452 — fork address-space copy windows + the insertion-time slot rescan
 
@@ -12765,7 +12680,6 @@ qemu-verifiable structure, hardware-gated for real proof.
 - cve-now `landlock truncate`: only CVE-2024-47740 (f2fs atomic-write ioctls bypass LSM write checks — N/A: no f2fs, no atomic-write ioctl surface).
 - Gate: `make run` exit 33, frames 207054->207054 zero leak, lltest exit(0) + children exit(100)/200/220/230/240/250 all probes ok.
 
-
 ## nvdriver M1 — read-only PCI probe structure (Dec 3)
 
 Milestone M1 of docs/nvdriver-integration.md implemented in the qemu-verifiable
@@ -12866,7 +12780,6 @@ Security posture: scoped quick audit run-504 ended PASS with no confirmed
 vulnerability in the final diff. Fixed during audit: unsafe BAR/command
 restore ordering, conventional-RAM-only validation, unchecked overlap
 arithmetic, memory-map truncation fail-open, and reserved BAR type acceptance.
-Three needs_validation records remain in
 ~/security-audit-skill/linux-rust/run-504/findings.json: real NVIDIA BAR
 restore behavior, positive host-bridge aperture ownership, and MMIO memory
 type/IOMMU/malicious-device platform facts. cve-now sweep: CVE-2026-98640
@@ -12874,7 +12787,6 @@ type/IOMMU/malicious-device platform facts. cve-now sweep: CVE-2026-98640
 partially mitigated), CVE-2026-53322 and CVE-2026-64460 (adjacent PCI BAR
 lifetime/hardware-controlled config classes, N/A to this fixed-offset probe).
 
-Gate: cargo check passes; clippy has no warnings in the touched diff;
 `make run` exit 33, 148 tasks, frames 207053->207053 zero leak, BAR32
 arithmetic selftest true. QEMU has no NVIDIA device, so actual RTX BAR
 mutation/restoration remains explicitly hardware-gated.
@@ -13137,7 +13049,6 @@ only; real BAR MMIO behavior remains hardware-gated.
 - urtest.c batch C: 8 sqes — PIPE ok + fd!=0 EINVAL, FSETXATTR ok + file_index EINVAL, FGETXATTR ok + flags EINVAL, SETXATTR/GETXATTR path variants via addr3, then a real pipe write/read roundtrip through the minted fds; xattr value roundtrip asserted.
 - cve-now `io_uring xattr pipe` + `io_uring pipe` sweeps: only CVE-2026-99959 (mshv_vtl poll waitqueue corruption — no mshv/poll-table model, N/A).
 - Audit: scoped run attempted but the audit subagent failed on provider availability — self-audit performed against upstream prep sources instead: field offsets, guard polarity, sign handling on fd (i32->u64 consistent with existing arms), pointer bounds via the shared translate helpers, and fd_pipe's own flag validation all verified; test-side bug found by gate (setxattr returns 0 not length; roundtrip index off-by-4) fixed before commit.
-- Gate: `make run` exit 33, frames 206788->206788 zero leak (slab 2), urtest 0 failures.
 
 ## run-522 — rtnetlink message-walk fidelity: NLM_F_DUMP split, single-get, ack paths
 
@@ -13454,7 +13365,6 @@ chain (hardware fwsec/HS validation is hardware-gated; no load-time
 signature check, same posture as Linux /lib/firmware). cve-now sweep hit
 CVE-2024-47742 — on-point, mitigated by construction.
 
-Gate: cargo check + clippy clean in the touched diff. `make run` exit 33,
 149 tasks, frames 206776->206776 zero leak, firmware-load/DMA-staging
 selftest true first try, lltest/ioptest clean, exit(1) profile identical
 to baseline.
@@ -13709,7 +13619,6 @@ byte-exact reassembly, rejection of out-of-sequence packets, wrong-function
 in both primary and continuation slots, tiny-output-buffer overflow protection.
 This closes the transport layer: ring mechanics (run-520), framing/checksum
 (run-520), fragmentation (this rung) all pinned. Audit run-523-continuation
-scoped quick: no confirmed findings; cve-now sweep empty.
 
 ## nvdriver-m3-bootcomp — end-to-end pre-boot composition rehearsal (M3 capstone)
 
@@ -13891,7 +13800,6 @@ Gate: `make run` exit 33, frames 207283->207283 zero leak, 3/3 APs
 online, IPI echo 4/4, remote IPI call 4/4, 256/256 fuzz sites clean,
 clippy clean on touched lines.
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Checked: cpu_id bounds before slot index; fn ptr only ever
 kernel-sourced; arg/fn/DONE ordering verified; drain+DONE protocol
 prevents overwrite-mid-flight; timeout path leaves a posted fn that
@@ -13983,7 +13891,6 @@ Gate: `make run` exit 33, frames 207277->207277 zero leak, 3/3 APs,
 echo 4/4, remote call 4/4, tlb shootdown flush 3/3 invlpg 3/3,
 256/256 fuzz sites clean, clippy clean.
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings; the cr3 write-back form was itself hardened mid-rung after
 the cve-now Alpha shootdown hits (first draft loaded kernel_pml4
 unconditionally — would have forced the wrong mm post-scheduler;
@@ -14219,7 +14126,6 @@ preemption on; IRQ_COUNT[7] already folds AP ticks into
 
 Gate: `make run` exit 33, frames 207278->207278 zero leak, 3/3 APs,
 echo 4/4, remote call 4/4, shootdown 3/3, per-cpu timer ticks 3/3,
-256/256 fuzz sites clean, clippy clean.
 
 Security posture: scoped self-audit (quick profile), one finding
 fixed pre-commit — ap_timer_arm was pub and would have re-vectored
@@ -14354,7 +14260,6 @@ Gate: `make run` exit 33, frames 174504->174504 zero leak, 3/3 APs,
 echo 4/4, remote call 4/4, shootdown 3/3, ticks 3/3, resched kicks
 3/3, smptest ok, 256/256 fuzz sites clean, clippy clean.
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. needs_validation/hardening: IRQ_DEPTH array is 16 slots —
 MAX_APS=8 today; bumping past 15 cpus must grow it or the clamp
 re-shares slot 0 (noted in code); NEED_RESCHED guards the data the
@@ -14418,7 +14323,6 @@ resched kicks 3/3, workqueue 12/12 on APs, smptest ok,
 256/256 fuzz sites clean, clippy clean (only pre-existing
 .intel_syntax warning on the trampoline blob).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings; missed-wakeup + batch-cap recorded as documented v1
 limitations above. cve-now `kernel workqueue race spinlock SMP
 scheduler` sweep: hits are Linux driver races only (watchdog
@@ -14504,7 +14408,6 @@ workqueue 12/12 routed, smptest ok, 256/256 fuzz sites clean,
 clippy clean (fixed: unnecessary u32 cast, two needless_range_loop
 in the proof; only pre-existing .intel_syntax remains).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. needs_validation/notes: cpu_id==MAX_APS(8) APs run and
 drain their ring but can't be recorded in AP_ONLINE/AP_APICID
 (pre-existing MAX_APS array bound, not this rung) and get no IPI
@@ -14683,7 +14586,6 @@ blocks — after 50 ms hits must be exactly 1 with state BLOCKED
 `kthreads 2/2 spawned, 2/2 parked, 6/6 woke, 2/2 exited`.
 
 Gate: `make run` exit 33, frames 174494->174494 zero leak,
-3/3 APs, echo 4/4, remote call 4/4, shootdown 3/3, ticks 3/3,
 resched kicks 3/3, workqueue 12/12 routed, kthreads 2/2 all
 phases, smptest ok, 256/256 fuzz sites clean, clippy clean
 (only pre-existing .intel_syntax).
@@ -14803,7 +14705,6 @@ shootdown 3/3, ticks 3/3, resched kicks 3/3, workqueue 12/12
 routed, kthreads 5/5 all phases, smptest ok, 256/256 fuzz sites
 clean, clippy clean (fixed: three needless_range_loop -> iterators).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Invariants re-verified for N slots: RUNNABLE is only
 reachable with a fresh sp (spawn writes sp before the Release
 state store; wake CAS requires prior BLOCKED which implies a
@@ -14916,7 +14817,6 @@ Gate: `make run` exit 33 (twice — pre/post-clippy), frames
 174464->174464 zero leak, all prior SMP proofs intact, 256/256
 fuzz sites clean, clippy clean (fixed: collapsible_match).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Invariants re-verified: isr_sp written during the
 switch before PREEMPTED is observable to same-cpu readers; remote
 cpus can't see PREEMPTED (wake CAS needs BLOCKED); sp/isr_sp
@@ -15013,7 +14913,6 @@ intact (ticks 3/3, kicks 3/3, workqueue 12/12 routed, kthreads
 5/5+15/15), 256/256 fuzz sites clean, clippy clean on touched lines
 (the two identity_op hits are pre-existing PAT-layout constants).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Verified: no cross-cpu GDT write race (TSC_AUX unique per
 cpu, every writer touches only its own slot — no lock needed);
 indexing in-range by construction (clamp is memory-safe, worst
@@ -15058,7 +14957,6 @@ proofs intact (per-cpu GDT/TSS 3/3, workqueue 12/12, kthreads
 5/5+15/15, preemption 4/4), 256/256 fuzz sites clean, clippy
 warning count identical pre/post (212=212 — zero new).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Indexing in-range by construction (cpu_slot clamps);
 CUR_I[c]-written-only-by-cpu-c invariant verified for the current
 code and documented as the design rule. needs_validation for
@@ -15176,7 +15074,6 @@ Gate: `make run` exit 33 x2 (pre/post-clippy-fix), frames
 fuzz sites clean, clippy 212=212 zero new (fixed: array contains()
 vs iter().any in the reap guard).
 
-Security posture: scoped self-audit (quick profile), no confirmed
 findings. Verified: stub offsets are assembler constants in-range
 by construction + compile-time assert; USER_RSP write->read completes
 with IF cleared by SFMASK (no interposition, NMI handlers don't
@@ -15190,7 +15087,6 @@ MSR kernel stack` sweep: KVM/ISST driver hits only (CVE-2025-23141,
 CVE-2024-49886, CVE-2024-46830) — N/A; the syscall-entry CVE class
 that matters (CVE-2012-0217/CVE-2014-4699 sysret guard) is
 unchanged and still enforced.
-
 
 ## lib-sort — bottom-up heapsort, 443/443, gate passed (immediate parity)
 
@@ -15319,7 +15215,6 @@ Err(-ENOMEM) not +12, and mask+1 must wrap u32 (size=0 edge). 10/10
 digests first build after two harness-order fixes. 231/231, gate
 passed. cve-now: only consumer-side refcount/UAF CVEs (the class this
 primitive prevents), nothing in the units. Safe Rust.
-
 
 ## lib-dql — dynamic queue limits feedback controller, 261/261, gate passed
 
@@ -15757,7 +15652,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Mirror correction (caught statically, before any gate ran): the first Rust wrappers followed an inaccurate description of wrappers.c; re-reading the actual C drivers showed nops % 40 (not % 150), op % 6 (not % 16), per-op fold_state()/fold(fnv1a) after the rung's function, drain/clear/overflow ops, the escs[5] table for path, the tiny-buffer encoder case for bprintf, lay_path() with a leading '/' + segs 'ab12 /\\_.-', and do_bprintf() folding words inside with a words > BINW -> -99 early return — all rewritten to match (commit 8343eed). Same commit fixes bstr_printf %s: the C side renders %s through vsnprintf with the rebuilt spec, so numeric width, '-' flag and numeric precision apply; the inline render now takes the effective (left,width,prec) from the whole spec via bin_eff_spec() (no clamps in the port, FIELD_WIDTH_MAX/PRECISION_MAX clamps in klib). Known residual risk: bprintf cases 3/default pass lay_str() inline as the last call arg — the mirror assumes GCC evaluates it first (right-to-left, same mechanism the 599 passing cases proved for the two xs64() draws); the diff will confirm or refute it.
 - Verification (2026-12-12/13, rebased onto 03994eb; TCG, /dev/kvm absent; slot 2): rebase clean except docs conflicts (HANDOVER/cve-matrix/cves-addressed — rung content + main's rows, ledger regenerated 845 CVEs); the port had never been compiled — the first verify-all.sh run found 3 real bugs, all fixed in commit 063631a8 (wrappers/selftest called va_list vbin_printf() variadically -> bprintf() at 25 sites; bstr_printf() passed decoded values to vsnprintf() mapped to kshim_vsnprintf(va_list) -> segfault at 0x2a, 11 sites -> snprintf(); Rust bin_save_small/%s ORed bytes into the reused binbuf while C assigns -> stale-bit corruption, diff 1173/1277 all in wrap_seqbuf_bprintf, fixed in port.rs + klib fmt.rs; klib bstr_printf used eprec before defining it — compile error; selftest strcmp needed NUL termination at s.len after seq_buf_path). C selftest: all checks passed; check-sources: lib/seq_buf.c + include/linux/seq_buf.h byte-identical to ~/linux-ref @ aebb72744; rust-anything record/build/diff: 1277/1277 cases match (recording regenerated 599 -> 1277 cases); gate 18/19 — only size fails (counts unit file wrappers.c 619 lines vs the whole ported library surface 1698 code lines, ratio 1.16x; documented in the port README); clippy -D warnings clean on the port crate (13 fixes) and touched klib files (11 in fmt.rs), rustfmt clean on both (seqbuf.rs keeps its 3 pre-existing diffs); cargo test -p klib 355/355 (39 seqbuf); make build exit 0; make run #1 killed by the 900 s timeout at guest 79 s under host contention (2 other QEMUs, suite progressing, no hang); make run #2 (RUN_TIMEOUT=1800) boot test: PASS (qemu exit 33), 161 tasks, frames 171823 -> 171823 zero leak; residuals all documented base flakes outside the rung surface (pkttest 1, dpkgtest 6, hvctest 3, pgtest 4, nstest 1, thrtest 1, nltest 1; no in-guest caller of SeqBuf::bprintf exists, so the new klib code cannot cause them); hidden-exit check: all 9 exit(1)s map to a FAIL line or a scripted exit (busybox false applet).
 - Audit (scoped, web sweep — cve-now MCP unavailable): CVE-2021-33909 (Sequoia, seq_file size_t-to-int alloc overflow) — class checked, not applicable: fixed-buffer model, no allocation/doubling, no narrowing; CVE-2026-64074 (statmount manual seq->count++ breaking the count==size overflow invariant, 1-byte OOB write) — port never mutates count past a failed op; commit(-1) goes through set_overflow, count==size invariant holds, pinned by exact-fill tests; CVE-2026-143047 (%s over a non-NUL-terminated 8-byte field, vsnprintf OOB read) — %s reads are slice-bounded in the mini-printer and bin_byte-bounded (0 past end) in bstr_printf; d_path/seq_mangle sweep: no modern CVE against seq_mangle_path (only a 2002 d_path advisory, long fixed upstream). 0 confirmed findings; 1 hardening note: SeqFile::write / port seq_write add count+len in usize — an absurd caller slice panics (Rust, no unsafety) instead of wrapping like C; in-contract inputs never reach it.
->>>>>>> prwork-32
 ## run-593 — migration hardening: affinity enforced at the tick, prompt cross-cpu kick, rseq cpu_id follows the task (SMP rung 17)
 - Survey: base 021d3d5 has run-558 lazy migration only — `Task.cpu_mask` + `pick_next` affinity filter + `setaffinity` kicks to allowed APs. No `home_cpu`/`balance_load`/per-cpu runqueues (rung 03/15 work, unmerged in this base; standalone rung). The hole: `tick()`/`ap_tick()` resume the current task whenever `pick_ready()` finds nothing else and cur is Runnable — `pick_next` filters on affinity, so a Runnable task whose mask no longer names its cpu is resumed on a disallowed cpu forever when it is the sole runnable task there, while the allowed cpu idles. `sys_sched_yield` had the same hole (returns 0, keeps running on the wrong cpu). `sys_rseq` wrote cpu_id 0 once with a "no migration events ever occur" comment — stale on SMP, so glibc's rseq fast paths read a stale cpu after any migration. `setaffinity` never kicked the cpu a running target was stranded on.
 - Fix (kernel/src/user.rs): M1 — `tick()`/`ap_tick()` resume cur only when `klib::mig::affine(mask, slot)`; a stranded Runnable cur falls into the park loop so an allowed cpu steals it at once; `tick()`'s idle loop now releases the BKL across hlt and reacquires (the `ap_tick` idiom — it used to idle holding the lock, so a sibling AP could never take it to steal a task parked here). M2 — `sys_sched_yield` parks via `block_switch()` when no local pick exists and this cpu left the mask (saved ctx rax=0 is the yield return when resumed elsewhere). M3 — `setaffinity_common` kicks the target's running cpu (`task_running_cpu` CUR_I scan, Runnable only) when the new mask strands it there, via `klib::mig::stranded_kick`. M4 — `rseq_note_cpu` on every resume path (`switch_to`, `launch`, `resume_ctx`, `resume_kf_irq`, `kf_resume_into`): writes cpu_id_start/cpu_id through `translate()` on the task's own tables (valid whatever cr3 is live, writable-leaf gated, 32-aligned so both u32s share a page); a vanished area unregisters instead of faulting; `sys_rseq` registration now writes the registering cpu, not 0. No new unsafe in the decision paths (`rseq_note_cpu` has two `// SAFETY:` writes through the translate/pmap idiom, same as the wait4 status write).
@@ -15765,7 +15659,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Test: `kernel/user/migtest.c` extended (no new ELF, no lstest.S bump — floor stays 104): spin-migration without yield/block (M1), glibc `sched_getcpu()` vs raw getcpu agreement after migration (M4 — glibc reads its own rseq area, registered at startup; a second registration EBUSYs, see dyntest), cross-task setaffinity migrating a spinning child (M3; parent floats back to {0} before the fork so the child starts on cpu0).
 - Verification: GATE GREEN (rebase 021d3d5 → 03994eb, 81 commits; setaffinity code conflict resolved keeping main's home_cpu re-home + the rung's stranded kick, plus one stray shared-closer brace removed; docs conflicts kept both sides, ledger regen 842). Port `verify-all.sh` exit 0: record/diff 2904/2904 identical; rust-anything record 539, diff 539/539 exact, gate 19/19 passed (the `rust/mig-rs/` bridge crate did not exist — created in this gate, following int-sqrt-rs; its first gate run failed fmt + clippy in the new port.rs tests, fixed). `cargo test -p klib` 349/349 (5 mig tests incl.; the first run failed to compile — latent rung bug, `mig_tests.inc` `//!` inner doc comments fail E0753, fixed). clippy UEFI exit 0, 98 kernel + 14 klib warnings, 0 on rung lines. `make build` exit 0. `make run` #1 FAIL (qemu exit 0) at guest 131.29 s in surgeontest fuzz site 150, no PANIC/SIGTERM — known base flake (run-628 gate4 precedent, same signature, not reproduced on repeat); migtest 0 failures there too. `make run` #2 PASS (qemu exit 33), 161 tasks, frames 171823 -> 171823 zero leak, log 3313 records 0 dropped, migtest 0 failures exit(0). Residual FAILs in #2 (7 lines, base flake classes, none on the rung surface): pkttest pkt poll, pgtest masked nanosleep, pgtest stop/cont x4 (SA_RESTART ppoll, poll, nanosleep, epoll), baltest children >=2 cpus; hidden exit(1)s are baltest/pgtest x3/pkttest/busybox x2, all mapping to those FAIL lines or base families. Lock: slot 2 after ~4.5 h contention (one acquire timeout at 7200 s, 2 service restarts killed the waiter); janitor cycles before each heavy step.
 - Audit (scoped): PASS, 0 confirmed — `resched_kick` bounds `c > MAX_APS` (new call passes `c < WORK_SLOTS`); `rseq_note_cpu` writes only under the BKL (no concurrent munmap of a shared-mm sibling mid-write); `must_park` fail-closed for cpu >= 64; `task_running_cpu` bounded by WORK_SLOTS; no unbounded task scan in any migration path (pick_next bounded by MAX_TASKS). cve-now (web) sweeps `sched_setaffinity migration`, `scheduler SMP race`: CVE-2024-42245 (detach_tasks unbounded loop holding rq lock when all tasks pinned — n/a: no per-cpu task list, scans bounded by MAX_TASKS/WORK_SLOTS), CVE-2024-41932 (setaffinity vs cpuset race WARN — n/a: no cpusets in Rustux), CVE-2022-48892 (dup_user_cpus_ptr UAF racing fork — n/a by construction: cpu_mask is a plain u64 copied by value in fork, written only under the BKL), CVE-2024-38613 already ledgered run-558 (timer IRQ mid-switch window — the new BKL release sits at an hlt point with no switch in flight, mirroring ap_tick).
->>>>>>> pw35
 ## run-603 — CI matrices audit: boot job red on main, two distinct root causes (rung 79, Testing/CI)
 
 - Audit (live, GitHub API 2026-12-10): the two newest main runs are red, and the four other jobs are green in both — only `QEMU boot test (make run)` fails. Run 48127237194 (run-559, 5e1f953): boot PASSED exit 33 with a green suite, but the end-of-run summary lines (`tasks:`/`stretch:`/`log:`) never reached the serial log, so the check step failed on `grep -q "(zero leak)"`. Run 48132676706 (run-560, 021d3d5 = HEAD): the suite hung after msgtest at [7.620] and `timeout 900` killed QEMU — no exit 33, no summary. The run-558 failure (47841403706) is a third, already-fixed cause: PASS + `(LEAK)` frames 174200 -> 173934, fixed by run-558b. Neighboring green runs (47919097994, 47918996790) show the printk ring dropping 4–6 records per run (52 in run-558) — the gate anchors on a lossy channel. There is no RISC-V/LoongArch/TDX matrix in the repo: `.github/workflows/rust.yml` has five x86-64-only jobs and no `strategy.matrix` at all; the kernel targets `x86_64-unknown-uefi` only, so those arches are a porting program, not a CI fix — out of scope for this rung, proposed as follow-up.
@@ -16127,7 +16020,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Residual base FAILs (all outside the rung surface, vary run to run, documented flakes per the maintainer's criterion): run 1: 1 (`at least 2 children ran on >=2 cpus`, SMP); run 2: 10 (the 2 known SMP FAILs + 8 userfaultfd: `read: empty nonblock EAGAIN`, PAGEFAULT read/write event lands x2, `UFFDIO_COPY: resolves + wakes`, `UFFDIO_ZEROPAGE: resolves + wakes`, `child: COPY data + ZEROPAGE zero visible`, `UFFDIO_COPY: outside ranges EAGAIN`, `read: phase-2 PAGEFAULT event lands` — the userfaultfd family is another rung's surface and passed clean in runs 1 and 3 on the same binary, so this is a base flake, not the fix); run 3: 3 (`acct record comm 'acm' present` + the 2 SMP FAILs). Frame-leak tally across all gates on both bases: 0, 8, 0, 0, 0, 0, 1, 0, 287, 0, 1 — the fix touches no kernel code and cannot allocate kernel frames; the 287-frame run-1 outlier did not reproduce in runs 2/3 on the same binary.
 - Audit (scoped, diff-only): 0 confirmed — the diff is a userspace test-harness timing policy in C; no unsafe, no new syscall surface, no kernel change, no new lock order; `proc_others()` is bounded (opendir/readdir/strtol over numeric /proc entries, returns -1 if /proc is unreadable, and the drain treats -1 as no-progress rather than spinning on it); the 120 s stasis budget bounds the wait so a stuck transition still fails cleanly instead of hanging the suite. CVE sweep (web search 2026-12-12): CVE-2026-143493 (tracing: `tracing_buffers_ioctl` missing `trace_access_lock` around `ring_buffer_map_get_reader` — N/A, no tracefs/trace buffers in Rustux), CVE-2026-90002 (ftrace `trace_array` ref before `ftrace_ops` access, UAF on instance rmdir race — N/A, no ftrace_ops/trace_array), CVE-2026-68146 (ftrace `trace_parser` shared-fd race, global mutex fix — N/A, no trace_parser), CVE-2026-89499 (ring-buffer remote-reader EBUSY page splice — N/A, no ring-buffer readers), CVE-2026-100059 (tracing ring-buffer subbuf-order race on CPU online — N/A, no per-CPU subbuf machinery; already ledgered via run-638). Class note: the upstream livepatch/ftrace text-patching races are addressed in Rustux by construction — .text is patched only under sole-tenant quiescence (EAGAIN while any foreign task lives) + uid-0 gate + `serialize_icache()`, and the fuzz's one-site-at-a-time scan→patch→storm→restore→check protocol is the livepatch consistency model, not a bypass of it. rust-anything 5.2.0 + `~/linux-ref` v7.4-rc3 verified; formal record→diff→gate N/A — no C reference ported (the fix is harness timing policy; the only Linux surface used, /proc enumeration via getdents64, is already implemented in Rustux as `fd_getdents` and proven by pidns2test).
 - Notes: the PR branch is `fix/surgeontest-fuzz-pr` (fix commit only — the diag commits 51aefe0/1963271/e8123f4 stay on `fix/surgeontest-fuzz` as evidence, not in the PR); the fix commit itself carries the unbuffered-stdout + errno-printf diagnostics. The run-1 287-frame leak is recorded as an unexplained outlier, not a gate failure: same binary, runs 2/3 leak 0/1 frames, and the old-base tally already varied 0–8; a base-only confirmation run was not done in this gate (out of scope — flag for the coordinator if the number matters). Lock note: slot 1 acquired after a ~65 min fair-queue wait (percpu-runqueues → fair-sched-decisions → ext2-unlink-truncate → io-uring-async held the slots through the evening); the slot was held continuously through runs 1–3 (~30 min, acquired 21:16:55 UTC, staleness 23:16:55) instead of release+re-acquire between runs, because runs now take ~6–10 min each and the gate finished ~90 min inside the 2 h window — releasing would have risked a multi-hour re-queue for zero staleness benefit. Host tools (mformat/qemu/OVMF.fd) were wiped by a VM reboot mid-rung and restored by a sibling agent's `apt-get install mtools qemu-system-x86 ovmf` (the apt lock was held by pid 4129 when this rung needed it; waited, did not run apt in parallel). Full diagnostic record in `~/workspace/rustux-team/fix-surgeontest-fuzz-notes.md`; PR draft at `~/workspace/rustux-team/surgeontest-fuzz-pr-draft.md`.
->>>>>>> prwork-19
 ## run-562 — io_uring asíncrono real: parked SQEs, retry por wake, TIMEOUT por tick, GETEVENTS que bloquea
 - Resumed rung (oleada 2, tracking issue 05): the previous agent was interrupted by a machine restart with the whole implementation uncommitted in worktree `io-uring-async` (branch `rung/io-uring-async`, base `021d3d5`); the diff was retaken intact, not redone — `kernel/src/user.rs` +863/-47, `kernel/user/urtest.c` +216, no TODO/FIXME markers.
 - Diff (kernel/src/user.rs): async-completion engine on top of the synchronous motor (run-27 nov, opcode batches run-520/521). New `WaitOn::Uring(ui)` + `run_over`/`wait_revives_externally` arms (a parked TIMEOUT self-revives on the tick; a parked op on an externally-fed fd revives when its source fires; pipe parks need a live task to feed them, so they don't revive a consensus of otherwise-finished tasks); `Uring` gains `owner` pid + `pend: [Option<UringPend>; 8]` (MAX_URING_PEND — a submit past it completes -EAGAIN, backpressure not a hang); `UringPend` is the whole 64-byte SQE copied at park time plus `ud/op/fd/oi/ext/pipe_id/deadline`. `uring_post_cqe` is now the single posting path (sync drain, retry, cancel/remove, tick) with the CVE-2023-52903 overflow rule (full CQ bumps `cq.overflow`, never overwrites) + eventfd signal + `uring_wake_waiters`. `uring_run` gains real POLL_REMOVE(7)/ASYNC_CANCEL(14) against the pend queue (cancelled op posts -ECANCELED before the cancel op's own CQE; no match answers -ENOENT; cancel_flags ANY=1/FD=2/ALL=4); `uring_submit_one` parks instead of blocking: TIMEOUT(11) never runs inline (zero/expired fires -ETIME at once, else parks with an absolute-tick deadline from `uring_timeout_deadline`, monotonic-only — BOOTTIME/REALTIME are EINVAL); parkable ops are pipe READ/WRITE (off==-1) + POLL_ADD, probed via `uring_ready` first (terminal ERR/HUP/NVAL counts as ready). Retry: `wake_pollers()` calls `uring_retry_all()` (fixpoint ≤64 passes, re-entrancy guard `URING_RETRYING`), the owner's enter sweeps its own ring pre/post-drain (`uring_retry_ring`, ≤8 passes), `tick_services()` calls `uring_tick()` for expired TIMEOUTs; retries run in the waker's context and move data through the owner's pml4 explicitly (`uring_pipe_read`/`uring_pipe_write` — nonblocking halves of the fd pipe arms, <=PIPE_BUF atomicity, -EPIPE pends SIGPIPE on the owner); the fd guard re-resolves the owner's fd table and the OFD must still be the parked pipe (same id + direction) — a stale number never runs an op against a different file; owner death drops the park silently. `sys_io_uring_enter` with IORING_ENTER_GETEVENTS + min_complete>0 blocks in `WaitOn::Uring` (sig mask installed for the sleep, restored on every wake path via `psel_restore`; deliverable signal before sleep answers -EINTR; ring closed under the waiter answers -EBADF via `uring_wake_closed` in `ofd_release`); armed recheck after arming so a completion between the count read and the arm never strands the waiter. `REGISTER_PROBE` fixed to the real opcode set: last_op 23→62 (PIPE), ops_len clamp 24→63, `sup[63]` matching `uring_run`'s arms (28 ops at the time — 11 is TIMEOUT, handled in `uring_submit_one`).
@@ -16138,8 +16030,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Verification: GATE BLOQUEADO POR LOCK (2026-12-12, dos intentos): intento 1 `build-lock.sh acquire io-uring-async 1800` expiró sin slot — slot 1: ltp-harness → rcu-klib → shmall-cap (compilaba `make build` desde las 14:56); slot 2: vsprintf desde las 14:29; RAM 780 MB–5.683 MB, 2.878 MB al expirar. Intento 2 (esta sesión) `acquire io-uring-async 7200` 15:28–17:29 UTC, también expiró sin slot — `build-lock: timeout sin slot (RAM 1991 MB, 2 permisos ocupados)`; secuencia de holds: slot 1 shmall-cap → fair-sched-decisions (~15:17–17:24) → xhci; slot 2 vsprintf (14:29–~16:25) → dual-stack; RAM medida 636 MB (mín) a 5.069 MB (máx), 5 ciclos de memory-janitor (2 OOM-killed por el runtime, igual liberaron ventana); un restart del runtime ~15:25 mató el primer acquire de esta sesión (lanzado 15:10) y todos los acquires de los demás agentes — el relanzado 15:28 con setsid sobrevivió. NO hay logs `io-uring-gate3-*.log`: build/clippy/klib/make run no llegaron a correr (la compilación exige slot por regla del equipo). Verificación liviana hecha en esta sesión: `gcc -fsyntax-only -Wall` sobre urtest.c limpio; `urtest.elf` en USER_ELFS + mkinitrd; rebase a 03994eb textual limpio + re-verificación semántica (ver bullet anterior). Reintento: solo falta el gate (build → clippy → klib → `make run` RUN_TIMEOUT=1500, TCG) sobre la rama ya rebaseada a 03994eb; nada más que fusionar.
 - Audit (scoped, static, this run): 0 confirmed findings in the new engine — every pend index bounded by MAX_URING_PEND (fixed array, no heap request objects, so the async-lifetime UAF/double-free classes have no allocation to corrupt); SQE copied once at park (no racy re-read of user memory); all cross-task user-memory access goes through `translate`/`translate_r` under the owner's recorded pml4 with bounded lengths (same discipline as `poll_scan`/`wake_pipe_readers`); pipe read/write loops bound by `len.min(avail/free)` and ring-index wrap inside the pipe-owned frame; CQ index masked by `cq_cap-1` with the overflow bump; cancel/remove clear the slot *before* posting -ECANCELED so a concurrent retry can't double-post; the retry guard + fixpoint caps (64/8) bound re-entrant sweeps; `wait_len` ≤ min_complete comes from the syscall arg, compared only against `tail-head`. cve-now sweep NOT run in this session (no MCP access from the subagent) — `needs_validation`: re-run the `io_uring` async-lifetime sweep (CVE-2022-29582 timeout UAF, CVE-2023-0468 poll_refs race, CVE-2023-3389 cancel+ltout hrtimer UAF, CVE-2021-47123 ltout double-free, CVE-2026-99231 waitid request UAF, CVE-2023-52903 CQ overflow) before adopting; prior sweeps (run-94, run-405, run-520/521) cover the sync engine and all six classes are argued absent-by-construction above. Known divergence (documented, not widened): non-parkable ops that would block still run synchronously inside enter (a socket RECV on an empty socket blocks the submitting task — pre-existing latent shape).
 - Docs: this section + `docs/cve-matrix.md` run-562 row + README milestone row (Dec 10); `python3 tools/cve-ledger.py` regenerated (count unchanged — the six async-lifetime CVEs were already in the ledger from run-94/run-405).
->>>>>>> prwork-26
->>>>>>> pw26
 ## run-563 — per-CPU run queues (rung 15, prerequisite of rung 03)
 - Split the global run queue into one FIFO ring of task slots per
   cpu (`kernel/src/runq.rs`: `RunQueue<const CAP>` — push/pop/
@@ -16328,7 +16218,6 @@ both sides, WARN_ON is a conditional return not just a warning.
   run-554's CVE-2026-98087/CVE-2025-68780/CVE-2026-89903
   (pushable-task/migration hazards) — this rung's steal keeps the
   home cpu and never advertises a task as pushable.
->>>>>>> pw22
 ## run-573 — memfd_secret + mseal hardening (F_SEAL_EXEC, secretmem gates, mseal ENOMEM, madvise seal rule, CVE-2026-99579)
 - Scope: rung 99 (memfd-mseal worktree, branch rung/memfd-mseal, base 021d3d5); hardens the existing memfd/mseal surface in kernel/src/user.rs. No ~/linux-ref on this machine (no tree-diff leg; gate rests on host-oracle record + 252-case port diff + cargo/clippy/test/make build + in-guest tests) — reported as a limitation, do not clone Linux without coordinator approval.
 - Record: four C oracle programs + a micro-probe against the live host kernel (7.0.0-56-generic), captured in ports/memfd-mseal/record/host-record.log (108 lines) + oracle5/6 for the fchmod/exec-seal rule; upstream mm/madvise.c can_madvise_modify and include/linux/memfd.h memfd_check_seals_mode fetched from torvalds/master.
@@ -16340,8 +16229,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Environment notes: mformat was NOT installed despite the brief (mtools Installed: none) — `make build` failed at esp.img (Error 127) until another agent's apt-get installed mtools 4.0.43 (my own attempt hit the dpkg lock held by that same install); build-lock acquire waited ~8 min behind rung swap, then the runtime restarted mid-wait (no side effect — lock still swap) and re-acquire succeeded at once.
 - Audit (scoped): 1 real finding FIXED in-run — CVE-2026-99579 (exec-seal chmod bypass): the rung newly accepts F_SEAL_EXEC, which made the chmod/fchmod vector live; guard added at both call sites, host-validated, 45 port cases; the ACL vector is n/a by construction (fs_setxattr never syncs the mode from a POSIX ACL). CVE-2026-63952 now addressed (implied seals implemented + port cases; run-295 marked it n/a because EXEC was rejected). CVE-2026-139789 n/a (no hugetlbfs, MFD_HUGETLB EINVAL); CVE-2026-143560 n/a by construction (no UFFD unmap-prep queueing, seal check precedes unmap work); CVE-2024-50182 n/a (x86_64, no direct-map manipulation at all); CVE-2022-49049 n/a (ftruncate-grow on secret just grows the kmalloc buffer, no direct-map memset); CVE-2025-40272 n/a (no direct map, no concurrent fault handling). EBUSY-on-ADD-WRITE-with-live-shared-map structurally moot (file-backed MAP_SHARED is ENODEV); MADV_DONTNEED_LOCKED (24) still EINVAL (pre-existing madvise gap, out of scope). No cve.now MCP available in this subagent — web search (NVD/cve.now/CVEMesh) used instead.
 - Divergences (documented in code/tests/port README): MAP_SHARED on secretmem ENODEV upstream-works; read-only file-backed sealed range EPERMs discard advice upstream-permits; F_SEAL_EXEC has no observable exec-enforcement point (execveat AT_EMPTY_PATH on a memfd is ENOENT) — only seal reporting + implied-seal ADD are observable.
->>>>>>> prwork-36
->>>>>>> pw36
 ## run-578 — lib/rbtree thin surface closes: postorder _safe, rb_entry_safe, RB_EMPTY_ROOT, multi-field RB_DECLARE_CALLBACKS (rung 64)
 - Thin surface named in docs/roadmap.md as the remainder of the lib/rbtree port: `rbtree_postorder_for_each_entry_safe` / `rb_entry_safe` macros, `RB_EMPTY_ROOT` inline, multi-field `RB_DECLARE_CALLBACKS`. All four land in this run; the roadmap paragraph records the close (2122/2122 cases, gate passed).
 - Port (`ports/lib-rbtree/`): three new wrappers — `wrap_rbtree_postorder_safe` (modes: 0 erase-all inside the loop, 1 erase even keys only, 2 visit-only; folds RB_EMPTY_ROOT before/after plus rb_entry_safe live + NULL), `wrap_rb_empty_root` (RB_EMPTY_ROOT folded after every insert/erase over a full lifecycle), `wrap_rbtree_augmented_multi` (RB_DECLARE_CALLBACKS with two fields: aug = max(val), sum = sum(val) over the subtree; fold_tree gains the with_aug 0/1/2 convention). Rust mirror in `rust/wrappers-rs/src/port.rs` (Rig gains `sum`, AUG2_CB with per-field _compute_max/_compute_sum mirroring the macro's `_compute_n` + ANDed `__compute`, `rb_empty_root`, `rb_entry_safe`, `rbtree_postorder_for_each_entry_safe` driver). `rust-anything.json` gains the 3 exports; the 9 old line numbers corrected to the true current lines (linked/augmented/postorder/replace were already stale by up to 19 lines). `verify-all.sh` follows the tmpfs pattern (selftest + original.so with rbtree.c linked + build-before-record + record/diff/gate); check-sources is best-effort while ~/linux-ref is absent. `recorded-from.json` committed (2122 cases, 0 dropped).
@@ -16350,8 +16237,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit (scoped): PASS, 1 confirmed + fixed pre-build — the first draft folded rb_entry_safe's `struct tnode *` result through tidx() (which expects `struct rb_node *` and applies container_of), wrong pointer arithmetic on the entry type; fixed with a dedicated teidx() before any build. The index model in the Rust port cannot express that bug (the entry IS the index). No new unsafe. cve-now/web sweep: no CVE against lib/rbtree.c itself; CVE-2026-74344 (BPF bpf_rb_root_free leaves owner + stale linkage, later rb_erase_cached on the freed tree — consumer teardown, not lib/rbtree.c) and CVE-2026-139280 (nft_set_rbtree range completion on non-anonymous sets, UAF via freed chain — netfilter consumer, not lib/rbtree.c) are consumer-side, N/A to the ported mechanism; the stale-linkage class is why the wrappers call RB_CLEAR_NODE/rb_clear_node after every erase. needs_validation: nothing open — the _safe driver's skip-on-erase behavior is upstream-documented, covered by the exact C-vs-Rust diff on all three modes, and asserted only weakly in the klib test on purpose.
 - Catch: the klib test first asserted every survivor of the conditional erase was odd-keyed — the run's own diff had already shown the skip: node 8 (even key) survived in the 16-node tree. The assertion was wrong, the driver right; removed the exact-count claim and kept visit-once + survivors-valid. Same lesson as the C wrapper's mode 1: the _safe guarantee covers pos, never the traversal.
 - Lock note: `acquire rbtree 3600` waited ~20 min (holder memfd-mseal, 05:02–05:29 UTC) before the win; the whole gate then ran under the one lock hold.
->>>>>>> prwork-34
->>>>>>> pw34
 ## run-584 — per-CPU load metric + imbalance detection (rung 16, continues rung 03)
 - Standalone load layer feeding the SMP balancer: rung 03's balancer landed as run-561 (merged in base 0c4163a; single global run queue with a 100 ms balance pass), so the metric + detection land as its feed, not a balancer reimplementation. New pure module `kernel/src/load.rs` (no alloc, no unsafe, 6 unit tests): Linux `calc_load` fixed-point averages (`FSHIFT=11`, `EXP_1/5/15=1884/2014/2037`, one sample per 5 s), per-cpu load as affinity demand (`runnable-affine * SCHED_CAPACITY_SCALE`), `find_imbalance` with `find_busiest_group`'s 117% margin (v7.4-rc3 default) + at least one task of gap, `migratable_count` (Runnable tasks affine to both busiest and idlest cpu, running task excluded).
 - Kernel glue (`kernel/src/user.rs`): lazy 5 s advancement on read — observationally identical to the timer-driven upstream update, nothing in the IRQ path; real `/proc/loadavg` (was honest 0.00s), real `sysinfo`/`sysinfo32` `loads[0..3]` (fixed-point, truncated to u32 on i386), new `/proc/sched_load` balancer feed (`cpuN load=… runnable=… running=…` + `imbalance=… busiest=… idlest=… delta=… migratable=…`); `PROC_GFILES` 18→19. `loadtest.c` (USER_ELFS + mkinitrd, lstest.S floor already 105 in base): 3 spinners pinned to cpu0 + 2 floaters, checks cpu0 busiest, imbalance fires, ≥1 migratable, and 1-min avg + `sysinfo loads[0]` nonzero after a 6 s spin.
@@ -16361,7 +16246,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit (scoped): 3 hardening fixes applied pre-commit — `advance_load`/`find_imbalance` use saturating arithmetic (arbitrary-input callers can't wrap), `migratable_count` returns 0 for `idle_cpu >= 64` (shift guard); `/proc/sched_load`'s `printf(..., &[])` replaced with `puts` (empty-args path untested elsewhere); snapshot indices bounded (`busiest/idlest < ncpu ≤ 9 = MAX_CPUS`, `CUR_I` guarded by len). cve-now-style web sweeps `scheduler loadavg calc_load CVE`: nearest family is the PSBM-68052 loadavg race (`calc_load_fold_active` vs `try_to_wake_up` miscomputing /proc/loadavg) — addressed by construction here, every task-state flip runs under the BKL so the lazy read sees a consistent snapshot; deadline-scheduler accounting CVEs CVE-2026-143259 (bandwidth double-subtract), CVE-2026-143664 (dl_server core picker), CVE-2026-23371 (deadline REPLENISH), CVE-2026-143672 (sched_domain_shared double-claim on topology rebuild), CVE-2026-143087 (uclamp validation) all n/a — Rustux has no SCHED_DEADLINE, core scheduling, topology rebuild, or uclamp. Ledger 842 → 847 CVEs (base moved on during the rebase).
 - Rebase to 0c4163a (2026-12-12): `~/linux-ref` (v7.4-rc3) now exists, so the record/diff leg the original run had to skip ran for real - and caught 2 genuine divergences, both fixed in this branch: (1) `calc_load` split the division per term and missed upstream's round-up (`+ FIXED_1-1` when `active >= load`, `include/linux/sched/loadavg.h`); differential vs the real header over 2000 seeded triples is now 2000/2000 exact (the old form mismatched on 489/2000 - log `load-metric-record-diff.log`); (2) `IMBALANCE_PCT` was the pre-rework 125, upstream's v7.4-rc3 default is 117 (`kernel/sched/topology.c` `sd_init`; 110 on `SD_SHARE_CPUCAPACITY`, 117 on `SD_SHARE_LLC`); the 17%-boundary cases are now 9584/9585 vs 8192 (the delta rule needs a gap of at least one task, so the boundary sits at 8 tasks). `FSHIFT`/`EXP_*`/`SCHED_CAPACITY_SCALE` and the `find_busiest_group` comparison shape confirmed as transcribed. Docs updated (`load.rs` header, port README, `loadavg_ref.c`, `verify-all.sh` header); port gate re-run 398/398 + 6/6.
 - Rebase to 03994eb (2026-12-12): replayed onto the post-merge main (PRs #8–#10, #12–#17 + hotfix); Makefile USER_ELFS/mkinitrd union re-resolved (loadtest kept after migtest), docs conflicts resolved by concat (ledger 842 → 847); kernel gate NOT re-run on the new base — blocked by lock (see Verification).
->>>>>>> pw25
 ## run-585 — e1000 conformance: TX/RX DMA + MSI-X vs the 82574 datasheet (rung 92)
 - Survey: the driver already worked (ARP/IPv4/DHCP, TCP/UDP), so the rung was conformance, not bring-up. Reference: Intel 82574 GbE Controller Family Datasheet rev 3.3 (Feb 2013), read verbatim (Mouser PDF); `~/linux-ref` does not exist on this machine and Linux was not cloned (per brief). Verified-against-datasheet divergences, all fixed in-tree (kernel/src/e1000.rs, commit 3c08fa8):
   (1) TDH §10.2.6.7 — `tx_once` reprogrammed TDH=0 on EVERY frame with TCTL.EN already set from the previous frame; the datasheet allows TDH writes only after a reset and before TCTL.EN ("the on-chip descriptor buffers might be invalidated and the hardware could become unstable"). Now clears TCTL.EN first, programs TDBAL/TDBAH/TDLEN/TDH/TDT/TIPG, then re-enables. Safe: no frame is ever in flight at that point (each tx_once polls its descriptor to DD before returning).
@@ -16376,16 +16260,12 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Test `kernel/user/e1kctest.c` (static-PIE, `check()` convention; USER_ELFS + mkinitrd wired; `lstest.S` needs no bump — the 104 count is a `>=` floor, rung-31 precedent): MSI-X via /proc/interrupts vector 243 > 0 (skip cleanly without e1000), eth0 RX seen at boot, 16 UDP sends to 10.0.2.2:53 with TX packet/byte deltas from /proc/net/dev (`>=`, not `==` — the suite runs tests concurrently; no reply asserted, slirp DNS was down in run 3). `gcc -fsyntax-only -Wall -Wextra` clean.
 - Verification: kernel gate GREEN on the final tree (gate2, 2026-12-13 ~08:45–08:59 UTC, slot 1, RAM 3916 MB at acquire; MEMORY-JANITOR cycles before each gate). Port gate re-run on the final tree: `./verify-all.sh` fmt clean, cargo test 3/3, diff 531/531 exact, gate PASSED. `cargo test -p klib` 344/344 (0 failed). `cargo clippy --target x86_64-unknown-uefi` exit 0, 0 warnings on e1000.rs (one dead_code warning on rung-added `msix_msg` found in gate1 — pure helper tested bit-for-bit by the port record but with no in-kernel caller since the kernel programs the table via pci::msix_set; fixed with #[allow(dead_code)] + comment, commit b25eebad; remaining 208 warnings all pre-existing: nv-rs-core 96, klib 14, kernel 98). `make build` exit 0. `make run` boot test PASS (qemu exit 33), 162 tasks, frames 171823 -> 171823 zero leak, e1kctest 10/10 ok + exit(0) (pid 175; MSI seen, eth0 RX at boot, 16 UDP sends, TX packets +16 / bytes +1184, MSI monotonic). Gate1 (pre-fix tree) was identical except the msix_msg warning: klib 344/344, clippy exit 0, build exit 0, run PASS exit 33, 162 tasks, frames 171823 -> 171823, e1kctest exit(0) pid 170. No nettest stall in either run (nettest exit(0), slirp DNS unreachable — skip). Residuals (gate2, all pre-existing base flake classes documented across many rungs' HANDOVER entries, none in e1000 paths): 14 FAIL lines — pkttest/tuntest/pidfdtest poll-wake timing, pgtest stop/cont family (2 failures), dpkgtest install cascade (5 lines), baltest SMP spread (FAIL: busy tasks spread across >=3 cpus), SA_RESTART poll EINTR; exit(1)s map to busybox x2, dash, bash, pgtest x2, pidfdtest, pkttest. Lock history: 3 attempts by the previous resume agent all timed out (02:08–05:12 UTC) + 3 more by this agent (1a killed by a runtime restart at ~29 min, 1b timeout, 2 killed by a runtime restart at ~46 min); attempt 3 acquired slot 1 at ~08:22 UTC after ahci-conformance held it 05:00–07:00 (2 h stale cleanup handed it to run-606) and run-606/run-609/ptrace-opts/memfd-mseal/virtio-snd churned slot 2. No PR opened yet (bundle + draft follow this commit).
 - Audit (scoped): PASS, 0 confirmed — TCTL RMW preserves NVM-loaded bits until the final write (same whole-register value as before); RX_ARMED swap is atomic under concurrent rx_init; fence strictly orders repost; SECRC/IVAR-Other/TXDCTL-22 are datasheet-backed and QEMU-neutral; rx_desc_ok predicate verified identical at all 7 call sites (the mechanical replace briefly made the helper self-recursive — caught by reading the diff before committing, fixed). cve-now sweeps `e1000 e1000e CVE descriptor DMA RX buffer` + `CVE-2009-1385`: CVE-2009-1385 (RX length underflow — closed by rx_desc_ok, already ledgered), CVE-2009-4536/CVE-2009-4538 (oversize-frame fragment bypass — closed: single 2048B descriptors, LPE=0 so hardware discards >1522B, rx_desc_ok drops >2048B), CVE-2016-1981 (QEMU guest-programmed RDLEN=0 infinite loop — device-side; Rustux programs sane 128/1024 lengths, never 0), CVE-2025-39898 (e1000e set_eeprom heap overflow — no ethtool/eeprom surface in Rustux), CVE-2026-143400 (virtio_net RX length — other driver, N/A); live `make run` proof of SECRC + IVAR-Other + TXDCTL on the QEMU e1000e model now DONE (gate2 2026-12-13: e1kctest 10/10 ok, TX packets +16 / bytes +1184, MSI monotonic, frames zero-leak). Ledger 798 -> 803 at rung time, 847 after the 03994eb rebase (5 new CVEs).
->>>>>>> pw38
->>>>>>> prwork-39
->>>>>>> pw39
 ## run-591 — evdev/input conformance, virtio input → evdev (rung 94)
 - Survey (UAPI headers on host, virtio input-device spec section, evdev.c semantics; `~/linux-ref` does not exist — no clone without the coordinator, per brief): the base exposed one evdev node with bare KEY records and a single ioctl (EVIOCGNAME). Five real divergences fixed: (1) no EV_SYN terminator on any packet; (2) all records in one read shared one timestamp; (3) FIONREAD on evdev always 0; (4) write() to event0 silently discarded bytes instead of injecting events; (5) virtio-input name read with the wrong config select (0x08, size 0 — the run-279 boot log's empty name is the evidence).
 - Diff (`kernel/src/kbd.rs` +240, `kernel/src/user.rs` +431, `kernel/src/virtio.rs` +154; commits `fff30f6` impl + `247b7d2` LED fix): ring stores stamped `(sec,usec,ty,code,val)` records (128 entries, PS/2 KEY+SYN pairs, drop-whole-pair on overflow); live key state (768-bit EVIOCGKEY), LED state (u16 — see audit catch), repeat state (250/33); full ioctl set — EVIOCGVERSION 1.0.0, EVIOCGID (virtio ID_DEVID or PS/2 fallback), EVIOCGNAME (device name or PS/2 fallback), EVIOCGBIT (device EV/KEY/LED/REP bitmaps, unknown types zeroed, ev>EV_MAX EINVAL), EVIOCGKEY/LED/SW/PROP, EVIOCGREP/SREP, EVIOCGKEYCODE (set-1/E0 map, bit 8 = E0) + EVIOCSKEYCODE EINVAL, EVIOCGABS/SABS EINVAL, EVIOCSFF/RMFF/GEFFECTS ENOSYS, EVIOCGMTSLOTS EINVAL, EVIOCSCLOCKID monotonic-only, EVIOCGRAB (pid-keyed, EBUSY second grabber, non-owner ungrab EINVAL, stale-grab reclaim on owner death, grabbed-out readers/pollers/FIONREAD see an empty queue); FIONREAD = records*24; write() injects whole records only (EV_KEY 0..2, EV_LED 0..1, EV_SYN/MSC pass, else EINVAL) and wakes readers/pollers. virtio: name select 0x01, ID_DEVID subsel 0..3, EVBITS/KEYBITS/LEDBITS queried into kbd caps; drain passes types through (KEY/MSC/LED/SYN) and appends a trailing SYN when a batch ends mid-packet. Test `kernel/user/evtest.c` (~35 checks, fork-based grab proofs, injection+FIONREAD with drain+retry against the kbdfeed shift taps), USER_ELFS + mkinitrd, lstest floor 104 → 105; vintest/doom untouched (doom filters non-KEY types already).
 - Port `ports/evdev/`: independent Python model + independent C reference from the same spec summary (check-sources.sh declares provenance, no linux-ref); record → diff 470/470 outputs identical (520 ops: directed prefix + ring-overflow + 300 seeded random); verify-all.sh also gates evtest `-Wall -Wextra` clean and rustfmt-clean on the new regions (whole-file rustfmt fails on pre-existing lines in kbd.rs/virtio.rs under 1.100.1, same as the e1000.rs precedent — fmt is scoped to this rung's regions).
 - Audit (scoped, static, this diff): 1 confirmed+fixed — LED_STATE was u8 while LED_MAX is 0x0f: LEDs 8–15 were lost and `1 << code` with code up to 15 panics in debug builds (commit `247b7d2`, port + evtest gained LED-15/LED-8 coverage); all other indexes bounded (ring cap checks, key state code ≤ KEY_MAX → word ≤ 11, caps copies min-bounded, bit-ioctl copies min(cap, need), EVIOCGKEY builds into a zeroed [u8;96] — no uninitialized stack struct). CVE sweep (web): CVE-2026-98205 (EVIOCSABS uninit absinfo infoleak — n/a by construction: our EVIOCSABS returns EINVAL and never touches an absinfo struct; already ledgered), CVE-2026-74683 (EVIOCGMASK Spectre-v1 index — n/a: no mask ioctls, no mask array; already ledgered), CVE-2026-74673 (uninit input_event padding — n/a: evdev_rec writes all 24 bytes, no padding on x86_64; already ledgered), CVE-2026-143398 (FF destroy UAF on unregister — n/a: no FF device, no unregister path; NEW to ledger), CVE-2026-97986/97987 (virtio_input remove UAF — n/a, no remove path; already ledgered run-279). needs_validation: EVIOCSFF → ENOSYS choice, EVIOCGBIT/EVIOCGKEY return with oversized buffers (bytes copied vs requested length), QEMU ID_DEVID values/name string (kernel falls back to the same defaults if the config reads return nothing, so evtest stays green either way).
 - Verification: GATE PARTIAL — port gate PASSED (diff 470/470, evtest syntax clean, fmt regions clean); `cargo test -p klib`, clippy UEFI, `make build`, `make run` PENDING (build lock held by ptrace-opts the whole session; RAM 845 MB available, under the 1.5 GB `make run` threshold). No PR opened (gate incomplete — correct per the rung rules). Ledger regenerated 798 → 799 CVEs.
->>>>>>> pw40
 ## run-592 — xHCI USB host controller bring-up (rung 27)
 - Gap: no USB stack at all — no host controller, no enumeration, no HID/storage path; Linux's `drivers/usb/host/xhci.c` shape is the prerequisite for all of it.
 - Diff (`kernel/src/xhci.rs` new, 889 lines; `pci.rs` +27 `find_class`; `apic.rs` `IRQ_XHCI` 0xf9 + dispatch; `cpu.rs` IDT gate 0xf9, 31→32 gates; `main.rs` selftest + `init` + `irq_selftest`; `Makefile` `-device qemu-xhci` on `run` only): class-code probe (any xHCI answers, not one vendor/device), 64-bit BAR0 + `is_mmio` window check, dword-only cap reads, stop+reset with bounded spins, CONFIG/DCBAAP (+scratchpad array, refused >32)/CRCR/ERST-ERDP programming, RUN+INTE, ring proof No-Op + Enable Slot (slot 1) + Disable Slot, port snapshot, MSI-X proof; pure-logic selftest pins TRB/ring-wrap/link-toggle/event-parse/cap-parse/ERST/ERDP encodings; design doc `docs/xhci.md`.
@@ -16395,8 +16275,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Known gap (not a gate): MSI-X receive path false on QEMU (`MSI-X on (16 vectors, table @0xc000003000) -> vec 0xf8 dest-lapic 0 irqs=0 noop=true` — inherited log, pre-rebase vector; now 0xf9) — the completion event always arrives via the phase-bit poll, so nothing gates on the IRQ; hypotheses in `docs/xhci.md` (ERDP+EHB consume masking the transition vs interrupter-to-vector mapping); follow-up rung to discriminate.
 - No C userspace test: xHCI exposes no syscall surface — the in-kernel selftest plus the live QEMU command proof is the verification, same convention as NVMe/e1000, which likewise have no `kernel/user/*.c` test.
 - Audit (scoped quick, this rung): PASS, 0 confirmed — every ring index bounded (`cmd_enq` < 255 by `ring_advance`, `evt_deq` wraps at 256, link slot 255 in-page); `parse_caps` indices 1,2,4,5,6 < 8; caplen is u8 so port regs stay in the 0x4000 MMIO window; DBOFF/RTSOFF < 0x4000 checked; slot ids from events range-checked vs MaxSlotsEn; completion TRB pointer equality-checked only, never dereferenced; scratchpad loop i < 32 in-page; `find_class` f ≤ 7, no overflow; `static mut HC` single-threaded boot + count-only IRQ path. 2 needs_validation: (1) failed bring-up after ring programming leaves the controller RUNNING with DMA rings the kernel no longer tracks (boot-time one-shot, success path only exercised live); (2) partial scratchpad alloc failure leaks the already-allocated buffers (bounded ≤ 32 pages + 2 array pages). cve-now-equivalent web sweep `xhci` + `xHCI TRB ring UAF`: CVE-2026-64465 (free_streams sleep-in-atomic — n/a, no streams/DMA-free), CVE-2025-37882 (isoc xrun TRB-pointer UAF — n/a, no isoc/TDs; event pointer never dereferenced), CVE-2026-138842 (sideband stale vdev — n/a, no sideband), CVE-2026-142988 (disable wrong slot on alloc_dev failure — fixed-pattern analog: `disable_slot` uses the exact slot id Enable Slot returned, range-checked), CVE-2026-43432 (disable_slot completion leak — n/a, one-command-at-a-time, no per-command heap objects), CVE-2026-17588 (QEMU xhci doorbell-reentrancy guest→host UAF — emulator-side, out of scope for the guest driver), CVE-2024-40927 (multi-stream TD clearing UAF — n/a, no streams), CVE-2025-22022 (NEC isoc link-chain OOB — n/a, no isoc transfers); none of the 8 in the ledger before this rung.
->>>>>>> prwork-30
->>>>>>> pw30
 ## run-604 — CVE ledger validation: needs_validation closures (rung 80)
 - Scope: inventory of every `needs_validation` in the base ledger (104 occurrences in HANDOVER.md; 232 across cve-matrix + HANDOVER + cves-addressed, ~39 of them "needs_validation: none" closures) + the named rungs' HANDOVER/cve-matrix entries (01, 02, 13, 59, 76, 81, 87, 90, 92, 94, 96) + adjacent base items (557, 558, 558b, lib-bch). Full raw extraction kept at `~/workspace/rustux-team/cve-ledger-inventory.txt`; curated open-items table in `docs/cve-ledger-open-items.md`. Verification without `~/linux-ref` (absent, not cloned per brief): Rustux code + port refs in the rungs' worktrees + web search against upstream kernel sources (sched/core.c, drivers/input/evdev.c, fs/ext4/namei.c patch series) + independent re-implementation where a live check was impossible (cpio CRC, dl_math numerics).
 - CLOSED run-557 stale-pty TCSETS* — CONFIRMED REAL (latent), FIXED in-tree: base `sys_ioctl` TCGETS/TCSETS|TCSETSW|TCSETSF fell back to the shared console `TERMIOS` cell when `ofd_pty(o)` resolved to a destroyed pair (`PTYS[id]` None), so a dead pty fd could read/rewrite live console termios — inconsistent with the read/write arms, which already return EIO ("pty retired"). Reachability audit: no stale end is constructible through any audited path (master path-open returns ENODEV, dup/fork/SCM_RIGHTS share the OFD, every slave open bumps sopen, releases funnel through `ofd_release`, pair retires only at mopen==0 AND sopen==0, `vfile_free_if_dead` refuses to free a named vfile, `pty_abort_master` rolls back virgin pairs only) — severity low, defense-in-depth. Fix (`kernel/src/user.rs`): both termios arms `match ofd_pty(o)` — stale pair returns ENOTTY, live pair uses its own `tio`, non-pty uses console `TERMIOS`; TIOCGWINSZ/TIOCSWINSZ checked, no per-pty state, no fix needed. No userspace regression test added: the state is unconstructible from userspace, so it is untestable via ptytest.c. Compile/clippy/`make run` proof PENDING (build lock + RAM, see below).
@@ -16415,8 +16293,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - STILL OPEN (blocked, not closable this rung): run-13 udp-ipv6 live-wire multicast RX + NDP spin timing under TCG (needs live `make run` + slirp); run-92 e1000 live proof of SECRC + IVAR-Other + TXDCTL on the QEMU e1000e model (needs live `make run`; port gate passed 531/531); run-96(a) symlink-resolver jail/floor by live boot (needs `make run`); run-02 oracle integration test (e2fsck -fn + debugfs) + harness 6th test re-run + full gate (needs build lock); run-76 shmall-cap + run-81 ext2-unlink-truncate gates pending (no NV recorded, gate only); run-87 ptrace-opts gate NOT passed (vfork flaky + deadlock after pipetest3) + documented divergences (si_addr on event stops is a small value that is NOT the tracee RIP, meaning undetermined; SEIZE'd parent's auto-traced children stop with group-stop on host, Rustux always uses SIGSTOP) — fix belongs to rung 87; run-01 af-inet6 has no NV (gate pendings + integration points only).
 - Verification status this rung: NO BUILD — build lock heavily contended (iouring-ops at session start, ext4-extents at last check; background acquire still waiting after ~1 h); RAM 785-946 MB available, below the 1.5 GB `make run` threshold. The NV-557 fix is therefore UNCOMPILED and UNTESTED (cargo check/clippy/klib/`make run` all pending); no PR opened (precedent of rungs 05/96: no PR without local gate). cve.now MCP was unavailable — the sweep was run via web search instead (same sources the MCP wraps). Base `make run` nettest-hang caveat stands (not re-tested this rung).
 - Audit: scoped, single-agent (subagents unavailable at depth 2/2); every closure above carries its evidence inline (code lines, upstream source, or independent re-implementation). 1 code fix (NV-557), 9 closures verified-correct/n/a/not-reachable, 2 confirmed divergences with fix specs for the owning rungs (94b, 02-do_split), 7 items still open/blocked on live boot or the owning rung.
->>>>>>> prwork-33
->>>>>>> pw33
 ## run-621 — ext3 journal: motor JBD2 completo (transacciones, commit, recovery) + self-test de arranque
 - Record: JBD2 en disco todo big-endian, magic 0xc03b3998; tipos 1 descriptor, 2 commit, 3 superblock V1, 4 V2, 5 revoke; superblock 1024 B (blocksize@12, maxlen@16, first@20, sequence@24, start@28, errno@32, features@36/40/44, uuid@48, nr_users@64, dynsuper@68, max_transaction@72, max_trans_data@76, checksum_type@80, num_fc_blks@84, checksum@252, users@256); tag v3 16 B (blocknr, flags, blocknr_high, csum crc32c(uuid+seq+bloque), seed crc32c(~0,uuid)); tag legacy 8 B (12 B con 64BIT, csum u16 truncado); flags ESCAPE 1, SAME_UUID 2, DELETED 4, LAST_TAG 8 (en el último tag de CADA descriptor, no solo el último de la txn — el fin de txn lo marca el commit); ESCAPE pone a cero los 4 B iniciales si el dato empieza por el magic; descriptor/revoke llevan crc32c(uuid+bloque) en los últimos 4 B con v2/v3; commit lleva sec/nsec + checksum del bloque entero; revoke con cancelación por reescritura posterior; superblock checksum con semilla ~0 (NO UUID — jbd2_superblock_csum_set/verify usan ~0, la UUID es solo para bloques de transacción); FAST_COMMIT rechazado, v2+v3 a la vez rechazado, ro_compat != 0 rechazado, checksum_type != 4 con v2/v3 rechazado, v1 rechazada; oráculo local kernel/src/ext3_test.img (mke2fs -t ext3 -b 1024, dumpe2fs: blocksize 1024, journal inode 8, 1024 bloques, sequence 1, start 0, features none); `~/linux-ref` no existe en esta sesión, no se clonó Linux.
 - Diff: kernel/src/jbd2.rs nuevo (~2060 líneas, sin alloc, sin unsafe, solo klib::crc::crc32c): parse/write superblock, format (V2, start 0, seq 1), Journal::{open,begin,append,revoke,commit,checkpoint,recover,needs_recovery} sobre trait JournalIo (MemJournal sobre &mut [u8] para tests), 3 pasadas de recovery (scan_pass hasta 64 txns confirmadas con presupuesto log_len, collect_revokes con tope 128, replay en 2 fases: revoke-collect luego replay con revoke_hits), torn detectado (cola sin commit -> torn, solo se reaplica lo confirmado), wraparound con checkpoint que limpia start/sequence; kernel/src/main.rs +97: self-test de arranque (hostile_selftest + parse del superblock del journal de la imagen ext3 real con los valores dumpe2fs + write/commit/crash/recover sintético 12 bloques con txns=1 blocks=1 revoke_hits=0 torn=false, home 0x5a verificado, assert(jbd2_ok)); tools/jbd2-hosttest/ nuevo (Cargo.toml + lib.rs que compila el kernel/src/jbd2.rs verbatim vía #[path] + stubs ata/ahci/virtio/nvme + src de ext2 verbatim); docs/ext3-journal-design.md (record/port/diff/gate); README: el motor existe pero aún no está conectado al escritor ext2, al VFS ni a ningún syscall.
@@ -16435,8 +16311,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Rebase a 03994eb (origin/main verificado con git fetch 2026-12-12 ~16:10 UTC; 03994eb = hotfix mkinitrd pair list + merge run-624 statx fixture): 9/9 commits limpios; único conflicto en el commit del ledger (README.md + docs/cves-addressed.md, conteos 842 vs 844) resuelto a 845; `python3 tools/cve-ledger.py` verifica **845 CVEs** (12 port rows, 1450 kernel rows); README y ledger consistentes en 845. Commit del rebase renombrado a "rebase onto 03994eb — ledger regen (842 -> 845)". 03994eb verificado ancestro del HEAD (e43c19b).
 - Re-verificación semántica del delta 98726e2..03994eb (6 archivos, 34 líneas): run-624 statx fixture (tools/mkinitrd.py, modos git-faithful) + hotfix 03994eb (Makefile: reordena la lista de pares mkinitrd, repara los pares multicall de busybox; uffd2test al final). SIN impacto en este rung: no añade USER_ELF, no toca initrd desde el rung (el self-test jbd2 vive en el kernel, main.rs), no toca fds, números de test ni pisos de lstest.S. Hook main.rs intacto post-rebase (hostile_selftest, jbd2::parse_superblock SUPERBLOCK_V2). Hosttest RE-VERIFICADO post-rebase a 03994eb: **12/12 lib + 3/3 oráculo PASS** (cargo test, ~16:15 UTC).
 - Gate 3: SIGUE BLOQUEADO por lock. Acquire #3 (`acquire ext3-journal 7200`, 16:16–18:05 UTC): MUERTO por reinicio del runtime ~11 min antes de su timeout (2 h), SIN slot y SIN RC confirmado (log vacío; ningún slot a nombre de ext3-journal — no se reinicia el acquire por orden de no retomar trabajo parado por reinicio; el bloqueo se reporta). Holders durante la espera: slot 1 fair-sched-decisions (desde ~15:00 UTC, ~1 h 48 min; llegó a rancio 2 h ~17:18 UTC y **xhci** ganó la carrera por el mkdir) → xhci (desde ~17:18); slot 2 vsprintf (desde 14:29 UTC, soltó ~16:28 tras ~1 h 52 min) → **dual-stack** (desde ~16:28, 98 min al cierre). RAM osciló 1037–5787 MB (valle 1037 MB ~17:38 UTC, bajo el umbral 1500 del slot 1; pico 5787 MB); ciclos memory-janitor.py: 2 muertos por OOM-killer (víctima el propio janitor, oom_score_adj=1000) y 2 completos (3745 MB, 5094 MB). Total esperando en esta sesión: acquire #1 (matado para el rebase, ~46 min) + acquire #3 (1 h 48 min) ≈ 2 h 34 min, 0 slots. Solo falta el gate: klib → clippy → make build → make run (RUN_TIMEOUT=1500, TCG), logs jbd2-gate3-*.log. Borrador de PR actualizado a base 03994eb (sin SHAs locales; Verification con hosttest, gate TBD).
->>>>>>> prwork-28
->>>>>>> pw28
 ## tmpfs-ramfs — tmpfs/ramfs mounts with real ceilings (team rung, issue 82)
 - Record: host Linux behaviour in a user+mount namespace (MemTotal 8189844 KiB = 2047461 pages), full log in ports/tmpfs/host-record.txt; no ~/linux-ref on this machine (coordinator not asked to clone it) — the record is behavioural, from the live kernel. C reference ports/tmpfs/tmpfs_opts.{h,c} + selftest.c PASS (0 failures); rust-anything port ports/tmpfs/rust/wrappers-rs: record 221 cases (0 dropped), diff 221/221, gate PASSED (fmt, clippy, 6 tests / 34 assertions) — all pre-overlay; verify-all.sh re-runs the whole chain.
 - Diff (kernel/src/tmpfs.rs new, verbatim port copy; kernel/src/user.rs +545/-55 vs 03994eb; kernel/src/syscall.rs mount data plumbing native 165 + ia32 21; kernel/user/tmpfstest.c new, 118 checks; Makefile USER_ELFS + mkinitrd; lstest.S untouched by this rung (the "104 -> 105" in earlier notes was wrong): mount("tmpfs"|"ramfs") parses size=/nr_blocks=/nr_inodes=/mode=/uid=/gid=/mpol= (memparse base-0, % of RAM, LONG_MAX nr_blocks bound, 2^54 nr_inodes bound, bad/unknown -> EINVAL; ramfs parses mode/uid/gid strictly and ignores the rest); Mount gains max_blocks/max_inodes + root mode/uid/gid + pre-mount metadata for restore; inode ceiling in vfile_create + fs_mkdir; size ceiling as a backstop in vfile_grow (single choke point) + partial writes in fd_write/fd_pwrite (write 6000B into an 8192B tmpfs holding 6000B returns 2192, then ENOSPC); statfs reports per-mount ceilings minus usage, ramfs zeros, fstatfs resolves the file's own mount; /proc/mounts appends size=/nr_inodes= for tmpfs; SYSFS_FS gains ramfs at index 5; fsopen/fsconfig/fsmount take ramfs + the six option keys (validated eagerly, applied on move_mount attach); umount refuses live child mounts (EBUSY) and keeps contents (gate3 reversal of the first "drops the tree" design — it broke 4 mnttest checks and deleted pre-mount underlying files; flat vfile model, documented divergence from Linux), open FDs keep working, mountpoint metadata restored.
@@ -16446,7 +16320,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Verification PENDING (blocked, not skipped): build lock never acquired in 2 waits (900 s + 1200 s = 35 min; held by xhci, then uart-16550) under the new build-lock.sh protocol (never compiled without it, never released another rung's lock); so the overlay re-gate (record/diff/gate), cargo test -p klib, cargo check/clippy on the UEFI target, and make run all still await a lock hold — and make run additionally needs >1.5 GB free RAM (518 MB available at last check). Next step: re-acquire the lock, run ports/tmpfs/verify-all.sh + cargo test -p klib + cargo check/clippy, then make run if RAM allows; only then open the verification PR via fork (nothing pushed, nothing merged from here).
 - Retoma rung 82 lote 2 Vía A (2026-12-12 ~14:05–14:31 UTC, agente reemplazado por restart-drain — no fallo del rung): estado verificado, nada rehecho. Rama `rung/tmpfs-ramfs` en 66c984e (docs) sobre f482ecc (impl), ambos sobre 0c4163a; `git fetch origin` → origin/main = 0c4163a, 0c4163a es ancestro del HEAD, árbol limpio — NO hace falta rebase. (Nota: ROSTER citaba commits e1c1acc/a172e23, rancios; los reales son f482ecc/66c984e.) Docs oficiales leídos en ~/linux-ref v7.4-rc3 (EXTRAVERSION = -rc3 verificado): `Documentation/filesystems/tmpfs.rst` + `ramfs-rootfs-initramfs.rst` — tmpfs default 50% RAM, size=0/nr_blocks=0/nr_inodes=0 ilimitado, remount puede cambiar size/nr_blocks/nr_inodes pero NO puede achicar bajo el uso actual, mode/uid/gid sin efecto en remount, mpol ajustable en remount, ramfs sin swap y sin parámetros modificables. Dos divergencias nuevas documentadas (en el borrador de PR): el remount NO aplica el "no achicar bajo uso" (achica y los writes posteriores fallan ENOSPC en el nuevo techo — dirección segura) y SÍ aplica mode/uid/gid en remount (upstream: sin efecto; restamp inofensivo de metadatos de raíz). Gate: intento único `acquire tmpfs-ramfs 1500` → timeout 25 min, exit 1 ("timeout sin slot (RAM 2880 MB, 2 permisos ocupados)"); slot 1 todo el rato en ltp-harness (en make run), slot 2 en percpu-runqueues (en make run) y al final en vsprintf (lo tomó al liberar percpu). RAM: 103 MB al arrancar; ciclos de memory-janitor.py (7 ciclos) abrieron ventanas de 2,0–5,6 GB (máx 5,6 GB a las 14:09 UTC, 3,7 GB al final) — el bloqueo fue lock, no RAM. Borrador de PR en `tmpfs-ramfs-pr-draft.md` (sección Verification pendiente de números). Siguiente paso: re-adquirir el lock y correr verify-all.sh + `cargo test -p klib` + clippy UEFI + `make build` + `make run`.
 - Gate3 (2026-12-12 ~18:20–19:30 UTC, reanudación rung 82 lote 2): slot 2 adquirido 18:20 UTC tras 2.º acquire 7200 s (el 1.º murió con el reinicio de la VM ~18:05 UTC sin slot; total en cola hoy ~3 h 25 min + ~50 min esta sesión sin build previo); RAM 2,0–6,2 GB con ciclos de memory-janitor; VERDE sobre base 03994eb: port re-gate 221/221 exact (rust-anything build + verify-all.sh; selftest C 0 failures); klib 344/344; clippy exit 0, 0 errores, 0 warnings en líneas añadidas (verificado a nivel de línea + contra 03994eb); make build exit 0; make run PASS exit 33, tmpfstest 0 failures exit(0), mnttest 0 failures, frames 171819 -> 171819 zero leak, 162 tasks. Fixes en 88031e7: TAB de la receta mkinitrd comido por el rebase (make build moría "target pattern contains no '%'"); E0133 en statfs_counts + 12 warnings en líneas tocadas; 4 bugs del propio tmpfstest ("size=1M," en la lista mala contradecía el check de trailing-comma — 3 fallos en cascada; pwrite dentro del fichero; 2 MiB no múltiplo de 6000 B; fsconfig bad-size sobre ramfs que ignora size); reversión del "umount drops the tree" (rompía 4 checks de mnttest y borraba ficheros pre-mount — los contenidos sobreviven al umount, divergencia documentada; tmpfstest t2/t4/t5 adaptado a supervivencia + unlink explícito). Residuales base (run 1 y 2): apkttest 1, iotest 1–3, dpkgtest 0–6 (flake documentado), pgtest 4–5, nstest 1, thrtest/baltest/ft2test sueltos; ninguno en superficie mount/tmpfs/vfile. Logs: tmpfs-ramfs-gate3-{port,klib,clippy,build,makerun}.log. Lock liberado al terminar.
->>>>>>> pw21
 ## run-600 — AF_INET6 dual-stack sockets: v4-mapped addrs + IPV6_V6ONLY (rung dual-stack)
 - Base 021d3d5 has no AF_INET6 sockets at all (`listen [::]` -> EAFNOSUPPORT); rungs 01 (loopback sockets), 12 (TCPv6 wire) and 13 (UDPv6 wire) are unmerged in other worktrees, so this rung is standalone: mapped addresses ride the existing IPv4 transport, no new wire is built. Merge order is the coordinator's call (01 and 12 first, 13 rebases, this rung rebases after them — the socket-family + v6-flag + l6/p6 fields will collide textually with 01's Tcp6Sock work and need a rebase, not a clean merge).
 - Diff (kernel/src/user.rs, +~540/-55; commit bd9a046): socket(AF_INET6=10, STREAM/DGRAM, proto 0 or matching 6/17, else EPROTONOSUPPORT) mints UdpSock/TcpSock with v6=true (V6ONLY defaults 0, Linux default); SockO gains v6only:u32; UdpSock gains v6/l6/pg6, TcpSock gains v6/l6/p6. Helpers: v4mapped/v4mapped_of, sockaddr_in6 (28 B, zeroed flowinfo/scope), parse_sockaddr_in6 (read_task_bytes, family==10), v6_bind_addr (:: -> 0.0.0.0, ::1 -> 127.0.0.1, mapped -> v4, pure-v6 -> None), v6_peer_addr (::1/mapped only), sock_is_v6, shared resolve_inet_dest (mapped+V6ONLY -> EADDRNOTAVAIL; :: -> EADDRNOTAVAIL; pure-v6 -> ENETUNREACH), tcp_write_peer_sa (sockaddr_in6 on v6, sockaddr_in on v4). Wired through fd_bind (len>=28, family!=10 -> EINVAL, l6 recorded), fd_connect UDP+TCP (pg6/p6 recorded), udp_send_core (dest via resolver), udp_rx + udp_recv_or_block (sender reported as sockaddr_in6), sock_addr_buf (getsockname/getpeername answer 28 bytes with the as-passed v6 addr), fd_accept + wake_accept (peer sockaddr_in6), TCP SYN child (inherits listener v6/l6, p6=mapped peer), tcp_recv paths (all 6 peer-write sites via tcp_write_peer_sa), setsockopt/getsockopt IPPROTO_IPV6(41) IPV6_V6ONLY(26) (v4 socket -> ENOPROTOOPT, other IPV6 opts -> ENOPROTOOPT).
@@ -16456,7 +16329,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit (scoped, run-600): PASS, 0 confirmed — every user sockaddr read is bounded (read_task_bytes 28 B / range_ok 28 B gates before every copy); every sockaddr_out write is range-checked (range_ok_w 28/16, write_task_bytes fail -> EFAULT); sockaddr_in6 is fully zero-initialized (no CVE-2021-47597 uninit-copy class); port parsing is BE-explicit with no user-length arithmetic; SockId matches bind only Copy (usize) fields so no move; V6ONLY rides SockO so accepted TCP children inherit it like sk_clone. Web sweep (this session): CVE-2026-143532 (SO_REUSEPORT bind cache ignores family + IPV6_V6ONLY -> port hijack) — N/A by construction, Rustux bind conflicts are port-only per-netns across the shared table, so no family/v6only combination can slip past a conflict check (stricter than Linux — see divergence); CVE-2026-143202 (dual-stack UDP cross-family sk_rx_dst early demux -> header confusion + UAF) — N/A by construction, there is a single IPv4 demux and no IPv6 RX path in this base, so no cross-family dst can form; CVE-2026-139281 (conntrack IPv6 fragment firewall bypass) — N/A, no conntrack/nftables/reassembly in this rung. wire paths HAVE landed (merged as PRs #9/#10, main 03994eb); the rebase verified family-tagged dsts — v6 sockets live in separate U6/T6 tables, so no cross-family dst can form (CVE-2026-143202 lesson closed); the mapped-addr ACL-bypass class is currently vacuous (no addr-based filter exists; ll_net_allow checks ports only, and the netns loopback gate keys on the mapped v4 addr so ::ffff:127.0.0.1 counts as loopback, consistently).
 - Divergences (documented, deliberate): (1) bind conflicts are port-only per-netns — Linux allows a V6ONLY [::] bind to coexist with a v4 0.0.0.0 bind on the same port and allows distinct specific addrs on one port; Rustux answers EADDRINUSE (matches the pre-existing v4 behavior; relaxing it is a follow-up, and the strict form is what makes CVE-2026-143532 N/A). (2) TCP recvfrom with a 16-byte sockaddr buffer on a v6 socket answers EFAULT instead of Linux's truncated copy (the write path fails closed; dual6test passes 28-byte buffers). (3) Pure-v6 loopback/link-local now work over the wire (run-639/640 merged); only global-unicast pure-v6 has no route (ENETUNREACH) — no silent v6 blackhole. (4) IPV6_V6ONLY set after bind is accepted (Linux also accepts it; it gates subsequent mapped-address use, which this rung enforces at bind/connect/sendto).
 - PR #11 (rung/dual-stack) open since run-641; rebased 2026-12-12 onto origin/main 03994eb per the maintainer's request, re-gated green (see Verification); the snapshot push updates the branch, no new PR.
->>>>>>> pw11
 ## run-599 — SCHED_DEADLINE math + admission + ABI state (sched-policy-math)
 - Port `ports/sched-deadline/`: distilled upstream C reference `dl_math.c` (`__checkparam_dl`, `to_ratio`, `__setparam_dl`, classic `__dl_overflow`, CBS replenish/revised-wakeup/`dl_next_period`, `dl_entity_overflow` via the density invariant from deadline.c's comment — vendored spelling VERIFIED against the live tree in the 2026-12-12 rebase, see addendum below); `wrappers.c` deterministic op sequencer (xorshift64star, 16-row param table incl. invalid rows and 95%/96%/100% edges, FNV-1a snapshots; `wrap_dl_fuzz`/`wrap_dl_directed`); `selftest.c` 82/82 invariant groups on host gcc (two hand-computed expectations corrected by the run: revised runtime 3571424ns not 3571428, 3999996ns not 4000000 — density truncation); `rust/wrappers-rs/` bit-exact translation + `#[no_mangle] pub extern "C"` lib; `UPSTREAM.md` verbatim quotes with URLs; `check-sources.sh` sentinel drift check (adapted: at run time no `~/linux-ref` existed on this machine — record/diff runs against the vendored C reference, not the upstream tree, per the rung 82/95/97 pattern; the rebase later verified the vendored formulas against `~/linux-ref` v7.4-rc3 directly); `verify-all.sh` (check-sources → gcc selftest → original.so → rust-anything build/diff/gate); `README.md` with digests (admit_storm e5b1dcc2dfe550fd, cbs_walk 51b04368a9ffeed7, throttle_cycle 23249a642aa43add, cap_case 6725fd81d8f3ad60, unlimited 7d8519dfb095d500, fuzz7 42b6dc891d9fa1e7); `cases.jsonl` pending on `rust-anything record`.
 - Desnoyers Nov–Dec 2026 bandwidth-accounting series (lore.kernel.org, targeting v7.4-rc2, unmerged) folded in as forward-fixes, pinned by record cases: cap constrained runtime at `dl_runtime` before the overflow check; `replenish_dl_entity` bails out instead of refilling when any param is 0; returning task passes old bw to `__dl_overflow` (kernel side uses the simpler form — leave releases immediately, re-entry re-admits from 0); the series' `cap_scale` rework of `__dl_overflow` and per-rq `this_bw` accounting NOT adopted (unmerged; base tag v7.4-rc3 carries the classic form).
@@ -16469,7 +16341,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Deferred follow-ups (not this rung): EDF pick order, live throttle timer/enforcement, PI boosting, dl_server deferral, `sched_yield`-to-next-period, `KEEP_PARAMS`/`KEEP_POLICY`/`UTIL_CLAMP` support.
 - Gate3 port gate (2026-12-12, after rebase): `rust-anything record .` → `cases.jsonl` 444 cases (222 wrap_dl_directed + 222 wrap_dl_fuzz, 0 threw); `./verify-all.sh` PASSED (exit 0): check-sources sentinels intact, C selftest 82/82, build OK, diff exact 444/444, gate 19/19 checks (fmt, clippy no warnings, cargo test 5 tests / 34 assertions, unsafe none, lockfile, ported, size 1.6x, literals, runtime, spawns, tests, error cases, panics, build, recording, coverage, api, behavior, held-out skipped for C ABI). One real fix found by the gate: `dl_next_period` in port.rs was dead code under clippy `-D warnings` (the deterministic harness has no replenishment timer) — fixed with a `#[allow(dead_code)]` + comment (ported surface, exercised by the `cbs_cases` unit test mirroring the klib assertion; precedent: other ports use crate-level `#![allow(dead_code)]`) instead of deleting the function. Kernel gate (klib tests, clippy UEFI, make build/run) still pending on the build lock. Logs: `sched-deadline-gate3-{record,verifyall,gate}.log`.
 - Gate3 kernel gate — VERDE (2026-12-12, agente rung 59 relevo): lock slot 1 adquirido tras ~55 min de espera (slots: fix-statx-fixture, fair-sched-decisions, devpts, ltp-harness); RAM 1394–6020 MB durante la sesión (mínimo 214 MB con 2 QEMU en paralelo). `cargo test -p klib` rc=0, 349 passed (5 dl_math ok); `cargo clippy --target x86_64-unknown-uefi -p kernel -p klib` rc=0, 0 warnings en líneas tocadas (verificado por script contra los hunks; 99 warnings de base en kernel); `make build` rc=0; `make run` RUN_TIMEOUT=1800 rc=0, boot PASS (qemu exit 33), 158 tasks, frames 171856 -> 171855 (LEAK) (slab 2) — 1 frame intermitente de suite (la corrida previa del mismo gate dio zero leak; statx run2 171857 -> 171600); dltest 0 failures. Dos bugs reales de test cazados por el gate y corregidos (commit f7359e4): (1) ncpus() trataba el retorno byte-count de sched_getaffinity como fallo (fallback 1 cpu, cap de admisión equivocado) — diagnóstico en vivo `rc=8 errno=0 mask=0xf` con `online cpus=1` (log gate3b); el check save-mask tenía la misma asunción == 0; defines muertas 203/204 corregidas; (2) hijos de admisión con sleep(2) salían antes de los checks bajo carga TCG (bucle ~7 s; admitidos 8 de 9) — ahora bloquean en un pipe release-gate que el padre cierra tras los checks. Flake de base: la 1ª corrida del gate3 murió a mitad de surgeontest (site 160/256, guest 147,9 s, qemu exit 0 sin mensaje); la diagnóstica con el mismo diff pasó a exit 33; base-check (base anterior) también termina en exit 0 — no atribuible al diff. Residuales finales (7 FAILs de base, varían por corrida): iotest tiocsti/statx, sigtimedwait, signalfd, nanosleep masked post, baltest flake aparcado (exit 1), cont+pending EINTR; dpkgtest 0 failures, nettest sin FAILs. Logs: `sched-deadline-gate3-{klib,clippy,build,makerun}.log` + diagnóstico `sched-deadline-gate3b-{build,makerun}.log`. PR draft completo en `sched-deadline-pr-draft.md`. Rama lista para push/PR (4 commits sobre 0c4163a); NO pusheado por este agente.
->>>>>>> pw29
 ## run-580 — RCU core semantics in klib (rung 67)
 - Gap (real): every RCU variant in klib aliased the plain paths — `rb_link_node_rcu` / `__rb_change_child_rcu` / `rb_find_rcu` plain assignments and derefs, `ma_free_rcu` freed immediately, `assoc_array_rcu_cleanup` ran synchronously, the rhashtable/radix-tree `call_rcu` sites freed inline. No grace period existed anywhere: a `call_rcu` freed the object while a reader could still hold it.
 - Port (`ports/rcu/`): `rcu.h` / `rcu.c` — independent from-spec model of the documented RCU semantics (`include/linux/rcupdate.h`, `Documentation/RCU/`), NOT an extraction of `kernel/rcu/tree.c` (provenance marker in `rcu.h`; `~/linux-ref` v7.4-rc3 exists on this machine since 2026-12-05, but the file was written from the spec and stays a model — the stale "no linux-ref" wording was corrected in the gate). `RcuState` with `rcu_read_lock` / `rcu_read_unlock` (nesting), `rcu_assign_pointer` / `rcu_dereference` / `rcu_access_pointer` / `rcu_dereference_protected`, `rcu_call` / `rcu_kfree` (deferred free), `rcu_synchronize` (pollable GP step), `rcu_barrier`, `rcu_get_state` / `rcu_cond_synchronize`. `wrappers.c` — `wrap_rcu_run` (op mix with xorshift64* + FNV-1a digest) + `wrap_rcu_scenario` (10 deterministic scenarios S0–S9, one per guarantee). `selftest.c` — one assertion per guarantee. `rust/wrappers-rs/` — port Rust, `extra-inputs.jsonl` (10 scenarios + edge cases incl. `INT64_MIN`).
@@ -16482,8 +16353,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit (scoped, diff-only): 0 confirmed — ring bounds (`head`/`tail` < 32, `fired_n` < 256), no `unsafe`, no alloc, no unbounded loops (barrier ≤ 34 iters, fire ≤ 32), `wrapping_sub` defined. Notes: a reader that never exits blocks the GP forever (semantics, not a bug); the model cannot enforce the call contract (deref outside a section, `get_state` before `assign`). CVE sweep (web, 2026-12-10 + CVE-2026-64075 re-verified 2026-12-12): sync-free-with-live-RCU-readers class — CVE-2026-64075 (fprobe, verified: missing `synchronize_rcu()` in `unregister_fprobe()`), CVE-2026-68398 (pppol2tp), CVE-2026-31665 (nft_ct), CVE-2026-53157 (phonet), CVE-2026-89545 (sunrpc), CVE-2024-27395 (ovs), CVE-2026-98788 (publish-before-cookie order — rule documented in `klib::rcu`); CVE-2026-98861 (RCU-not-watching) N/A by construction (no idle/nohz states in the model). The rung ships the grace-period primitive itself, so the class is addressed by construction for future wirings; the deferred frees are NOT yet wired (follow-up rung).
 - Logs (~/workspace/rustux-team/): `rcu-gate3-port.log` (selftest + build), `rcu-gate3-record.log`, `rcu-gate3-diff.log`, `rcu-gate3-portgate.log`, `rcu-gate3-klib.log`, `rcu-gate3-clippy.log`, `rcu-gate3-build.log`, `rcu-gate3-makerun.log`, `rcu-acquire.log`.
 - Re-gate4 tras rebase a 03994eb (2026-12-12 ~18:15 UTC, lote 2 Vía A): `git fetch origin` + `git rebase origin/main` 03994eb ("hotfix: repair mkinitrd pair list mangled in run-626 merge resolution"); 2/2 commits reaplicados, conflictos solo en docs (HANDOVER/README/cve-matrix/cves-addressed — main conservado + run-580; ledger regenerado 842 → 849 CVEs, 7 nuevos, CVE-2026-98788 ya estaba en main). Numeración re-verificada: klib `#[test]` 344 en base nueva (= 0c4163a), 356 con el rung; sin fds, sin Makefile/initrd/`kernel/user` — sin riesgo semántico estilo #11. Gate4 (TCG, slot 1, RAM 5,9 GB): port re-corrido 467/467 exact + gate PASSED; klib 356/356; clippy UEFI rc=0, 0 en tocadas (klib 14 todos en `bitmap.rs`, kernel 98, nv-rs-core 96); build rc=0; `make run` PASS exit 33, 161 tasks, frames 171823 -> 171823 zero leak. Residuales gate4: 14 líneas FAIL (dashtest 2, dpkgtest 6, iotest 1 utime, pgtest 3, baltest SMP ×2); mejoras vs gate3: bbbiotest/pkttest/pidfdtest/clstest/tuntest/permtest/iotest-epoll-kmsg-statx pasan, fstest exit(0). Lock: 3 intentos fallidos (2 timeouts + 1 interrumpido por restart del runtime sin slot) y slot 1 al 4.º intento ~18:05 UTC; liberado al cerrar. Borrador de PR actualizado a gate4; sin pushear, sin PR. Logs `rcu-gate4-{port,klib,clippy,build,makerun}.log`.
->>>>>>> prwork-23
->>>>>>> pw23
 ## run-615 — virtio-mmio conformance (spec 1.x §4.2, MMIO transport)
 - Gap: `kernel/src/virtio.rs` had legacy PCI I/O + modern PCI cap-list transports only — no MMIO transport at all (no magic value, no MMIO register map, no MMIO probe, no LNRO0005 discovery). q35 has no real virtio-mmio device (verified: q35 rejects `-device virtio-blk-device` with "No 'virtio-bus' bus found"; microvm accepts it), so the conformance vehicle is an in-kernel spec model + ACPI discovery code.
 - Port `ports/virtio-mmio/`: SPEC.md (virtio 1.x §4.2 register table + normative rules + pinned model choices; provenance: spec + QEMU virtio-acpi.c behavior, no linux-ref tree — cf. rungs 82/85/97), C device model + driver helpers (`core/mmio_model.inc`, 528 lines), `wrap_mmio` digest harness (`wrappers.c`, 16 scenarios), `selftest.c` (13 invariant groups), Rust port (`rust/wrappers-rs`, 7 unit tests), `check-sources.sh` + `verify-all.sh` (record → port → diff → gate). Pinned choices: legacy version 1 NOT implemented (probe refuses version != 2); QueueReady only if 1 ≤ qnum ≤ qmax, power of two, all three ring addresses nonzero; reset (Status=0) clears status/QueueReady/accepted/IRQ/shadows; InterruptStatus bit 0 = used-ring, bit 1 = config change, ACK clears exactly bits written; config 256 B, capacity words read-only, other accepted config writes bump ConfigGeneration + set IRQ bit 1; `drv_cfg_read` retries 3× on generation change; QueueNotify processes the queue synchronously (model IS the device); split-vq blk chains of 2 (FLUSH) or 3 (IN/OUT), max 4, malformed chains complete IOERR len 0, queue never stalls.
@@ -16493,15 +16362,12 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit: scoped quick profile, 0 confirmed; 3 needs_validation (RAM-overlap-only MMIO gate; model_alloc partial-failure frame leak; selftest assert! panics boot on synthetic-DSDT failure). CVE sweep: CVE-2023-53515, CVE-2025-38064, CVE-2026-143299, CVE-2026-48914, CVE-2026-143467, CVE-2026-143155, CVE-2026-46655 (see cve-matrix row).
 - Commits: impl 16f63b62 (rebased onto 03994eb from 6f61c92c; rebase conflicts only in Makefile USER_ELFS/mkinitrd lines, resolved by taking main's lines + inserting vmmtest after migtest; rung's own 20 target/ artifacts removed from the tree + .gitignore added; recorded corpus cases.jsonl + recorded-from.json committed). Docs filled after the gate (gate.log + RUN-615-NOTES.md, this resume).
 - Caveats: the port's small crate builds (cargo test/clippy, ~1–2 s) ran without the lock while other rungs held it — disclosed; the record/diff/gate re-run post-rebase and the heavy kernel gate ran under the lock (slot 1, resume 3, 2026-12-13). NOTE: 3493 target/ paths remain in the tree because upstream main 03994eb itself tracks build artifacts of older ports — deleting them would be a 3493-file unrelated deletion in this driver PR; only this rung's own artifacts were removed. The base nettest bug (blocking recvfrom after failed DNS poll) did not stall `make run` — run 1 completed to exit 33.
->>>>>>> pw41
 ## run-602 — LTP harness v0 (rung 78, Testing/CI)
 - Diff (commit `c38470e`, rebase de `584cfdd` a origin/main `03994eb` — segundo rebase, regla dura del mantenedor PR #11: ningún rung se entrega con base `0c4163a`; PRs #8–#10 y #12–#17 fusionados + hotfix mkinitrd run-626): `kernel/user/ltptest.c` (20 deterministic cases, `check()` convention, exit = failures; identity/process 4, basic files 6, dirs 3, errno edges 4, memory/time 3; only syscall surface already implemented in Rustux; deliberately OUT: network, ext2/3/4 write, io_uring, ptrace, namespaces, timing signals, fuzz/surgeon) + `ports/ltp-harness/ltp_cases.tsv` (case index, one row per check()) + `ports/ltp-harness/run-diff.sh` (host golden vs Rustux diff driver: host golden -> QEMU run -> diff + frame accounting; exit 0 only if outputs identical AND 20/20 AND make run PASS exit 33 AND frames equal) + `ports/ltp-harness/verify-all.sh` (syntax + host selftest + TSV↔C cross-check, no QEMU) + wiring (`ltptest.elf` in `USER_ELFS` + mkinitrd line; `lstest.S` root-record floor 105 -> 110). Oracle: host-Linux kernel as the live oracle; no full LTP clone (hundreds of MB, thousands of cases presupposing unwritten filesystems/network — noise, not signal). rust-anything gate N/A by design: the harness is orchestration, not a C→Rust port; diff 100% comes from run-diff.sh (precedent: rungs 96/97).
 - Floor 110 — recomputado desde la base nueva, no asumido (lección del #11: un merge textual limpio no basta): la base `03994eb` trae 4 miembros raíz nuevos (inet6test, udp6test, uffd2test, ptrtest2 — verificados por diff de los pares mkinitrd 0c4163a vs 03994eb, sin bajas y sin dirs raíz nuevos) sobre el piso 105 de `0c4163a`; +1 por ltptest = 110. La base fusionada NO subió el piso (sigue en 105 en `03994eb:kernel/user/lstest.S` — stale pero inofensivo, el chequeo es `>=`); este rebase lo corrige a 110 (comentario + `cmp $110, %ebp`). Convención del repo: +1 por miembro raíz nuevo (historial del piso 65→105, un bump por rung). Simulación de primer getdents64 (4096 B, reclen align8(20+len)): ~130 registros en los 4 layouts (0c4163a / 03994eb / +ltptest) — el piso 110 queda con margen; el gate lo confirma empíricamente (lstest exit(0) pid 4). Sin fds tocados por el rung (no toca ningún `.rs`): el fallo semántico del #11 (socketpair fd 20 / INET6 socketpair fd 11) no aplica; MAX_TASKS 224 en la base nueva cubre los 162 tasks del run (gate3: 158); MAX_OFDS 768 cubre 162×3 std OFDs.
 - Verification (re-gate4 2026-12-12 sobre base `03994eb`, HEAD `c38470e` impl + docs): `verify-all.sh` PASS (syntax OK, host golden `ltptest: 20/20 passed`, TSV↔C 20 ids idénticos). `make build` rc 0 en 108 s (initrd.cpio re-construido desde cero, 134.659.280 B, 206 entradas, ltptest/inet6test/udp6test/uffd2test/ptrtest2 presentes; 10 warnings, todos preexistentes en archivos de base — user.rs 3, ext2.rs 3, ata/pci/pe/smp 1 c/u — 0 en líneas tocadas; el rung no toca ningún `.rs`). `cargo clippy --target x86_64-unknown-uefi -p kernel -p klib` rc 0 (user.rs 75 + klib bitmap 14 + nv-rs-core ~120 warnings preexistentes, 0 en líneas tocadas). `cargo test -p klib` 344/344 en 4.41s (mismo total que en la base vieja). `make run` (manual, `RUN_TIMEOUT=1800` + `timeout 1800`, TCG, slot 1): rc 0 en 653 s de pared — boot PASS (qemu exit 33), 162 tasks (+4 vs gate3: exactamente los 4 ELFs nuevos de la base; ltptest ya contaba en gate3), frames 171823 -> 171823 zero leak, `ltptest: 20/20 passed` en Rustux, diff host↔Rustux vacío (re-corrido a mano con la lógica de run-diff.sh, que fija timeout 900 insuficiente bajo contención), `lstest` exit(0) pid 4 (piso 110 confirmado), inet6test/udp6test/uffd2test/ptrtest2 exit(0). Logs: `~/workspace/rustux-team/ltp-harness-gate4-{build,clippy,klib,makerun}.log`.
 - Re-gate4 incidents (all environmental, none a rung defect): (1) Espera de lock ~3 h 14 min en 4 intentos: acquire #1 3600 s expirado sin slot (fair-sched-decisions + dual-stack); acquire #2 (3600 s) muerto por reinicio del runtime a ~37 min sin resultado confirmado; acquire #3 5400 s muerto por otro reinicio del runtime a ~26 min (sin slot a mi nombre — verificado en disco tras el restart); acquire #4 5400 s tomó el slot 1 a los ~87 min (19:33 UTC, RAM 5077 MB) tras la liberación de fix-fstest. Turnos de slot observados: fair-sched-decisions → xhci → rcu-klib → io-uring-async → ext3-journal → fix-fstest (slot 1); vsprintf → dual-stack → tmpfs-ramfs → shmall-cap (slot 2). (2) Un ciclo de memory-janitor fue OOM-killed a las ~17:22 UTC con 2 QEMU ajenas corriendo (avail 2665 → 2045 MB); los demás ciclos abrieron ventanas de 4,5–5,1 GB. (3) RAM osciló 235 MB–5,4 GB durante la espera (picos transitorios por rustc/QEMU ajenos); el gate corrió con 4541 MB tras un ciclo de janitor. Lock liberado al cerrar. El gate3 (base 0c4163a, 17 residuales) queda SUPERSEDED por el gate4.
 - Residual base FAILs (gate4, 10 líneas distintas + 1 eco de ps, re-verificados en el log, todos tests de base, ninguno de este rung — documentados, no perseguidos a cero per el criterio del mantenedor): recurrentes del gate3 (4): sigtimedwait wakes on in-set arrival, signalfd nonblock empty -> EAGAIN, iotest utime ticked, baltest "at least 2 children ran on >=2 cpus". Nuevos en esta corrida (6): dpkgtest x5 (usr/bin/hello installed / executable / package status recorded / dpkg -l lists hello-traditional / dpkg --force-depends -i exit 0) + eco `582 0 0:dpkgtest: installed hello prints greeting`; causa: #PF -> SIGSEGV en `usr/bin/dpkg-deb` (rip 0x600000214b45, err 0x4, cr2 0x60000057f008, t=40.5 s) y en `usr/bin/dpkg` (rip 0x555500026e60, err 0x7, cr2 0x39315c50, t=53.1 s) — la firma dpkg-deb YA existe en gate3 (mismo rip 0x600000214e35, 2 ocurrencias, con dpkgtest 0 failures allí), así que es la misma familia flake de base manifestándose más fuerte, no una regresión del rung (el diff no toca código de kernel ni rutas dpkg; el gate4 del rung run-580/rcu en la misma base también vio dpkgtest 6 failures, y el de tmpfs-ramfs dpkgtest 0–6). dashtest x1: `dash -c 'exit 42' gives 42` FAIL (dashtest 1 failure, exit(1)). NO recurrieron del gate3 (11 líneas): iotest tty tiocsti + statx mode reg 0644 (arreglado en la base nueva por run-624), oa2test child dead pidfd POLLIN (run-634), SA_RESTART nanosleep, stop/cont nanosleep, stop/cont epoll_wait EINTR, pselect EINTR, baltest "busy tasks spread across >=3 cpus", tuntest x2, biotest epoll_wait blocked wake, pid-ns x2. Hidden-exit check: 118 salidas != 0, todas mapeadas — hijos scripted con códigos marcador (42/7/2/9, lltest 200–255, win* códigos NTSTATUS, widtest) o hijos de los padres con FAIL (baltest 1, iotest 1, dashtest 1, dpkgtest 6 + sus hijos scripted incl. dpkg-split/busybox/bash y dpkgtest exit(127)); exectest exit(2) / sigfault exit(2) / pipetest exit(7) / forktest exit(42) idénticos a gate3. Sin fallo oculto.
->>>>>>> pw20
->>>>>>> origin/main
 ## run-642 — lib/vsprintf.c gate 3: rebase onto 03994eb + differential divergences fixed (rung 61)
 - Rebase (regla dura del mantenedor, PR #11): rama `rung/vsprintf` rebaseada dos veces — primero onto 0c4163a, luego onto origin/main **03994eb** ("hotfix: repair mkinitrd pair list mangled in run-626 merge resolution", verificado por `git fetch origin` + `git rev-parse` al cierre; 71c3803 ya quedó atrás tras el merge de #17 statx-fixture + hotfix); 5 commits replayados limpios, sin conflictos; HEAD `ea81b0b` (impl fix) sobre `edee3bc` (adopción klib) sobre `ad1dd94` (README) sobre `fef5754` (port) sobre `934ec3d` (fuentes + harness). Re-verificación semántica contra el main actual: diff vs main 89 archivos, todos en `ports/lib-vsprintf/` + `klib/` (fmt.rs, lib.rs +1, seqbuf_tests.inc, vsprintf.rs, vsprintf_tests.inc); **cero archivos en kernel/src — sin fds en user.rs, sin tests nuevos de kernel, sin pisos de lstest.S tocados; nada que renumerar**.
 - Docs oficiales leídos antes de iterar: `~/linux-ref/lib/vsprintf.c` (cabecera) + `~/linux-ref/Documentation/core-api/printk-formats.rst` (el `.txt` ya no existe en v7.4-rc3): `%p` sin adorno hashea la dirección; `(null)`/`(efault)`/`(einval)`; `%pe` nombres simbólicos de error; `%pM`/`%pm` MAC; IPv4/IPv6/`%pIS` genérico.
@@ -16509,8 +16375,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Verificación (gate 3, sobre 03994eb): `verify-all.sh` — check-sources 8/8 idénticos; C selftest **34/34**; record **531 casos, 0 threw**; diff **531/531 exacto**; gate: clippy pass, behavior 531/531 pass; único FAIL del gate es `size` ("3280 líneas Rust para 710 de C, 4.6x") — falso positivo: la baseline C del gate es solo `wrappers.c` (710 líneas) mientras el port cubre lib/vsprintf.c (3749) + kstrtox.c (541) + string_helpers.c (1047) + hexdump/uuid/siphash/timeconv/errname/ctype (6672 en total); ratio real ≤1.2x. `cargo test -p klib` **359 passed, 0 failed** (base run-641: 344; +15 tests nuevos). Clippy UEFI exit 0, 14 warnings todos preexistentes en `klib/src/bitmap.rs` (`is_multiple_of`), 0 en líneas tocadas. `make build` BUILD_EXIT=0 (218 s; el primer intento falló con `cargo: No such file or directory` por no sourcear `~/.cargo/env` antes de make). `make run` RUN_EXIT=0, **boot test: PASS (qemu exit 33)**, 161 tasks, frames 171813 -> 171812 tras reap (LEAK de 1 frame, patrón intermitente de toda la suite — mismo que dual-stack run-641: 171857 -> 171856), surgeontest exit(0). Residuales base (12 FAILs, todos fuera de la superficie del rung, familias flake que varían entre corridas): idmaptest ×4 (CapPrm/CapEff/CapBnd + got==0), iotest ×1 (utime ticked), dpkgtest ×7 (parqueado como flake documentado por decisión de Ale 2026-12-11). Sin test propio de kernel para vsprintf (la superficie se valida por el diff 531/531 + klib 359/359).
 - Auditoría (scoped, diff run-642): 0 confirmados. CVE-2026-31630 (`%pISpc` ISATAP, buffer RxRPC 50 vs 51 con NUL): el port SÍ implementa `ipv6_addr_is_isatap` (byte por byte vs `include/net/addrconf.h:528`); pinned por test klib `isatap_dotted_quad_tail` (`%pI6c` → `ffff:ffff:ffff:ffff:0:5efe:255.255.255.255`, `%pISpc` → `[…]:65535`, 50 chars); seguro por construcción (scratch `SBuf<64>`, escrituras por `Out` acotado; no existe buffer de 50 bytes ni RxRPC). CVE-2025-38528 (bpf `%p%` format string): N/A por construcción — sin path BPF bprintf; conversiones inválidas paran en silencio sin WARN. Sweep por búsqueda web 2026-12-12 (cve-now MCP no disponible para subagentes, como en rungs anteriores). Ledger 842 → 844 CVEs.
 - Lock/RAM: build lock slot 2 en manos de vsprintf desde 14:37:56 UTC (RAM 3715 MB al adquirir; memory-janitor abrió la ventana a 4194 MB antes del `make run`); slot 1 en fair-sched-decisions. Gotcha de determinismo: `rust-anything record` reconstruye `original.so` con `$CFLAGS`; correrlo a mano sin los CFLAGS exportados (fortify-off, `-Wl,-Bsymbolic-functions`) construye un .so fortificado → valores distintos / 197/531 SIGSEGV; siempre re-grabar vía `verify-all.sh`.
->>>>>>> prwork-24
->>>>>>> pw24
 ## run-588 — virtio-snd PCM streaming engine (rung 93)
 - Gap (run-541 declared next rung): the ALSA skeleton enumerated cards/streams but the PCM engine was absent — `snd_pcm_ioctl` answered only PVERSION/INFO and EBADFD for everything else, `fd_write` on pcm nodes EINVAL, no hw/sw_params, no state machine, no TX/RX datapath.
 - Diff: `klib/src/snd_pcm.rs` (new, ~1712 lines, 10 unit tests) — pure model, no alloc, no unsafe: `Caps::from_info` (32-byte `virtio_snd_pcm_info`), `refine()` (access must include RW_INTERLEAVED bit 3, mmap-only EINVAL; format intersect + preference order, big-endian EINVAL; channels/rate first-value choice; period/buffer/periods ceilings — period 16..16384 frames, period_bytes ≤65280, buffer_bytes ≤1MiB; time intervals must admit chosen times), `sw_parse`/`sw_default` (avail_min=period, start_threshold=period playback / 1 capture, stop_threshold=buffer, boundary=buffer<<20), `Runtime` state machine (OPEN/SETUP/PREPARED/RUNNING/XRUN/DRAINING/PAUSED + EBADFD/EPIPE wrong-state answers, write auto-start at start_threshold, XRUN on playback over-consumption / capture overrun, pointers monotonic u64, `status_bytes`/`sync_ptr_bytes` packers); `kernel/src/sound.rs` (+~620 lines) — `PcmRt` + 64-slot `PCM_RTS` table, `pcm_open` EBUSY one-substream claim / `pcm_close` RELEASE+free, ring copy helpers (wrapping), `tx_submit_pending` (whole periods, hw advances only on S_OK), `rx_drain` (2 slots, re-post after drain), cores for every 'A' ioctl; `kernel/src/virtio.rs` — queues 1/2/3 set up at probe + 4 empty 8-byte event buffers, `snd_pcm_cmd`/`snd_set_params`/`snd_tx_submit`/`snd_rx_post`/`snd_rx_used_idx`/`snd_rx_entry`/`snd_rx_slot_status`/`snd_rx_wait` (bounded SPIN then false); `kernel/src/user.rs` (+~350 lines) — full `snd_pcm_ioctl` family, `fd_open` claim / `ofd_release` release, `fd_write` playback route, `ofd_revents` real poll bits, proc leaves render live hw/sw_params/status + `subdevices_avail` 0 while open; `kernel/user/sndtest.c` — streaming block (broad refine via `hp_any()` — zeroed intervals match nothing, every interval unset 0..=UINT_MAX; S16_BE/rate-12345/ch-99 EINVAL; HW_PARAMS refined; SW_PARAMS defaults; PREPARE/STATUS/DELAY; write one period + WRITEI; PAUSE push/release; DROP/DRAIN; HW_FREE; capture EAGAIN-or-data) + `HW_PARAMS repeat no leak` check; `ports/virtio-snd/` — spec-derived C reference + harness in `wrappers.c`, vendored byte-identical klib copy, `rust-anything.json`, `verify-all.sh`.
@@ -16518,7 +16382,6 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Audit (scoped self-audit, quick profile): 1 confirmed+fixed — repeat HW_PARAMS without HW_FREE leaked ring/TX/RX pages (ALSA core frees first; fix: RELEASE + free before realloc, commit 0f2dc8d8); hardening — `pcm_open`/`pcm_close` now `get_mut()` instead of direct `rts[slot]` indexing (all callers were already `minor_decode`-validated: card<4, dev<8, dir∈{0,1}); no finding — saturating delay/avail, ring-copy bounds by refine invariant, TX/RX staging exact, RX `id/3` slot<2 guard, WRITEI/READI `checked_mul` + `range_ok(_w)`, `order_for` call sites refine-capped (≤1MiB). needs_validation: SYNC_PTR APPL moving appl behind hw can spuriously XRUN on the next `hw_advance` while RUNNING (mmap-path corner, no memory unsafety); `order_for` itself uncapped (internal-only, all call sites capped). cve-now + `~/.devin/rules/security-audit.md` do not exist on this VM, so the sweep was a web search: CVE-2026-64490 (virtio-snd control metadata OOB — class closed by construction: no kctl/JACK/CHMAP handling, device formats/rates bitmasks only bit-tested against known table entries), CVE-2026-98116 (ALSA PCM mmap vs hw_params page UAF — N/A: no PCM mmap, mmap-only EINVAL); run-541 classes carried, all still N/A.
 - No `~/linux-ref` on this machine and the coordinator forbade cloning it — the port reference is spec-derived (ALSA UAPI from host `/usr/include/sound/asound.h` + virtio-snd spec via the LKML v2 patch), documented in the port README and `check-sources.sh`; the diff therefore verifies the model against the spec, not against Linux source. `~/workspace/rustux` untouched; worktree only, branch `rung/virtio-snd`.
 - Commits (branch `rung/virtio-snd`, base 03994eb): 32722fef (engine), 539bad80 (user.rs wiring + sndtest), 6237241f (port, gate passed), 63cb09e1 (sndtest `hp_any`), 0f2dc8d8 (audit fixes), 5f33e8d7 (docs: handover/cve-matrix/README), 72500e27 (notes + ledger 844), ca12dc77 (gate-1 compile fixes), 8b973e83 (gate-1 clippy fixes), 0dbfe415 (gate-1 9 sndtest failures). Docs commit (this section + cve-matrix row + README milestone) follows; verification PR via fork still to open once the kernel gate passes.
->>>>>>> pw37
 ## run-579 — bitmap_{alloc,zalloc,free,devm_*} glue lands (rung 66)
 
 - Port `ports/bitmap-alloc/`: the kmalloc glue span of `lib/bitmap.c` (lines 753-816 of the `ports/lib-bitmap` extraction, base v7.4-rc3) — `bitmap_alloc`/`zalloc`/`alloc_node`/`zalloc_node`/`free`/`devm_bitmap_alloc`/`devm_bitmap_zalloc` (+ static `devm_bitmap_free`) — with 11 scalar wrappers (`wrappers.c`) and a safe-Rust port (`rust/wrappers-rs/src/port.rs`, `Box<[u64]>` allocations + a 64-entry devm action table over a Mutex). `check-sources.sh` pins the span byte-identical to `ports/lib-bitmap/bitmap.c:753-816` and the `linux/` shims byte-identical except `slab.h`'s `MODEL_MAX_BYTES` (1 MiB) cap on `kmalloc_array`. `~/linux-ref` does not exist on this machine and Linux was not cloned (per brief); the reference is the already-extracted unit in `ports/lib-bitmap`, so the formal rust-anything record/diff runs against that extraction, not a fresh upstream tree.
@@ -16528,5 +16391,3 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Divergences from upstream (both pre-existing Rustux contracts, documented in `bitmap_alloc.rs`): `bitmap_alloc(0, ...)` returns NULL here — `kalloc::kmalloc(0)` is NULL by design, upstream hands back `ZERO_SIZE_PTR`; `devm_*` runs on a bare action list, not a `struct device` — Rustux has no device model yet, the list binds to a device handle when the driver model lands.
 - Verification: port gate PASSED (`rust-anything record` 1679 cases, 0 threw; `diff` 1679/1679 exact; `gate` passed incl. fmt/clippy/cargo test/unsafe/size, held-out skipped by the tool for C ABI ports); `cargo test -p klib` 332/332 (331 baseline + 1 new `alloc_sizes`); `make build` exit 0; clippy UEFI exit 0, 0 warnings in the rung's lines (100 pre-existing kernel-bin warnings, 0 in `bitmap_alloc.rs`/`kalloc.rs:276-300`/`main.rs` touched lines/`bitmap.rs` touched lines — the file-level diffs at `bitmap.rs:423/496` and `kalloc.rs:107/133/184/249/330/340/486` are pre-existing rustfmt-1.100 drift, same as rung 84 found); `rustfmt --check` clean in the rung's lines. `make run` (bounded, `timeout 600`, killed by the timeout, exit 124) did NOT reach exit 33 — the documented base bug, not this rung: `bitmap_alloc_selftest true` at boot, then `nettest: dns reply poll FAIL`, nettest pid 76 `Blocked UdpRecv dl=0`, stall-watch repeating, `FAIL: fuzz: scan accepted` + `FAIL: fuzz: meaningful site count` + surgeontest exit(2) — the exact chain from the run-3 investigation (recvfrom without timeout after a failed DNS poll + no watchdog). The other FAILs in the log are the known classes (pgtest/ppoll/futex timing flakes, iotest statx 0644 motd artifact, wgettest DNS) plus one unclassified timing-flake candidate (`pkttest: pkt poll wakes on async arrival FAIL`) with no shared code path to this rung. `make run` PASS stays pending on the base nettest fix.
 - Audit (scoped quick): PASS, 0 confirmed — `bitmap_alloc_words` cannot overflow (u64 division), `bitmap_alloc_bytes`/`kmalloc_array_bytes` checked; `kmalloc_array` checked-mul before `kmalloc`; `bitmap_free` NULL-safe and `kfree` rejects foreign/unaligned/double-free pointers instead of freeing them; `Devm` bounds `len < 64` before every write, `release_all` decrements before calling (no double-run even if an action faulted), `devm_bitmap_alloc` never touches the bitmap after a failed registration (the CVE-2026-142897/CVE-2026-142947 class) and returns NULL on both the alloc and the registration failure; selftest never dereferences after release and asserts frames equal. cve-now sweep (web, no MCP): no CVE against `lib/bitmap.c`'s alloc glue itself; consumer-side classes — CVE-2022-49623 + CVE-2023-53376 (bits-vs-bytes size confusion, fixed upstream by using `bitmap_zalloc` — this glue is the fix), CVE-2022-50025 + CVE-2026-64498 (`bitmap_zalloc` without a matching `bitmap_free` — leak; the devm half exists to close it), CVE-2026-142897 + CVE-2026-142947 (touching data after a failed `devm_add_action_or_reset` — this port checks the return and never touches it); double-free class CVE-2021-47130 + CVE-2026-142843 already ledgered (genalloc audit), `kfree` rejects double-free. Ledger 798 -> 804 CVEs (6 new).
->>>>>>> pw31
->>>>>>> origin/main
