@@ -61346,7 +61346,7 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         // the namespace's loopback UP (slice 3, host oracle).
         {
             let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
-            if let Some(k) = socks[*ui].as_ref() {
+            if let Some(k) = socks[ui].as_ref() {
                 if k.ns != 0 && dip[0] != 127 {
                     return (-101i64) as u64; // ENETUNREACH
                 }
