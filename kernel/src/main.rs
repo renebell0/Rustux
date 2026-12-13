@@ -50,6 +50,7 @@ mod nt;
 mod pe;
 mod fbcon;
 mod kalloc;
+mod bitmap_alloc;
 mod kbd;
 mod log;
 mod logo_data;
@@ -1410,6 +1411,12 @@ pub(crate) fn rustux_main(
         "rustux: klib::mm: SLAB_FREELIST_HARDENED + double-free/overflow selftest {slab_hard}"
     );
     assert!(slab_hard);
+    let bmap_ok = bitmap_alloc::bitmap_alloc_selftest();
+    kprintln!(
+        con,
+        "rustux: klib::mm: bitmap_{{alloc,zalloc,free,devm_*}} selftest {bmap_ok}"
+    );
+    assert!(bmap_ok);
     let bscratch = kalloc::alloc_frames(2).expect("buddy_selftest 4p scratch");
     let buddy_ok = mm::buddy_selftest(bscratch);
     for j in 0..4 {

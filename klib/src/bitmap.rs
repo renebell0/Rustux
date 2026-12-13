@@ -19,8 +19,10 @@
 //! - On little-endian targets the `*_le` finders are aliases of the
 //!   regular finders (the `swab`-munged `_find_*_le` only exists in
 //!   `__BIG_ENDIAN` builds); they are included under their real names.
-//! - `bitmap_alloc`/`zalloc`/`free`/`devm_*` are allocator glue — they
-//!   arrive with the `kmalloc` port (wave 1), not here.
+//! - `bitmap_alloc`/`zalloc`/`free`/`devm_*` are allocator glue over
+//!   `kmalloc` — the pure size helpers live here (`bitmap_alloc_words`/
+//!   `bitmap_alloc_bytes`/`kmalloc_array_bytes`); the allocating
+//!   wrappers live in `kernel/src/bitmap_alloc.rs` (run-579).
 //! - `find_random_bit` takes its `get_random_u32_below(w)` draw as a
 //!   caller-supplied `FnMut(u32) -> u32`; klib has no RNG yet, and the
 //!   harness shim was a deterministic splitmix64 for the same reason.
@@ -901,6 +903,34 @@ pub fn bitmap_find_free_region(bitmap: &mut [u64], bits: usize, order: u32) -> i
     -ENOMEM
 }
 
+/// `BITS_TO_LONGS(nbits)` in the exact form the allocator glue uses:
+/// `__KERNEL_DIV_ROUND_UP(nbits, BITS_PER_TYPE(long))`, where
+/// `BITS_PER_TYPE` is `size_t` — so the `u32` nbits promotes and the
+/// division runs in 64-bit. `BITS_TO_LONGS(u32::MAX)` is 67108864
+/// words (512 MiB), not a wrap to 0 (verified against the C shim in
+/// `ports/bitmap-alloc`). Contrast `crate::bitops::bits_to_longs`,
+/// which takes `usize`.
+#[inline]
+pub const fn bitmap_alloc_words(nbits: u32) -> u64 {
+    (nbits as u64).div_ceil(64)
+}
+
+/// Bytes `bitmap_alloc(nbits)` requests from `kmalloc_array`:
+/// `words * size_of::<u64>()`, or `None` if the product overflows
+/// (the `kmalloc_array` overflow check — unreachable for `u32` nbits
+/// on 64-bit, kept as the checked form).
+#[inline]
+pub const fn bitmap_alloc_bytes(nbits: u32) -> Option<usize> {
+    (bitmap_alloc_words(nbits) as usize).checked_mul(8)
+}
+
+/// `kmalloc_array(n, size)` byte-size check: `Some(n * size)`, or
+/// `None` when the product overflows (`__kmalloc_array` returns NULL).
+#[inline]
+pub const fn kmalloc_array_bytes(n: usize, size: usize) -> Option<usize> {
+    n.checked_mul(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1032,5 +1062,25 @@ mod tests {
         // cross-word write
         bitmap_write(&mut m, 0xffff, 60, 8);
         assert_eq!(bitmap_get_value8(&m, 60), 0xff);
+    }
+
+    #[test]
+    fn alloc_sizes() {
+        // word counts incl. every residue, and the 64-bit-division fact:
+        // UINT_MAX is 67108864 words (512 MiB), not a wrap to 0.
+        assert_eq!(bitmap_alloc_words(0), 0);
+        assert_eq!(bitmap_alloc_words(1), 1);
+        assert_eq!(bitmap_alloc_words(64), 1);
+        assert_eq!(bitmap_alloc_words(65), 2);
+        assert_eq!(bitmap_alloc_words(512), 8);
+        assert_eq!(bitmap_alloc_words(u32::MAX), 67_108_864);
+        assert_eq!(bitmap_alloc_bytes(0), Some(0));
+        assert_eq!(bitmap_alloc_bytes(65), Some(16));
+        assert_eq!(bitmap_alloc_bytes(u32::MAX), Some(536_870_912));
+        // kmalloc_array overflow check (only reachable with a
+        // caller-supplied n/size pair, e.g. usize::MAX words).
+        assert_eq!(kmalloc_array_bytes(usize::MAX, 8), None);
+        assert_eq!(kmalloc_array_bytes(3, 8), Some(24));
+        assert_eq!(kmalloc_array_bytes(0, 8), Some(0));
     }
 }
