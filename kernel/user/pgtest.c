@@ -1111,7 +1111,10 @@ int main(void) {
         }
         kill(sk, SIGCONT);
         int sst = 0;
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        int wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont poll resumes to original deadline");
 
@@ -1151,7 +1154,7 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        int wr = waitpid(sk, &sst, 0);
+        wr = waitpid(sk, &sst, 0);
         if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
             printf("  stop/cont diag: status=%d\n", sst);
         check(wr == sk && WIFEXITED(sst) &&
