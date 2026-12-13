@@ -199,7 +199,8 @@ int main(void) {
         int pv = 0;
         check(xioctl(ctl, PCM_PVERSION, &pv) == -1 && errno == ENOTTY,
               "pcm ioctl on ctl ENOTTY");
-        close(ctl);
+        // NOTE: ctl stays open — the PCM_INFO subdevices_avail
+        // checks below (while open / after close) need it.
 
         // ---- pcm node ------------------------------------------------
         if (pb_dev >= 0 && pb_dev < 10) {
@@ -402,6 +403,7 @@ int main(void) {
                 check(xioctl(ctl, CTL_PCM_INFO, &pi) == 0
                       && pi.subdevices_avail == 1,
                       "PCM_INFO avail 1 after close");
+                close(ctl);
             }
             snprintf(path, sizeof(path), "/dev/snd/pcmC0D%dc", cap_dev);
             // A capture node exists only if that device has capture;

@@ -20918,7 +20918,7 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
     // Convert a sound-engine Result into the syscall return.
     let conv = |r: Result<(), i32>| match r {
         Ok(()) => 0u64,
-        Err(e) => (e as i64) as u64,
+        Err(e) => (-(e as i64)) as u64,
     };
     // Read an int arg, or EFAULT when the window is bad.
     let rd_i32 = |arg: u64| -> Result<i32, u64> {
@@ -21000,7 +21000,7 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
                     };
                     0
                 }
-                Err(e) => (e as i64) as u64,
+                Err(e) => (-(e as i64)) as u64,
             }
         }
         // SNDRV_PCM_IOCTL_HW_PARAMS — _IOWR('A',0x11,hw_params).
@@ -21019,7 +21019,7 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
                     };
                     0
                 }
-                Err(e) => (e as i64) as u64,
+                Err(e) => (-(e as i64)) as u64,
             }
         }
         // SNDRV_PCM_IOCTL_HW_FREE — _IO('A',0x12).
@@ -21042,17 +21042,20 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
                     }
                     0
                 }
-                Err(e) => (e as i64) as u64,
+                Err(e) => (-(e as i64)) as u64,
             }
         }
         // SNDRV_PCM_IOCTL_STATUS — _IOR('A',0x20,pcm_status).
+        // State first: an unconfigured stream answers EBADFD
+        // before the arg window is ever touched (upstream's
+        // snd_pcm_status checks the stream, not the pointer).
         0x80984120 | 0x80984124 => {
             // STATUS_EXT answers the same 152-byte status here.
-            if !range_ok_w(arg, 152) {
-                return EFAULT_;
-            }
             match crate::sound::pcm_status(cn, dev, stream) {
                 Some(b) => {
+                    if !range_ok_w(arg, 152) {
+                        return EFAULT_;
+                    }
                     // SAFETY: arg validated writable for 152 bytes.
                     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), arg as *mut u8, 152) };
                     0
@@ -21061,12 +21064,13 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
             }
         }
         // SNDRV_PCM_IOCTL_DELAY — _IOR('A',0x21,int): delay frames.
+        // Same state-first order as STATUS.
         0x80084121 => {
-            if !range_ok_w(arg, 4) {
-                return EFAULT_;
-            }
             match crate::sound::pcm_delay(cn, dev, stream) {
                 Some(d) => {
+                    if !range_ok_w(arg, 4) {
+                        return EFAULT_;
+                    }
                     let v = if d > i32::MAX as i64 { i32::MAX } else { d as i32 };
                     // SAFETY: arg validated writable for 4 bytes.
                     unsafe { (arg as *mut i32).write_unaligned(v) };
@@ -21146,7 +21150,7 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
                     unsafe { (arg as *mut i64).write_unaligned(n as i64) };
                     0
                 }
-                Err(e) => (e as i64) as u64,
+                Err(e) => (-(e as i64)) as u64,
             }
         }
         // SNDRV_PCM_IOCTL_RESUME — _IO('A',0x47): no suspend model.
@@ -21169,7 +21173,7 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
                     unsafe { (arg as *mut i64).write_unaligned(n as i64) };
                     0
                 }
-                Err(e) => (e as i64) as u64,
+                Err(e) => (-(e as i64)) as u64,
             }
         }
         // SNDRV_PCM_IOCTL_WRITEI / READI — _IOWR('A',0x50/0x51,

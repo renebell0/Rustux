@@ -792,7 +792,7 @@ pub fn pcm_write(cn: usize, dev: u8, dir: usize, data: &[u8]) -> i64 {
             }
             (took * c.frame_bytes as usize) as i64
         }
-        Err(e) => e as i64,
+        Err(e) => -(e as i64),
     }
 }
 
@@ -836,7 +836,7 @@ pub fn pcm_read(cn: usize, dev: u8, dir: usize, out: &mut [u8], nonblock: bool) 
     ring_copy_out(rt, at, &mut out[..bytes], c.frame_bytes);
     match rt.rt.read_frames(n) {
         Ok(took) => (took * c.frame_bytes as u64) as i64,
-        Err(e) => e as i64,
+        Err(e) => -(e as i64),
     }
 }
 

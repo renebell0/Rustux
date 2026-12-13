@@ -36,7 +36,12 @@
 #![forbid(unsafe_code)]
 
 // -------------------------------------------------------------------
-// Errnos (Linux values, as negative i32 returns from the model)
+// Errnos: Linux errno NUMBERS (positive). The model returns them
+// positive, like the C reference's SND_E* codes; every boundary
+// negates before returning to userspace — port.rs conv_unit /
+// conv_frames, and the kernel's snd ioctl/write/read conversions
+// in kernel/src/{sound,user}.rs. Returning one of these codes
+// un-negated makes the ioctl "succeed" with value 22/77.
 // -------------------------------------------------------------------
 pub const EINVAL: i32 = 22;
 pub const EAGAIN: i32 = 11;
