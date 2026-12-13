@@ -653,7 +653,7 @@ fn model_alloc() -> bool {
             ((p + 5) as *mut u8).write_volatile((s & 0xff) as u8);
             ((p + 6) as *mut u8).write_volatile(((s >> 8) & 0xff) as u8);
             for k in 7..512usize {
-                ((p + k) as *mut u8).write_volatile((s & 0xff) as u8);
+                ((p + k as u64) as *mut u8).write_volatile((s & 0xff) as u8);
             }
         }
     }

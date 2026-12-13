@@ -129,7 +129,7 @@ pub(crate) fn used_off(qs: usize) -> usize {
 }
 
 /// A bound virtqueue: owns its ring block for the driver's lifetime.
-struct Vq {
+pub(crate) struct Vq {
     io: u16,
     sel: u16,
     size: u16,
