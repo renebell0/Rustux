@@ -25622,25 +25622,154 @@ pub fn sys_pivot_root(new_root: &[u8], put_old: &[u8]) -> u64 {
     if op.len() > 128 {
         return (-36i64) as u64;
     }
-    let Some(ri) = mount_exact(b"") else {
+    if mount_exact(b"").is_none() {
         return EINVAL_;
-    };
+    }
+    // Upstream pivot_root moves the WHOLE old tree under put_old and
+    // strips new_root's prefix off its subtree — oracle (host Linux,
+    // unshare -rm; ~/workspace/rustux-team/mount-namespaces-oracle.log):
+    // /tmp -> /old/tmp with parent ids preserved, / is tmpfs,
+    // /old/proc is proc, cwd /tmp/pv -> /old/tmp/pv -> /tmp/pv on
+    // pivot-back. The old code only swapped the two entries, leaving
+    // proc/dev named as if mounted on the new root and the old root
+    // reachable at its PRE-pivot path. Re-prefix every mount in the
+    // caller's ns:
+    //   new_root mount       -> ""
+    //   mount under new_root -> path minus "new_root/"
+    //   any other mount      -> "put_old_rel/" + path (root "" -> put_old_rel,
+    //                           NO trailing '/' — upstream attaches the old
+    //                           root mount exactly at put_old, and mount_exact
+    //                           compares stored bytes exactly, so "old/" would
+    //                           match neither has_mount("/old") nor a later
+    //                           pivot-back's mount_exact("/old")).
+    // put_old_rel is op with the np prefix stripped ("old" above).
+    // Two passes: validate every new length (ENAMETOOLONG, no
+    // mutation) before committing, so a too-long re-prefix can't
+    // leave the table half-pivoted. Detached mounts keep their
+    // string (invisible until move_mount re-paths them).
+    let ns = mnt_cur();
+    let op_rel = &op[np.len() + 1..];
     {
-        let m = mounts()[ri].as_mut().unwrap();
-        m.path = [0; 128];
-        m.path[..op.len()].copy_from_slice(op);
-        m.n = op.len() as u8;
+        let ms = mounts();
+        for m in ms.iter().flatten() {
+            if m.detached || m.ns != ns {
+                continue;
+            }
+            let p = &m.path[..m.n as usize];
+            let nn = if p == np {
+                0
+            } else if p.len() > np.len() && p[..np.len()] == *np && p[np.len()] == b'/' {
+                p.len() - np.len() - 1
+            } else if p.is_empty() {
+                // The old root itself ("") lands exactly at put_old_rel
+                // ("old"), never "old/" — see the comment above.
+                op_rel.len()
+            } else {
+                op_rel.len() + 1 + p.len()
+            };
+            if nn > 128 {
+                return (-36i64) as u64;
+            }
+        }
     }
     {
-        let m = mounts()[ni].as_mut().unwrap();
-        m.path = [0; 128];
-        m.n = 0;
+        let ms = mounts();
+        for m in ms.iter_mut().flatten() {
+            if m.detached || m.ns != ns {
+                continue;
+            }
+            let mut pb = [0u8; 128];
+            let pn = m.n as usize;
+            pb[..pn].copy_from_slice(&m.path[..pn]);
+            let p = &pb[..pn];
+            let mut nb = [0u8; 128];
+            let nn = if p == np {
+                0
+            } else if p.len() > np.len() && p[..np.len()] == *np && p[np.len()] == b'/' {
+                let rest = &p[np.len() + 1..];
+                nb[..rest.len()].copy_from_slice(rest);
+                rest.len()
+            } else if p.is_empty() {
+                // The old root itself ("") lands exactly at put_old_rel.
+                nb[..op_rel.len()].copy_from_slice(op_rel);
+                op_rel.len()
+            } else {
+                nb[..op_rel.len()].copy_from_slice(op_rel);
+                nb[op_rel.len()] = b'/';
+                nb[op_rel.len() + 1..op_rel.len() + 1 + p.len()].copy_from_slice(p);
+                op_rel.len() + 1 + p.len()
+            };
+            m.path = nb;
+            m.n = nn as u8;
+        }
     }
-    // Any task rooted/cwd'd at the old root keeps the real root —
-    // its "" strings now name the new tree, matching a pivoting
-    // process's own view. (Sibling processes diverge: their root
-    // string still covers the new tree — documented.)
+    // fs root/cwd follow the same tree move for every task in the
+    // caller's mount ns — upstream's dentry model moves them for
+    // free; our string model must re-prefix explicitly or a
+    // sibling's getcwd keeps naming the pre-pivot layout. The old
+    // root itself ("") becomes the new root (""); a path inside the
+    // new root loses the prefix; anything else on the old root gains
+    // the put_old_rel prefix. An fs shared under CLONE_FS is
+    // re-prefixed once (scan FSTABS, membership via TASKS). A path
+    // that would overflow the 128-byte field stays untouched
+    // (documented; unreachable for in-tree paths).
+    {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let mut in_ns = [false; MAX_FSTABS];
+        for s in tasks.iter().flatten() {
+            if s.mnti == ns && s.fsi != FSI_NONE {
+                in_ns[s.fsi as usize] = true;
+            }
+        }
+        let fs = unsafe { &mut *core::ptr::addr_of_mut!(FSTABS) };
+        for (i, f) in fs.iter_mut().enumerate() {
+            if !in_ns[i] || f.users == 0 {
+                continue;
+            }
+            let cur_root = f.root;
+            let cur_rootlen = f.rootlen as usize;
+            if let Some(n) = fs_path_repivot(&cur_root[..cur_rootlen], np, op_rel, &mut f.root) {
+                f.rootlen = n;
+            }
+            let cur_cwd = f.cwd;
+            let cur_cwdlen = f.cwdlen as usize;
+            if let Some(n) = fs_path_repivot(&cur_cwd[..cur_cwdlen], np, op_rel, &mut f.cwd) {
+                f.cwdlen = n;
+            }
+        }
+    }
     0
+}
+
+/// Re-prefix one fs path (root/cwd string) across a pivot_root:
+/// "" (the old root itself) stays "" (the new root); a path under
+/// new_root loses the prefix; anything else on the old root gains
+/// "put_old_rel/". None when the result would overflow the 128-byte
+/// field — the caller then leaves that path untouched.
+/// "" stays "" (it does NOT gain the put_old_rel prefix, unlike the
+/// mount-table re-prefix above): upstream's chroot_fs_refs
+/// (fs/fs_struct.c, called at the end of path_pivot_root) moves an
+/// fs root/cwd to new_root exactly when it IS the old root — a dentry
+/// move, not a rename — so in this string model the new root is "".
+/// A non-empty path names a dentry under the old root, which is
+/// renamed under put_old_rel, hence the else branch below.
+fn fs_path_repivot(p: &[u8], np: &[u8], op_rel: &[u8], out: &mut [u8; 128]) -> Option<u8> {
+    if p.is_empty() || p == np {
+        return Some(0);
+    }
+    if p.len() > np.len() && p[..np.len()] == *np && p[np.len()] == b'/' {
+        let rest = &p[np.len() + 1..];
+        out[..rest.len()].copy_from_slice(rest);
+        return Some(rest.len() as u8);
+    }
+    let nn = op_rel.len() + 1 + p.len();
+    if nn > 128 {
+        return None;
+    }
+    out[..op_rel.len()].copy_from_slice(op_rel);
+    out[op_rel.len()] = b'/';
+    out[op_rel.len() + 1..nn].copy_from_slice(p);
+    Some(nn as u8)
 }
 
 /// fsopen/fsconfig/fsmount state — an fs_context is fd-owned only
@@ -28049,7 +28178,15 @@ pub fn statfs_path(cpath: &[u8], buf: u64, fmt: u8) -> u64 {
         Err(e) => return e,
     };
     let cpath = &rb[..rn];
-    if !fs_exists(cpath) {
+    // A mount point IS a directory that exists (statfs(2): path is
+    // any file within the mounted fs; ENOENT only when the file
+    // does not exist) — in the flat model a pivot-moved mount's dir
+    // may have no vdir (dirs are not re-rooted with their
+    // filesystem, run-606), so the mount record itself proves the
+    // path. Only an EXACT mount point qualifies: mount_i would
+    // cover everything under the root mount and kill the
+    // ENOENT-on-miss contract.
+    if !fs_exists(cpath) && mount_exact(cpath).is_none() {
         return ENOENT;
     }
     let sz = match fmt {
@@ -38224,13 +38361,32 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
             out[1..n].copy_from_slice(&t.exe[..(n - 1).min(t.exe_len as usize)]);
             Some(n)
         }
-        ProcEnt::Task(_, leaf) if leaf == b"cwd" || leaf == b"root" => {
-            // A flat namespace is always cwd=/ root=/.
+        ProcEnt::Task(slot, leaf) if leaf == b"cwd" || leaf == b"root" => {
+            // The TARGET task's own fs strings — "/" when unset,
+            // "/"+bytes otherwise — so a chroot (or a pivot_root
+            // re-prefix) is visible here instead of the old flat
+            // hardcode "/". iotest's "/" case is the unset case. A
+            // dead slot or FSI_NONE reads "/".
             if out.is_empty() {
                 return Some(0);
             }
             out[0] = b'/';
-            Some(1)
+            let mut n = 1usize;
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if let Some(t) = tasks.get(slot).and_then(|s| s.as_ref()) {
+                if t.fsi != FSI_NONE {
+                    let f = unsafe { &(*core::ptr::addr_of!(FSTABS))[t.fsi as usize] };
+                    let (b, ln) = if leaf == b"cwd" {
+                        (&f.cwd, f.cwdlen as usize)
+                    } else {
+                        (&f.root, f.rootlen as usize)
+                    };
+                    let take = ln.min(out.len() - 1);
+                    out[1..1 + take].copy_from_slice(&b[..take]);
+                    n += take;
+                }
+            }
+            Some(n)
         }
         ProcEnt::TaskFd(slot, n) => {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
