@@ -73915,7 +73915,6 @@ struct Perf {
     id: u64,   // unique event id (PERF_EVENT_IOC_ID / sample ID)
     sampling: bool, // sample_period != 0 or freq: overflow samples
     sample_period: u64, // event units between samples (ns for clocks)
-    freq: bool, // attr.freq: period derived from Hz at open
     sample_type: u64, // PERF_SAMPLE_* subset (0 = counting)
     sample_id_all: bool, // trailing ID on every record
     watermark: bool, // attr.watermark: wakeup is a byte watermark
@@ -74211,7 +74210,6 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
         id: next_perf_id(),
         sampling,
         sample_period: period,
-        freq,
         sample_type,
         sample_id_all: bits & (1 << 18) != 0,
         watermark: bits & (1 << 14) != 0,
@@ -74426,7 +74424,9 @@ fn perf_sample_size(sample_type: u64, sample_id_all: bool) -> u32 {
 /// Field order is the uapi order (IP, TID, TIME, ADDR, ID,
 /// STREAM_ID, CPU, PERIOD, trailing ID when sample_id_all).
 /// ADDR is always 0 — software events carry no fault address —
-/// and STREAM_ID equals ID (no groups).
+/// and STREAM_ID equals ID (no groups). 11 args because the record
+/// layout is the uapi field order (cf. net.rs/e1000.rs precedent).
+#[allow(clippy::too_many_arguments)]
 fn perf_encode_sample(
     buf: &mut [u8; 96],
     sample_type: u64,
@@ -74484,7 +74484,8 @@ fn perf_encode_sample(
     }
     if sample_id_all {
         buf[off..off + 8].copy_from_slice(&id.to_le_bytes());
-        off += 8;
+        // No trailing off += 8: off is dead after the last field —
+        // the size comes from perf_sample_size, returned as n.
     }
     n
 }
