@@ -306,6 +306,54 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   resolved sig. Existing SIG-valid paths (ATAPI branch, ATA store
   path) unchanged.
 
+## Kernel gate 6 (2026-12-13 ~03:29–03:41 -03) — DISK FOUND, CD STILL UNCLASSIFIED
+
+- klib 353/353 (re-verified after the gate — the gate script's
+  `tail -3` only kept the last suite line), clippy RC=0 (klib 14 +
+  nv-rs-core 96 + kernel 98 warnings, all pre-existing, touched
+  lines clean), build RC=0. make run: **boot PASS (qemu exit 33),
+  RUN_RC=0, tasks 161 ran, frames 171826 -> 171826 zero leak**,
+  surgeontest 256 sites / 256 clean / 0 failures.
+- DBG: `port 0 up ssts=0x113 sig=0x101`, `port 0 identify ok
+  secs=393216` (192 MiB ESP disk), `ahci: 1 disk(s) on 0x810c4000`
+  — fix 4 works for ATA. Port 2 (CD): `sig=0xffffffff` —
+  probe_class returned 0xffffffff, so ATAPI_PORT was never set.
+- blktest **16 -> 9**; the 9 are exactly the CD ioctls (LOCKDOOR
+  1/0, READTOCHDR, READTOCENTRY track1/leadout, leadout lba sane,
+  READMODE1, PVD CD001, TOCENTRY null EFAULT) — all need
+  ATAPI_PORT. Everything else green: the whole rung /dev/sda
+  section (fstat 8:0, BLKGETSIZE64, pread/pwrite, HDIO_GET_IDENTITY,
+  model non-blank, LBA48 supported, LBA48 == size), sdb now the
+  virtio-scsi disk (65:0) as intended. **sgtest 5 -> 0.**
+- zaptest exited cleanly in gate 6 (6 exits: 0,0,37,37,37,0 — same
+  as gate 4b), confirming the gate-5 hang was a one-off base flake.
+- Residuals (run-varying, documented, not chased): iotest 1
+  (`epoll_wait blocked wake`), pgtest 5 (job-control sub-processes
+  exit 6/7/42; was 1–3 in gates 1–3), dpkgtest 6 (parked flake).
+  mntnstest 0, akbdtest 0, pkttest 0 in gate 6.
+- The CD is NOT optional: on base 03994eb (no HBA reset, OVMF had
+  filled PxSIG) the ATAPI port classified and the CD ioctls passed.
+  The rung's reset broke it; the rung must restore it.
+
+## Fix 5 — IDENTIFY PACKET DEVICE fallback for ATAPI (commit pending)
+
+- Docs read first: ATA8-ACS §7.7 IDENTIFY PACKET DEVICE (0xA1):
+  succeeds on packet (ATAPI) devices, aborts on plain ATA devices,
+  returns a 512-byte packet page. It is THE command for ATAPI
+  identification — success alone classifies, no error-FIS parsing
+  needed. (Also explains the gate-6 port-2 miss: `run_slot0`
+  returns on TFES the moment the abort is signaled — IS_ERR
+  includes TFES — so the error D2H FIS may not have landed in
+  m.fis yet when probe_class reads it, or QEMU completes the abort
+  without writing one at all. A temporary DBG print of the FIS
+  bytes + PxTFD is included in this fix to confirm which.)
+- `identify()` generalized to `identify_cmd(p, m, cmd)`; probe_class
+  now falls back to `identify_cmd(p, &m, ATA_IDENTIFY_PACKET)` when
+  the FIS bytes are not 0x14/0xEB — success → SIG_ATAPI. The 0xA1
+  page is not parsed (classification only); the ATAPI branch in
+  `init` still allocates its own scratch. The FIS check stays
+  first (cheapest path when the FIS did land).
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
