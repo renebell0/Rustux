@@ -16,6 +16,9 @@ uint64_t wrap_rbtree_linked(uint64_t seed, int64_t nops_i);
 uint64_t wrap_rbtree_augmented(uint64_t seed, int64_t nops_i);
 uint64_t wrap_rbtree_postorder(uint64_t seed, int64_t n_i);
 uint64_t wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i);
+uint64_t wrap_rbtree_postorder_safe(uint64_t seed, int64_t n_i, int64_t seed2);
+uint64_t wrap_rb_empty_root(uint64_t seed, int64_t n_i);
+uint64_t wrap_rbtree_augmented_multi(uint64_t seed, int64_t nops_i);
 
 /* The same functions under `rust_anything_` names, for shadow runs. */
 uint64_t rust_anything_wrap_rbtree_run(uint64_t seed, int64_t nops_i, int64_t seed2);
@@ -27,5 +30,8 @@ uint64_t rust_anything_wrap_rbtree_linked(uint64_t seed, int64_t nops_i);
 uint64_t rust_anything_wrap_rbtree_augmented(uint64_t seed, int64_t nops_i);
 uint64_t rust_anything_wrap_rbtree_postorder(uint64_t seed, int64_t n_i);
 uint64_t rust_anything_wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i);
+uint64_t rust_anything_wrap_rbtree_postorder_safe(uint64_t seed, int64_t n_i, int64_t seed2);
+uint64_t rust_anything_wrap_rb_empty_root(uint64_t seed, int64_t n_i);
+uint64_t rust_anything_wrap_rbtree_augmented_multi(uint64_t seed, int64_t nops_i);
 
 #endif /* WRAPPERS_RS_H */

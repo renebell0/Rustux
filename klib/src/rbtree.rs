@@ -159,6 +159,12 @@ pub fn rb_clear_node(nodes: &mut [RbNode], i: usize) {
 pub fn rb_empty_root(root: &RbRoot) -> bool {
     root.rb_node == NIL
 }
+/// `rb_entry_safe(ptr, type, member)` — NULL in, NULL out. In the
+/// index model the entry *is* the node index, so this is the identity
+/// on live nodes and NIL on NIL.
+pub fn rb_entry_safe(i: usize) -> usize {
+    i
+}
 /// `RB_CLEAR_LINKED_NODE` — clear the rb links and the in-order list links.
 pub fn rb_clear_linked_node(nodes: &mut [RbNode], lprev: &mut [usize], lnext: &mut [usize], i: usize) {
     rb_clear_node(nodes, i);
@@ -802,6 +808,26 @@ pub fn rb_first_postorder(nodes: &[RbNode], root: &RbRoot) -> usize {
     rb_left_deepest_node(nodes, root.rb_node)
 }
 
+/// `rbtree_postorder_for_each_entry_safe(pos, n, root, field)` — the
+/// loop driver: the next node `n` is computed *before* the body runs,
+/// so the body may invalidate `pos` (erase it, free its backing
+/// storage) and iteration still continues from the precomputed next
+/// node. Same caveat as upstream: erasing `pos` may rebalance the
+/// tree and skip nodes — the guarantee covers only `pos` itself, not
+/// the traversal order, so callers must not assume every node is
+/// visited when the body erases.
+pub fn rbtree_postorder_for_each_entry_safe<F>(nodes: &mut [RbNode], root: &mut RbRoot, mut f: F)
+where
+    F: FnMut(&mut [RbNode], &mut RbRoot, usize),
+{
+    let mut pos = rb_first_postorder(nodes, root);
+    while pos != NIL {
+        let n = rb_next_postorder(nodes, pos);
+        f(nodes, root, pos);
+        pos = n;
+    }
+}
+
 // ---- cached / linked / find-add inlines (rbtree.h / rbtree_augmented.h) ----
 
 pub fn rb_first_cached(root: &RbRootCached) -> usize {
@@ -1150,6 +1176,128 @@ pub fn aug_cb<const M: usize>() -> Augment<AugCtx<M>> {
         }
     }
 
+    /// Two-field augmentation payload for tests (generic
+    /// `RB_DECLARE_CALLBACKS`): `aug` = max(val) over the subtree,
+    /// `sum` = sum(val) over the subtree.
+    pub struct AugCtx2<const M: usize> {
+        /// Augmented value per node index (max `val` over subtree).
+        pub aug: [u64; M],
+        /// Augmented value per node index (sum `val` over subtree).
+        pub sum: [u64; M],
+        /// Base payload per node index.
+        pub val: [u64; M],
+    }
+
+    /// Per-field compute for `aug` (max) — the macro's `_compute_n`:
+    /// own val, fold right child's field, fold left child's field,
+    /// exit-early when unchanged.
+    pub fn aug2_compute_max<const M: usize>(
+        nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        i: usize,
+        exit: bool,
+    ) -> bool {
+        let old_aug = ctx.aug[i];
+        let mut val = ctx.val[i];
+        if nodes[i].right != NIL {
+            val = val.max(ctx.aug[nodes[i].right]);
+        }
+        if nodes[i].left != NIL {
+            val = val.max(ctx.aug[nodes[i].left]);
+        }
+        if exit && old_aug == val {
+            return true;
+        }
+        ctx.aug[i] = val;
+        false
+    }
+
+    /// Per-field compute for `sum` — same shape, `+` as the fold.
+    pub fn aug2_compute_sum<const M: usize>(
+        nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        i: usize,
+        exit: bool,
+    ) -> bool {
+        let old_sum = ctx.sum[i];
+        let mut val = ctx.val[i];
+        if nodes[i].right != NIL {
+            val += ctx.sum[nodes[i].right];
+        }
+        if nodes[i].left != NIL {
+            val += ctx.sum[nodes[i].left];
+        }
+        if exit && old_sum == val {
+            return true;
+        }
+        ctx.sum[i] = val;
+        false
+    }
+
+    /// `__compute`: `ret &= compute_n(...)` — both fields are always
+    /// recomputed (no short-circuit); propagate stops only when both
+    /// are stable.
+    pub fn aug2_compute<const M: usize>(
+        nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        i: usize,
+        exit: bool,
+    ) -> bool {
+        let mut ret = true;
+        ret &= aug2_compute_max(nodes, ctx, i, exit);
+        ret &= aug2_compute_sum(nodes, ctx, i, exit);
+        ret
+    }
+    pub fn aug2_propagate<const M: usize>(
+        nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        rb: usize,
+        stop: usize,
+    ) {
+        let mut rb = rb;
+        while rb != stop {
+            if aug2_compute(nodes, ctx, rb, true) {
+                break;
+            }
+            rb = rb_parent(nodes, rb);
+        }
+    }
+    pub fn aug2_copy<const M: usize>(
+        _nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        old: usize,
+        new: usize,
+    ) {
+        ctx.aug[new] = ctx.aug[old];
+        ctx.sum[new] = ctx.sum[old];
+    }
+    pub fn aug2_rotate<const M: usize>(
+        nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        old: usize,
+        new: usize,
+    ) {
+        aug2_copy(nodes, ctx, old, new);
+        aug2_compute(nodes, ctx, old, false);
+    }
+    pub fn aug2_merge<const M: usize>(
+        _nodes: &[RbNode],
+        ctx: &mut AugCtx2<M>,
+        node: usize,
+        new: usize,
+    ) {
+        ctx.aug[node] = ctx.aug[node].max(ctx.aug[new]);
+        ctx.sum[node] += ctx.sum[new];
+    }
+
+    pub fn aug2_cb<const M: usize>() -> Augment<AugCtx2<M>> {
+        Augment {
+            propagate: aug2_propagate,
+            copy: aug2_copy,
+            rotate: aug2_rotate,
+            merge: aug2_merge,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1437,5 +1585,135 @@ mod tests {
         }
         let (_order, cnt) = collect_inorder(&nodes, &root);
         assert_eq!(cnt, 4, "only 4 distinct keys should be stored");
+    }
+
+    #[test]
+    fn augmented_multi_field() {
+        // Generic RB_DECLARE_CALLBACKS with two fields: max(val) and
+        // sum(val) over each subtree, verified brute-force per node.
+        let mut nodes = [RbNode::new(); M];
+        let mut ctx = AugCtx2 {
+            aug: [0; M],
+            sum: [0; M],
+            val: [0; M],
+        };
+        let aug = aug2_cb();
+        let mut root = RbRootCached::EMPTY;
+        let mut key = [0u64; M];
+        let mut s = 0xabcdef1234u64;
+
+        fn check_all(nodes: &[RbNode], ctx: &AugCtx2<M>, i: usize) -> (u64, u64) {
+            if i == NIL {
+                return (0, 0);
+            }
+            let (lmax, lsum) = check_all(nodes, ctx, nodes[i].left);
+            let (rmax, rsum) = check_all(nodes, ctx, nodes[i].right);
+            let expect_max = ctx.val[i].max(lmax).max(rmax);
+            let expect_sum = ctx.val[i] + lsum + rsum;
+            assert_eq!(ctx.aug[i], expect_max, "aug[max] wrong at {}", i);
+            assert_eq!(ctx.sum[i], expect_sum, "aug[sum] wrong at {}", i);
+            (expect_max, expect_sum)
+        }
+
+        for i in 0..24 {
+            ctx.val[i] = xs64(&mut s) % 50;
+            key[i] = xs64(&mut s) % 50;
+            ctx.aug[i] = ctx.val[i];
+            ctx.sum[i] = ctx.val[i];
+            rb_add_augmented_cached(
+                &mut nodes,
+                i,
+                &mut root,
+                |n, a, b| {
+                    let _ = n;
+                    key[a] < key[b]
+                },
+                &mut ctx,
+                &aug,
+            );
+            check_rb(&nodes, root.root.rb_node);
+            check_all(&nodes, &ctx, root.root.rb_node);
+        }
+        // erase every third survivor; both fields must stay exact
+        let (order, cnt) = collect_inorder(&nodes, &root.root);
+        for (j, &v) in order[..cnt].iter().enumerate() {
+            if j % 3 == 0 {
+                rb_erase_augmented_cached(&mut nodes, v, &mut root, &mut ctx, &aug);
+                if root.root.rb_node != NIL {
+                    check_rb(&nodes, root.root.rb_node);
+                    check_all(&nodes, &ctx, root.root.rb_node);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn postorder_for_each_entry_safe() {
+        let mut nodes = [RbNode::new(); M];
+        let mut key = [0u64; M];
+        let mut root = RbRoot::EMPTY;
+        for i in 0..16 {
+            key[i] = i as u64 * 7 % 23;
+            insert(&mut nodes, &key, &mut root, i);
+        }
+        // rb_entry_safe / RB_EMPTY_ROOT basics
+        assert_eq!(rb_entry_safe(5), 5);
+        assert_eq!(rb_entry_safe(NIL), NIL);
+        assert!(!rb_empty_root(&root));
+        // visit-only: the driver yields exactly the manual postorder
+        let mut manual = [NIL; M];
+        let mut mc = 0;
+        let mut i = rb_first_postorder(&nodes, &root);
+        while i != NIL {
+            manual[mc] = i;
+            mc += 1;
+            i = rb_next_postorder(&nodes, i);
+        }
+        let mut seen = [NIL; M];
+        let mut sc = 0;
+        rbtree_postorder_for_each_entry_safe(&mut nodes, &mut root, |_n, _r, pos| {
+            seen[sc] = pos;
+            sc += 1;
+        });
+        assert_eq!(sc, mc);
+        assert_eq!(&seen[..sc], &manual[..mc]);
+        // erase-all via the driver: each visited node exactly once and
+        // gone from the tree afterwards; survivors (upstream warns the
+        // erase may rebalance and skip nodes) still form a valid tree.
+        // No exact visit count is asserted here on purpose: the C doc
+        // for the macro says erasing may skip nodes.
+        let mut visited = [false; M];
+        rbtree_postorder_for_each_entry_safe(&mut nodes, &mut root, |nodes, root, pos| {
+            assert!(!visited[pos], "node {} visited twice", pos);
+            visited[pos] = true;
+            rb_erase(nodes, pos, root);
+        });
+        check_rb(&nodes, root.rb_node);
+        let (order, cnt) = collect_inorder(&nodes, &root);
+        for &v in &order[..cnt] {
+            assert!(!visited[v], "visited node {} still in tree", v);
+        }
+        // conditional erase: erase even keys only; survivors stay valid
+        let mut nodes = [RbNode::new(); M];
+        let mut root = RbRoot::EMPTY;
+        for i in 0..16 {
+            insert(&mut nodes, &key, &mut root, i);
+        }
+        let mut erased = [false; M];
+        rbtree_postorder_for_each_entry_safe(&mut nodes, &mut root, |nodes, root, pos| {
+            if key[pos] % 2 == 0 {
+                assert!(!erased[pos]);
+                erased[pos] = true;
+                rb_erase(nodes, pos, root);
+            }
+        });
+        check_rb(&nodes, root.rb_node);
+        let (order, cnt) = collect_inorder(&nodes, &root);
+        for &v in &order[..cnt] {
+            assert!(!erased[v], "erased node {} still in tree", v);
+            // NOTE: no assertion that every survivor is odd-keyed — the
+            // macro's doc warns the erase may rebalance and skip nodes,
+            // so some even-keyed nodes may legitimately survive.
+        }
     }
 }
