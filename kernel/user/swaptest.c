@@ -81,6 +81,21 @@ static int proc_has(const char *path, const char *needle) {
     return strstr(buf, needle) != NULL;
 }
 
+// DIAG (temporal, revertir tras el gate): testigo independiente de la
+// contabilidad — SwapTotal/SwapFree (meminfo) + nr_swapcached/pswpin/
+// pswpout (vmstat). Si nr_swapcached == 0 pero SwapFree != 256 -> bug de
+// render de meminfo. Si nr_swapcached == 1 constante -> slot ajeno
+// (contaminación entre tests). Si crece sin bajar -> fuga de `used`.
+static void diag_print(const char *tag) {
+    long st = proc_value("/proc/meminfo", "SwapTotal:");
+    long sf = proc_value("/proc/meminfo", "SwapFree:");
+    long nsc = proc_value("/proc/vmstat", "nr_swapcached");
+    long pi = proc_value("/proc/vmstat", "pswpin");
+    long po = proc_value("/proc/vmstat", "pswpout");
+    printf("swaptest: DIAG %s SwapTotal=%ld SwapFree=%ld nr_swapcached=%ld pswpin=%ld pswpout=%ld\n",
+           tag, st, sf, nsc, pi, po);
+}
+
 static void fill_pattern(unsigned char *base, int npages) {
     for (int i = 0; i < npages; i++)
         memset(base + i * PAGE, (unsigned char)(i + 1), PAGE);
@@ -148,6 +163,7 @@ int main(void) {
     // -- activate ---------------------------------------------------
     check(make_swapfile("/swapfile") == 0, "create 65-page swapfile");
     check(do_swapon("/swapfile", 0) == 0, "swapon /swapfile");
+    diag_print("(a) after swapon");
     check(proc_value("/proc/meminfo", "SwapTotal:") == 256,
           "meminfo SwapTotal 256 kB");
     check(proc_value("/proc/meminfo", "SwapFree:") == 256,
@@ -171,6 +187,7 @@ int main(void) {
     memset(vec, 0xFF, sizeof vec);
     check(do_mincore(base, NPAGES * PAGE, vec) == 0, "mincore after PAGEOUT");
     check(vec[0] == 0 && vec[1] == 0, "mincore: all 16 pages out");
+    diag_print("(b) after PAGEOUT 16");
     check(proc_value("/proc/meminfo", "SwapFree:") == 256 - 64,
           "meminfo SwapFree 192 kB while out");
     // Fault each page back in — the read itself is the swap-in.
@@ -188,7 +205,11 @@ int main(void) {
     check(do_swapoff("/swapfile") == -1 && errno == EBUSY,
           "swapoff with pages out -> EBUSY");
     check(check_pattern(base, NPAGES), "touch pages back in");
-    check(do_swapoff("/swapfile") == 0, "swapoff after swap-in");
+    diag_print("(c) before swapoff-after-swapin");
+    errno = 0;
+    long r_off1 = do_swapoff("/swapfile");
+    printf("swaptest: DIAG (c) swapoff r=%ld errno=%d\n", r_off1, errno);
+    check(r_off1 == 0, "swapoff after swap-in");
     check(proc_value("/proc/meminfo", "SwapTotal:") == 0,
           "meminfo SwapTotal 0 after swapoff");
     errno = 0;
@@ -242,7 +263,11 @@ int main(void) {
         check(munmap(b2, 4 * PAGE) == 0, "munmap swapped pages");
     }
     check(munmap(base, NPAGES * PAGE) == 0, "munmap main region");
-    check(do_swapoff("/swapfile") == 0,
+    diag_print("(d) before final swapoff");
+    errno = 0;
+    long r_off2 = do_swapoff("/swapfile");
+    printf("swaptest: DIAG (d) swapoff r=%ld errno=%d\n", r_off2, errno);
+    check(r_off2 == 0,
           "swapoff after munmap (slots freed)");
     check(proc_value("/proc/meminfo", "SwapTotal:") == 0,
           "meminfo SwapTotal 0 at end");
