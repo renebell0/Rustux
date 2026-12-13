@@ -64,6 +64,7 @@ mod smp;
 mod shash;
 mod surgeon;
 mod syscall;
+mod tmpfs;
 mod uart;
 mod user;
 

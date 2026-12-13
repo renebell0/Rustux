@@ -5603,6 +5603,11 @@ fn vfile_create(path: &[u8]) -> u64 {
     if mount_ro(path) {
         return EROFS_;
     }
+    // tmpfs inode ceiling: one more name past nr_inodes is ENOSPC.
+    let r = tmpfs_can_create_at(path);
+    if r != 0 {
+        return r;
+    }
     vfile_create_anon(path)
 }
 
@@ -6533,6 +6538,25 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     const ENOSPC_: u64 = (-28i64) as u64;
     if need <= v.cap {
         return 0;
+    }
+    // tmpfs size ceiling: the single choke point for write/pwritev/
+    // copy_file_range/splice/fallocate/truncate/NT writeback and
+    // symlink-target growth. The file's mount is resolved from its
+    // name, so copy the name + length to the stack first.
+    //
+    // SAFETY: scanning the VFILES/VDIRS tables while a &mut VFile
+    // is live is the file's established raw-static discipline —
+    // vfile_grow's caller already holds a live &mut into the same
+    // tables, and the scan only reads other slots (no aliasing
+    // write to `v` itself); the snapshot can't be invalidated by
+    // the scan because no allocation happens inside it.
+    if need > v.len {
+        let mut nm = [0u8; 128];
+        nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
+        let cur_len = v.len;
+        if !tmpfs_grow_ok(&nm[..v.nlen], cur_len, need) {
+            return ENOSPC_;
+        }
     }
     if need > VFILE_MAX {
         let nm = core::str::from_utf8(&v.name[..v.nlen.min(96)]).unwrap_or("?");
@@ -23540,6 +23564,28 @@ struct Mount {
     /// Owning mount namespace slot — coverage resolution, /proc/mounts
     /// and mount/umount all filter on the caller's namespace.
     ns: u8,
+    /// tmpfs/ramfs size + inode ceilings from the mount options
+    /// (u64::MAX = unlimited: the root/devtmpfs mounts and ramfs).
+    /// tmpfs defaults are half of RAM (totalram_pages/2) for both;
+    /// an explicit size=/nr_blocks=/nr_inodes= replaces them.
+    /// statfs and the create/write gates read these; the root and
+    /// devtmpfs mounts keep the old whole-machine accounting.
+    max_blocks: u64,
+    max_inodes: u64,
+    /// Pre-mount (mode, uid, gid) of the mountpoint VDir, saved
+    /// when a tmpfs/ramfs mount stamps its root metadata onto it;
+    /// umount restores them so the underlying dir reappears as it
+    /// was. `stamped` is false when the point had no VDir.
+    prev_mode: u16,
+    prev_uid: u32,
+    prev_gid: u32,
+    stamped: bool,
+    /// tmpfs/ramfs root mode/uid/gid from the mount options. For
+    /// fsmount-created mounts these are applied when move_mount
+    /// attaches them to a point; sys_mount stamps immediately.
+    root_mode: u32,
+    root_uid: u32,
+    root_gid: u32,
 }
 
 const MAX_MOUNTS: usize = 64;
@@ -23563,6 +23609,16 @@ fn mounts() -> &'static mut [Option<Mount>; MAX_MOUNTS] {
                 detached: false,
                 prop: 0,
                 ns: 0,
+                // Seeds carry no option limits (unlimited ceilings).
+                max_blocks: u64::MAX,
+                max_inodes: u64::MAX,
+                prev_mode: 0,
+                prev_uid: 0,
+                prev_gid: 0,
+                stamped: false,
+                root_mode: 0,
+                root_uid: 0,
+                root_gid: 0,
             };
             m.path[..p.len()].copy_from_slice(p);
             m.n = p.len() as u8;
@@ -23668,14 +23724,140 @@ fn mount_ro(cpath: &[u8]) -> bool {
     mount_i(cpath).is_some_and(|i| mounts()[i].as_ref().unwrap().flags & 1 != 0)
 }
 
-/// mount(source, target, fstype, flags, data): tmpfs mounts only —
-/// the namespace already serves every dir, so a tmpfs mount
-/// records ownership + MS_* flags (MS_RDONLY enforced on writes).
-/// uid==0 (CAP_SYS_ADMIN); unknown fstype ENODEV; target must be
-/// an existing dir (ENOENT/ENOTDIR); mounting over a mount point
-/// EBUSY; MS_REMOUNT re-sets the flags of an existing mount.
-/// MS_BIND/MOVE/REC etc. are real subtree mechanics -> EINVAL.
-pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
+/// Is `name` strictly below mount point `mp` (mp + "/" prefix)?
+/// An empty point (the root mount) covers every non-empty name.
+fn tmpfs_strictly_under(mp: &[u8], name: &[u8]) -> bool {
+    if mp.is_empty() {
+        return !name.is_empty();
+    }
+    name.len() > mp.len() && &name[..mp.len()] == mp && name[mp.len()] == b'/'
+}
+
+/// The longest-prefix mount covering `path` when it carries
+/// tmpfs/ramfs ceilings, else None. Unlimited mounts (root,
+/// devtmpfs, ramfs) and non-tmpfs mounts don't account.
+fn tmpfs_limited_mount(path: &[u8]) -> Option<usize> {
+    let mi = mount_i(path)?;
+    let m = mounts()[mi].as_ref()?;
+    let ft = &m.fstype[..m.fnlen as usize];
+    if ft != b"tmpfs" {
+        return None;
+    }
+    Some(mi)
+}
+
+/// (used_blocks, used_inodes) under mount `mi`: live VFile pages
+/// (ceil(len/4096) each — unlinked-but-open inodes keep their
+/// name, so they still count) + live VDir entries, strictly under
+/// the mount point and outside any child mount's subtree; inodes
+/// count the mount root itself as 1. Matches the host's tmpfs
+/// accounting: every dentry — incl. hardlink aliases, symlinks,
+/// fifos, dirs — consumes one inode.
+fn tmpfs_usage(mi: usize) -> (u64, u64) {
+    let Some(m) = mounts()[mi].as_ref() else {
+        return (0, 0);
+    };
+    let mut mpb = [0u8; 128];
+    mpb[..m.n as usize].copy_from_slice(&m.path[..m.n as usize]);
+    let mp = &mpb[..m.n as usize];
+    let ns = m.ns;
+    let under_child = |name: &[u8]| -> bool {
+        mounts().iter().flatten().any(|c| {
+            !c.detached
+                && c.ns == ns
+                && tmpfs_strictly_under(mp, &c.path[..c.n as usize])
+                && tmpfs_strictly_under(&c.path[..c.n as usize], name)
+        })
+    };
+    let mut blocks: u64 = 0;
+    let mut inodes: u64 = 1; // the mount root
+    let vs = unsafe { &*core::ptr::addr_of!(VFILES) };
+    for v in vs.iter().flatten() {
+        let nm = &v.name[..v.nlen];
+        if tmpfs_strictly_under(mp, nm) && !under_child(nm) {
+            blocks = blocks.saturating_add((v.len as u64).wrapping_add(4095) / 4096);
+            inodes += 1;
+        }
+    }
+    let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
+    for d in ds.iter().flatten() {
+        let nm = &d.path[..d.nlen];
+        if tmpfs_strictly_under(mp, nm) && !under_child(nm) {
+            inodes += 1;
+        }
+    }
+    (blocks, inodes)
+}
+
+/// 0 if one more name under `path`'s mount fits its inode
+/// ceiling, else ENOSPC (as a u64 errno).
+fn tmpfs_can_create_at(path: &[u8]) -> u64 {
+    let Some(mi) = tmpfs_limited_mount(path) else {
+        return 0;
+    };
+    let m = mounts()[mi].as_ref().unwrap();
+    let (_, used) = tmpfs_usage(mi);
+    crate::tmpfs::can_create(used, m.max_inodes) as u64
+}
+
+/// True if growing the file named `name` from `cur_len` to `need`
+/// fits its mount's size ceiling.
+fn tmpfs_grow_ok(name: &[u8], cur_len: usize, need: usize) -> bool {
+    let Some(mi) = tmpfs_limited_mount(name) else {
+        return true;
+    };
+    let m = mounts()[mi].as_ref().unwrap();
+    let (used, _) = tmpfs_usage(mi);
+    let cur_pages = (cur_len as u64).wrapping_add(4095) / 4096;
+    let new_pages = (need as u64).wrapping_add(4095) / 4096;
+    let add = new_pages.saturating_sub(cur_pages);
+    used.saturating_add(add) <= m.max_blocks
+}
+
+/// Bytes of a write at `pos` of length `wlen` into the file named
+/// `name` (length `file_len`) that its mount's size ceiling admits
+/// (0..wlen). 0 with wlen > 0 means the caller answers ENOSPC.
+fn tmpfs_write_cap_for(name: &[u8], file_len: usize, pos: usize, wlen: usize) -> usize {
+    let Some(mi) = tmpfs_limited_mount(name) else {
+        return wlen;
+    };
+    let m = mounts()[mi].as_ref().unwrap();
+    let (used, _) = tmpfs_usage(mi);
+    crate::tmpfs::write_cap(used, m.max_blocks, file_len as u64, pos as u64, wlen as u64) as usize
+}
+
+/// Stamp a tmpfs/ramfs mount's root mode/uid/gid onto its
+/// mountpoint VDir, if the point has an explicit VDir entry
+/// (mkdir-created points do; implicit ones carry no metadata).
+/// Returns the previous (mode, uid, gid) when a VDir was stamped,
+/// so umount can restore the underlying dir's metadata.
+fn tmpfs_stamp_root(mount_path: &[u8], mode: u32, uid: u32, gid: u32) -> Option<(u16, u32, u32)> {
+    let di = vdir_find(mount_path)?;
+    let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
+    let d = ds[di].as_mut()?;
+    let prev = (d.mode, d.uid, d.gid);
+    d.mode = (mode & 0o7777) as u16;
+    d.uid = uid;
+    d.gid = gid;
+    let (s, ns) = now();
+    d.ctime = s;
+    d.ctime_ns = ns;
+    Some(prev)
+}
+
+/// mount(source, target, fstype, flags, data): tmpfs + ramfs —
+/// the flat namespace already serves every dir, so a mount records
+/// ownership + MS_* flags (MS_RDONLY enforced on writes) and the
+/// parsed tmpfs ceilings (size=/nr_blocks=/nr_inodes=, mode=,
+/// uid=, gid= — see crate::tmpfs; bad tmpfs options EINVAL).
+/// ramfs takes the same option string but ignores the size/inode
+/// keys and reports statfs zeros. uid==0 (CAP_SYS_ADMIN); unknown
+/// fstype ENODEV; target must be an existing dir (ENOENT/ENOTDIR);
+/// mounting over a mount point EBUSY; MS_REMOUNT re-sets the flags
+/// of an existing mount and re-parses `data` into its ceilings
+/// (Linux remount-with-size). MS_BIND/MOVE/REC etc. are real
+/// subtree mechanics -> EINVAL.
+pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
     const ENOTDIR_: u64 = (-20i64) as u64;
@@ -23720,8 +23902,56 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
         let Some(i) = mount_exact(p) else {
             return EINVAL_;
         };
+        // Parse first: a bad option string fails the remount
+        // without touching the mount (flags or ceilings).
+        // Remount is an OVERLAY over the mount's current values
+        // (parse_opts_from): keys given replace them, absent keys
+        // keep them — a flag-only remount must not reset a small
+        // tmpfs to the half-of-RAM defaults (the discarded-limits
+        // class of CVE-2026-99741).
+        let (is_tmp, is_ram, mpb, mplen, base) = {
+            let m = mounts()[i].as_ref().unwrap();
+            let ft = &m.fstype[..m.fnlen as usize];
+            let mut mpb = [0u8; 128];
+            mpb[..m.n as usize].copy_from_slice(&m.path[..m.n as usize]);
+            let base = crate::tmpfs::TmpfsOpts {
+                max_blocks: m.max_blocks,
+                max_inodes: m.max_inodes,
+                mode: m.root_mode,
+                uid: m.root_uid,
+                gid: m.root_gid,
+                has_uid: false,
+                has_gid: false,
+                is_ramfs: ft == b"ramfs",
+            };
+            (
+                ft == b"tmpfs",
+                ft == b"ramfs",
+                mpb,
+                m.n as usize,
+                base,
+            )
+        };
         let st = (flags & (0x1 | 0x2 | 0x4 | 0x8 | 0x400 | 0x800)) as u32;
-        mounts()[i].as_mut().unwrap().flags = st;
+        let opts = if is_tmp || is_ram {
+            let pages = crate::kalloc::total_frames();
+            match crate::tmpfs::parse_opts_from(data, pages, is_ram, base) {
+                Ok(o) => Some(o),
+                Err(e) => return e as u64,
+            }
+        } else {
+            None
+        };
+        let m = mounts()[i].as_mut().unwrap();
+        m.flags = st;
+        if let Some(o) = opts {
+            m.max_blocks = o.max_blocks;
+            m.max_inodes = o.max_inodes;
+            m.root_mode = o.mode;
+            m.root_uid = o.uid;
+            m.root_gid = o.gid;
+            tmpfs_stamp_root(&mpb[..mplen], o.mode, o.uid, o.gid);
+        }
         return 0;
     }
     if is_file(p) {
@@ -23733,9 +23963,17 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
     if mount_exact(p).is_some() {
         return EBUSY_;
     }
-    if fstype != b"tmpfs" {
+    let is_ramfs = fstype == b"ramfs";
+    if fstype != b"tmpfs" && !is_ramfs {
         return ENODEV_; // unknown fstype to the mounter
     }
+    // Parse the option string before minting anything: a bad
+    // tmpfs option fails the mount (EINVAL), like Linux.
+    let pages = crate::kalloc::total_frames();
+    let opts = match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
+        Ok(o) => o,
+        Err(e) => return e as u64,
+    };
     if p.len() > 128 || src.len() > 32 {
         return ENAMETOOLONG_;
     }
@@ -23745,11 +23983,12 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
     };
     let id = unsafe { *core::ptr::addr_of!(MOUNT_ID) };
     unsafe { *core::ptr::addr_of_mut!(MOUNT_ID) = id + 1 };
+    let fnlen = fstype.len();
     let mut m = Mount {
         path: [0; 128],
         n: p.len() as u8,
         fstype: [0; 16],
-        fnlen: 5,
+        fnlen: fnlen as u8,
         source: [0; 32],
         slen: src.len() as u8,
         id,
@@ -23757,10 +23996,28 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64) -> u64 {
         detached: false,
         prop: 0,
         ns: mnt_cur(),
+        max_blocks: opts.max_blocks,
+        max_inodes: opts.max_inodes,
+        prev_mode: 0,
+        prev_uid: 0,
+        prev_gid: 0,
+        stamped: false,
+        root_mode: opts.mode,
+        root_uid: opts.uid,
+        root_gid: opts.gid,
     };
     m.path[..p.len()].copy_from_slice(p);
-    m.fstype[..5].copy_from_slice(b"tmpfs");
+    m.fstype[..fnlen].copy_from_slice(fstype);
     m.source[..src.len()].copy_from_slice(src);
+    // The mountpoint dir takes the tmpfs/ramfs root's mode/uid/gid
+    // (01777/0755 by default); the previous metadata is saved on
+    // the mount so umount can restore the underlying dir.
+    if let Some(prev) = tmpfs_stamp_root(p, opts.mode, opts.uid, opts.gid) {
+        m.prev_mode = prev.0;
+        m.prev_uid = prev.1;
+        m.prev_gid = prev.2;
+        m.stamped = true;
+    }
     ms[i] = Some(m);
     0
 }
@@ -23797,6 +24054,56 @@ pub fn sys_umount2(tgt: &[u8], flags: u64) -> u64 {
     // point, not slot 0 (pivot_root moves the role).
     if mounts()[i].as_ref().is_some_and(|m| m.n == 0) {
         return EBUSY_;
+    }
+    // A live child mount under the point keeps it busy (same
+    // namespace, non-detached) — Linux's MNT_DETACH-free rule.
+    {
+        let m = mounts()[i].as_ref().unwrap();
+        let mut pb = [0u8; 128];
+        pb[..m.n as usize].copy_from_slice(&m.path[..m.n as usize]);
+        let p = &pb[..m.n as usize];
+        let ns = m.ns;
+        if mounts().iter().flatten().any(|c| {
+            !c.detached
+                && c.ns == ns
+                && tmpfs_strictly_under(p, &c.path[..c.n as usize])
+        }) {
+            return EBUSY_;
+        }
+    }
+    // Contents SURVIVE umount (gate3 reversal of the rung's
+    // first "drops the tree" design): Rustux's vfile/vdir tables
+    // are flat — a mount is an overlay entry, not a storage
+    // owner — so umount only removes the mount entry and the
+    // files stay visible, like the old model mnttest encodes
+    // (162 gate logs at 0 failures). Deleting the tree also
+    // deleted pre-mount underlying files, which even Linux
+    // preserves — the flat table cannot tell them apart from
+    // in-mount files. Documented divergence from Linux.
+    // The mountpoint VDir itself stays — it belongs to the
+    // parent fs — with its pre-mount metadata restored when
+    // the mount had stamped it.
+    let (is_tmp, stamped, prev) = {
+        let m = mounts()[i].as_ref().unwrap();
+        let ft = &m.fstype[..m.fnlen as usize];
+        (
+            ft == b"tmpfs" || ft == b"ramfs",
+            m.stamped,
+            (m.prev_mode, m.prev_uid, m.prev_gid),
+        )
+    };
+    if is_tmp && stamped {
+        if let Some(di) = vdir_find(p) {
+            let ds = unsafe { &mut *core::ptr::addr_of_mut!(VDIRS) };
+            if let Some(d) = ds[di].as_mut() {
+                d.mode = prev.0;
+                d.uid = prev.1;
+                d.gid = prev.2;
+                let (s, ns) = now();
+                d.ctime = s;
+                d.ctime_ns = ns;
+            }
+        }
     }
     mounts()[i] = None;
     0
@@ -24595,12 +24902,37 @@ pub fn sys_move_mount(fdfd: u64, fpath: &[u8], tdfd: u64, tpath: &[u8], flags: u
             return EINVAL_;
         }
     }
+    let (was_detached, is_tmp, rm, ru, rg) = {
+        let m = mounts()[mi].as_ref().unwrap();
+        let ft = &m.fstype[..m.fnlen as usize];
+        (
+            m.detached,
+            ft == b"tmpfs" || ft == b"ramfs",
+            m.root_mode,
+            m.root_uid,
+            m.root_gid,
+        )
+    };
     let m = mounts()[mi].as_mut().unwrap();
     m.path = [0; 128];
     m.path[..tp.len()].copy_from_slice(tp);
     m.n = tp.len() as u8;
     m.detached = false;
     m.ns = mnt_cur();
+    if was_detached && is_tmp {
+        // A tmpfs/ramfs mount created by fsmount takes its root
+        // mode/uid/gid from the fsconfig options when it attaches
+        // to a point (sys_mount stamps at mount time instead).
+        let mut pb = [0u8; 128];
+        pb[..tp.len()].copy_from_slice(tp);
+        if let Some(prev) = tmpfs_stamp_root(&pb[..tp.len()], rm, ru, rg) {
+            let m = mounts()[mi].as_mut().unwrap();
+            m.prev_mode = prev.0;
+            m.prev_uid = prev.1;
+            m.prev_gid = prev.2;
+            m.stamped = true;
+        }
+    }
     0
 }
 
@@ -24893,13 +25225,17 @@ struct FsCtx {
     slen: u8,
     attr: u32,     // ro/nosuid/nodev/noexec flag params
     created: bool, // FSCONFIG_CMD_CREATE latched
+    /// Accumulated raw tmpfs/ramfs option string ("k=v,k=v") from
+    /// fsconfig SET_STRING calls, validated eagerly on each one.
+    opts: [u8; 256],
+    olen: u16,
 }
 const MAX_FSCS: usize = 8;
 static mut FSCS: [Option<FsCtx>; MAX_FSCS] = [const { None }; 8];
 
 /// fsopen(430): CAP_SYS_ADMIN (an fs_context can create mounts);
 /// flags = FSOPEN_CLOEXEC only; fstype must be one the mounter
-/// knows (tmpfs — same ENODEV rule as mount(2)).
+/// knows (tmpfs/ramfs — same ENODEV rule as mount(2)).
 pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENODEV_: u64 = (-19i64) as u64;
@@ -24914,7 +25250,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
-    if name != b"tmpfs" {
+    if name != b"tmpfs" && name != b"ramfs" {
         return ENODEV_;
     }
     let fscs = unsafe { &mut *core::ptr::addr_of_mut!(FSCS) };
@@ -24935,6 +25271,8 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
         slen: 0,
         attr: 0,
         created: false,
+        opts: [0; 256],
+        olen: 0,
     };
     c.fstype[..name.len()].copy_from_slice(name);
     fscs[si] = Some(c);
@@ -24963,9 +25301,12 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     fi as u64
 }
 
-/// fsconfig(431): configure an fs_context. tmpfs surface: "source"
-/// accepts SET_STRING/SET_EMPTY; ro/nosuid/nodev/noexec accept
-/// SET_FLAG; CMD_CREATE latches ready (repeat -> EBUSY); PATH/FD/
+/// fsconfig(431): configure an fs_context. tmpfs/ramfs surface:
+/// "source" accepts SET_STRING/SET_EMPTY; ro/nosuid/nodev/noexec
+/// accept SET_FLAG; size/nr_blocks/nr_inodes/mode/uid/gid accept
+/// SET_STRING and are validated eagerly against the whole
+/// accumulated option string (a bad value fails this call, not
+/// fsmount); CMD_CREATE latches ready (repeat -> EBUSY); PATH/FD/
 /// BINARY params and CMD_RECONFIGURE -> EINVAL (no such params or
 /// a superblock to reconfigure).
 pub fn sys_fsconfig(fd: u64, cmd: u64, key: &[u8], value: &[u8], aux: u64) -> u64 {
@@ -25031,6 +25372,45 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: &[u8], value: &[u8], aux: u64) -> u6
                     c.attr |= 0x8;
                     0
                 }
+                (b"size", 1)
+                | (b"nr_blocks", 1)
+                | (b"nr_inodes", 1)
+                | (b"mode", 1)
+                | (b"uid", 1)
+                | (b"gid", 1) => {
+                    // Append "key=value" to the accumulated option
+                    // string and validate the whole string now (a
+                    // bad value fails this fsconfig, not fsmount).
+                    // ramfs ignores the size/inode keys, like
+                    // mount(2) does — the parse still checks the
+                    // mode/uid/gid values strictly.
+                    let start = c.olen as usize;
+                    if start + key.len() + 1 + value.len() + 1 > 256 {
+                        return EINVAL_;
+                    }
+                    if start > 0 {
+                        c.opts[start] = b',';
+                        c.olen += 1;
+                    }
+                    let s2 = c.olen as usize;
+                    c.opts[s2..s2 + key.len()].copy_from_slice(key);
+                    c.olen += key.len() as u16;
+                    let s3 = c.olen as usize;
+                    c.opts[s3] = b'=';
+                    c.olen += 1;
+                    let s4 = c.olen as usize;
+                    c.opts[s4..s4 + value.len()].copy_from_slice(value);
+                    c.olen += value.len() as u16;
+                    let is_ramfs = &c.fstype[..c.fnlen as usize] == b"ramfs";
+                    let pages = crate::kalloc::total_frames();
+                    if crate::tmpfs::parse_opts(&c.opts[..c.olen as usize], pages, is_ramfs)
+                        .is_err()
+                    {
+                        c.olen = start as u16; // roll back the pair
+                        return EINVAL_;
+                    }
+                    0
+                }
                 _ => EINVAL_,
             }
         }
@@ -25074,6 +25454,16 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
     };
     let id = unsafe { *core::ptr::addr_of!(MOUNT_ID) };
     unsafe { *core::ptr::addr_of_mut!(MOUNT_ID) = id + 1 };
+    // The accumulated fsconfig option string parses here (each
+    // pair was already validated eagerly); the ceilings and root
+    // metadata land on the detached mount — the mode/uid/gid are
+    // stamped onto the point when move_mount attaches it.
+    let is_ramfs = &c.fstype[..c.fnlen as usize] == b"ramfs";
+    let pages = crate::kalloc::total_frames();
+    let opts = match crate::tmpfs::parse_opts(&c.opts[..c.olen as usize], pages, is_ramfs) {
+        Ok(o) => o,
+        Err(e) => return e as u64,
+    };
     let mut m = Mount {
         path: [0; 128],
         n: 0,
@@ -25086,6 +25476,15 @@ pub fn sys_fsmount(fd: u64, flags: u64, msflags: u64) -> u64 {
         detached: true,
         prop: 0,
         ns: mnt_cur(),
+        max_blocks: opts.max_blocks,
+        max_inodes: opts.max_inodes,
+        prev_mode: 0,
+        prev_uid: 0,
+        prev_gid: 0,
+        stamped: false,
+        root_mode: opts.mode,
+        root_uid: opts.uid,
+        root_gid: opts.gid,
     };
     m.fstype[..c.fnlen as usize].copy_from_slice(&c.fstype[..c.fnlen as usize]);
     m.source[..c.slen as usize].copy_from_slice(&c.source[..c.slen as usize]);
@@ -26484,6 +26883,12 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
     if mount_ro(p) {
         return EROFS_;
     }
+    // tmpfs inode ceiling: dirs are names too (one more past
+    // nr_inodes is ENOSPC).
+    let r = tmpfs_can_create_at(p);
+    if r != 0 {
+        return r;
+    }
     if let Some(pi) = p.iter().rposition(|&c| c == b'/') {
         let par = &p[..pi];
         if !dir_exists(par) {
@@ -27050,6 +27455,46 @@ pub fn sys_getrusage32(who: u64, ru: u64) -> u64 {
     0
 }
 
+/// statfs storage numbers for mount `mi`: (blocks, bfree, files,
+/// ffree). tmpfs reports its ceilings minus live usage; ramfs
+/// reports zeros (Linux: ramfs has no limits and statfs shows 0);
+/// every other mount keeps the old whole-machine accounting.
+fn statfs_counts(mi: usize) -> (u64, u64, u64, u64) {
+    let Some(m) = mounts()[mi].as_ref() else {
+        return (0, 0, 0, 0);
+    };
+    let ft = &m.fstype[..m.fnlen as usize];
+    if ft == b"ramfs" {
+        return (0, 0, 0, 0);
+    }
+    if ft == b"tmpfs" {
+        let (used_b, used_i) = tmpfs_usage(mi);
+        let (blocks, files) = (m.max_blocks, m.max_inodes);
+        return (
+            blocks,
+            blocks.saturating_sub(used_b),
+            files,
+            files.saturating_sub(used_i),
+        );
+    }
+    // SAFETY: VFILES is the static vfile table; counting its empty slots
+    // reads only, the same access the callers did inline before this
+    // refactor (fill_statfs ran the identical deref inside unsafe).
+    let vfree = unsafe {
+        (*core::ptr::addr_of!(VFILES))
+            .iter()
+            .filter(|s| s.is_none())
+            .count() as u64
+    };
+    let free = kalloc::free_frames();
+    (
+        kalloc::total_frames(),
+        free,
+        MAX_VFILES as u64,
+        vfree,
+    )
+}
+
 /// Shared statfs body, driven by the mount table: honest numbers.
 /// The ramfs namespace is memory-backed — capacity IS the frame
 /// allocator (4KiB blocks, total/free frames) and the inode count
@@ -27068,6 +27513,7 @@ fn fill_statfs(buf: u64, mi: usize) {
         let magic: u64 = match &m.fstype[..m.fnlen as usize] {
             b"proc" => 0x9fa0,     // PROC_SUPER_MAGIC
             b"tmpfs" => 0x1021994, // TMPFS_MAGIC
+            b"ramfs" => 0x8584_58f6, // RAMFS_MAGIC
             _ => 0x8584_58f6,      // RAMFS_MAGIC (rustux, devtmpfs)
         };
         // ST_* = MS_* for the low bits; RELATIME reports via opts,
@@ -27080,16 +27526,12 @@ fn fill_statfs(buf: u64, mi: usize) {
         if magic == 0x9fa0 {
             return; // procfs has no storage accounting
         }
-        let vfree = (*core::ptr::addr_of!(VFILES))
-            .iter()
-            .filter(|s| s.is_none())
-            .count() as u64;
-        let free = kalloc::free_frames();
-        w(2, kalloc::total_frames());
-        w(3, free);
-        w(4, free); // no root-reserved blocks
-        w(5, MAX_VFILES as u64);
-        w(6, vfree);
+        let (blocks, bfree, files, ffree) = statfs_counts(mi);
+        w(2, blocks);
+        w(3, bfree);
+        w(4, bfree); // no root-reserved blocks
+        w(5, files);
+        w(6, ffree);
         w(9, 4096); // f_frsize
     }
 }
@@ -27109,6 +27551,7 @@ fn fill_statfs32(buf: u64, mi: usize) {
         let magic: u32 = match &m.fstype[..m.fnlen as usize] {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
+            b"ramfs" => 0x8584_58f6,
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -27120,16 +27563,12 @@ fn fill_statfs32(buf: u64, mi: usize) {
         if magic == 0x9fa0 {
             return;
         }
-        let vfree = (*core::ptr::addr_of!(VFILES))
-            .iter()
-            .filter(|s| s.is_none())
-            .count() as u64;
-        let free = kalloc::free_frames();
-        w(2, kalloc::total_frames() as u32);
-        w(3, free as u32);
-        w(4, free as u32);
-        w(5, MAX_VFILES as u32);
-        w(6, vfree as u32);
+        let (blocks, bfree, files, ffree) = statfs_counts(mi);
+        w(2, blocks as u32);
+        w(3, bfree as u32);
+        w(4, bfree as u32);
+        w(5, files as u32);
+        w(6, ffree as u32);
     }
 }
 
@@ -27150,6 +27589,7 @@ fn fill_statfs64(buf: u64, mi: usize) {
         let magic: u32 = match &m.fstype[..m.fnlen as usize] {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
+            b"ramfs" => 0x8584_58f6,
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -27161,16 +27601,12 @@ fn fill_statfs64(buf: u64, mi: usize) {
         if magic == 0x9fa0 {
             return;
         }
-        let vfree = (*core::ptr::addr_of!(VFILES))
-            .iter()
-            .filter(|s| s.is_none())
-            .count() as u64;
-        let free = kalloc::free_frames();
-        w64(1, kalloc::total_frames() as u64); // blocks@8
-        w64(2, free as u64); // bfree@16
-        w64(3, free as u64); // bavail@24
-        w64(4, MAX_VFILES as u64); // files@32
-        w64(5, vfree as u64); // ffree@40
+        let (blocks, bfree, files, ffree) = statfs_counts(mi);
+        w64(1, blocks); // blocks@8
+        w64(2, bfree); // bfree@16
+        w64(3, bfree); // bavail@24
+        w64(4, files); // files@32
+        w64(5, ffree); // ffree@40
     }
 }
 
@@ -27223,6 +27659,13 @@ pub fn sys_fstatfs(fd: u64, buf: u64, fmt: u8) -> u64 {
     let mi = match &o.kind {
         FdKind::Proc { .. } | FdKind::Kmsg => 1, // the seeded proc mount
         FdKind::Dir(d) => mount_i(d.bytes()).unwrap_or(0),
+        // Ram OFDs report the mount backing their own file — a
+        // tmpfs file's fstatfs must show the tmpfs ceilings, not
+        // the root mount's whole-machine numbers.
+        FdKind::Ram(i) => match vfile(*i) {
+            Some(v) => mount_i(&v.name[..v.nlen]).unwrap_or(0),
+            None => 0,
+        },
         _ => 0,
     };
     match fmt {
@@ -32316,6 +32759,26 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         if len > 0 && !range_ok(buf, len) {
             return EFAULT;
         }
+        // tmpfs size ceiling: the write takes what fits (partial
+        // write, like Linux) and the caller loops on the rest; a
+        // full mount answers ENOSPC with 0 bytes. The cap is
+        // computed from a scoped snapshot of (name, len) so no
+        // borrow is live during the table scan.
+        let mut wlen = len as usize;
+        let (cap, cap_need) = {
+            let mut nm = [0u8; 128];
+            nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
+            let flen = v.len;
+            let c = tmpfs_write_cap_for(&nm[..v.nlen], flen, pos, wlen);
+            (c, pos.checked_add(c))
+        };
+        if cap == 0 && len > 0 {
+            return (-28i64) as u64; // ENOSPC — the mount is full
+        }
+        wlen = cap;
+        let Some(need) = cap_need else {
+            return EINVAL;
+        };
         let r = vfile_grow(v, need);
         if r != 0 {
             return r;
@@ -32323,7 +32786,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // SAFETY: v.data owns `need` bytes (grow succeeded); buf is
         // the validated user window. Gap bytes are already zero —
         // vfile_grow zero-fills fresh capacity every time.
-        unsafe { core::ptr::copy_nonoverlapping(buf as *const u8, v.data.add(pos), len as usize) };
+        unsafe { core::ptr::copy_nonoverlapping(buf as *const u8, v.data.add(pos), wlen) };
         v.len = v.len.max(need);
         o.pos = need;
         let (ts, tns) = now();
@@ -32337,7 +32800,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             ino_report(&nm[..v.nlen], IN_MODIFY, 0);
             fano_emit(&nm[..v.nlen], FAN_MODIFY);
         }
-        return len;
+        return wlen as u64;
     }
     if matches!(o.kind, FdKind::File(_)) {
         // Open already refuses writable archive files (EROFS), so a
@@ -35279,7 +35742,17 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     if f & 0x8 != 0 {
                         s.puts(b",noexec");
                     }
-                    s.puts(b",relatime 0 0\n");
+                    s.puts(b",relatime");
+                    if &m.fstype[..m.fnlen as usize] == b"tmpfs" {
+                        // tmpfs ceilings, in the mount-option form
+                        // (Linux shows size= in bytes). mnttest's
+                        // prefix checks stop before these fields.
+                        s.printf(
+                            b",size=%u,nr_inodes=%u",
+                            &[Arg::U(m.max_blocks.saturating_mul(4096)), Arg::U(m.max_inodes)],
+                        );
+                    }
+                    s.puts(b" 0 0\n");
                 }
             }
             b"partitions" => {
@@ -41770,6 +42243,23 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
             if len > 0 && !range_ok(buf, len) {
                 return EFAULT;
             }
+            // tmpfs size ceiling: partial write like write() — the
+            // cap comes from a scoped snapshot of (name, len) so no
+            // borrow is live during the table scan; a full mount
+            // answers ENOSPC with 0 bytes. fd_pxvec delegates here
+            // per iovec, so writev/pwritev get the same behaviour.
+            let (wlen, need) = {
+                let mut nm = [0u8; 128];
+                nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
+                let c = tmpfs_write_cap_for(&nm[..v.nlen], v.len, pos as usize, len as usize);
+                (c, (pos as usize).checked_add(c))
+            };
+            if wlen == 0 && len > 0 {
+                return (-28i64) as u64; // ENOSPC — the mount is full
+            }
+            let Some(need) = need else {
+                return EINVAL;
+            };
             let r = vfile_grow(v, need);
             if r != 0 {
                 return r;
@@ -41780,7 +42270,7 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
                 core::ptr::copy_nonoverlapping(
                     buf as *const u8,
                     v.data.add(pos as usize),
-                    len as usize,
+                    wlen,
                 )
             };
             v.len = v.len.max(need);
@@ -41792,7 +42282,7 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
             let mut nm = [0u8; 128];
             nm[..v.nlen].copy_from_slice(&v.name[..v.nlen]);
             ino_report(&nm[..v.nlen], IN_MODIFY, 0);
-            len
+            wlen as u64
         }
         FdKind::Dev(i) => {
             let Some(v) = vfile(*i) else { return EBADF };
@@ -66785,9 +67275,9 @@ fn ttou_gate() -> u64 {
 /// sysfs(139): the vintage fs-registry query — option 1 maps a
 /// name to its index, 2 copies index's name to user buf, 3 is the
 /// count. The registry is the fstypes this kernel can serve:
-/// the seeded ramfs namespace, tmpfs (the only mountable), proc,
-/// devtmpfs, and ext2 (the disk adapter parses it).
-const SYSFS_FS: [&[u8]; 5] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2"];
+/// the seeded ramfs namespace, tmpfs, ramfs (both mountable),
+/// proc, devtmpfs, and ext2 (the disk adapter parses it).
+const SYSFS_FS: [&[u8]; 6] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs"];
 
 pub fn sys_sysfs(option: u64, a2: u64, a3: u64, name: Option<&[u8]>) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
