@@ -499,6 +499,17 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   one-off flake, documented. A repeat leak → investigate the
   post-baseline allocators (vfiles +8 first).
 
+## Kernel gate 10 (2026-12-13 ~06:20–06:33 -03) — ABORTED, killed by runtime restart
+
+- klib 353/353, clippy RC=0 (14/96/98), build RC=0. make run:
+  `ahci: 1 disk(s)`, **blktest: 0 failures, sgtest: 0 failures**
+  (recorded before the kill). At guest ~115 s a runtime restart
+  killed the gate exec and its QEMU mid-run: no frames line, no
+  RUN_RC, no summary. /usr rolled back again (qemu/mformat/OVMF
+  gone; the os-intent replay restored them within ~2 min).
+  Slot 1 survived the restart (still ahci-conformance). No code
+  changed since gate 9 — gate 11 re-runs the same tree.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
