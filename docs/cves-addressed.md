@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**845 unique CVEs recorded.**
 
 ## klib ports
 
@@ -866,6 +866,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-100037 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-100039 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-100052 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
+| CVE-2026-100059 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-100059 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-100059 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-100059 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-102068 | TCP sockets: socket/bind/listen/connect/accept + stream send/recv over loopback | ISN = siphash(4-tuple,rdtsc,boot-key) per isn_key; accept mints a DISTINCT conn slot (no listener-clone UAF, 99116 class); listener keeps no stale conn errors (90138); data-offset… |
@@ -904,6 +906,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2026-143401 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
+| CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-19669 | run-364 |  |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
@@ -1116,6 +1120,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68124 | terminal ABI: ioctl(16) dispatch — TCGETS/TCSETS-family on the console pair, TIOCGWINSZ r… | every ioctl arg extent is range_ok(_w)-gated with the exact struct size BEFORE any copy (36/8/4B) — the run-68 translate bound already confines arg to the user window; termios is… |
 | CVE-2026-68124 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
 | CVE-2026-68146 | run-370 |  |
+| CVE-2026-68146 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-68146 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-68150 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-68151 | PT_INTERP dynamic ELF: Elf::interp() (first-PT_INTERP-only, absolute NUL path bounded 4Ki… | RUN-TIME BUG CAUGHT BY REAL ld.so: glibc ld.so dedupes shared objects by (st_dev,st_ino) — sys_fstat reported ino=0 for every cpio member, so libc.so.6 aliased ld.so's own object,… |
 | CVE-2026-68151 | run-376 | fixed in-tree — `pe.rs` checked header offsets + `opt_size >= 112` + `entry_rva < size` + `raw_len` page-span clamp; `elf.rs` upfront `PT_LOAD` (`filesz <= memsz`, checked extents… |
@@ -1228,6 +1234,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
+| CVE-2026-89499 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-89499 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-89515 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… |  |
 | CVE-2026-89560 | char devices + real /dev: VFile.fmt/rdev + FdKind::Dev + mknod/mknodat + dev_init boot no… |  |
 | CVE-2026-89560 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
@@ -1278,6 +1286,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89971 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-89971 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-89972 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
+| CVE-2026-90002 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-90002 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-90003 | futex(202): FUTEX_WAIT/WAKE + real CHILD_CLEARTID (exit zeroes *ctid + futex-wakes = pthr… | all hits are requeue-PI and private-hash-pivot races — structurally absent: no PI/requeue ops (ENOSYS), no hash table to pivot (waiters live as WaitOn::Futex in TASKS), synchronou… |
 | CVE-2026-90003 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2026-90044 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
