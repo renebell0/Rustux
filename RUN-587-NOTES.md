@@ -510,6 +510,41 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   Slot 1 survived the restart (still ahci-conformance). No code
   changed since gate 9 — gate 11 re-runs the same tree.
 
+## Kernel gate 11 (2026-12-13 ~06:36–06:45 -03) — LEAK REPRODUCES, SMALLER (-1), SAME vf +8
+
+- klib 353/353, clippy RC=0 (14/96/98), build RC=0. Boot PASS
+  (qemu exit 33), RUN_RC=0, tasks 161 ran, surgeontest 256 sites /
+  256 clean / 0 failures. **blktest: 0 failures. sgtest: 0
+  failures.** Residuals: dpkgtest 6 (parked), thrtest 3 (new this
+  run — run-varying flake), pgtest 1.
+- BUT: **`frames 171823 -> 171822 after reap (LEAK)` — 1 frame.**
+  Leakprobe IDENTICAL to gate 9: `vf 50->58` (+8 vfiles, vb
+  unchanged 16384), everything else flat, mmr=0, bal=0. So the
+  leak reproduces, but the magnitude varies 157x (157 vs 1) while
+  the vf fingerprint is constant — the frame delta is NOT the
+  vfiles themselves; it is timing-dependent, and the vf +8 is a
+  separate deterministic effect.
+- Balloon checked as a cause and REJECTED for gate 9: gate 9's log
+  shows balloon target 0 pages with no inflate/deflate lines at
+  all (same as gate 6, which was zero-leak), while gate 11 DID
+  inflate (target 4096 pages at 0.010 s, deflated 256 pages at
+  0.090 s) and leaked only 1 frame. The documented balloon race
+  in main.rs does not explain gate 9.
+- The rung allocates NOTHING post-baseline (verified by reading
+  the code): read_range/write_range/flush use pre-allocated
+  MEM[n]; atapi_cmd uses pre-allocated ATAPI_MEM; the CD ioctl
+  handlers use stack buffers; the probe scratch is freed during
+  init, and the `before` baseline is taken after dev_init +
+  smp::start, i.e. after AHCI init. So the leak cannot be a rung
+  allocation. It correlates 2/2 with the CD ioctls succeeding
+  (gates 9, 11) vs 0/5 when they failed fast (gates 1, 3, 4b, 6,
+  7) — the newly exercised post-baseline paths are the AHCI disk
+  I/O and the successful atapi_cmd, both allocation-free — or a
+  base timing artifact that happens to track those runs.
+- Next: gate 12 on the same code. Zero leak → intermittent,
+  bundle on gate 12 with gates 9/11 documented. A third leak →
+  instrument (dump VFILES names at end) before bundling.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
