@@ -9,7 +9,7 @@
     {
       "name": "wrap_rbtree_run",
       "file": "wrappers.c",
-      "line": 231,
+      "line": 235,
       "params": [
         {
           "name": "seed",
@@ -44,7 +44,7 @@
     {
       "name": "wrap_rbtree_insert_seq",
       "file": "wrappers.c",
-      "line": 373,
+      "line": 377,
       "params": [
         {
           "name": "seed",
@@ -72,7 +72,7 @@
     {
       "name": "wrap_rbtree_erase_all",
       "file": "wrappers.c",
-      "line": 394,
+      "line": 398,
       "params": [
         {
           "name": "seed",
@@ -100,7 +100,7 @@
     {
       "name": "wrap_rbtree_find",
       "file": "wrappers.c",
-      "line": 439,
+      "line": 443,
       "params": [
         {
           "name": "seed",
@@ -135,7 +135,7 @@
     {
       "name": "wrap_rbtree_cached",
       "file": "wrappers.c",
-      "line": 496,
+      "line": 500,
       "params": [
         {
           "name": "seed",
@@ -163,7 +163,7 @@
     {
       "name": "wrap_rbtree_linked",
       "file": "wrappers.c",
-      "line": 608,
+      "line": 631,
       "params": [
         {
           "name": "seed",
@@ -191,7 +191,7 @@
     {
       "name": "wrap_rbtree_augmented",
       "file": "wrappers.c",
-      "line": 743,
+      "line": 766,
       "params": [
         {
           "name": "seed",
@@ -219,7 +219,7 @@
     {
       "name": "wrap_rbtree_postorder",
       "file": "wrappers.c",
-      "line": 806,
+      "line": 829,
       "params": [
         {
           "name": "seed",
@@ -247,7 +247,7 @@
     {
       "name": "wrap_rb_replace",
       "file": "wrappers.c",
-      "line": 833,
+      "line": 856,
       "params": [
         {
           "name": "seed",
@@ -278,6 +278,97 @@
       "uses_instanceof": false,
       "native_return": "uint64_t",
       "prototype": "uint64_t wrap_rb_replace(uint64_t seed, int64_t n_i, int64_t k_i)"
+    },
+    {
+      "name": "wrap_rbtree_postorder_safe",
+      "file": "wrappers.c",
+      "line": 902,
+      "params": [
+        {
+          "name": "seed",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint64_t"
+        },
+        {
+          "name": "n_i",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "seed2",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_rbtree_postorder_safe(uint64_t seed, int64_t n_i, int64_t seed2)"
+    },
+    {
+      "name": "wrap_rb_empty_root",
+      "file": "wrappers.c",
+      "line": 948,
+      "params": [
+        {
+          "name": "seed",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint64_t"
+        },
+        {
+          "name": "n_i",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_rb_empty_root(uint64_t seed, int64_t n_i)"
+    },
+    {
+      "name": "wrap_rbtree_augmented_multi",
+      "file": "wrappers.c",
+      "line": 1019,
+      "params": [
+        {
+          "name": "seed",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint64_t"
+        },
+        {
+          "name": "nops_i",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint64_t",
+      "prototype": "uint64_t wrap_rbtree_augmented_multi(uint64_t seed, int64_t nops_i)"
     }
   ],
   "classes": [],

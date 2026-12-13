@@ -110,9 +110,12 @@ search helpers, and the full `rb_augment_callbacks` surface (subtree-max
 verified). Adopted as `klib::rbtree` over caller-owned `&mut [RbNode]` pools
 with `Link{Root,Left(i),Right(i)}` modeling C's `struct rb_node **` and
 `impl Fn` comparators capturing user payload. RCU variants alias the plain
-paths (no RCU semantics in klib yet). Remaining thin surface for a later
-pass: `rbtree_postorder_for_each_entry_safe`/`rb_entry_safe` macros,
-`RB_EMPTY_ROOT` inline (trivial), multi-field `RB_DECLARE_CALLBACKS`.
+paths (no RCU semantics in klib yet). Thin surface closed by run-578 (rung
+64): `rbtree_postorder_for_each_entry_safe` / `rb_entry_safe`,
+`RB_EMPTY_ROOT`, and multi-field `RB_DECLARE_CALLBACKS` (max + sum over the
+subtree, `Augment` with two fields) — 2122/2122 differential cases
+(postorder_safe 221, empty_root 154, augmented_multi 154), gate passed,
+klib 333/333.
 
 `lib/string.c` done (8038/8038 differential cases, gate passed): all 34
 functions — case-insensitive compares, strcpy/stpcpy/strcat/strncat/strlcat,
