@@ -198,6 +198,8 @@ into a flat ledger of 847 unique CVEs so far.
 >>>>>>> pw25
 >>>>>>> pw38
 
+into a flat ledger of 843 unique CVEs so far.
+>>>>>>> pw39
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
 Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Still missing: automatic SMP load
@@ -308,6 +310,9 @@ GNU bash and native `.exe` tasks in five days:
 >>>>>>> pw25
 | **Dec 10** | **e1000 TX/RX DMA + MSI-X conformance (run-585).** The driver already worked, so the rung checked it against the Intel 82574 datasheet rev 3.3 and fixed what it found: `tx_once` rewrote TDH=0 on every frame with the transmitter enabled (§10.2.6.7 — now TCTL.EN is cleared first), `rx_init` rewrote the RX base on every selftest with the receiver enabled (§10.2.5.8 — now programmed once), RCTL gains SECRC (FCS stripped, §10.2.5.1), IVAR gains the Other-cause entry (§10.2.4.9), TXDCTL bit 22 is set (§10.2.6.11), and every RX repost goes through a fenced `rx_repost`. The port records 531 cases against the datasheet-derived C reference with diff 531/531 and gate PASSED; `e1kctest` proves the wire effects from userspace (TX DMA deltas, RX at boot, MSI-X on vector 243). Kernel gate (`make run`, clippy, klib) pending on the build lock. |
 >>>>>>> pw38
+| **Dec 10** | **AHCI/SATA conformity (run-587, rung 91).** The AHCI driver gets its spec pass: best-effort GHC.HR HBA reset + BOHC BIOS/OS handoff before programming ports, CAP.SSS staggered spin-up (PxCMD.SUD + link-up wait), u64 sector counts (the old u32 table read every disk over 2 TiB as 0 sectors), one COMRESET + retry per failed command, and the IDENTIFY page kept per disk behind HDIO_GET_IDENTITY (0x030d) on whole-disk sd nodes. The pure model lives in `klib/src/ahci_parse.rs` and is proven against an independent C reference in `ports/ahci/` (record 224, diff 224/224, gate passed); blktest gains a real `/dev/sda` section (DMA roundtrip, size trio, HDIO model/LBA48 agreement). NCQ, port multipliers and MSI stay out of scope — single-slot polled DMA by design. |
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 843 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+>>>>>>> pw39
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |
@@ -333,16 +338,13 @@ GNU bash and native `.exe` tasks in five days:
 >>>>>>> prwork-19
 
 ## Acknowledgements
-
 - **Linus Torvalds** — for the Linux kernel itself
   ([torvalds/linux](https://github.com/torvalds/linux)), the reference this
   project reimplements unit by unit.
 - **[@erkamyaman_ng](https://x.com/erkamyaman_ng)** — for
   [rust-anything](https://github.com/erkamyaman/rust-anything), the
   record/diff/gate porting toolchain that drives every verified port here.
-
 ## Layout
-
 - `kernel/` — the kernel itself; a `#![no_std]` UEFI application today
 - `ports/` — per-unit work areas: extracted C harness + the verified Rust crate
 - `docs/` — [kernel-map.md](docs/kernel-map.md) (subsystem inventory),
@@ -353,16 +355,12 @@ GNU bash and native `.exe` tasks in five days:
   [tools/cve-ledger.py](tools/cve-ledger.py))
 - [HANDOVER.md](HANDOVER.md) — per-rung continuation notes + ABI matrix
 - `test/zorin/` — real-OS acceptance fixtures + ladder (see `test/zorin/README.md`)
-
 ## Build & test (Ubuntu 24.04 / Zorin OS 18.1)
-
 Verified on Zorin OS 18.1 (Ubuntu 24.04 base) with gcc 13.3, QEMU 8.2.2 + OVMF,
 cargo 1.100 via rustup:
-
 ```sh
 rustup target add x86_64-unknown-uefi
 sudo apt install qemu-system-x86 ovmf mtools gcc make
-
 cargo test -p klib   # 327 unit tests for the ported klib modules
 make run             # builds kernel.efi -> esp.img, boots under OVMF in QEMU;
                      # PASS when the kernel exits QEMU with status 33
@@ -376,22 +374,19 @@ make run-iso         # builds rustux-demo.iso, installs it to target.img
 make run-ttout       # solo image: the TOSTOP/SIGTTOU write-gate test
                      # (must own the machine; see HANDOVER run-91)
 ```
-
 The kernel prints its boot proofs to COM1 and to a GOP framebuffer text
 console (VGA 8x16 font from `lib/fonts/font_8x16.c`), runs its NIC
 datapath and protocol self-tests live (ARP round-trip, IPv4 ping against
 QEMU slirp, MSI-X receive interrupt), then exits via `isa-debug-exit` —
 a `-display gtk` QEMU window shows the boot logo and the kernel's own
 console output.
-
 Rustux is GPL-2.0-only (`LICENSE`): its ported units are derivative
 works of GPL-2.0-only kernel code.
 | **Dec 9-10 (team wave 2)** | **TCP over IPv6 gets its wire path (rung 12, run-569 retoma).** While rung 01 wires the `AF_INET6` socket family, this rung lands the wire underneath it: `build_tcp6` (Eth+IPv6+TCP, RFC 8200 pseudo-header checksum, zero transmits as all-ones), `tcp_tx6` with NDP-gated `route_mac6` and an 8-entry neighbor cache, `ip6_demux` (TCP arm + NS→NA with hop-255 enforcement) wired into the live ring, the loopback drain and the virtio path, plus a `tcp6_selftest` (NDP + full handshake + data + FIN, two connections) and the `tcp_rx6` integration seam where the socket state machine plugs in. Proof is a host record/diff harness: an independent RFC reference builder vs the real `net.rs`, 10/10 frames byte-exact (re-verified in the retoma). Gate run-569 (with the build lock): `make build` exit 0, clippy exit 0 in both modes (100/100 warnings, 0 in the rung's own lines), `cargo test -p klib` 331/331 PASS, fmt clean in the rung's own lines (e1000.rs back to the 87-hunk baseline after the retoma fixed 34 new hunks), plus two real fixes found in review — a live-NS drop in `ip6_demux` (NS arrives at the solicited-node multicast, never unicast) and 4 clippy warnings in rung lines. Run-639 gate green: `make run` PASS (qemu exit 33, 157 tasks, frames 171856 -> 171856 zero leak); record/diff 10/10; clippy/klib/fmt clean. Still open: the in-guest `tcp6_selftest` (needs the manual two-guest demo setup with role MACs) and the formal rust-anything port gate (no `~/linux-ref`); `make run-demo` itself panics on a pre-existing base bug (nv_msix selftest: no NVMe device in the demo QEMU line). |
 | **Dec 10** | **io_uring goes async (run-562).** The synchronous motor (Nov 27) gains a real async completion engine: ops that would block park their SQE copy in a bounded per-ring in-flight queue (8 slots, `-EAGAIN` past it) instead of parking the submitting task; a `wake_pollers` retry sweep completes parked pipe READ/WRITE and POLL_ADD when fd state changes, the tick fires parked TIMEOUTs (`-ETIME`), and `io_uring_enter` with `GETEVENTS` blocks until `min_complete` CQEs land — with real `POLL_REMOVE`/`ASYNC_CANCEL` (cancelled ops complete `-ECANCELED`, unknown targets answer `-ENOENT`), with a `TIMEOUT_REMOVE` that finds parked timeouts, and the merged 44-op `REGISTER_PROBE` table from run-596. Six new `urtest` sub-tests cover parked read/poll, cancel, poll-remove, timeout + `GETEVENTS`, and a cross-task fork wake. |
-
 | **Dec 10** | **The lib/rbtree port closes its thin surface.** run-578 (rung 64) lands the remainder named in the roadmap: `rbtree_postorder_for_each_entry_safe` / `rb_entry_safe`, `RB_EMPTY_ROOT`, and multi-field `RB_DECLARE_CALLBACKS` (max + sum over the subtree) — 2122/2122 differential cases, gate passed, klib 333/333. The scoped audit caught one real bug pre-build (a `tidx()` applied to an entry pointer, fixed with a dedicated `teidx()`); the sweep adds CVE-2026-74344 (BPF rbtree teardown UAF) and CVE-2026-139280 (nft_set_rbtree range-completion UAF), both consumer-side, taking the ledger to 844 unique CVEs. `make run` stays pending on RAM (1.172 GB available vs the 1.5 GB threshold). |
-
-
+>>>>>>> prwork-39
+>>>>>>> pw39
 ## Acknowledgements
 
 - **Linus Torvalds** — for the Linux kernel itself

@@ -233,6 +233,56 @@ int main(void) {
         close(fd);
     }
 
+    // ---- /dev/sda — the AHCI disk (major 8, q35 if=ide) ----
+    // The only whole-disk AHCI proof in the suite: the ESP image
+    // lands on AHCI port 0 on q35, so this exercises the DMA
+    // read/write path, the u64 capacity, and HDIO_GET_IDENTITY.
+    fd = open("/dev/sda", O_RDWR);
+    check(fd >= 0, "open sda");
+    if (fd >= 0) {
+        check(fstat(fd, &st) == 0 && S_ISBLK(st.st_mode)
+              && major(st.st_rdev) == 8 && minor(st.st_rdev) == 0,
+              "fstat S_IFBLK 8:0");
+        check(ioctl(fd, BLKGETSIZE64, &cap) == 0 && cap > 0,
+              "sda BLKGETSIZE64");
+        check(ioctl(fd, BLKSSZGET, &sz) == 0 && sz == 512,
+              "sda BLKSSZGET 512");
+        check(ioctl(fd, BLKGETSIZE, &secs) == 0 && secs == cap / 512,
+              "sda BLKGETSIZE sectors");
+        check(pread(fd, sec, 512, 0) == 512
+              && (unsigned char)sec[510] == 0x55
+              && (unsigned char)sec[511] == 0xaa,
+              "sda pread sector0 55AA");
+        check(rw_roundtrip(fd, "sda-tag"), "sda pwrite/verify/restore");
+        // HDIO_GET_IDENTITY — the IDENTIFY DEVICE page: the model
+        // string (words 27-46) is non-blank, the LBA48 bit (word
+        // 83 bit 10) is set, and the LBA48 count (words 100-103)
+        // agrees with BLKGETSIZE.
+        {
+            unsigned char id[512];
+            memset(id, 0, sizeof(id));
+            check(ioctl(fd, 0x030d /* HDIO_GET_IDENTITY */, id) == 0,
+                  "HDIO_GET_IDENTITY");
+            int blank = 1;
+            for (int i = 0; i < 40; i++)
+                if (id[54 + i] != ' ' && id[54 + i] != 0) blank = 0;
+            check(!blank, "identify model non-blank");
+            unsigned int w83 = id[166] | (id[167] << 8);
+            check((w83 & (1 << 10)) != 0, "identify LBA48 supported");
+            unsigned long long lba48 = 0;
+            for (int i = 0; i < 4; i++)
+                lba48 |= (unsigned long long)(id[200 + 2 * i]
+                        | (id[201 + 2 * i] << 8)) << (16 * i);
+            check(lba48 == cap / 512, "identify LBA48 == size");
+            // Gate: a non-block fd answers ENOTTY.
+            int nf = open("/dev/null", O_RDONLY);
+            check(nf >= 0 && ioctl(nf, 0x030d, id) < 0
+                  && errno == ENOTTY, "HDIO null ENOTTY");
+            if (nf >= 0) close(nf);
+        }
+        close(fd);
+    }
+
     // A crafted partition node with no registered partition must
     // answer ENXIO — vda5 does not exist on the test disk.
     unlink("vda5.nod");
