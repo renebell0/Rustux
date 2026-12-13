@@ -196,6 +196,7 @@ into a flat ledger of 844 unique CVEs so far.
 >>>>>>> pw34
 into a flat ledger of 847 unique CVEs so far.
 >>>>>>> pw25
+>>>>>>> pw38
 
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
@@ -305,6 +306,8 @@ GNU bash and native `.exe` tasks in five days:
 >>>>>>> pw34
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 847 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw25
+| **Dec 10** | **e1000 TX/RX DMA + MSI-X conformance (run-585).** The driver already worked, so the rung checked it against the Intel 82574 datasheet rev 3.3 and fixed what it found: `tx_once` rewrote TDH=0 on every frame with the transmitter enabled (§10.2.6.7 — now TCTL.EN is cleared first), `rx_init` rewrote the RX base on every selftest with the receiver enabled (§10.2.5.8 — now programmed once), RCTL gains SECRC (FCS stripped, §10.2.5.1), IVAR gains the Other-cause entry (§10.2.4.9), TXDCTL bit 22 is set (§10.2.6.11), and every RX repost goes through a fenced `rx_repost`. The port records 531 cases against the datasheet-derived C reference with diff 531/531 and gate PASSED; `e1kctest` proves the wire effects from userspace (TX DMA deltas, RX at boot, MSI-X on vector 243). Kernel gate (`make run`, clippy, klib) pending on the build lock. |
+>>>>>>> pw38
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |

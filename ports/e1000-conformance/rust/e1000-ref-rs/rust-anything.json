@@ -1,0 +1,190 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "e1000_ref.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "e1000-ref-rs",
+  "exports": [
+    {
+      "name": "e1000_rctl",
+      "file": "e1000_ref.c",
+      "line": 16,
+      "params": [],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_rctl(void)"
+    },
+    {
+      "name": "e1000_tctl",
+      "file": "e1000_ref.c",
+      "line": 21,
+      "params": [],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_tctl(void)"
+    },
+    {
+      "name": "e1000_tipg",
+      "file": "e1000_ref.c",
+      "line": 26,
+      "params": [],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_tipg(void)"
+    },
+    {
+      "name": "e1000_tx_cmd",
+      "file": "e1000_ref.c",
+      "line": 31,
+      "params": [],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_tx_cmd(void)"
+    },
+    {
+      "name": "e1000_ivar",
+      "file": "e1000_ref.c",
+      "line": 38,
+      "params": [
+        {
+          "name": "rx_vec",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "other_vec",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_ivar(int64_t rx_vec, int64_t other_vec)"
+    },
+    {
+      "name": "e1000_msix_addr_lo",
+      "file": "e1000_ref.c",
+      "line": 44,
+      "params": [
+        {
+          "name": "dest",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_msix_addr_lo(int64_t dest)"
+    },
+    {
+      "name": "e1000_msix_data",
+      "file": "e1000_ref.c",
+      "line": 49,
+      "params": [
+        {
+          "name": "vec",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_msix_data(int64_t vec)"
+    },
+    {
+      "name": "e1000_rx_ok",
+      "file": "e1000_ref.c",
+      "line": 55,
+      "params": [
+        {
+          "name": "sta",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "len",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_rx_ok(int64_t sta, int64_t len)"
+    },
+    {
+      "name": "e1000_ring_next",
+      "file": "e1000_ref.c",
+      "line": 60,
+      "params": [
+        {
+          "name": "tail",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        },
+        {
+          "name": "n",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int64_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int64_t",
+      "prototype": "int64_t e1000_ring_next(int64_t tail, int64_t n)"
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}
