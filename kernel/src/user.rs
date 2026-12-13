@@ -23913,8 +23913,13 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
     let Some(t) = cur_mut() else { return EINVAL_ };
     // CAP_SYS_ADMIN — the K1 proof gate: the first uid == 0 check
     // migrated to capable() (K2 migrates the rest, one family
-    // at a time, with a negative test per family).
-    if !capable_task(t, CAP_SYS_ADMIN) {
+    // at a time, with a negative test per family). BOTH halves are
+    // the check: capable_task() is upstream cap_capable() (the
+    // caller's effective set), ll_cap_allow() is the LSM hook
+    // (Landlock's capable() — a layer denying CAPABILITY_USE must
+    // deny even a root task with the bit effective; dropping
+    // either half reopens lltest's cap child, run-613 gate 1).
+    if !capable_task(t, CAP_SYS_ADMIN) || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return EPERM_;
     }
     let (cb, cn) = match canon_path(u64::MAX, tgt) {
@@ -27770,8 +27775,13 @@ pub fn sys_setuid(uid: u64) -> u64 {
         // is what exercises the fixup's gain direction (probe C/D).
         // A foreign uid still needs the capability even for root
         // (upstream capable() is what lets root reach a foreign
-        // uid; a value already held needs no capability).
-        if new != t.ruid && new != t.uid && new != t.suid && !capable_task(t, CAP_SETUID) {
+        // uid; a value already held needs no capability) — and
+        // the Landlock half too: a layer denying CAPABILITY_USE
+        // must deny even with the bit effective (lltest cap
+        // child, run-613 gate 1).
+        if new != t.ruid && new != t.uid && new != t.suid
+            && (!capable_task(t, CAP_SETUID) || !ll_cap_allow(t, CAP_SETUID))
+        {
             return EPERM_;
         }
         t.uid = new;

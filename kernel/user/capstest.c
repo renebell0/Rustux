@@ -351,9 +351,13 @@ static void child_mount_gate(void) {
 
 static void child_capget_other(void) {
     uint32_t d[6] = {0};
-    struct cap_hdr h = { CAP_V3, 1 };
-    check(syscall(SYS_capget, &h, d) == 0, "capget pid 1 ok");
-    check(dat_u64(d, 1) == FULL64, "capget pid 1 prm full");
+    // The parent (not pid 1): Rustux's init exits right after
+    // spawning the queue (log: pid 1 init exit(0) at boot), so
+    // capget(1) is ESRCH by correct Linux behaviour — a dead pid
+    // is ESRCH. The live parent has the full sets.
+    struct cap_hdr h = { CAP_V3, (int32_t)getppid() };
+    check(syscall(SYS_capget, &h, d) == 0, "capget parent ok");
+    check(dat_u64(d, 1) == FULL64, "capget parent prm full");
     h.pid = 99999;
     errno = 0;
     check(syscall(SYS_capget, &h, d) == -1 && errno == ESRCH,
@@ -371,10 +375,14 @@ static void child_version(void) {
     check(syscall(SYS_capset, &h, d) == -1 && errno == EINVAL,
           "capset bad version EINVAL");
     check(h.version == CAP_V3, "capset rewrites version");
+    // Fresh bad-version header for capget: capset already rewrote
+    // h.version to CAP_V3 (as the host oracle's case_capset_version
+    // does with its h2), so reusing h would make capget succeed.
+    struct cap_hdr h2 = { 0xdeadbeef, 0 };
     errno = 0;
-    check(syscall(SYS_capget, &h, d) == -1 && errno == EINVAL,
+    check(syscall(SYS_capget, &h2, d) == -1 && errno == EINVAL,
           "capget bad version EINVAL");
-    check(h.version == CAP_V3, "capget rewrites version");
+    check(h2.version == CAP_V3, "capget rewrites version");
 }
 
 static void child_v1(void) {
