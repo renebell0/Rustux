@@ -83,6 +83,11 @@
   - Attempt 3 (~04:10–05:10 UTC): RUNNING (final allowed attempt per
     coordinator instruction; if it times out, report back with the
     acquire log and stop).
+  - Attempt 3 INTERRUPTED by a second runtime restart ~04:12 UTC
+    (~74 s in, no slot held, no acquire process survived — verified by
+    ps + lock status). Relaunched as attempt 3b ~04:12 UTC (fresh
+    3600 s): the attempt never ran to a conclusion, so this is a
+    relaunch of attempt 3, not a 4th attempt.
 - Slot holders seen during the wait: run-613, cve-ledger-validation,
   seq-buf, run-611, rbtree, run-610. RAM swung 416–5170 MB (two
   concurrent kernel rustc builds + Rogue AI experiments.py + QEMU runs).
