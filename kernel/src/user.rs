@@ -57267,13 +57267,8 @@ fn nl_route_reply(out: &mut [u8], req: &[u8], ns: u8) -> usize {
         match idx {
             1 => 0,
             // eth0 lives in the root namespace only.
-            2 => {
-                if ns == 0 {
-                    1
-                } else {
-                    -1
-                }
-            }
+            2 if ns == 0 => 1,
+            2 => -1,
             _ => -1,
         }
     } else {
