@@ -40,6 +40,7 @@ mod kalloc;
 mod kbd;
 mod log;
 mod logo_data;
+mod load;
 mod mm;
 mod pci;
 mod pio;

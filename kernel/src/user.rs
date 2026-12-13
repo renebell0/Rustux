@@ -26415,6 +26415,10 @@ pub fn sys_sysinfo(buf: u64) -> u64 {
     let up = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) / 100;
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     let procs = tasks.iter().flatten().count() as u16;
+    // Load averages (run-584): Linux's fixed-point loads[0..3],
+    // advanced to the current tick on read.
+    loadavg_update();
+    let avg = unsafe { *core::ptr::addr_of!(LOADAVG) };
     // Zero the whole struct first — callers multiply totalram by
     // mem_unit, so an uninitialized tail field becomes a garbage
     // multiplier (busybox free printed ~2^54 once).
@@ -26422,7 +26426,9 @@ pub fn sys_sysinfo(buf: u64) -> u64 {
     unsafe {
         core::ptr::write_bytes(buf as *mut u8, 0, 112);
         (buf as *mut u64).write_unaligned(up); // uptime secs
-                                               // loads[0..3] stay 0 — no load accounting, same as loadavg.
+        (buf as *mut u64).add(1).write_unaligned(avg[0]); // loads[0]
+        (buf as *mut u64).add(2).write_unaligned(avg[1]); // loads[1]
+        (buf as *mut u64).add(3).write_unaligned(avg[2]); // loads[2]
         (buf as *mut u64)
             .add(4)
             .write_unaligned(kalloc::total_frames() * 4096); // totalram
@@ -26444,10 +26450,17 @@ pub fn sys_sysinfo32(buf: u64) -> u64 {
     let up = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) / 100;
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     let procs = tasks.iter().flatten().count() as u16;
+    // Load averages (run-584): fixed-point, truncated to 32 bits
+    // like Linux's i386 sysinfo.
+    loadavg_update();
+    let avg = unsafe { *core::ptr::addr_of!(LOADAVG) };
     // SAFETY: buf validated writable for 64 bytes.
     unsafe {
         core::ptr::write_bytes(buf as *mut u8, 0, 64);
         (buf as *mut u32).write_unaligned(up as u32); // uptime@0
+        (buf as *mut u32).add(1).write_unaligned(avg[0] as u32); // loads[0]@4
+        (buf as *mut u32).add(2).write_unaligned(avg[1] as u32); // loads[1]@8
+        (buf as *mut u32).add(3).write_unaligned(avg[2] as u32); // loads[2]@12
         (buf as *mut u32)
             .add(4)
             .write_unaligned((kalloc::total_frames() * 4096) as u32); // totalram@16
@@ -33863,10 +33876,11 @@ const PROC_TFILES: [&[u8]; 20] = [
     b"setgroups",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 18] = [
+const PROC_GFILES: [&[u8]; 19] = [
     b"uptime",
     b"meminfo",
     b"loadavg",
+    b"sched_load",
     b"version",
     b"stat",
     b"cpuinfo",
@@ -34427,6 +34441,125 @@ fn proto_row(s: &mut klib::seqbuf::SeqBuf, name: &[u8], size: usize, inuse: u64,
     s.putc(b'\n');
 }
 
+/// Load-average state (run-584, rung 16): the three fixed-point
+/// averages from `crate::load`, advanced lazily — every 5 s of
+/// ticks since the last sample — by whoever reads them
+/// (`/proc/loadavg`, `/proc/sched_load`, `sysinfo`). Lazy is
+/// observationally identical to Linux's timer-driven `calc_load`
+/// (same samples, same values) and keeps the accounting out of the
+/// IRQ path. Guarded by the BKL like the rest of the task table:
+/// every reader here runs under it.
+static mut LOADAVG: [u64; 3] = [0; 3];
+static mut LOADAVG_TICK: u64 = 0;
+
+/// Runnable tasks: Linux's `nr_running` — in Rustux the running
+/// task keeps `Runnable` state (no separate `Running` state), so
+/// one count covers running + queued, exactly like
+/// `calc_load`'s `nr_running + nr_uninterruptible` minus the
+/// D-state part we cannot see (no D-state tracking; see load.rs).
+fn nr_runnable() -> u64 {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks
+        .iter()
+        .flatten()
+        .filter(|t| t.state == TaskState::Runnable)
+        .count() as u64
+}
+
+/// Advance the load averages to the current tick (no-op when fewer
+/// than 5 s elapsed since the last sample).
+fn loadavg_update() {
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let last = unsafe { LOADAVG_TICK };
+    let steps = now.saturating_sub(last) / crate::load::LOAD_FREQ_TICKS;
+    if steps == 0 {
+        return;
+    }
+    let active = nr_runnable();
+    unsafe {
+        crate::load::advance_load(&mut *core::ptr::addr_of_mut!(LOADAVG), steps, active);
+        LOADAVG_TICK = last + steps * crate::load::LOAD_FREQ_TICKS;
+    }
+}
+
+/// Per-cpu demand snapshot for the balancer feed: for each online
+/// cpu, the Runnable tasks whose `cpu_mask` allows it (affinity
+/// demand — see `load.rs`), the load that implies, and the
+/// imbalance verdict with the migratable-task count toward the
+/// idle cpu. `CUR_I[c]` is the task running on cpu `c`
+/// (`usize::MAX` = idle); it is excluded from the migratable
+/// count (mid-timeslice).
+struct LoadSnap {
+    loads: [u64; crate::load::MAX_CPUS],
+    runnable: [u64; crate::load::MAX_CPUS],
+    ncpu: usize,
+    imbalance: Option<crate::load::Imbalance>,
+    migratable: usize,
+}
+
+fn load_snapshot() -> LoadSnap {
+    let ncpu = crate::smp::cpu_count() as usize;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let cur = unsafe { &*core::ptr::addr_of!(CUR_I) };
+    let mut runnable = [0u64; crate::load::MAX_CPUS];
+    // Runnable tasks affine to each cpu — collected in one pass;
+    // the busiest cpu's list is kept for the migratable count.
+    let mut busy_masks: [u64; MAX_TASKS] = [0; MAX_TASKS];
+    let mut busy_slots: [usize; MAX_TASKS] = [usize::MAX; MAX_TASKS];
+    let mut busy_n = 0usize;
+    let mut loads = [0u64; crate::load::MAX_CPUS];
+    for s in tasks.iter() {
+        let Some(t) = s else { continue };
+        if t.state != TaskState::Runnable {
+            continue;
+        }
+        let mut m = t.cpu_mask;
+        while m != 0 {
+            let c = m.trailing_zeros() as usize;
+            m &= m - 1;
+            if c < ncpu {
+                runnable[c] += 1;
+            }
+        }
+    }
+    for c in 0..ncpu {
+        loads[c] = crate::load::cpu_load(runnable[c]);
+    }
+    let imbalance = crate::load::find_imbalance(&loads, ncpu);
+    let mut migratable = 0usize;
+    if let Some(imb) = imbalance {
+        for (i, s) in tasks.iter().enumerate() {
+            let Some(t) = s else { continue };
+            if t.state == TaskState::Runnable
+                && t.cpu_mask & (1u64 << imb.busiest) != 0
+                && busy_n < busy_masks.len()
+            {
+                busy_masks[busy_n] = t.cpu_mask;
+                busy_slots[busy_n] = i;
+                busy_n += 1;
+            }
+        }
+        let running = if imb.busiest < cur.len() {
+            cur[imb.busiest]
+        } else {
+            usize::MAX
+        };
+        migratable = crate::load::migratable_count(
+            &busy_masks[..busy_n],
+            &busy_slots[..busy_n],
+            imb.idlest as u32,
+            running,
+        );
+    }
+    LoadSnap {
+        loads,
+        runnable,
+        ncpu,
+        imbalance,
+        migratable,
+    }
+}
+
 fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
     use klib::fmt::Arg;
     match *ent {
@@ -34459,18 +34592,77 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 );
             }
             b"loadavg" => {
-                // <l1> <l5> <l15> <running+sleeping>/<total> <lastpid>
-                // — no real load accounting yet, honest 0.00s.
+                // <l1> <l5> <l15> <running>/<total> <lastpid> —
+                // Linux's calc_load averages (run-584): the decay
+                // is advanced to the current tick on read, and
+                // <running> is the live Runnable count (running +
+                // queued; D-state is not tracked, see load.rs).
+                loadavg_update();
                 let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
                 let (mut live, mut last) = (0u64, 0u64);
                 for t in tasks.iter().flatten() {
                     live += 1;
                     last = last.max(t.pid);
                 }
+                let avg = unsafe { *core::ptr::addr_of!(LOADAVG) };
+                let (a1, b1) = crate::load::load_parts(avg[0]);
+                let (a5, b5) = crate::load::load_parts(avg[1]);
+                let (a15, b15) = crate::load::load_parts(avg[2]);
                 s.printf(
-                    b"0.00 0.00 0.00 %u/%u %u\n",
-                    &[Arg::U(live), Arg::U(live), Arg::U(last)],
+                    b"%u.%02u %u.%02u %u.%02u %u/%u %u\n",
+                    &[
+                        Arg::U(a1),
+                        Arg::U(b1),
+                        Arg::U(a5),
+                        Arg::U(b5),
+                        Arg::U(a15),
+                        Arg::U(b15),
+                        Arg::U(nr_runnable()),
+                        Arg::U(live),
+                        Arg::U(last),
+                    ],
                 );
+            }
+            b"sched_load" => {
+                // Balancer feed (run-584): one line per online cpu
+                // with its affinity demand, then the imbalance
+                // verdict — busiest/idle cpu, load gap, and how
+                // many Runnable tasks could move there.
+                loadavg_update();
+                let snap = load_snapshot();
+                for c in 0..snap.ncpu {
+                    s.printf(
+                        b"cpu%u load=%u runnable=%u running=%u\n",
+                        &[
+                            Arg::U(c as u64),
+                            Arg::U(snap.loads[c]),
+                            Arg::U(snap.runnable[c]),
+                            Arg::U(
+                                if unsafe { (*core::ptr::addr_of!(CUR_I))[c] } != usize::MAX {
+                                    1
+                                } else {
+                                    0
+                                },
+                            ),
+                        ],
+                    );
+                }
+                match snap.imbalance {
+                    Some(imb) => {
+                        s.printf(
+                            b"imbalance=1 busiest=%u idlest=%u delta=%u migratable=%u\n",
+                            &[
+                                Arg::U(imb.busiest as u64),
+                                Arg::U(imb.idlest as u64),
+                                Arg::U(imb.delta),
+                                Arg::U(snap.migratable as u64),
+                            ],
+                        );
+                    }
+                    None => {
+                        s.puts(b"imbalance=0\n");
+                    }
+                }
             }
             b"version" => {
                 s.puts(b"Rustux version 0.1.0\n");

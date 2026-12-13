@@ -194,6 +194,8 @@ absent, explicitly mitigated, or a documented divergence), gathered
 into a flat ledger of 846 unique CVEs so far.
 into a flat ledger of 844 unique CVEs so far.
 >>>>>>> pw34
+into a flat ledger of 847 unique CVEs so far.
+>>>>>>> pw25
 
 **The pace, and what is still missing.** ~600 commits and 341 audited
 rungs landed in ten days — the git log is the honest measure of that.
@@ -204,6 +206,13 @@ balance pass, and home-preferring picks with work stealing) and
 per-CPU run queues (one FIFO ring per CPU, least-loaded placement
 at spawn, a reconcile repair pass, and work stealing from len>=2
 victims — rung 15, prerequisite of the balancer), in-kernel
+balance pass, and home-preferring picks with work stealing — the
+single global run queue remains, but imbalance is now corrected
+automatically; run-584 now measures the imbalance — real `/proc/loadavg`,
+`sysinfo` loads, and a `/proc/sched_load` feed with the busiest/idle cpus
+and a migratable count — so the balancer has numbers to consume;
+per-CPU runqueues are still absent), in-kernel
+>>>>>>> pw25
 filesystem writes
 (ext2/ext3/ext4 are read paths; installs write disk from a userspace
 mke2, and the installed root rehydrates into a RAM overlay — nothing
@@ -294,6 +303,8 @@ GNU bash and native `.exe` tasks in five days:
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 846 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 | **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 844 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 >>>>>>> pw34
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 847 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+>>>>>>> pw25
 | **Dec 10** | **The UART goes 16550-conformant.** **rung-95** rewrites the polling serial stub into a full 16550 core: register map, FIFOs, IRQ-driven RX ring on vector 0xf8, divisor/baud from termios (the old `B38400` claim lied — hardware runs 115200), `/dev/ttyS0` with modem/serial ioctls, and a COM2 loopback self-test proving IRQ delivery at boot; the pure logic is rust-anything gated 1073/1073. |
 | **Dec 10** | **io_uring grows to 44 ops — and PROBE tells the truth.** **run-596** adds 16 synchronous ops (TIMEOUT family, STATX, FADVISE, MADVISE, OPENAT2, EPOLL_CTL, SPLICE, TEE, the RENAMEAT/UNLINKAT/MKDIRAT/SYMLINKAT/LINKAT path family, FTRUNCATE) and fixes the stale PROBE table (last_op 23 -> 62, 44-entry bitmap). The dispatch table is pinned by a rust-anything port: record 1858 cases, diff exact 1858/1858, gate PASSED; `urtest` gains batches D-H plus PROBE 62/44 checks. Kernel gate (klib/clippy/`make run`) still pending on the build lock — no PR yet. |
 | **Dec 10** | **Slirp DNS stops looking like a broken RX path.** **run-616** proves with a QEMU packet capture that the guest UDP stack was innocent all along: the DNS query leaves byte-perfect and slirp answers ICMP net-unreachable because this cell's sandbox refuses slirp's unconnected-UDP forward with EPERM. The kernel now delivers ICMP destination-unreachable to connected UDP sockets (Linux `udp_err` — a latched errno, reported once on the next recv/send, POLLERR in poll/epoll), and the DNS tests connect first and skip cleanly when the environment reports DNS unreachable, while a timeout with no ICMP error still fails as a real RX breakage. |
