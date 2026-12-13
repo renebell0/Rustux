@@ -3775,6 +3775,33 @@ fn kill_permitted(
     my.0 == 0 || my.2 == t.tgid || my.0 == t.uid as u64 || (sig == SIGCONT as u64 && my.1 == t.sid)
 }
 
+/// PID-ns init signal protection (upstream SIGNAL_UNKILLABLE,
+/// slice-5): the init of a pid namespace only receives a signal it
+/// has a handler for. `sender_pidni` is the sending task's
+/// namespace — root (0) is an ancestor of every namespace, so a
+/// root-ns sender may SIGKILL/SIGSTOP a container's init (the host
+/// must be able to kill it) while a same-namespace sender may not:
+/// kill(1)/kill(-1) from inside the container can never collapse
+/// it. Every other DFL signal to an init is dropped at send time,
+/// whatever the sender. Non-inits never drop.
+fn ns_init_drops(t: &Task, sig: u64, sender_pidni: u8) -> bool {
+    if t.pidni == 0 || t.vpid != 1 || sig == 0 || sig > 31 {
+        return false;
+    }
+    let h = sigt(t)
+        .handlers
+        .get(sig as usize - 1)
+        .copied()
+        .unwrap_or(SIG_DFL);
+    if h != SIG_DFL {
+        return false;
+    }
+    if (sig as usize == SIGKILL || sig as usize == SIGSTOP) && sender_pidni == 0 {
+        return false;
+    }
+    true
+}
+
 /// kill(pid, sig) + a tgid constraint for tgkill: pend a signal on
 /// the target set. pid > 0 is one task (optionally gated to the
 /// group `tg`); pid == 0 the caller's own group; pid == -1 every
@@ -3788,6 +3815,16 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
     if sig > 31 {
         return EINVAL;
     }
+    // PID-ns slice-5: a negative group selector names the group by
+    // its leader's CALLER-NS vpid — resolve it to the global pgid
+    // once, BEFORE the TASKS borrow below (vpid_in re-borrows the
+    // table through cur_mut); an invisible leader matches nothing
+    // (ESRCH below).
+    let grp: Option<u64> = if pid < -1 {
+        vpid_in(-pid).filter(|g| *g > 0).map(|g| g as u64)
+    } else {
+        None
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     // No caller slot fails closed rather than handing out the
@@ -3822,7 +3859,7 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
             // skipping the caller's whole thread group and init.
             t.tgid != my_tgid && t.pid > 1
         } else {
-            t.pgid == (-pid) as u64
+            grp.is_some_and(|g| t.pgid == g)
         }
     };
     let mut found = false;
@@ -3876,7 +3913,7 @@ fn kill_impl(pid: i64, sig: u64, tg: u64) -> u64 {
         } else if ret == ESRCH {
             ret = EPERM_;
         }
-        if sig != 0 && perm {
+        if sig != 0 && perm && !ns_init_drops(t, sig, my_pidni) {
             if let Some(c) = pend_one(t, sig, src) {
                 conts[ncont] = c;
                 ncont += 1;
@@ -14132,201 +14169,83 @@ pub fn sys_shmdt(addr: u64) -> u64 {
     0
 }
 
-/// Fill a shmid_ds (native 112B / compat64 84B / compat-OLD 48B)
-/// for a live segment slot — shared by IPC_STAT (id-resolved) and
-/// SHM_STAT/SHM_STAT_ANY (index-resolved).
-fn shm_fill_shmid_ds(slot: usize, buf: u64, compat: bool, compat64: bool) -> u64 {
-    const EFAULT_: u64 = EFAULT;
-    // compat_ipc64_perm (36B): key i32@0, uid/gid/cuid/cgid
-    // u32@4-16, mode u16@20, seq u16@24; compat_shmid64_ds
-    // 84B: segsz u32@36, atime/dtime/ctime u32 pairs
-    // @40-63, cpid/lpid i32@64/68, nattch u32@72.
-    // compat_shmid_ds (IPC_OLD) is 48B as below.
-    let (sz, c64) = if compat {
-        if compat64 {
-            (84u64, true)
-        } else {
-            (48, false)
-        }
-    } else {
-        (112, false)
-    };
-    if !range_ok_w(buf, sz) {
-        return EFAULT_;
-    }
-    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
-    let Some(s) = &segs[slot] else { return EINVAL };
-    // SAFETY: validated window under cur cr3 —
-    // x86-64 shmid_ds: ipc_perm{key@0,mode@20,seq@24},
-    // shm_segsz@48, shm_nattch@88.
-    unsafe {
-        core::ptr::write_bytes(buf as *mut u8, 0, sz as usize);
-        *(buf as *mut i32) = s.key;
-        if compat {
-            if c64 {
-                *((buf + 20) as *mut u16) = s.mode as u16;
-                *((buf + 24) as *mut u16) = s.gen;
-                *((buf + 36) as *mut u32) = s.size as u32;
-                *((buf + 72) as *mut u32) = s.refs;
-            } else {
-                *((buf + 12) as *mut u16) = s.mode as u16;
-                *((buf + 14) as *mut u16) = s.gen;
-                *((buf + 16) as *mut i32) = s.size as u32 as i32;
-                *((buf + 36) as *mut u16) = s.refs as u16;
-            }
-        } else {
-            *((buf + 20) as *mut u32) = s.mode;
-            *((buf + 24) as *mut u16) = s.gen;
-            *((buf + 48) as *mut u64) = s.size;
-            *((buf + 88) as *mut u64) = s.refs as u64;
-        }
-    }
-    0
-}
-
-/// Highest live SysV shm slot index in the caller's ipc ns —
-/// the IPC_INFO/SHM_INFO return value (upstream ipc_get_maxidx,
-/// ipc/util.h: -1 when the namespace holds no segment; msg/sem
-/// clamp to 0, shm does not — the run-611 oracle claim of 0 was
-/// wrong, corrected on the rebase onto main, where run-582
-/// already documents -1). Anon (MAP_SHARED) segments never
-/// count: only sysv.
-fn shm_highest_live() -> u64 {
-    let ns = ipc_cur();
-    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
-    segs.iter()
-        .enumerate()
-        .filter(|(_, s)| s.as_ref().is_some_and(|s| s.sysv && !s.rmid && s.ns == ns))
-        .map(|(i, _)| i as u64)
-        .max()
-        .map_or((-1i64) as u64, |i| i)
-}
-
-/// shmctl IPC_INFO (3): kernel uapi struct shminfo — FIVE longs,
-/// not the int-pair shape the old headers suggest: shmmax u64@0,
-/// shmmin u64@8, shmmni u64@16, shmseg u64@24, shmall u64@32
-/// (40B native; verified byte-for-byte on host Linux — the
-/// kernel writes 0x1000 at both @16 and @24, i.e. shmmni/shmseg
-/// are full longs; i386 halves them, 20B) with this namespace's
-/// limits; return the highest live segment index.
-/// shmall is the enforced cap: run-582 (SHMALL_PAGES = 65536)
-/// merged while this rung was in flight, so the old "no cap /
-/// ULONG_MAX" statement is stale — in Linux shmall IS the cap
-/// shmget enforces (ipc/shm.c newseg), and Rustux enforces
-/// SHMALL_PAGES the same way, so that is what IPC_INFO reports.
-fn shm_info_ret(buf: u64, compat: bool) -> u64 {
-    const EFAULT_: u64 = EFAULT;
-    let sz = if compat { 20u64 } else { 40u64 };
-    if !range_ok_w(buf, sz) {
-        return EFAULT_;
-    }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let shmmax = (SHM_MAX_PAGES * 4096) as u64;
-    if compat {
-        write_task_u32(t.pml4, buf, shmmax as u32);
-        write_task_u32(t.pml4, buf + 4, 1);
-        write_task_u32(t.pml4, buf + 8, MAX_SHM_SEGS as u32);
-        write_task_u32(t.pml4, buf + 12, MAX_SHM_SEGS as u32);
-        write_task_u32(t.pml4, buf + 16, SHMALL_PAGES as u32);
-    } else {
-        write_task_u64(t.pml4, buf, shmmax);
-        write_task_u64(t.pml4, buf + 8, 1);
-        write_task_u64(t.pml4, buf + 16, MAX_SHM_SEGS as u64);
-        write_task_u64(t.pml4, buf + 24, MAX_SHM_SEGS as u64);
-        write_task_u64(t.pml4, buf + 32, SHMALL_PAGES as u64);
-    }
-    shm_highest_live()
-}
-
-/// shmctl SHM_INFO (14): kernel uapi struct shm_info (48B native:
-/// used_ids i32@0, shm_tot u64@8, shm_rss u64@16, shm_swp u64@24,
-/// swap_attempts u64@32, swap_successes u64@40; i386 packs the
-/// five longs at 4-byte stride from @4, 24B) with this
-/// namespace's usage; return the highest live segment index.
-/// Recorded host oracle: used_ids=1 shm_tot=1 (pages) shm_rss=0
-/// shm_swp=0 with one 4KiB segment live. No swap exists, so rss
-/// == tot and swp/attempts/successes are honest 0.
-fn shm_usage_ret(buf: u64, compat: bool) -> u64 {
-    const EFAULT_: u64 = EFAULT;
-    let sz = if compat { 24u64 } else { 48u64 };
-    if !range_ok_w(buf, sz) {
-        return EFAULT_;
-    }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let ns = ipc_cur();
-    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
-    let mut used_ids: u32 = 0;
-    let mut tot: u64 = 0;
-    for s in segs.iter().flatten() {
-        if s.sysv && !s.rmid && s.ns == ns {
-            used_ids += 1;
-            tot += s.nframes as u64;
-        }
-    }
-    if compat {
-        write_task_u32(t.pml4, buf, used_ids);
-        write_task_u32(t.pml4, buf + 4, tot as u32);
-        write_task_u32(t.pml4, buf + 8, tot as u32);
-        write_task_u32(t.pml4, buf + 12, 0);
-        write_task_u32(t.pml4, buf + 16, 0);
-        write_task_u32(t.pml4, buf + 20, 0);
-    } else {
-        write_task_u32(t.pml4, buf, used_ids);
-        write_task_u32(t.pml4, buf + 4, 0); // pad after used_ids
-        write_task_u64(t.pml4, buf + 8, tot);
-        write_task_u64(t.pml4, buf + 16, tot);
-        write_task_u64(t.pml4, buf + 24, 0);
-        write_task_u64(t.pml4, buf + 32, 0);
-        write_task_u64(t.pml4, buf + 40, 0);
-    }
-    shm_highest_live()
-}
-
-/// shmctl SHM_STAT (13) / SHM_STAT_ANY (15): `id` is a slot INDEX
-/// — fill the ds for the live segment at that index in the
-/// caller's ns and return its shmid. STAT_ANY is own-ns only
-/// (fail-closed, same reason as MSG_STAT_ANY in sys_msgctl).
-fn shm_stat_by_index(idx: u64, buf: u64, compat: bool, compat64: bool) -> u64 {
-    let idx = idx as usize;
-    if idx >= MAX_SHM_SEGS {
-        return EINVAL;
-    }
-    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
-    let Some(s) = segs[idx].as_ref() else { return EINVAL };
-    if !s.sysv || s.rmid || s.ns != ipc_cur() {
-        return EINVAL;
-    }
-    let gens = unsafe { &*core::ptr::addr_of!(SHMGEN) };
-    let shmid = ((gens[idx] as u64) << 16) | idx as u64;
-    let r = shm_fill_shmid_ds(idx, buf, compat, compat64);
-    if r != 0 {
-        return r;
-    }
-    shmid
-}
-
 /// shmctl(shmid, cmd, buf): IPC_RMID marks the id dead (frames
 /// live until the last attach drops), IPC_STAT zero-fills the
 /// 112-byte shmid_ds and stamps the fields we carry, IPC_SET
 /// writes back the mode (creds collapsed like everywhere),
 /// SHM_LOCK/UNLOCK are inert success — nothing evicts anyway.
-/// IPC_INFO/SHM_INFO/SHM_STAT/SHM_STAT_ANY added run-611 (see
-/// helpers above): per-namespace limits, usage and index scan.
 pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = EFAULT;
     // compat_ipc_parse_version: IPC_64 (0x100) selects the _64_perm
     // layouts; the cmd is stripped for every compat command.
     let compat64 = compat && cmd & 0x100 != 0;
     let cmd = if compat { cmd & !0x100 } else { cmd };
-    // INFO/STAT take an index (or nothing), not a live shmid —
-    // answer them before the id gate below.
-    match cmd {
-        3 => return shm_info_ret(buf, compat), // IPC_INFO
-        14 => return shm_usage_ret(buf, compat), // SHM_INFO
-        13 | 15 => {
-            return shm_stat_by_index(id, buf, compat, compat64);
-        } // SHM_STAT / SHM_STAT_ANY
-        _ => {}
+    // IPC_INFO / SHM_INFO take no shmid (Linux ignores the id) —
+    // answer them before shm_id_resolve, which would EINVAL a
+    // dummy id 0. Both return the highest used slot index, or -1
+    // when no segment exists (ipc_ids max_idx).
+    if cmd == IPC_INFO || cmd == SHM_INFO {
+        let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+        let max_idx = segs
+            .iter()
+            .rposition(|s| s.as_ref().is_some_and(|s| s.sysv));
+        if cmd == IPC_INFO {
+            // struct shminfo: 5 x i32 (20B, same both ABIs) —
+            // shmmax/shmmin/shmmni/shmseg/shmall.
+            if !range_ok_w(buf, 20) {
+                return EFAULT_;
+            }
+            // SAFETY: validated window under cur cr3.
+            unsafe {
+                core::ptr::write_bytes(buf as *mut u8, 0, 20);
+                *((buf) as *mut i32) = (SHM_MAX_PAGES as u64 * PAGE) as i32;
+                *((buf + 4) as *mut i32) = 1;
+                *((buf + 8) as *mut i32) = MAX_SHM_SEGS as i32;
+                *((buf + 12) as *mut i32) = MAX_SHM_VMAS as i32;
+                *((buf + 16) as *mut i32) = SHMALL_PAGES as i32;
+            }
+        } else {
+            // struct shm_info: used_ids i32 + 4 x unsigned long
+            // (40B native, 20B compat with 4-byte longs);
+            // shm_tot counts all shared pages (see SHMALL_PAGES),
+            // shm_rss == shm_tot (nothing ever swaps), shm_seq
+            // is 0 — no global ipc seq counter exists yet.
+            let tot = shm_live_pages();
+            let used = segs
+                .iter()
+                .flatten()
+                .filter(|s| s.sysv)
+                .count() as i32;
+            if compat {
+                if !range_ok_w(buf, 20) {
+                    return EFAULT_;
+                }
+                unsafe {
+                    core::ptr::write_bytes(buf as *mut u8, 0, 20);
+                    *((buf) as *mut i32) = used;
+                    *((buf + 4) as *mut u32) = tot as u32;
+                    *((buf + 8) as *mut u32) = tot as u32;
+                    *((buf + 12) as *mut u32) = 0;
+                    *((buf + 16) as *mut u32) = 0;
+                }
+            } else {
+                if !range_ok_w(buf, 40) {
+                    return EFAULT_;
+                }
+                unsafe {
+                    core::ptr::write_bytes(buf as *mut u8, 0, 40);
+                    *((buf) as *mut i32) = used;
+                    *((buf + 8) as *mut u64) = tot;
+                    *((buf + 16) as *mut u64) = tot;
+                    *((buf + 24) as *mut u64) = 0;
+                    *((buf + 32) as *mut u64) = 0;
+                }
+            }
+        }
+        return match max_idx {
+            Some(i) => i as u64,
+            None => (-1i64) as u64,
+        };
     }
     let Some(slot) = shm_id_resolve(id) else {
         return EINVAL;
@@ -14346,7 +14265,53 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
             }
             0
         }
-        IPC_STAT => shm_fill_shmid_ds(slot, buf, compat, compat64),
+        IPC_STAT => {
+            // compat_ipc64_perm (36B): key i32@0, uid/gid/cuid/cgid
+            // u32@4-16, mode u16@20, seq u16@24; compat_shmid64_ds
+            // 84B: segsz u32@36, atime/dtime/ctime u32 pairs
+            // @40-63, cpid/lpid i32@64/68, nattch u32@72.
+            // compat_shmid_ds (IPC_OLD) is 48B as below.
+            let (sz, c64) = if compat {
+                if compat64 {
+                    (84u64, true)
+                } else {
+                    (48, false)
+                }
+            } else {
+                (112, false)
+            };
+            if !range_ok_w(buf, sz) {
+                return EFAULT_;
+            }
+            let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+            let Some(s) = &segs[slot] else { return EINVAL };
+            // SAFETY: validated window under cur cr3 —
+            // x86-64 shmid_ds: ipc_perm{key@0,mode@20,seq@24},
+            // shm_segsz@48, shm_nattch@88.
+            unsafe {
+                core::ptr::write_bytes(buf as *mut u8, 0, sz as usize);
+                *(buf as *mut i32) = s.key;
+                if compat {
+                    if c64 {
+                        *((buf + 20) as *mut u16) = s.mode as u16;
+                        *((buf + 24) as *mut u16) = s.gen;
+                        *((buf + 36) as *mut u32) = s.size as u32;
+                        *((buf + 72) as *mut u32) = s.refs;
+                    } else {
+                        *((buf + 12) as *mut u16) = s.mode as u16;
+                        *((buf + 14) as *mut u16) = s.gen;
+                        *((buf + 16) as *mut i32) = s.size as u32 as i32;
+                        *((buf + 36) as *mut u16) = s.refs as u16;
+                    }
+                } else {
+                    *((buf + 20) as *mut u32) = s.mode;
+                    *((buf + 24) as *mut u16) = s.gen;
+                    *((buf + 48) as *mut u64) = s.size;
+                    *((buf + 88) as *mut u64) = s.refs as u64;
+                }
+            }
+            0
+        }
         IPC_SET => {
             // compat_ipc64_perm mode u16@20 vs compat_ipc_perm
             // mode u16@12 (uid/gid ignored — creds collapse
@@ -14951,99 +14916,9 @@ pub fn sys_msgrcv(ctx: &mut UCtx, id: u64, msgp: u64, msgsz: u64, mtype: u64, ms
     }
 }
 
-/// Fill a msqid_ds (native 120B / compat64 88B / compat-OLD 56B)
-/// for a live queue slot — shared by IPC_STAT (id-resolved) and
-/// MSG_STAT/MSG_STAT_ANY (index-resolved).
-fn msg_fill_msqid_ds(slot: usize, buf: u64, compat: bool, compat64: bool) -> u64 {
-    const EFAULT_: u64 = (-14i64) as u64;
-    // compat_ipc64_perm is 36B {key i32@0, uid/gid/cuid/cgid
-    // u32@4-16, mode u16@20, seq u16@24}; compat_msqid64_ds
-    // 88B adds stime/rtime/ctime u32 lo+hi pairs @36-59,
-    // cbytes/qnum/qbytes u32 @60/64/68, lspid/lrpid i32
-    // @72/76. compat_msqid_ds (IPC_OLD) is 56B with u16
-    // tails; times/pids/list pointers we don't track stay
-    // zero either way.
-    let sz = if !compat {
-        120
-    } else if compat64 {
-        88
-    } else {
-        56
-    };
-    if !range_ok_w(buf, sz) {
-        return EFAULT_;
-    }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let qs = unsafe { &*core::ptr::addr_of!(MSGQS) };
-    let q = qs[slot].as_ref().unwrap();
-    // msqid64_ds: ipc_perm @0 (key@0, mode@20), then
-    // stime@48, rtime@56, ctime@64, cbytes@72, qnum@80,
-    // qbytes@88, lspid@96, lrpid@100.
-    for off in (0..sz).step_by(4) {
-        write_task_u32(t.pml4, buf + off, 0);
-    }
-    write_task_u32(t.pml4, buf, q.key as u32);
-    if compat64 {
-        write_task_u16(t.pml4, buf + 20, q.mode);
-        write_task_u16(t.pml4, buf + 24, q.gen);
-        write_task_u32(t.pml4, buf + 60, q.used.min(u32::MAX as usize) as u32);
-        write_task_u32(
-            t.pml4,
-            buf + 64,
-            q.msgs
-                .iter()
-                .filter(|m| m.is_some())
-                .count()
-                .min(u32::MAX as usize) as u32,
-        );
-        write_task_u32(t.pml4, buf + 68, MSG_QBYTES as u32);
-    } else if compat {
-        write_task_u16(t.pml4, buf + 12, q.mode);
-        write_task_u16(t.pml4, buf + 14, q.gen);
-        write_task_u16(t.pml4, buf + 44, q.used.min(u16::MAX as usize) as u16);
-        write_task_u16(
-            t.pml4,
-            buf + 46,
-            q.msgs
-                .iter()
-                .filter(|m| m.is_some())
-                .count()
-                .min(u16::MAX as usize) as u16,
-        );
-        write_task_u16(t.pml4, buf + 48, MSG_QBYTES as u16);
-    } else {
-        write_task_u32(t.pml4, buf + 20, q.mode as u32);
-        write_task_u64(t.pml4, buf + 72, q.used as u64);
-        write_task_u64(
-            t.pml4,
-            buf + 80,
-            q.msgs.iter().filter(|m| m.is_some()).count() as u64,
-        );
-        write_task_u64(t.pml4, buf + 88, MSG_QBYTES as u64);
-    }
-    0
-}
-
-/// Highest live msg-queue slot index in the caller's ipc ns, 0
-/// when the namespace holds no queue — the IPC_INFO/MSG_INFO
-/// return value (host oracle: gapped table -> live max, empty
-/// ns -> 0).
-fn msg_highest_live() -> u64 {
-    let ns = ipc_cur();
-    let qs = unsafe { &*core::ptr::addr_of!(MSGQS) };
-    qs.iter()
-        .enumerate()
-        .filter(|(_, q)| q.as_ref().is_some_and(|q| !q.rmid && q.ns == ns))
-        .map(|(i, _)| i as u64)
-        .max()
-        .unwrap_or(0)
-}
-
 /// msgctl(msqid, cmd, buf): IPC_STAT fills the msqid_ds shape,
 /// IPC_SET writes mode+qbytes, IPC_RMID tombstones the queue —
 /// waiters wake with EIDRM, queued text frees, the slot dies.
-/// IPC_INFO/MSG_INFO/MSG_STAT/MSG_STAT_ANY added run-611 (see
-/// helpers above): per-namespace limits and index scan.
 pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     // compat_ipc_parse_version — IPC_64 layouts deferred.
@@ -15055,65 +14930,72 @@ pub fn sys_msgctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
             let Some(slot) = msg_id_resolve(id) else {
                 return EINVAL;
             };
-            msg_fill_msqid_ds(slot, buf, compat, compat64)
-        }
-        // IPC_INFO (3) / MSG_INFO (12) — run-611: uapi struct
-        // msginfo (32B: 7xi32 + u16 msgseg) with this namespace's
-        // limits; return the highest live queue index in the
-        // caller's ipc ns. Recorded host oracle: msgmax=8192,
-        // msgmnb=16384, msgssz=16, msgseg=65535; gapped table
-        // returns the live max, an empty ns returns 0.
-        3 | 12 => {
-            if !range_ok_w(buf, 32) {
+            // compat_ipc64_perm is 36B {key i32@0, uid/gid/cuid/cgid
+            // u32@4-16, mode u16@20, seq u16@24}; compat_msqid64_ds
+            // 88B adds stime/rtime/ctime u32 lo+hi pairs @36-59,
+            // cbytes/qnum/qbytes u32 @60/64/68, lspid/lrpid i32
+            // @72/76. compat_msqid_ds (IPC_OLD) is 56B with u16
+            // tails; times/pids/list pointers we don't track stay
+            // zero either way.
+            let sz = if !compat {
+                120
+            } else if compat64 {
+                88
+            } else {
+                56
+            };
+            if !range_ok_w(buf, sz) {
                 return EFAULT_;
             }
             let Some(t) = cur_mut() else { return EINVAL };
-            // msgpool@0 msgmap@4 msgmax@8 msgmnb@12 msgmni@16
-            // msgssz@20 msgtql@24 msgseg u16@28.
-            let vals: [u32; 7] = [
-                (MAX_MSGQS * 16) as u32,        // msgpool = msgmni*msgssz
-                (MAX_MSGQS * MSG_PER_Q) as u32, // msgmap
-                MSG_SZ_MAX as u32,              // msgmax
-                MSG_QBYTES as u32,              // msgmnb
-                MAX_MSGQS as u32,               // msgmni
-                16,                             // msgssz
-                (MAX_MSGQS * MSG_PER_Q) as u32, // msgtql
-            ];
-            let mut off = 0u64;
-            for v in vals.iter() {
-                write_task_u32(t.pml4, buf + off, *v);
-                off += 4;
-            }
-            write_task_u16(t.pml4, buf + 28, 0xffff); // msgseg
-            write_task_u16(t.pml4, buf + 30, 0); // trailing pad
-            msg_highest_live()
-        }
-        // MSG_STAT (11) / MSG_STAT_ANY (13) — run-611: `id` is a
-        // slot INDEX, not an msqid — fill the ds for the live
-        // queue at that index in the caller's ns and return its
-        // msqid. STAT_ANY is own-ns only here (fail-closed):
-        // upstream iterates other namespaces for CAP_IPC_OWNER
-        // holders in the init userns, which Rustux cannot model
-        // yet (no capable() — rung K1); the host oracle returns
-        // EINVAL for a child-ns caller, which own-ns scoping
-        // reproduces exactly.
-        11 | 13 => {
-            let idx = id as usize;
-            if idx >= MAX_MSGQS {
-                return EINVAL;
-            }
             let qs = unsafe { &*core::ptr::addr_of!(MSGQS) };
-            let Some(q) = qs[idx].as_ref() else { return EINVAL };
-            if q.rmid || q.ns != ipc_cur() {
-                return EINVAL;
+            let q = qs[slot].as_ref().unwrap();
+            // msqid64_ds: ipc_perm @0 (key@0, mode@20), then
+            // stime@48, rtime@56, ctime@64, cbytes@72, qnum@80,
+            // qbytes@88, lspid@96, lrpid@100.
+            for off in (0..sz).step_by(4) {
+                write_task_u32(t.pml4, buf + off, 0);
             }
-            let gens = unsafe { &*core::ptr::addr_of!(MSGQGEN) };
-            let msqid = ((gens[idx] as u64) << 16) | idx as u64;
-            let r = msg_fill_msqid_ds(idx, buf, compat, compat64);
-            if r != 0 {
-                return r;
+            write_task_u32(t.pml4, buf, q.key as u32);
+            if compat64 {
+                write_task_u16(t.pml4, buf + 20, q.mode);
+                write_task_u16(t.pml4, buf + 24, q.gen);
+                write_task_u32(t.pml4, buf + 60, q.used.min(u32::MAX as usize) as u32);
+                write_task_u32(
+                    t.pml4,
+                    buf + 64,
+                    q.msgs
+                        .iter()
+                        .filter(|m| m.is_some())
+                        .count()
+                        .min(u32::MAX as usize) as u32,
+                );
+                write_task_u32(t.pml4, buf + 68, MSG_QBYTES as u32);
+            } else if compat {
+                write_task_u16(t.pml4, buf + 12, q.mode);
+                write_task_u16(t.pml4, buf + 14, q.gen);
+                write_task_u16(t.pml4, buf + 44, q.used.min(u16::MAX as usize) as u16);
+                write_task_u16(
+                    t.pml4,
+                    buf + 46,
+                    q.msgs
+                        .iter()
+                        .filter(|m| m.is_some())
+                        .count()
+                        .min(u16::MAX as usize) as u16,
+                );
+                write_task_u16(t.pml4, buf + 48, MSG_QBYTES as u16);
+            } else {
+                write_task_u32(t.pml4, buf + 20, q.mode as u32);
+                write_task_u64(t.pml4, buf + 72, q.used as u64);
+                write_task_u64(
+                    t.pml4,
+                    buf + 80,
+                    q.msgs.iter().filter(|m| m.is_some()).count() as u64,
+                );
+                write_task_u64(t.pml4, buf + 88, MSG_QBYTES as u64);
             }
-            msqid
+            0
         }
         // IPC_SET — mode and qbytes are the mutable fields; the
         // qbytes ceiling is a compile-time bound here, so accept
@@ -15655,124 +15537,9 @@ fn sem_wait_count(slot: usize, num: usize, zero: bool) -> u64 {
     n
 }
 
-/// Fill a semid_ds (native 120B / compat64 64B / compat-OLD 44B)
-/// for a live set slot — shared by IPC_STAT (id-resolved) and
-/// SEM_STAT/SEM_STAT_ANY (index-resolved).
-fn sem_fill_semid_ds(slot: usize, arg: u64, compat: bool, compat64: bool) -> u64 {
-    const EFAULT_: u64 = (-14i64) as u64;
-    // compat_ipc64_perm 36B + sem_otime/ctime u32 lo+hi
-    // pairs @36-51 + sem_nsems u32@52 -> compat_semid64_ds
-    // 64B; compat_semid_ds (IPC_OLD) is 44B; native
-    // semid64_ds 120B.
-    let sz = if !compat {
-        120
-    } else if compat64 {
-        64
-    } else {
-        44
-    };
-    if !range_ok_w(arg, sz) {
-        return EFAULT_;
-    }
-    let Some(t) = cur_mut() else { return EINVAL };
-    let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
-    let s = ss[slot].as_ref().unwrap();
-    // semid64_ds: ipc_perm @0 (key@0, mode@20), otime@48,
-    // ctime@64, nsems@80 — glibc's x86-64 shape.
-    for off in (0..sz).step_by(4) {
-        write_task_u32(t.pml4, arg + off, 0);
-    }
-    write_task_u32(t.pml4, arg, s.key as u32);
-    if compat64 {
-        write_task_u16(t.pml4, arg + 20, s.mode);
-        write_task_u16(t.pml4, arg + 24, s.gen);
-        write_task_u32(t.pml4, arg + 52, s.nsems as u32);
-    } else if compat {
-        write_task_u16(t.pml4, arg + 12, s.mode);
-        write_task_u16(t.pml4, arg + 14, s.gen);
-        write_task_u16(t.pml4, arg + 40, s.nsems as u16);
-    } else {
-        write_task_u32(t.pml4, arg + 20, s.mode as u32);
-        write_task_u64(t.pml4, arg + 80, s.nsems as u64);
-    }
-    0
-}
-
-/// Highest live sem-set slot index in the caller's ipc ns, 0 when
-/// the namespace holds no set — the IPC_INFO/SEM_INFO return
-/// value (host oracle: gapped table -> live max, empty ns -> 0).
-fn sem_highest_live() -> u64 {
-    let ns = ipc_cur();
-    let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
-    ss.iter()
-        .enumerate()
-        .filter(|(_, s)| s.as_ref().is_some_and(|s| !s.rmid && s.ns == ns))
-        .map(|(i, _)| i as u64)
-        .max()
-        .unwrap_or(0)
-}
-
-/// semctl IPC_INFO (3) / SEM_INFO (19): uapi struct seminfo
-/// (10xi32) with this namespace's limits; return the highest live
-/// set index in the caller's ipc ns. Recorded host oracle:
-/// semmsl=32000/semopm=500/semvmx=32767/semusz=20/semaem=32767
-/// (host limits, not Rustux's); Rustux reports its own ceilings.
-fn sem_info_ret(buf: u64) -> u64 {
-    const EFAULT_: u64 = (-14i64) as u64;
-    if !range_ok_w(buf, 40) {
-        return EFAULT_;
-    }
-    let Some(t) = cur_mut() else { return EINVAL };
-    // semmap@0 semmni@4 semmns@8 semmnu@12 semmsl@16 semopm@20
-    // semume@24 semusz@28 semvmx@32 semaem@36.
-    let vals: [u32; 10] = [
-        (MAX_SEMSETS * SEMMSL) as u32, // semmap
-        MAX_SEMSETS as u32,            // semmni
-        (MAX_SEMSETS * SEMMSL) as u32, // semmns
-        MAX_SEMADJ as u32,             // semmnu
-        SEMMSL as u32,                 // semmsl
-        SEMOPM as u32,                 // semopm
-        MAX_SEMADJ as u32,             // semume
-        20,                            // semusz (recorded host value)
-        SEMVMX as u32,                 // semvmx
-        32767,                         // semaem (recorded host value)
-    ];
-    let mut off = 0u64;
-    for v in vals.iter() {
-        write_task_u32(t.pml4, buf + off, *v);
-        off += 4;
-    }
-    sem_highest_live()
-}
-
-/// semctl SEM_STAT (18) / SEM_STAT_ANY (20): `id` is a slot INDEX
-/// — fill the ds for the live set at that index in the caller's
-/// ns and return its semid. STAT_ANY is own-ns only (fail-closed,
-/// same reason as MSG_STAT_ANY in sys_msgctl).
-fn sem_stat_by_index(idx: u64, buf: u64, compat: bool, compat64: bool) -> u64 {
-    let idx = idx as usize;
-    if idx >= MAX_SEMSETS {
-        return EINVAL;
-    }
-    let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
-    let Some(s) = ss[idx].as_ref() else { return EINVAL };
-    if s.rmid || s.ns != ipc_cur() {
-        return EINVAL;
-    }
-    let gens = unsafe { &*core::ptr::addr_of!(SEMGEN) };
-    let semid = ((gens[idx] as u64) << 16) | idx as u64;
-    let r = sem_fill_semid_ds(idx, buf, compat, compat64);
-    if r != 0 {
-        return r;
-    }
-    semid
-}
-
 /// semctl(semid, semnum, cmd, arg): IPC_RMID/STAT/SET plus the
 /// per-sem and whole-array accessors. arg is the caller's semun —
 /// val for SETVAL, buf for STAT, u16 array for GETALL/SETALL.
-/// IPC_INFO/SEM_INFO/SEM_STAT/SEM_STAT_ANY added run-611 (see
-/// helpers above): per-namespace limits and index scan.
 pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = (-14i64) as u64;
     const ERANGE_: u64 = (-34i64) as u64;
@@ -15786,22 +15553,9 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
     const GETZCNT_: u64 = 15;
     const SETVAL_: u64 = 16;
     const SETALL_: u64 = 17;
-    const IPC_INFO_: u64 = 3;
-    const SEM_STAT_: u64 = 18;
-    const SEM_INFO_: u64 = 19;
-    const SEM_STAT_ANY_: u64 = 20;
     // compat_ipc_parse_version — IPC_64 layouts deferred.
     let compat64 = compat && cmd & 0x100 != 0;
     let cmd = if compat { cmd & !0x100 } else { cmd };
-    // INFO/STAT take an index (or nothing), not a live semid —
-    // answer them before the id gate below.
-    match cmd {
-        IPC_INFO_ | SEM_INFO_ => return sem_info_ret(arg),
-        SEM_STAT_ | SEM_STAT_ANY_ => {
-            return sem_stat_by_index(id, arg, compat, compat64);
-        }
-        _ => {}
-    }
     let Some(slot) = sem_id_resolve(id) else {
         return EINVAL;
     };
@@ -15825,7 +15579,44 @@ pub fn sys_semctl(id: u64, num: u64, cmd: u64, arg: u64, compat: bool) -> u64 {
             ss[slot] = None;
             0
         }
-        IPC_STAT_ => sem_fill_semid_ds(slot, arg, compat, compat64),
+        IPC_STAT_ => {
+            // compat_ipc64_perm 36B + sem_otime/ctime u32 lo+hi
+            // pairs @36-51 + sem_nsems u32@52 -> compat_semid64_ds
+            // 64B; compat_semid_ds (IPC_OLD) is 44B; native
+            // semid64_ds 120B.
+            let sz = if !compat {
+                120
+            } else if compat64 {
+                64
+            } else {
+                44
+            };
+            if !range_ok_w(arg, sz) {
+                return EFAULT_;
+            }
+            let Some(t) = cur_mut() else { return EINVAL };
+            let ss = unsafe { &*core::ptr::addr_of!(SEMSETS) };
+            let s = ss[slot].as_ref().unwrap();
+            // semid64_ds: ipc_perm @0 (key@0, mode@20), otime@48,
+            // ctime@64, nsems@80 — glibc's x86-64 shape.
+            for off in (0..sz).step_by(4) {
+                write_task_u32(t.pml4, arg + off, 0);
+            }
+            write_task_u32(t.pml4, arg, s.key as u32);
+            if compat64 {
+                write_task_u16(t.pml4, arg + 20, s.mode);
+                write_task_u16(t.pml4, arg + 24, s.gen);
+                write_task_u32(t.pml4, arg + 52, s.nsems as u32);
+            } else if compat {
+                write_task_u16(t.pml4, arg + 12, s.mode);
+                write_task_u16(t.pml4, arg + 14, s.gen);
+                write_task_u16(t.pml4, arg + 40, s.nsems as u16);
+            } else {
+                write_task_u32(t.pml4, arg + 20, s.mode as u32);
+                write_task_u64(t.pml4, arg + 80, s.nsems as u64);
+            }
+            0
+        }
         IPC_SET_ => {
             // compat_ipc64_perm mode u16@20 vs compat_ipc_perm
             // mode u16@12 vs native mode u32@20.
@@ -18881,6 +18672,12 @@ pub fn fd_process_madvise(
     else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here: upstream gates pidfd_getfd /
+    // process_madvise / process_mrelease by the ptrace check only
+    // (uid check below). CVE-2026-143175's -EREMOTE rule covers the
+    // pidfd namespace *ioctls* (fs/pidfs.c) only — Rustux has none —
+    // and the host oracle confirms cross-ns getfd succeeds when the
+    // ptrace check passes (run-609 probe-getfd2, 2 binaries, 4 runs).
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
     {
@@ -23644,6 +23441,8 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
     }) else {
         return ESRCH;
     };
+    // PID-ns slice-5: the sender's namespace for the init-drop gate.
+    let my_pidni = cur_mut().map(|t| t.pidni).unwrap_or(0);
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     static mut SIGQ_CONTS: [(u64, u64, u64); MAX_TASKS] = [(0, 0, 0); MAX_TASKS];
     let hits = |t: &Task| t.pid == pid32 as u64 && (!has_tg || t.tgid == tg32 as u64);
@@ -23659,18 +23458,22 @@ fn sigqueue_one(pid: i64, tgid: u64, has_tg: bool, sig: u64, uinfo: u64, compat:
             // including the same-thread-group exemption.
             if kill_permitted(me, t, sig) && (t.tgid == me.2 || !ll_signal_denied(&cdom, t)) {
                 allowed = true;
-                if let Some(c) = pend_one(
-                    t,
-                    sig,
-                    SigSrc {
-                        code,
-                        pid: si_pid,
-                        uid: si_uid,
-                        aux: val,
-                    },
-                ) {
-                    conts[ncont] = c;
-                    ncont += 1;
+                // PID-ns slice-5: a namespace init drops DFL signals
+                // at send (same gate as kill_impl).
+                if !ns_init_drops(t, sig, my_pidni) {
+                    if let Some(c) = pend_one(
+                        t,
+                        sig,
+                        SigSrc {
+                            code,
+                            pid: si_pid,
+                            uid: si_uid,
+                            aux: val,
+                        },
+                    ) {
+                        conts[ncont] = c;
+                        ncont += 1;
+                    }
                 }
             }
         }
@@ -49665,6 +49468,12 @@ pub fn fd_pidfd_getfd(fd: u64, targetfd: u64, flags: u64) -> u64 {
     else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here: upstream gates pidfd_getfd by
+    // the ptrace check only (uid check below). CVE-2026-143175's
+    // -EREMOTE rule covers the pidfd namespace *ioctls* (fs/pidfs.c)
+    // only — Rustux has none — and the host oracle confirms
+    // cross-ns getfd succeeds when the ptrace check passes
+    // (run-609 probe-getfd2, 2 binaries, 4 runs).
     if (my_uid != 0 && my_uid != tgt.uid)
         || (my_uid == 0 && tgt.uid != 0 && !cap_ptrace_ok)
     {
@@ -49744,6 +49553,10 @@ pub fn fd_process_mrelease(fd: u64, flags: u64) -> u64 {
     let Some(tt) = tasks.iter_mut().flatten().find(|x| x.pid == pid) else {
         return ESRCH;
     };
+    // No pid-ns visibility gate here (same as getfd/madvise above):
+    // upstream gates process_mrelease by the ptrace check only.
+    // CVE-2026-143175's -EREMOTE rule covers the pidfd namespace
+    // *ioctls* only — Rustux has none.
     if (my_uid != 0 && my_uid != tt.uid)
         || (my_uid == 0 && tt.uid != 0 && !cap_ptrace_ok)
     {
@@ -69650,11 +69463,19 @@ pub fn wait4(ctx: &mut UCtx, pid: i64, status_va: u64, flags: u64) -> u64 {
             .map(|t| (t.tgid, t.pgid, t.pidni))
             .unwrap_or((0, 0, 0))
     };
-    // Namespace input translation: a positive pid is the caller-ns
-    // vpid — invisible pids become an impossible selector so the
-    // scan below ECHILDs naturally.
-    let pid = if pid > 0 && pidni != 0 {
-        vpid_in(pid).filter(|g| *g > 0).unwrap_or(i64::MAX)
+    // Namespace input translation: a positive pid and a negative
+    // group selector are caller-ns vpids — invisible ids become an
+    // impossible selector so the scan below ECHILDs naturally.
+    // (-1/0 are selectors, not ids, and pass through.)
+    let pid = if pidni != 0 && pid != 0 && pid != -1 {
+        if pid > 0 {
+            vpid_in(pid).filter(|g| *g > 0).unwrap_or(i64::MAX)
+        } else {
+            vpid_in(-pid)
+                .filter(|g| *g > 0)
+                .map(|g| -g)
+                .unwrap_or(i64::MAX)
+        }
     } else {
         pid
     };
@@ -69877,11 +69698,31 @@ pub fn waitid(ctx: &mut UCtx, idtype: u64, id: u64, infop: u64, flags: u64, comp
     // -> +id, P_PGID -> -pgid. P_PIDFD resolves its fd once here —
     // EBADF for a bad fd, EINVAL for a non-pidfd like Linux. P_PID
     // and P_PGID EINVAL a nonpositive id (kernel_waitid's upid<=0).
+    // PID-ns slice-5: P_PID/P_PGID ids arrive in the caller's
+    // namespace — resolve them to global ids; an invisible id
+    // becomes an impossible selector (ECHILD below), never a wrong
+    // task. P_PIDFD's payload is already a global pid.
+    let my_pidni = cur_mut().map(|t| t.pidni).unwrap_or(0);
     let sel: i64 = match idtype {
         0 => -1,
         1 | 2 if id == 0 || id >= 0x0800_00000 => return EINVAL,
-        1 => id as i64,
-        2 => -(id as i64),
+        1 => {
+            if my_pidni == 0 {
+                id as i64
+            } else {
+                vpid_in(id as i64).filter(|g| *g > 0).unwrap_or(i64::MAX)
+            }
+        }
+        2 => {
+            if my_pidni == 0 {
+                -(id as i64)
+            } else {
+                vpid_in(id as i64)
+                    .filter(|g| *g > 0)
+                    .map(|g| -g)
+                    .unwrap_or(i64::MAX)
+            }
+        }
         3 => {
             let Some(t) = cur_mut() else { return EINVAL };
             let Some(o) = ofd(t, id) else { return EBADF };
@@ -69986,40 +69827,68 @@ pub fn getppid() -> u64 {
         .unwrap_or(0)
 }
 
-/// getpgrp() -> the caller's own process-group id.
+/// getpgrp() -> the caller's own process-group id, rendered in
+/// the caller's pid namespace (0 when the group leader lives
+/// outside it — Linux's pid_vnr of a foreign leader).
 pub fn sys_getpgrp() -> u64 {
-    cur_mut().map(|t| t.pgid).unwrap_or(0)
+    cur_mut()
+        .map(|t| pid_val_in_viewer(t.pgid, t.pidni) as u64)
+        .unwrap_or(0)
 }
 
 /// getpgid(pid) -> pid's process-group id (pid 0 = self); ESRCH
-/// when no such task exists.
+/// when no such task exists. The pid argument is in the caller's
+/// namespace and the result is rendered in it too (slice-5).
 pub fn sys_getpgid(pid: u64) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if pid == 0 {
-        return cur_mut().map(|t| t.pgid).unwrap_or(ESRCH);
-    }
+    let (my_pid, my_pidni) = {
+        let Some(me) = cur_mut() else {
+            return ESRCH;
+        };
+        (me.pid, me.pidni)
+    };
+    let g = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     tasks
         .iter()
         .flatten()
-        .find(|t| t.pid == pid)
-        .map(|t| t.pgid)
+        .find(|t| t.pid == g)
+        .map(|t| pid_val_in_viewer(t.pgid, my_pidni) as u64)
         .unwrap_or(ESRCH)
 }
 
 /// getsid(pid) -> pid's session id (pid 0 = self); ESRCH when no
-/// such task exists.
+/// such task exists. Same caller-namespace input/output rule as
+/// getpgid (slice-5).
 pub fn sys_getsid(pid: u64) -> u64 {
     const ESRCH: u64 = (-3i64) as u64;
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    if pid == 0 {
-        return cur_mut().map(|t| t.sid).unwrap_or(ESRCH);
-    }
+    let (my_pid, my_pidni) = {
+        let Some(me) = cur_mut() else {
+            return ESRCH;
+        };
+        (me.pid, me.pidni)
+    };
+    let g = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     tasks
         .iter()
         .flatten()
-        .find(|t| t.pid == pid)
-        .map(|t| t.sid)
+        .find(|t| t.pid == g)
+        .map(|t| pid_val_in_viewer(t.sid, my_pidni) as u64)
         .unwrap_or(ESRCH)
 }
 
@@ -70038,7 +69907,13 @@ pub fn sys_setsid() -> u64 {
     t.pgid = t.pid;
     // Losing the ctty is implicit: the console's owner session no
     // longer matches, so tcgetpgrp/read gates stop applying.
-    t.pid
+    // The return is the session id in the CALLER's namespace — a
+    // namespaced caller sees its vpid, not the global pid.
+    if t.pidni == 0 {
+        t.pid
+    } else {
+        t.vpid
+    }
 }
 
 /// setpgid(pid, pgid): move a task into a process group within its
@@ -70053,12 +69928,30 @@ pub fn sys_setpgid(pid: u64, pgid: u64) -> u64 {
     if pid > i32::MAX as u64 || pgid > i32::MAX as u64 {
         return EINVAL;
     }
-    let Some(me) = cur_mut() else {
-        return EINVAL;
+    let (my_pid, my_sid, my_tgid) = {
+        let Some(me) = cur_mut() else {
+            return EINVAL;
+        };
+        (me.pid, me.sid, me.tgid)
     };
-    let (my_pid, my_sid, my_tgid) = (me.pid, me.sid, me.tgid);
-    let target_pid = if pid == 0 { my_pid } else { pid };
-    let new_pgid = if pgid == 0 { target_pid } else { pgid };
+    // PID-ns slice-5: both ids arrive in the caller's namespace —
+    // resolve them to global pids. An invisible group id can never
+    // name an existing group, so it becomes a sentinel that
+    // matches nothing and the session/group checks below EPERM;
+    // an invisible target pid ESRCHs like any missing task.
+    let target_pid = if pid == 0 {
+        my_pid
+    } else {
+        let Some(g) = vpid_resolve(pid) else {
+            return ESRCH;
+        };
+        g
+    };
+    let new_pgid = if pgid == 0 {
+        target_pid
+    } else {
+        vpid_resolve(pgid).unwrap_or(u64::MAX)
+    };
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(i) = tasks
         .iter()

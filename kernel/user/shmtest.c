@@ -191,10 +191,7 @@ int main(void) {
     // fill math already accounts for. RMID it with the drain.
     long scratch = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     check(scratch >= 0, "scratch segment mints (non-empty table)");
-    // struct shm_info is 48B native (used_ids i32@0, five u64s
-    // @8..40) — the old 40B buffer let the kernel write 8 bytes
-    // past the array.
-    unsigned char si0[48];
+    unsigned char si0[40];
     memset(si0, 0, sizeof si0);
     errno = 0;
     check(shmctl(0, SHM_INFO, si0) >= 0, "SHM_INFO baseline reads");
@@ -202,17 +199,13 @@ int main(void) {
     int base_used = *(int *)si0;
     check(base_tot >= 0 && base_tot < 65536,
           "SHM_INFO baseline below the cap");
-    // struct shminfo is FIVE u64s (40B native: shmmax@0 shmmin@8
-    // shmmni@16 shmseg@24 shmall@32) — the old int[5] read assumed
-    // the run-582 bespoke 5xi32 layout; shmseg == shmmni == 256
-    // per upstream shmctl_ipc_info (both are shm_ctlmni).
-    unsigned char info[40] = {0};
+    int info[5] = {0};
     errno = 0;
     long ir = shmctl(0, IPC_INFO, info);
-    check(ir >= -1 && errno == 0 && *(uint64_t *)(info + 32) == 65536,
+    check(ir >= -1 && errno == 0 && info[4] == 65536,
           "IPC_INFO reports shmall 65536");
-    check(*(uint64_t *)(info + 0) == (16UL << 20) && *(uint64_t *)(info + 8) == 1 &&
-              *(uint64_t *)(info + 16) == 256 && *(uint64_t *)(info + 24) == 256,
+    check(info[0] == (16 << 20) && info[1] == 1 &&
+              info[2] == 256 && info[3] == 64,
           "IPC_INFO shmmax/shmmin/shmmni/shmseg");
 
     // Fill the cap exactly from the baseline: whole 16MiB
@@ -235,9 +228,7 @@ int main(void) {
         if (rem_id >= 0) live += rem;
     }
     check(live == 65536, "fill reaches the cap exactly");
-    // 48B, not 40B: SHM_INFO writes the full struct shm_info
-    // (same overflow the si0 buffer above had).
-    unsigned char si[48];
+    unsigned char si[40];
     memset(si, 0, sizeof si);
     errno = 0;
     check(shmctl(0, SHM_INFO, si) >= 0 &&
