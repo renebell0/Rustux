@@ -176,6 +176,20 @@ const MAX_SHM_VMAS: usize = 64;
 const MAX_SHM_SEGS: usize = 256;
 const SHM_MAX_PAGES: usize = 4096;
 
+/// Total shared-pages ceiling, Linux's SHMALL (`shm_ctlall`):
+/// every page in SHMSEGS — SysV segments and MAP_SHARED anon
+/// alike — counts against it, because both mint eagerly from the
+/// same buddy allocator. Without it one task could mint 256 x
+/// 16 MiB segments (1M pages) and starve the whole system.
+/// 65536 pages = 256 MiB, a quarter of the 1 GiB guest: 16
+/// full-size segments at once, headroom left for everything
+/// else. shmget past the cap fails ENOSPC (upstream's
+/// `newseg` errno); the mmap path fails ENOMEM. Deliberate
+/// divergence from upstream: Linux's shmall/shm_tot count SysV
+/// pages only — Rustux counts all shared pages, matching the
+/// nr_shmem discipline already used by shm_live_pages().
+const SHMALL_PAGES: usize = 65536;
+
 /// One shared-anon segment: the physical frames every mapper aliases.
 /// refs counts VMAs (one per task mapping); frames are owned by the
 /// segment and freed only when the last VMA drops.
@@ -12873,6 +12887,12 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     if npages > SHM_MAX_PAGES || t.nshms >= MAX_SHM_VMAS || t.nranges >= MAX_RANGES {
         return ENOMEM;
     }
+    // SHMALL: the shared-anon mint draws from the same buddy
+    // pool as SysV segments — cap the system-wide total here
+    // too, or the mmap path would bypass the shmget ceiling.
+    if shm_live_pages() + npages as u64 > SHMALL_PAGES as u64 {
+        return ENOMEM;
+    }
     // Slot INDEX only — holding a &mut into the table across
     // shm_unmap_range's own borrow would alias the same static.
     let seg = {
@@ -13003,6 +13023,8 @@ const SHM_NORESERVE: u64 = 0o100000;
 const IPC_RMID: u64 = 0;
 const IPC_SET: u64 = 1;
 const IPC_STAT: u64 = 2;
+const IPC_INFO: u64 = 3;
+const SHM_INFO: u64 = 14;
 
 const SHM_RDONLY: u64 = 0o10000;
 const SHM_RND: u64 = 0o20000;
@@ -13036,6 +13058,11 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
         return EINVAL;
     }
     let key = key as i32;
+    // Live shared pages, read BEFORE any &mut into SHMSEGS is
+    // taken — the SHMALL check below must not alias a live
+    // mutable borrow of the same static (see the shm_mmap
+    // slot-index comment for the same discipline).
+    let live_pages = shm_live_pages();
     let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
     let gens = unsafe { &mut *core::ptr::addr_of_mut!(SHMGEN) };
     if key != 0 {
@@ -13062,6 +13089,14 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
         return ENOSPC_;
     };
     let npages = size.div_ceil(PAGE) as usize;
+    // SHMALL (upstream newseg): the new segment's pages would
+    // push the system-wide shared total past the cap — ENOSPC,
+    // checked before any frame is taken so there is no partial
+    // alloc to roll back. Existing-key lookups above return
+    // without minting and never hit this.
+    if live_pages + npages as u64 > SHMALL_PAGES as u64 {
+        return ENOSPC_;
+    }
     let mut frames = [0u64; SHM_MAX_PAGES];
     let mut got = 0usize;
     for f in frames.iter_mut().take(npages) {
@@ -13259,6 +13294,73 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
     // layouts; the cmd is stripped for every compat command.
     let compat64 = compat && cmd & 0x100 != 0;
     let cmd = if compat { cmd & !0x100 } else { cmd };
+    // IPC_INFO / SHM_INFO take no shmid (Linux ignores the id) —
+    // answer them before shm_id_resolve, which would EINVAL a
+    // dummy id 0. Both return the highest used slot index, or -1
+    // when no segment exists (ipc_ids max_idx).
+    if cmd == IPC_INFO || cmd == SHM_INFO {
+        let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+        let max_idx = segs
+            .iter()
+            .rposition(|s| s.as_ref().is_some_and(|s| s.sysv));
+        if cmd == IPC_INFO {
+            // struct shminfo: 5 x i32 (20B, same both ABIs) —
+            // shmmax/shmmin/shmmni/shmseg/shmall.
+            if !range_ok_w(buf, 20) {
+                return EFAULT_;
+            }
+            // SAFETY: validated window under cur cr3.
+            unsafe {
+                core::ptr::write_bytes(buf as *mut u8, 0, 20);
+                *((buf) as *mut i32) = (SHM_MAX_PAGES as u64 * PAGE) as i32;
+                *((buf + 4) as *mut i32) = 1;
+                *((buf + 8) as *mut i32) = MAX_SHM_SEGS as i32;
+                *((buf + 12) as *mut i32) = MAX_SHM_VMAS as i32;
+                *((buf + 16) as *mut i32) = SHMALL_PAGES as i32;
+            }
+        } else {
+            // struct shm_info: used_ids i32 + 4 x unsigned long
+            // (40B native, 20B compat with 4-byte longs);
+            // shm_tot counts all shared pages (see SHMALL_PAGES),
+            // shm_rss == shm_tot (nothing ever swaps), shm_seq
+            // is 0 — no global ipc seq counter exists yet.
+            let tot = shm_live_pages();
+            let used = segs
+                .iter()
+                .flatten()
+                .filter(|s| s.sysv)
+                .count() as i32;
+            if compat {
+                if !range_ok_w(buf, 20) {
+                    return EFAULT_;
+                }
+                unsafe {
+                    core::ptr::write_bytes(buf as *mut u8, 0, 20);
+                    *((buf) as *mut i32) = used;
+                    *((buf + 4) as *mut u32) = tot as u32;
+                    *((buf + 8) as *mut u32) = tot as u32;
+                    *((buf + 12) as *mut u32) = 0;
+                    *((buf + 16) as *mut u32) = 0;
+                }
+            } else {
+                if !range_ok_w(buf, 40) {
+                    return EFAULT_;
+                }
+                unsafe {
+                    core::ptr::write_bytes(buf as *mut u8, 0, 40);
+                    *((buf) as *mut i32) = used;
+                    *((buf + 8) as *mut u64) = tot;
+                    *((buf + 16) as *mut u64) = tot;
+                    *((buf + 24) as *mut u64) = 0;
+                    *((buf + 32) as *mut u64) = 0;
+                }
+            }
+        }
+        return match max_idx {
+            Some(i) => i as u64,
+            None => (-1i64) as u64,
+        };
+    }
     let Some(slot) = shm_id_resolve(id) else {
         return EINVAL;
     };
