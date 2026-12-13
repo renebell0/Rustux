@@ -13,6 +13,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <time.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/eventfd.h>
@@ -78,6 +81,27 @@ static void put_sqe(void *sqes, uint32_t i, uint8_t op, int32_t fd,
 
 static uint32_t rd32(void *p) { return *(volatile uint32_t *)p; }
 static void wr32(void *p, uint32_t v) { *(volatile uint32_t *)p = v; }
+
+// Append one SQE at the current SQ tail (entries=8, cq cap=16);
+// returns the new tail.
+static uint32_t push_sqe(void *sq, void *sqes, uint32_t tail,
+                         uint8_t op, int32_t fd, uint64_t off,
+                         uint64_t addr, uint32_t len, uint32_t rwf,
+                         uint64_t ud) {
+    uint32_t *arr = (uint32_t *)((char *)sq + 32);
+    put_sqe(sqes, tail & 7, op, fd, off, addr, len, rwf, ud);
+    arr[tail & 7] = tail & 7;
+    wr32((char *)sq + 4, tail + 1);
+    return tail + 1;
+}
+
+// CQE readers: cq slot i (cap 16), user_data + res.
+static uint64_t cqe_ud(void *cq, uint32_t i) {
+    return *(uint64_t *)((char *)cq + 32 + 16 * (i & 15));
+}
+static int32_t cqe_res(void *cq, uint32_t i) {
+    return *(int32_t *)((char *)cq + 32 + 16 * (i & 15) + 8);
+}
 
 int main(void) {
     printf("urtest: begin\n");
@@ -629,6 +653,198 @@ int main(void) {
         pf.revents = 0;
         r = poll(&pf, 1, 0);
         check(r == 0 || !(pf.revents & POLLIN), "poll: drained -> quiet");
+    }
+
+    // ---------- async: parked READ completes on write ----------
+    // SQ/CQ are drained here (head==tail); track fresh CQEs from
+    // ct0 = cq tail at each sub-test's start.
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "async read: pipe");
+        char buf[16];
+        memset(buf, 0, sizeof buf);
+        uint32_t ct0 = rd32((char *)cq + 4);
+        uint32_t t = rd32((char *)sq + 4);
+        // READ 5 bytes from an empty pipe: parks, no CQE yet.
+        t = push_sqe(sq, sqes, t, 22, pfd[0], -1, (uint64_t)buf, 5, 0, 0xa01);
+        long r = uring_enter(fd, 1, 0, 0);
+        check(r == 1, "async read: enter submits 1");
+        check(rd32((char *)cq + 4) == ct0, "async read: parked, no cqe yet");
+        // The write feeds the ring: wake_pollers retries the park.
+        check(write(pfd[1], "hello", 5) == 5, "async read: pipe write");
+        check(rd32((char *)cq + 4) == ct0 + 1, "async read: cqe posted on write");
+        check(cqe_ud(cq, ct0) == 0xa01 && cqe_res(cq, ct0) == 5
+              && memcmp(buf, "hello", 5) == 0, "async read: cqe + data");
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume
+        close(pfd[0]); close(pfd[1]);
+    }
+
+    // ---------- async: parked POLL_ADD completes on write ----------
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "async poll: pipe");
+        uint32_t ct0 = rd32((char *)cq + 4);
+        uint32_t t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 6, pfd[0], 0, 0, 0, POLLIN, 0xa02);
+        long r = uring_enter(fd, 1, 0, 0);
+        check(r == 1, "async poll: enter submits 1");
+        check(rd32((char *)cq + 4) == ct0, "async poll: parked, no cqe yet");
+        check(write(pfd[1], "x", 1) == 1, "async poll: pipe write");
+        check(rd32((char *)cq + 4) == ct0 + 1, "async poll: cqe posted on write");
+        check(cqe_ud(cq, ct0) == 0xa02 && (cqe_res(cq, ct0) & POLLIN),
+              "async poll: cqe POLLIN");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(pfd[0]); close(pfd[1]);
+    }
+
+    // ---------- async: ASYNC_CANCEL by user_data ----------
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "async cancel: pipe");
+        char buf[8];
+        uint32_t ct0 = rd32((char *)cq + 4);
+        uint32_t t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, pfd[0], -1, (uint64_t)buf, 4, 0, 0xa03);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async cancel: park read");
+        check(rd32((char *)cq + 4) == ct0, "async cancel: parked");
+        // ASYNC_CANCEL by user_data; the cancelled op's -ECANCELED
+        // CQE posts before the cancel op's own CQE.
+        t = push_sqe(sq, sqes, t, 14, -1, 0, 0xa03, 0, 0, 0xa04);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async cancel: enter cancel");
+        check(rd32((char *)cq + 4) == ct0 + 2, "async cancel: 2 cqes");
+        check(cqe_ud(cq, ct0) == 0xa03 && cqe_res(cq, ct0) == -ECANCELED,
+              "async cancel: cancelled -ECANCELED");
+        check(cqe_ud(cq, ct0 + 1) == 0xa04 && cqe_res(cq, ct0 + 1) == 0,
+              "async cancel: cancel op 0");
+        // The cancelled read is gone: a write posts no CQE.
+        check(write(pfd[1], "zzzz", 4) == 4, "async cancel: pipe write");
+        check(rd32((char *)cq + 4) == ct0 + 2, "async cancel: no cqe after write");
+        // Cancel of an unknown user_data answers -ENOENT.
+        t = push_sqe(sq, sqes, t, 14, -1, 0, 0x999, 0, 0, 0xa05);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async cancel: enter unknown");
+        check(cqe_ud(cq, ct0 + 2) == 0xa05 && cqe_res(cq, ct0 + 2) == -ENOENT,
+              "async cancel: unknown -> -ENOENT");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(pfd[0]); close(pfd[1]);
+    }
+
+    // ---------- async: POLL_REMOVE by user_data ----------
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "async pollrm: pipe");
+        uint32_t ct0 = rd32((char *)cq + 4);
+        uint32_t t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 6, pfd[0], 0, 0, 0, POLLIN, 0xa06);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async pollrm: park poll");
+        check(rd32((char *)cq + 4) == ct0, "async pollrm: parked");
+        t = push_sqe(sq, sqes, t, 7, -1, 0, 0xa06, 0, 0, 0xa07);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async pollrm: enter remove");
+        check(rd32((char *)cq + 4) == ct0 + 2, "async pollrm: 2 cqes");
+        check(cqe_ud(cq, ct0) == 0xa06 && cqe_res(cq, ct0) == -ECANCELED,
+              "async pollrm: removed -ECANCELED");
+        check(cqe_ud(cq, ct0 + 1) == 0xa07 && cqe_res(cq, ct0 + 1) == 0,
+              "async pollrm: remove op 0");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(pfd[0]); close(pfd[1]);
+    }
+
+    // ---------- async: TIMEOUT parks, tick posts -ETIME ----------
+    {
+        struct timespec ts = { 0, 200 * 1000 * 1000 };
+        uint32_t ct0 = rd32((char *)cq + 4);
+        uint32_t t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 11, -1, 0, (uint64_t)&ts, 0, 0, 0xa08);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async timeout: enter parks");
+        check(rd32((char *)cq + 4) == ct0, "async timeout: parked, no cqe");
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        long r = uring_enter(fd, 0, 1, 1); // GETEVENTS min_complete=1
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        long el_ms = (t1.tv_sec - t0.tv_sec) * 1000
+                   + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+        check(r == 0, "async timeout: getevents returns 0 submitted");
+        check(rd32((char *)cq + 4) == ct0 + 1, "async timeout: cqe posted");
+        check(cqe_ud(cq, ct0) == 0xa08 && cqe_res(cq, ct0) == -ETIME,
+              "async timeout: -ETIME");
+        check(el_ms >= 150, "async timeout: getevents blocked ~200ms");
+        // Zero timeout fires at once, never parks.
+        struct timespec tz = { 0, 0 };
+        t = push_sqe(sq, sqes, t, 11, -1, 0, (uint64_t)&tz, 0, 0, 0xa09);
+        check(uring_enter(fd, 1, 0, 0) == 1, "async timeout: zero enter");
+        check(cqe_ud(cq, ct0 + 1) == 0xa09 && cqe_res(cq, ct0 + 1) == -ETIME,
+              "async timeout: zero -> -ETIME at once");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+    }
+
+    // ---------- async: GETEVENTS blocks until another task writes ----------
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "async fork: pipe");
+        pid_t c = fork();
+        if (c == 0) {
+            // Child: own ring, own park, own GETEVENTS wait. The
+            // parent writes after 500ms; the wait must sleep until
+            // then and wake with the read's CQE. Distinct _exit
+            // codes name the failing step.
+            struct u_params p2;
+            memset(&p2, 0, sizeof(p2));
+            int cfd = (int)uring_setup(8, &p2);
+            if (cfd < 0) _exit(11);
+            void *csq = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, cfd, 0);
+            void *ccq = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, cfd, 0x8000000);
+            void *csqes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, cfd, 0x10000000);
+            if (csq == MAP_FAILED || ccq == MAP_FAILED || csqes == MAP_FAILED) _exit(12);
+            char cbuf[8];
+            memset(cbuf, 0, sizeof cbuf);
+            uint32_t t = 0;
+            t = push_sqe(csq, csqes, t, 22, pfd[0], -1, (uint64_t)cbuf, 4, 0, 0xb01);
+            if (uring_enter(cfd, 1, 0, 0) != 1) _exit(13);
+            if (rd32((char *)ccq + 4) != 0) _exit(14); // must park
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            long r = uring_enter(cfd, 0, 1, 1);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            long el_ms = (t1.tv_sec - t0.tv_sec) * 1000
+                       + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+            if (r != 0) _exit(15);
+            if (rd32((char *)ccq + 4) != 1) _exit(16);
+            if (cqe_ud(ccq, 0) != 0xb01 || cqe_res(ccq, 0) != 4) _exit(17);
+            if (memcmp(cbuf, "wake", 4) != 0) _exit(18);
+            if (el_ms < 300) _exit(19); // must have slept ~500ms
+            close(cfd);
+            _exit(0);
+        }
+        check(c >= 0, "async fork: fork");
+        if (c > 0) {
+            usleep(500000); // let the child park + block first
+            check(write(pfd[1], "wake", 4) == 4, "async fork: parent write");
+            // Bounded wait: a wedged child must FAIL, never hang the suite.
+            int st = 0, tries = 0;
+            while (tries++ < 40 && waitpid(c, &st, WNOHANG) == 0)
+                usleep(250000);
+            if (tries >= 40) {
+                kill(c, SIGKILL);
+                waitpid(c, &st, 0);
+                check(0, "async fork: child never woke");
+            } else {
+                check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+                      "async fork: child woke with cqe");
+            }
+        }
+        close(pfd[0]); close(pfd[1]);
+    }
+
+    // ---------- async: PROBE lists TIMEOUT + the full opcode set ----------
+    {
+        unsigned char probe[8 + 64 * 8];
+        memset(probe, 0, sizeof(probe));
+        check(uring_register(fd, 8, probe, 64) == 0, "async probe: ok");
+        check(probe[0] == 62, "async probe: last_op 62");
+        check(probe[1] == 63, "async probe: ops_len 63");
+        check(probe[8 + 11 * 8 + 2] == 1, "async probe: TIMEOUT supported");
+        check(probe[8 + 13 * 8 + 2] == 1, "async probe: ACCEPT supported");
+        check(probe[8 + 62 * 8 + 2] == 1, "async probe: PIPE supported");
+        check(probe[8 + 5 * 8 + 2] == 0, "async probe: op 5 unsupported");
     }
 
     // ---------- unmapped ring -> EINVAL ----------
