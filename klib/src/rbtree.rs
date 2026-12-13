@@ -177,8 +177,9 @@ fn __rb_change_child(nodes: &mut [RbNode], old: usize, new: usize, parent: usize
         root.rb_node = new;
     }
 }
-/// `__rb_change_child_rcu`: identical — rcu_assign_pointer is a plain
-/// assignment in the shim.
+/// `__rb_change_child_rcu`: identical — in the single-threaded index
+/// model the publication half of rcu_assign_pointer is a plain
+/// assignment; the grace-period half lives in `crate::rcu`.
 fn __rb_change_child_rcu(nodes: &mut [RbNode], old: usize, new: usize, parent: usize, root: &mut RbRoot) {
     __rb_change_child(nodes, old, new, parent, root)
 }
@@ -212,7 +213,8 @@ pub fn rb_link_node(nodes: &mut [RbNode], node: usize, parent: usize, link: Link
     nodes[node].right = NIL;
     link_set(nodes, root, link, node);
 }
-/// `rb_link_node_rcu`: identical — rcu_assign_pointer is a plain assignment.
+/// `rb_link_node_rcu`: identical — publication is a plain assignment
+/// in the index model; the grace-period half lives in `crate::rcu`.
 pub fn rb_link_node_rcu(nodes: &mut [RbNode], node: usize, parent: usize, link: Link, root: &mut RbRoot) {
     rb_link_node(nodes, node, parent, link, root)
 }
@@ -1057,7 +1059,8 @@ pub fn rb_find<K>(nodes: &[RbNode], key: &K, tree: &RbRoot, cmp: impl Fn(&[RbNod
     NIL
 }
 
-/// `rb_find_rcu` — identical (rcu_dereference_raw is a plain deref).
+/// `rb_find_rcu` — identical (rcu_dereference_raw is a plain deref in
+/// the index model; the grace-period half lives in `crate::rcu`).
 pub fn rb_find_rcu<K>(nodes: &[RbNode], key: &K, tree: &RbRoot, cmp: impl Fn(&[RbNode], &K, usize) -> i32) -> usize {
     rb_find(nodes, key, tree, cmp)
 }

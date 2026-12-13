@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**849 unique CVEs recorded.**
 
 ## klib ports
 
@@ -593,6 +593,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-27007 | run-623 | cve.now MCP unavailable in this subagent — needs_validation for the MCP check itself; web sweep: CVE-2024-27007 n/a (no huge pages/THP/hugetlbfs, no folio mapping/index, no swap/m… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2024-27007 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
+| CVE-2024-27395 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2024-27395 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2024-31076 | run-523 | fixed in-tree — PROC_GFILES 8->13 with partitions/diskstats/buddyinfo/interrupts/softirqs backed by real counters: Buddy.order_free per-order tracking, apic IRQ_COUNT per-vector,… |
 | CVE-2024-31076 | run-528 | fixed in-tree — PROC_NFILES{tcp,udp} with upstream-verified seq_show formats (tcp_ipv4.c get_tcp4_sock 22-field, udp.c udp4_format_sock 16-field); src is 0.0.0.0 while wildcard-bo… |
 | CVE-2024-35795 | ports-mutex | distilled single-threaded interleaving documented: blocking instantaneous, harness delivers wake iterations; stripped ww/spin/proxy layers explicit; 447/447 corpus, gate passed, s… |
@@ -944,6 +946,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31554 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2026-31555 | ports-futex | priority-before-FIFO wake ordering faithful to master 28a23309c incl. min(normal_prio, MAX_RT_PRIO) clamp; documented scope: no PI/bitsets/requeue/private-hash-resize |
 | CVE-2026-31613 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
+| CVE-2026-31665 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-31665 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-31667 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
 | CVE-2026-31669 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-31669 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
@@ -1044,6 +1048,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53005 | run-525 | fixed in-tree — PROC_NFILES{sockstat,unix}; sockstat sums live entries across UDPSOCKS/TCPSOCKS/UNIXSOCKS/PKTSOCKS/NLSOCKS with upstream line format; unix emits one row per live U… |
 | CVE-2026-53033 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2026-53033 | unix dgram peer pin: generation-tagged slot — UnixPeer was a bare enum: Name(n) stored by… |  |
+| CVE-2026-53157 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-53157 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-53162 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
 | CVE-2026-53192 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-53275 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -1076,6 +1082,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… |  |
 | CVE-2026-64052 | Ring 0 Surgeon policy-validation fuzzing — syscall 445 fault-type variants (type 1 load /… |  |
+| CVE-2026-64075 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-64075 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-64075 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-64103 | nvdriver-m2-msixint | validate_msix_layout single-sourced into pci.rs, nvdriver delegates; msix_cap hardened: PBA decode + split-BIR reject + authoritative size_bar (mem64 sizing added, run-504 quiet/r… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
@@ -1135,6 +1144,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68385 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-68388 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
+| CVE-2026-68398 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-68398 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-68477 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-72020 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-72030 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
@@ -1229,6 +1240,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-89515 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… |  |
+| CVE-2026-89545 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-89545 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-89560 | char devices + real /dev: VFile.fmt/rdev + FdKind::Dev + mknod/mknodat + dev_init boot no… |  |
 | CVE-2026-89560 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-89560 | run-502 | fixed in-tree — VERSION→4; handled_access_net accepts TCP BIND/CONNECT only; NET_PORT rule type 2 (16B attr, ENOMSG empty, EINVAL unhandled/port>65535, EBUSY frozen, OR-merge same… |
@@ -1362,6 +1375,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98727 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-98752 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… |  |
 | CVE-2026-98788 | futex(202): FUTEX_WAIT/WAKE + real CHILD_CLEARTID (exit zeroes *ctid + futex-wakes = pthr… | all hits are requeue-PI and private-hash-pivot races — structurally absent: no PI/requeue ops (ENOSYS), no hash table to pivot (waiters live as WaitOn::Futex in TASKS), synchronou… |
+| CVE-2026-98788 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-98788 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-98801 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
 | CVE-2026-98814 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-98814 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
@@ -1369,6 +1384,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98839 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
 | CVE-2026-98852 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2026-98856 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
+| CVE-2026-98861 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-98861 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-98861 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-98866 | CLONE_VM threads: shared address space via MM_REFS (pml4,users) ledger, exec_mmap-style d… | SELF-REVIEW CAUGHT two refcount-safety bugs pre-commit: mm_share silently dropped the ref when the (provably-unreachable) table was full — a shared pml4 would have freed under a l… |
 | CVE-2026-98937 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2026-98983 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
