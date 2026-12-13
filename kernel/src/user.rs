@@ -27751,7 +27751,15 @@ pub fn statfs_path(cpath: &[u8], buf: u64, fmt: u8) -> u64 {
         Err(e) => return e,
     };
     let cpath = &rb[..rn];
-    if !fs_exists(cpath) {
+    // A mount point IS a directory that exists (statfs(2): path is
+    // any file within the mounted fs; ENOENT only when the file
+    // does not exist) — in the flat model a pivot-moved mount's dir
+    // may have no vdir (dirs are not re-rooted with their
+    // filesystem, run-606), so the mount record itself proves the
+    // path. Only an EXACT mount point qualifies: mount_i would
+    // cover everything under the root mount and kill the
+    // ENOENT-on-miss contract.
+    if !fs_exists(cpath) && mount_exact(cpath).is_none() {
         return ENOENT;
     }
     let sz = match fmt {
