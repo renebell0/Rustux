@@ -28190,8 +28190,11 @@ const SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED: u32 = 0x80;
 /// NOTE: rung 86 (Landlock ABI v13, run-566, unmerged) has its own
 /// capable() in its worktree — designed against base here, a merge
 /// must reconcile the two.
+/// Unused today: every K1 call site already holds the task and uses
+/// capable_task(); this stays as the K2 migration entry point.
+#[allow(dead_code)]
 pub fn capable(cap: u32) -> bool {
-    cur_mut().map_or(false, |t| capable_task(t, cap))
+    cur_mut().is_some_and(|t| capable_task(t, cap))
 }
 
 /// capable() against an explicit task (gate sites that already hold
