@@ -123,13 +123,13 @@ fn fail(io: u16) {
 
 /// Physical base of the used ring inside a queue block, at the
 /// DEVICE's queue size — the layout QEMU computes.
-fn used_off(qs: usize) -> usize {
+pub(crate) fn used_off(qs: usize) -> usize {
     // Avail ring = flags(2) + idx(2) + ring(2*qs) + used_event(2).
     (16 * qs + 6 + 2 * qs + 4095) & !4095
 }
 
 /// A bound virtqueue: owns its ring block for the driver's lifetime.
-struct Vq {
+pub(crate) struct Vq {
     io: u16,
     sel: u16,
     size: u16,
@@ -138,6 +138,13 @@ struct Vq {
     notify_va: u64,
     /// Modern ISR-ack byte — 0 means the legacy R_ISR read.
     isr_va: u64,
+    /// MMIO QueueNotify is a 32-bit register (spec 4.2: 32-bit
+    /// accesses only); the PCI modern notify window is u16.
+    notify_w32: bool,
+    /// Post-notify hook — the loopback model only: runs the
+    /// device-side queue step inline, since a RAM-backed model has no
+    /// hardware to notice the notify write. None on real hardware.
+    notify_hook: Option<fn()>,
 }
 
 impl Vq {
@@ -167,6 +174,8 @@ impl Vq {
             phys,
             notify_va: 0,
             isr_va: 0,
+            notify_w32: false,
+            notify_hook: None,
         })
     }
 
@@ -206,7 +215,49 @@ impl Vq {
             phys,
             notify_va,
             isr_va,
+            notify_w32: false,
+            notify_hook: None,
         })
+    }
+
+    /// Ring-block allocation shared by the MMIO path: `used_off`
+    /// layout at the DEVICE's queue size. Returns the phys base.
+    pub(crate) fn alloc_ring(qsz: u16) -> Option<u64> {
+        let qs = qsz as usize;
+        let need = used_off(qs) + 6 + 8 * qs;
+        let mut order = 0usize;
+        while (4096usize << order) < need {
+            order += 1;
+        }
+        let phys = kalloc::alloc_frames(order)?;
+        if (phys >> 12) > u32::MAX as u64 {
+            return None;
+        }
+        Some(phys)
+    }
+
+    /// Build a Vq for an MMIO-transport queue whose registers were
+    /// already programmed through the MMIO bus: `phys` is the ring
+    /// block, `notify_va` the QueueNotify register VA (32-bit write),
+    /// `isr_va` the InterruptStatus register VA.
+    pub(crate) fn new_mmio(
+        phys: u64,
+        size: u16,
+        sel: u16,
+        notify_va: u64,
+        isr_va: u64,
+        hook: Option<fn()>,
+    ) -> Vq {
+        Vq {
+            io: 0,
+            sel,
+            size,
+            phys,
+            notify_va,
+            isr_va,
+            notify_w32: true,
+            notify_hook: hook,
+        }
     }
 
     /// Write descriptor `i`: addr u64, len u32, flags u16, next u16.
@@ -266,10 +317,18 @@ impl Vq {
     /// Kick the device.
     fn notify(&self) {
         if self.notify_va != 0 {
-            // SAFETY: our queue's notify MMIO address.
-            unsafe { (self.notify_va as *mut u16).write_volatile(self.sel) };
+            if self.notify_w32 {
+                // SAFETY: our queue's MMIO notify register (32-bit).
+                unsafe { (self.notify_va as *mut u32).write_volatile(self.sel as u32) };
+            } else {
+                // SAFETY: our queue's notify MMIO address.
+                unsafe { (self.notify_va as *mut u16).write_volatile(self.sel) };
+            }
         } else {
             outw(self.io + R_QNOTIFY, self.sel);
+        }
+        if let Some(hook) = self.notify_hook {
+            hook();
         }
     }
 
@@ -289,8 +348,18 @@ impl Vq {
             core::hint::spin_loop();
         }
         if self.isr_va != 0 {
-            // SAFETY: the device's mapped ISR byte.
-            unsafe { (self.isr_va as *const u8).read_volatile() };
+            if self.notify_w32 {
+                // MMIO: InterruptStatus is a u32; acknowledge the bits
+                // read by writing them to InterruptACK (+4).
+                // SAFETY: the device's mapped interrupt registers.
+                unsafe {
+                    let st = (self.isr_va as *const u32).read_volatile();
+                    (self.isr_va.wrapping_add(4) as *mut u32).write_volatile(st);
+                }
+            } else {
+                // SAFETY: the device's mapped ISR byte.
+                unsafe { (self.isr_va as *const u8).read_volatile() };
+            }
         } else {
             inb(self.io + R_ISR); // read acks the interrupt line
         }
@@ -410,6 +479,38 @@ fn disk_for(i: usize) -> Option<&'static VDisk> {
     // SAFETY: DISKS is written once at init (single-threaded boot)
     // and read-only after, like the other drivers' statics.
     unsafe { (*core::ptr::addr_of!(DISKS)).get(i).and_then(|o| o.as_ref()) }
+}
+
+/// Install a caller-built VDisk (MMIO transport) into the first free
+/// slot. Returns the disk index, which the block layer exposes as
+/// /dev/vd{b,c,d} (major 254, minor 16*i) — slot 0 only when no PCI
+/// virtio-blk disk claimed it first.
+pub(crate) fn install_disk(
+    vq: Vq,
+    ctrl: u64,
+    data: u64,
+    sectors: u64,
+    flush: bool,
+) -> Option<usize> {
+    // SAFETY: init runs once, before tasks exist.
+    unsafe {
+        let disks = &mut *core::ptr::addr_of_mut!(DISKS);
+        for (i, slot) in disks.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(VDisk {
+                    vq,
+                    ctrl,
+                    data,
+                    sectors,
+                    flush,
+                    discard: false,
+                });
+                NDISKS.fetch_add(1, Ordering::Release);
+                return Some(i);
+            }
+        }
+    }
+    None
 }
 
 /// Emit one request and spin for its completion. `data` holds the

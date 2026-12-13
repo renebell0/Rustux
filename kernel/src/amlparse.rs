@@ -36,6 +36,24 @@ pub struct MemWindow {
     pub max: u64,
 }
 
+/// One decoded virtio-mmio platform device: register base + length +
+/// IRQ, from a DSDT device with _HID "LNRO0005" (or its compressed
+/// EISA dword 0x0500_d231) and a static _CRS holding a Memory32Fixed
+/// base and an Interrupt. irq is u32::MAX when the template carries
+/// no Interrupt descriptor — the device is still usable by polling.
+#[derive(Clone, Copy)]
+pub struct MmioWindow {
+    pub base: u64,
+    pub len: u64,
+    pub irq: u32,
+}
+
+/// What the virtio-mmio extraction found (up to 8 platform devices).
+pub struct VirtioMmioCrs {
+    pub windows: [MmioWindow; 8],
+    pub n_windows: usize,
+}
+
 /// What the host-bridge extraction found: the PCI root's memory windows.
 pub struct HbCrs {
     pub windows: [MemWindow; 8],
@@ -57,12 +75,18 @@ struct P<'a> {
     n_dev: usize,
     /// While a device frame is open: its direct-child _HID dword value.
     cur_hid: Option<u32>,
+    /// While a device frame is open: its direct-child _HID was the
+    /// string "LNRO0005" (QEMU's virtio-mmio form — a string, not a
+    /// dword, so it needs its own flag).
+    cur_hid_mmio: bool,
     /// Byte range of a direct-child static _CRS buffer's data, if any.
     cur_crs: Option<(usize, usize)>,
     cur_crs_is_method: bool,
     /// The winning host-bridge extraction, once a PNP0A03/A08 device
     /// frame closes with both pieces present.
     hb: Option<HbCrs>,
+    /// Every virtio-mmio platform device found (LNRO0005 + static _CRS).
+    mmio: VirtioMmioCrs,
     /// Last name segment of the host bridge device — ScopeOp targets
     /// ending in this segment are correlated back to it.
     hb_seg: Option<[u8; 4]>,
@@ -397,7 +421,8 @@ impl<'a> P<'a> {
                     if nm == b"_HID" {
                         // dword-const EISA form only; string forms are
                         // skipped (the compressed id is what qemu/real
-                        // host bridges use)
+                        // host bridges use) — except the virtio-mmio
+                        // string "LNRO0005", which is QEMU's form.
                         if self.at(j)? == 0x0c {
                             let v = u32::from_le_bytes([
                                 self.at(j + 1)?,
@@ -406,6 +431,27 @@ impl<'a> P<'a> {
                                 self.at(j + 4)?,
                             ]);
                             self.cur_hid = Some(v);
+                            if v == 0x0500_d231 {
+                                self.cur_hid_mmio = true;
+                            }
+                        } else if self.at(j)? == 0x0d {
+                            // StringOp: NUL-terminated string at j+1.
+                            let mut k = j + 1;
+                            let mut m = 0usize;
+                            while m < 8 {
+                                let c = self.at(k)?;
+                                if c == 0 {
+                                    break;
+                                }
+                                if c != b"LNRO0005"[m] {
+                                    break;
+                                }
+                                m += 1;
+                                k += 1;
+                            }
+                            if m == 8 && self.at(k)? == 0 {
+                                self.cur_hid_mmio = true;
+                            }
                         }
                     } else if nm == b"_CRS" && self.at(j)? == 0x11 {
                         // static Buffer: pkglen, size termarg, raw data
@@ -478,6 +524,8 @@ impl<'a> P<'a> {
                     }
                 }
                 let saved_hid = self.cur_hid.take();
+                let saved_mmio = self.cur_hid_mmio;
+                self.cur_hid_mmio = false;
                 let saved_crs = self.cur_crs.take();
                 let saved_meth = self.cur_crs_is_method;
                 let r = self.terms(j, end, depth + 1);
@@ -487,6 +535,7 @@ impl<'a> P<'a> {
                 let crs = self.cur_crs.take();
                 let is_method = self.cur_crs_is_method;
                 self.cur_hid = saved_hid;
+                self.cur_hid_mmio = saved_mmio;
                 self.cur_crs = saved_crs;
                 self.cur_crs_is_method = saved_meth;
                 // decode a scope-attached static template into the
@@ -610,6 +659,8 @@ impl<'a> P<'a> {
                     opened = true;
                 }
                 let saved_hid = self.cur_hid.take();
+                let saved_mmio = self.cur_hid_mmio;
+                self.cur_hid_mmio = false;
                 let saved_crs = self.cur_crs.take();
                 let saved_meth = self.cur_crs_is_method;
                 self.cur_crs_is_method = false;
@@ -618,6 +669,8 @@ impl<'a> P<'a> {
                     self.n_dev -= 1;
                 }
                 let hid = self.cur_hid.take();
+                let hid_mmio = self.cur_hid_mmio;
+                self.cur_hid_mmio = saved_mmio;
                 let crs = self.cur_crs.take();
                 let is_method = self.cur_crs_is_method;
                 self.cur_hid = saved_hid;
@@ -637,6 +690,18 @@ impl<'a> P<'a> {
                     if let (Some(hb), Some((cs, ce))) = (self.hb.as_mut(), crs) {
                         let b = self.b;
                         parse_resource_windows(&b[cs..ce], hb);
+                    }
+                }
+                // virtio-mmio platform device: LNRO0005 (dword
+                // 0x0500_d231 or the string form QEMU emits) with a
+                // static _CRS — decode its Memory32Fixed base and
+                // Interrupt into the mmio collection.
+                if hid_mmio {
+                    if let Some((cs, ce)) = crs {
+                        if !is_method {
+                            let b = self.b;
+                            parse_resource_mmio(&b[cs..ce], &mut self.mmio);
+                        }
                     }
                 }
                 r?;
@@ -844,11 +909,86 @@ fn parse_resource_windows(tpl: &[u8], hb: &mut HbCrs) {
     }
 }
 
+/// Decode one virtio-mmio _CRS resource template: a Memory32Fixed
+/// descriptor (large type 6, length 9: flags + base u32 + length u32)
+/// gives the register base; an Interrupt descriptor (large type 9:
+/// flags + table-length byte + u32 IRQ numbers) gives the IRQ. A
+/// template with a base but no Interrupt still yields a window with
+/// irq = u32::MAX (pollable). Malformed descriptors end the walk
+/// fail-closed, like parse_resource_windows.
+fn parse_resource_mmio(tpl: &[u8], mmio: &mut VirtioMmioCrs) {
+    let mut i = 0usize;
+    let mut base: Option<(u64, u64)> = None;
+    let mut irq: u32 = u32::MAX;
+    while i < tpl.len() {
+        let t = tpl[i];
+        if t & 0x80 == 0 {
+            // small descriptor: end tag is type 15 (0x79)
+            if t == 0x79 {
+                break;
+            }
+            let l = (t & 7) as usize;
+            i += 1 + l;
+            continue;
+        }
+        let typ = t & 0x7f;
+        if i + 3 > tpl.len() {
+            return;
+        }
+        let l = tpl[i + 1] as usize | ((tpl[i + 2] as usize) << 8);
+        if i + 3 + l > tpl.len() {
+            return; // truncated descriptor — reject the template
+        }
+        let body = &tpl[i + 3..i + 3 + l];
+        match typ {
+            6 if l == 9 => {
+                // Memory32Fixed: flags, base u32, length u32.
+                let rd = |off: usize| -> u64 {
+                    (body[off] as u64)
+                        | ((body[off + 1] as u64) << 8)
+                        | ((body[off + 2] as u64) << 16)
+                        | ((body[off + 3] as u64) << 24)
+                };
+                let b = rd(1);
+                let n = rd(5);
+                if b != 0 && n >= 0x200 {
+                    base = Some((b, n));
+                }
+            }
+            9 if l >= 6 => {
+                // Interrupt: flags, table-length byte, u32 IRQ numbers.
+                let n = body[1] as usize;
+                if n >= 1 && l >= 2 + 4 * n {
+                    irq = (body[2] as u32)
+                        | ((body[3] as u32) << 8)
+                        | ((body[4] as u32) << 16)
+                        | ((body[5] as u32) << 24);
+                }
+            }
+            _ => {}
+        }
+        i += 3 + l;
+    }
+    if let Some((b, n)) = base {
+        if mmio.n_windows < 8 {
+            mmio.windows[mmio.n_windows] = MmioWindow {
+                base: b,
+                len: n,
+                irq,
+            };
+            mmio.n_windows += 1;
+        }
+    }
+}
+
 /// Parse the AML stream and extract the host bridge's static memory
 /// windows in one pass. Err = malformed stream; Ok(None) = parseable
 /// stream but no static-buffered PNP0A03/A08 host bridge (dynamic or
 /// absent) — the caller treats both as validation-unavailable.
-pub fn parse_aml_hb(bytes: &[u8]) -> Result<(AmlInventory, Option<HbCrs>), ()> {
+/// The third element is the virtio-mmio platform-device collection
+/// (LNRO0005 devices with a static _CRS); it is empty, not an error,
+/// on machines without virtio-mmio.
+pub fn parse_aml_hb(bytes: &[u8]) -> Result<(AmlInventory, Option<HbCrs>, VirtioMmioCrs), ()> {
     let mut p = P {
         b: bytes,
         methods: [(0, 0); MAX_METHODS],
@@ -866,11 +1006,20 @@ pub fn parse_aml_hb(bytes: &[u8]) -> Result<(AmlInventory, Option<HbCrs>), ()> {
         dev_ends: [0; 8],
         n_dev: 0,
         cur_hid: None,
+        cur_hid_mmio: false,
         cur_crs: None,
         cur_crs_is_method: false,
         hb: None,
         hb_seg: None,
+        mmio: VirtioMmioCrs {
+            windows: [MmioWindow {
+                base: 0,
+                len: 0,
+                irq: 0,
+            }; 8],
+            n_windows: 0,
+        },
     };
     p.terms(0, bytes.len(), 0)?;
-    Ok((p.inv, p.hb))
+    Ok((p.inv, p.hb, p.mmio))
 }

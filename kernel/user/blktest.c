@@ -293,14 +293,22 @@ int main(void) {
     unlink("vda5.nod");
 
     // ---- gate answers ----
-    // A crafted vd node for a disk that doesn't exist must answer
-    // ENXIO, like a driverless sd minor.
+    // vdb is the virtio-mmio model disk (disk 1, 256 sectors) now,
+    // so it opens; a crafted vd node for a disk that doesn't exist
+    // must answer ENXIO, like a driverless sd minor — probe vdc.
     unlink("vdb.nod");
     check(mknod("vdb.nod", S_IFBLK | 0600, makedev(254, 16)) == 0,
           "mknod vdb");
-    check(open("vdb.nod", O_RDONLY) < 0 && errno == ENXIO,
-          "open vdb -> ENXIO");
+    fd = open("vdb.nod", O_RDONLY);
+    check(fd >= 0, "open vdb (mmio model disk)");
+    if (fd >= 0) close(fd);
     unlink("vdb.nod");
+    unlink("vdc.nod");
+    check(mknod("vdc.nod", S_IFBLK | 0600, makedev(254, 32)) == 0,
+          "mknod vdc");
+    check(open("vdc.nod", O_RDONLY) < 0 && errno == ENXIO,
+          "open vdc -> ENXIO");
+    unlink("vdc.nod");
 
     // Block ioctls on a character device are ENOTTY.
     fd = open("/dev/null", O_RDONLY);
