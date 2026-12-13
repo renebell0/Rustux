@@ -30,12 +30,8 @@ int kshim_printk(const char *fmt, ...)
 	klog_len += (size_t)ret < rem ? (size_t)ret : (rem ? rem - 1 : 0);
 	return ret;
 }
-int seq_write(struct seq_file *m, const void *v, size_t len)
-{ (void)m; (void)v; return (int)len; }
-char *d_path(const struct path *path, char *buf, int buflen)
-{ (void)path; if (buflen > 0) buf[0] = '\0'; return buf; }
-char *seq_mangle_path(char *sp, const char *p, const char *esc)
-{ (void)p; (void)esc; return sp; }
+/* seq_write/d_path/seq_mangle_path now link from seq_file.c (real
+ * implementations); vbin/bstr_printf from vsprintf_bin.c. */
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; \
@@ -187,6 +183,144 @@ int main(void)
 	seq_buf_do_printk(&s, "L>");
 	CHECK(!strncmp(klog, "L>aa\nL>bb\nL>cc\n", 15), "printk '%.*s'",
 	      15, klog);
+
+	/* ---- seq_buf_print_seq: strict `<` fill rule ---- */
+	{
+		static char mbuf2[8];
+		struct seq_file mf;
+
+		mf.buf = mbuf2; mf.size = 8; mf.count = 0;
+		seq_buf_init(&s, buf, 64);
+		seq_buf_puts(&s, "hello");
+		CHECK(seq_buf_print_seq(&mf, &s) == 0, "print_seq ok");
+		CHECK(mf.count == 5 && !memcmp(mbuf2, "hello", 5),
+		      "print_seq bytes");
+		/* exact fill overflows: 5 + 3 == 8 is NOT < 8 */
+		seq_buf_init(&s, buf, 64);
+		seq_buf_puts(&s, "xyz");
+		CHECK(seq_buf_print_seq(&mf, &s) == -1,
+		      "print_seq exact fill");
+		CHECK(mf.count == 8, "print_seq ovf count==size");
+		/* empty source into a full sink also overflows */
+		seq_buf_init(&s, buf, 64);
+		CHECK(seq_buf_print_seq(&mf, &s) == -1,
+		      "print_seq empty into full");
+		/* fresh sink, empty source: 0 + 0 < 8 */
+		mf.count = 0;
+		CHECK(seq_buf_print_seq(&mf, &s) == 0, "print_seq empty ok");
+		CHECK(mf.count == 0, "print_seq empty count");
+	}
+
+	/* ---- seq_buf_path: mangle + ENAMETOOLONG ---- */
+	{
+		struct path p;
+
+		seq_buf_init(&s, buf, 64);
+		p.str = "/a b/c";
+		CHECK(seq_buf_path(&s, &p, " ") == 9, "path space ret");
+		buf[s.len] = '\0'; /* seq_buf_path never NUL-terminates (upstream) */
+		CHECK(!strcmp(buf, "/a\\040b/c"), "path space '%s'", buf);
+		CHECK(s.len == 9, "path space len");
+		/* no escapes: verbatim */
+		seq_buf_init(&s, buf, 64);
+		CHECK(seq_buf_path(&s, &p, "") == 6, "path noesc ret");
+		buf[s.len] = '\0'; /* seq_buf_path never NUL-terminates (upstream) */
+		CHECK(!strcmp(buf, "/a b/c"), "path noesc '%s'", buf);
+		/* backslash escapes itself when in the set */
+		seq_buf_init(&s, buf, 64);
+		p.str = "/a\\b";
+		CHECK(seq_buf_path(&s, &p, "\\") == 7, "path bs ret");
+		buf[s.len] = '\0'; /* seq_buf_path never NUL-terminates (upstream) */
+		CHECK(!strcmp(buf, "/a\\134b"), "path bs '%s'", buf);
+		/* too long for the tail: -1 + overflow */
+		seq_buf_init(&s, buf, 4);
+		p.str = "/abcdef";
+		CHECK(seq_buf_path(&s, &p, "") == -1, "path toolong ret");
+		CHECK(seq_buf_has_overflowed(&s), "path toolong ovf");
+		/* empty path: 0 bytes, no overflow */
+		seq_buf_init(&s, buf, 64);
+		p.str = "";
+		CHECK(seq_buf_path(&s, &p, "") == 0, "path empty ret");
+		CHECK(!seq_buf_has_overflowed(&s), "path empty no ovf");
+	}
+
+	/* ---- seq_buf_bprintf: binary args round-trip ---- */
+	{
+		u32 bin[16];
+		int w;
+
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "x=%d y=%s", 42, "hi");
+		CHECK(w == 2, "bprintf words %d", w);
+		CHECK(seq_buf_bprintf(&s, "x=%d y=%s", bin) == 0,
+		      "bprintf ret");
+		CHECK(!strcmp(buf, "x=42 y=hi"), "bprintf '%s'", buf);
+		CHECK(s.len == 9, "bprintf len");
+		/* 8-byte arg: 2 words; negative renders signed */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%lld", (long long)-1);
+		CHECK(w == 2, "bprintf ll words %d", w);
+		CHECK(seq_buf_bprintf(&s, "%lld", bin) == 0, "bprintf ll");
+		CHECK(!strcmp(buf, "-1"), "bprintf ll '%s'", buf);
+		/* short/char args pack at their own size: 2 + 1 bytes
+		 * = 3 bytes -> 1 word; values sign-extend on decode */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%hd|%hhd",
+				(int)0x12345, (int)0x1ff);
+		CHECK(w == 1, "bprintf h words %d", w);
+		CHECK(seq_buf_bprintf(&s, "%hd|%hhd", bin) == 0,
+		      "bprintf h");
+		CHECK(!strcmp(buf, "9029|-1"), "bprintf h '%s'", buf);
+		/* `*` width from the stream, negative left-justifies */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%*d", -5, 42);
+		CHECK(w == 2, "bprintf star words %d", w);
+		CHECK(seq_buf_bprintf(&s, "%*d", bin) == 0, "bprintf star");
+		CHECK(!strcmp(buf, "42   "), "bprintf star '%s'", buf);
+		/* `*` precision -1 means omitted; 2 truncates */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%.*s", -1, "abcd");
+		CHECK(seq_buf_bprintf(&s, "%.*s", bin) == 0, "bprintf prec-1");
+		CHECK(!strcmp(buf, "abcd"), "bprintf prec-1 '%s'", buf);
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%.*s", 2, "abcd");
+		CHECK(seq_buf_bprintf(&s, "%.*s", bin) == 0, "bprintf prec2");
+		CHECK(!strcmp(buf, "ab"), "bprintf prec2 '%s'", buf);
+		/* %p renders through the pool-base convention */
+		kshim_ptr_base = (uintptr_t)buf;
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "p=%p", (void *)buf);
+		CHECK(w == 2, "bprintf p words %d", w);
+		CHECK(seq_buf_bprintf(&s, "p=%p", bin) == 0, "bprintf p");
+		CHECK(!strcmp(buf, "p=0x0"), "bprintf p '%s'", buf);
+		kshim_ptr_base = 0;
+		/* NULL %s records as "(null)" */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "s=%s", (char *)NULL);
+		CHECK(w == 2, "bprintf null words %d", w);
+		CHECK(seq_buf_bprintf(&s, "s=%s", bin) == 0, "bprintf null");
+		CHECK(!strcmp(buf, "s=(null)"), "bprintf null '%s'", buf);
+		/* trailing '%' and unknown conversions save no arg */
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "ab%");
+		CHECK(w == 0, "bprintf trail words %d", w);
+		CHECK(seq_buf_bprintf(&s, "ab%", bin) == 0, "bprintf trail");
+		CHECK(!strcmp(buf, "ab"), "bprintf trail '%s'", buf);
+		seq_buf_init(&s, buf, 64);
+		w = bprintf(bin, 16, "%q");
+		CHECK(w == 0, "bprintf unk words %d", w);
+		CHECK(seq_buf_bprintf(&s, "%q", bin) == 0, "bprintf unk");
+		CHECK(!strcmp(buf, "%q"), "bprintf unk '%s'", buf);
+		/* encoder overflow: would-be count, no call */
+		w = bprintf(bin, 1, "x=%d y=%u", 1, 2);
+		CHECK(w == 2, "bprintf ovf words %d", w);
+		/* bprintf overflow behaves like printf */
+		seq_buf_init(&s, buf, 4);
+		w = bprintf(bin, 16, "x=%d", 42);
+		CHECK(seq_buf_bprintf(&s, "x=%d", bin) == -1, "bprintf ovf");
+		CHECK(seq_buf_has_overflowed(&s), "bprintf ovf state");
+		CHECK(!memcmp(buf, "x=4\0", 4), "bprintf trunc");
+	}
 
 	if (fails) {
 		printf("selftest: %d FAILURES\n", fails);

@@ -8,7 +8,10 @@ cd "$(dirname "$0")"
 ./check-sources.sh
 
 # C side sanity: everything compiles and the selftest passes.
-cc -O1 -w -I. -Ilinux -o /tmp/lib-seqbuf-selftest selftest.c seq_buf.c
+# (seq_file.c + vsprintf_bin.c are the rung's new units; the harness
+# config in linux/types.h defines CONFIG_BINARY_PRINTF.)
+cc -O1 -w -I. -Ilinux -o /tmp/lib-seqbuf-selftest selftest.c seq_buf.c \
+	seq_file.c vsprintf_bin.c
 /tmp/lib-seqbuf-selftest | tail -1
 
 cd rust/wrappers-rs
