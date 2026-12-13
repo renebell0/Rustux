@@ -45,6 +45,7 @@ mod pci;
 mod pio;
 mod rand;
 mod rtc;
+mod runq;
 mod sound;
 mod smp;
 mod shash;
@@ -2300,6 +2301,24 @@ pub(crate) fn rustux_main(
         if user::spawn(include_bytes!("../user/hello.elf"), "hello") {
             queued = 1;
         }
+    }
+    // Per-cpu run queues (run-15): audit the queue invariant
+    // before the scheduler starts. A Runnable task is USUALLY
+    // queued on its home cpu or already running on some cpu's
+    // cursor — but the ~70 wake sites set Runnable directly
+    // without enqueueing, so a shortfall vs runnable is reconcile
+    // lag by design (reconcile re-adds at the next pick on the
+    // home cpu), not starvation. Under the BKL so no pick is
+    // mid-flight. Print-only: a mismatch is a scheduler bug to
+    // fix, not a boot brick. The print itself stays inside the
+    // same BKL pair (run-638 wedge discipline: an unlocked printk
+    // here could double-reserve a descriptor against an AP's
+    // BKL-held printk).
+    {
+        crate::smp::bkl_lock();
+        let (runnable, queued_q, running) = user::runq_audit();
+        kprintln!(con, "rustux: runq: per-cpu queues: {} runnable, {} queued, {} running (shortfall vs runnable is reconcile lag by design)", runnable, queued_q, running);
+        crate::smp::bkl_unlock();
     }
     // Enters the scheduler; returns when the last task has exited.
     user::launch();

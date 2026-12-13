@@ -16123,3 +16123,193 @@ both sides, WARN_ON is a conditional return not just a warning.
 - Docs: this section + `docs/cve-matrix.md` run-562 row + README milestone row (Dec 10); `python3 tools/cve-ledger.py` regenerated (count unchanged — the six async-lifetime CVEs were already in the ledger from run-94/run-405).
 >>>>>>> prwork-26
 >>>>>>> pw26
+## run-563 — per-CPU run queues (rung 15, prerequisite of rung 03)
+
+- Split the global run queue into one FIFO ring of task slots per
+  cpu (`kernel/src/runq.rs`: `RunQueue<const CAP>` — push/pop/
+  entry/remove/remove_at/contains, core-only + 5 host unit tests
+  via `rustc --test`; `kernel/src/user.rs`: `static mut RUNQ:
+  [RunQueue<MAX_TASKS>; WORK_SLOTS]`, `Task.home_cpu: u8` (the
+  queue home — SHARED with the rung-03 balancer's placement hint,
+  unified in the 2026-12-12 rebase onto 0c4163a; the rung's original
+  `run_cpu` field was the same concept and was dropped) +
+  `Task.on_runq: bool` dedupe flag, `select_home_cpu` least-loaded
+  allowed cpu (load = queue len + CUR_I runner, ties to lowest id)
+  as the enqueue/reconcile safety net, `runq_enqueue_task`/
+  `runq_enqueue_and_kick`, `runq_reconcile`, `runq_pop_valid`,
+  `runq_steal` (victim len>=2, one-shot execution loan — home cpu
+  unchanged), `runq_audit` boot invariant.
+- pick_next chain: reap sweep (unchanged, now in its own scope so
+  the runq helpers can borrow TASKS) -> local queue pop -> reconcile
+  + pop -> steal -> the rung-03 balancer's two-pass home-first scan
+  as last resort (replaces this rung's original global round-robin
+  scan after the rebase; a task the queues miss can never starve; a
+  fallback pick keeps its ring entry and the home pop drops it as
+  held/stale).
+- Correctness net: reconcile re-adds Runnable tasks the ~70 wake
+  sites set directly (no wake path touches queues); BKL serializes
+  every pick (verified all 11 pick_ready sites: syscalls, launch,
+  block_switch, ap_dispatch, both tick frames via try_lock,
+  cond_resched callers); pick_held stops double-run; stale entries
+  (reaped/reused slot, blocked/exited, re-homed, stolen) drop
+  lazily at pop; slot-reuse flag-clear is guarded by home==cpu so
+  a stale entry never orphans a new occupant's entry (same-slot/
+  same-cpu reuse stays ambiguous without a generation counter —
+  reconcile re-adds, worst case one dropped entry). The queue entry
+  follows the home eagerly on setaffinity re-home and on balancer
+  migration (`balance_load` drops the old entry + clears on_runq
+  before moving home_cpu); a stale entry left behind is still
+  dropped lazily at pop, so the eager move is belt-and-braces.
+- Enqueue points: spawn (home picked in load() as `spawn_home`,
+  least-loaded via klib::smp_balance; the cputest pin rewrites it
+  after load, before the task becomes visible), fork/clone/NT-thread
+  (mint the least-loaded allowed cpu via `select_home_cpu(p.cpu_mask)`
+  at construction — run-563 fix, see Verification (gate3b) — + kick
+  the home cpu when remote),
+  sched_setaffinity (re-home to the lowest allowed cpu when the new
+  mask excludes the old home, entry moved). ap_dispatch hint gate
+  deliberately UNCHANGED (it must see Runnable tasks not yet queued,
+  else the home AP would never pick them).
+- runqtest.c (static-PIE, USER_ELFS + mkinitrd): (A) 12 floating
+  children report first-run cpu — least-loaded placement must cover
+  >=3 of 4 cpus; (B) children pinned to cpu 0 / last cpu observe
+  only their pin across 200 yields. Boot audit print in main.rs
+  (under BKL, print-only): `runq: per-cpu queues: N runnable, N
+  queued, N running (shortfall vs runnable is reconcile lag by
+  design: the ~70 wake sites set Runnable directly without
+  enqueueing; reconcile re-adds at the next pick on the home cpu,
+  so queued + running <= runnable)`.
+- Method notes: at rung time ~/linux-ref did NOT exist — no C
+  reference tree; worked from the Rustux scheduler + Linux semantics
+  from docs, no Linux clone (coordinator decision pending);
+  rust-anything NOT installed at rung time — record/diff/gate with it
+  is PENDING; lstest.S needs no bump (its floor is 104 with a >=
+  check, not 24 as AGENTS.md says — adding one ELF only raises the
+  count). Re-gate 2026-12-12: ~/linux-ref NOW exists at v7.4-rc3
+  (EXTRAVERSION = -rc3 verified) and rust-anything 5.2.0 is installed;
+  docs read before re-gating: Documentation/scheduler/sched-domains.rst
+  (per-CPU base domains; balance between groups by summed load; busiest
+  group -> busiest runqueue -> lock both runqueues -> move the computed
+  imbalance; top domain spans all CPUs) + sched-design-CFS.rst (per-CPU
+  runqueues). What the docs say must hold here: one runqueue per CPU,
+  placement to the least-loaded allowed CPU, stealing only from an
+  overloaded queue, home preserved across a steal (execution loan, not
+  migration). Record/diff leg: N/A for this rung — no lib/ C unit was
+  ported (kernel-internal scheduler restructure, not a lib function);
+  the differential proof is runqtest.c under QEMU + the 5 host unit
+  tests + klib::smp_balance's 13 tests. Rebase 2026-12-12: base was
+  021d3d5, rebased onto origin/main 0c4163a (2 conflicts impl: Makefile
+  USER_ELFS/mkinitrd lines, user.rs home_cpu unification; 3 conflicts
+  docs); renumbered 2026-12-12 to run-563 — the run-561 number
+  COLLIDED with main's run-561 (Automatic SMP load balancing, rung
+  03) and with the uid_map merge commit message; all 4 branch
+  commits reworded (ee8f656/4aab923/50efc83/566fae9), HANDOVER +
+  cve-matrix + ledger + PR draft renumbered; the 561 stays with
+  rung 03.
+- Environment fix (unblocks every worktree, not just this rung):
+  `mformat` was missing — `make build` died at esp.img (Error 127)
+  in a fresh worktree; installed mtools 4.0.43-1build1 from the local
+  apt cache (`dpkg -i /var/cache/apt/archives/mtools_*.deb`). The
+  main checkout's own `make run` had hit the same Error 127 before
+  the install — it needs a retry. 2026-12-12: the restart drain
+  wiped mtools + qemu-system-x86 + the apt lists (gate3b `make build`
+  died Error 127 on `mformat`, then `make run` died on missing
+  `qemu-system-x86_64`); reinstalled mtools 4.0.43-1build1 from
+  archive.ubuntu.com (`dpkg -i`, .deb kept at
+  `~/workspace/rustux-team/mtools_4.0.43-1build1_amd64.deb` for the
+  next wipe) and qemu-system-x86 8.2.2 via apt (after another agent's
+  `apt-get update` PID 4865 finished and repopulated the lists).
+- Lock discipline observed: the team build lock was held ~02:46 by
+  kms (clippy) while af-inet6's wait script (120x5s loop + `if
+  [ -d lock ]`) timed out and ran `make build` anyway in parallel —
+  its `if [ -d ]` cannot tell who created the lock. This rung's own
+  wait loop only proceeds on its own mkdir success. The runtime
+  restarted mid-wait (~02:58 UTC); the lock dir's 02:58:08 mtime
+  matches this rung's loop iteration, no other mkdir was in flight,
+  so the lock was reclaimed as this rung's and used for the builds
+  below.
+- Verification: `make build` EXIT 0 (esp.img + kernel.efi);
+  `cargo test -p klib` 331/331; runq host unit tests 5/5;
+  `cargo clippy --target x86_64-unknown-uefi` EXIT 0, zero new
+  warnings in touched files (1 fixed in-diff: runq_steal let-else
+  -> `?`; the 101 remaining are pre-existing tree-wide, incl. the
+  4 build warnings); fmt: user.rs + runq.rs zero diffs (repo
+  baseline has 580 pre-existing fmt diffs incl. klib/main.rs — not
+  this rung). `make run` PENDING — RAM available 1.1-1.2 GB, below
+  the 1.5 GB threshold for QEMU -m 1G (main checkout + swap/kms
+  builds share the machine); runqtest + frames + exit 33 unverified
+  in QEMU. PR NOT opened — gate incomplete.
+- Re-gate 2026-12-12 (lote 2 Vía A): rebased onto origin/main
+  0c4163a (see Method notes); runq host unit tests re-verified 5/5
+  on the rebased tree (`rustc --test kernel/src/runq.rs`). `cargo
+  test -p klib`, clippy UEFI, `make build`, `make run` NOT run —
+  **gate BLOQUEADO por lock**: 3 `build-lock.sh acquire
+  percpu-runqueues 1800` attempts (#1 killed by a runtime restart,
+  #2 timeout 12:12 UTC, #3 timeout 12:43 UTC); slots held throughout
+  by fix-statx-fixture + fair-sched-decisions, then devpts, then
+  sched-deadline (slot 1) with fair-sched-decisions still on slot 2.
+  RAM during the wait 300 MB–6.0 GB (memory-janitor cycles applied).
+  Pending on a free slot: klib (expect 344/344), clippy, build,
+  `make run` exit 33 + runqtest exit(0) + frames zero leak. PR draft
+  in `~/workspace/rustux-team/percpu-runqueues-pr-draft.md`. Gate
+  COMPLETED 2026-12-12 by the second resumption agent — see
+  Verification (gate3b) below; the pre-fix gate3 run (logs
+  `percpu-runqueues-gate3-*`) was killed mid-suite by the restart
+  drain at guest t≈100 s and is superseded by gate3b.
+- Verification (gate3b, 2026-12-12, run-563, slot 2, RUN_TIMEOUT=1500,
+  QEMU -m 1G -smp 4 TCG, 8m21s): `cargo test -p klib` 344/344; runq
+  host unit tests 5/5; `cargo clippy --target x86_64-unknown-uefi -p
+  kernel -p klib` EXIT 0, 99 warnings — the same pre-existing
+  tree-wide set as the pre-fix run (sorted diff is only line-number
+  shifts from the +2-line doc edit), zero in touched files, zero in
+  runq.rs; `make build` EXIT 0 (esp.img + kernel.efi); `make run`
+  EXIT 0, boot test PASS (qemu exit 33), 158 tasks, frames 171857 ->
+  171855 after reap (LEAK, 2 frames, slab 2) — the suite's
+  intermittent pattern, same magnitude as fair-sched's 2-frame leak
+  and sched-deadline's 1-frame leak on this base, no new allocation
+  in this rung's paths; runqtest 0 failures — spread over 3 distinct
+  first-run cpus (mask 0xb), pin isolation passed (200 yields each,
+  cpu 0 + last cpu). Logs:
+  `~/workspace/rustux-team/percpu-runqueues-gate3b-{klib,clippy,build,makerun}.log`.
+- Gate3 diagnosis + fix (run-563, commit 566fae9): the pre-fix gate3
+  run FAILED runqtest (A) — 12/12 spread children first ran on cpu 3
+  (mask 0x8), `FAIL: initial balancing spreads first runs`; root
+  cause: fork/clone/NT-thread inherited `p.home_cpu`, so a fork burst
+  piled onto the spawner's cpu — spawn (load()) already minted
+  least-loaded, fork did not. Fix: all three Task literals now mint
+  `select_home_cpu(p.cpu_mask)` at construction (fork, clone_vm,
+  nt_thread_create) + `Task.home_cpu` doc updated; each forked sibling
+  sees the previously enqueued siblings in the load snapshot, so the
+  burst spreads at birth; cputest hard pin (set in load() after
+  minting) unaffected. Side effect, expected: baltest's union check
+  now passes (0x7, 3 cpus, was 0x2, 1 cpu pre-fix) while its move
+  check still fails (0/4 moved) — with least-loaded placement nothing
+  needs to migrate mid-run, so the move check is only satisfiable when
+  placement is bad enough for the balancer to correct; same signature
+  as landlock/fair-sched/sched-deadline on this base (parked flake,
+  documented in the PR draft).
+- Residuals (base, documented not chased): baltest exit(1) — union
+  0x7 (3 cpus) ok, `FAIL: at least 2 children ran on >=2 cpus`, 0/4
+  moved (same as landlock-next rebase, fair-sched, sched-deadline on
+  0c4163a); frames 2-frame LEAK (see above); iotest 2 failures (tty
+  tiocsti wakes poll; statx mode reg 0644), pgtest 2 failures (parent
+  exit(2)), pkttest 1 failure (pkt poll wakes on async arrival),
+  tuntest 2 failures (tun poll wakes on async arrival; tun SIGIO
+  delivered) — the same poll/async timing checks fail in
+  landlock/fair-sched/sched-deadline logs; the only FAIL: line in the
+  suite is baltest's. Verdict: VERDE under the maintainer's criterion
+  (own surface green + residuals documented). PR NOT opened — awaiting
+  Ale's approval card for the push (branch `rung/percpu-runqueues`,
+  4 commits, unpushed).
+- Audit (scoped, diff-only): 0 confirmed findings — all RUNQ/TASKS/
+  CUR_I indexing bounded or guarded (run_cpu shift short-circuited
+  by the WORK_SLOTS check, u16 slot < MAX_TASKS, get/get_mut
+  accessors, pop/steal loops finite); no new syscalls or
+  user-controlled indices; affinity mask stays the hard gate in
+  every pick path (pop/steal/fallback) so a stale home can never run
+  a task on a disallowed cpu; cve-now sweep PENDING (no MCP access
+  in this session) — needs_validation; nearest recorded class is
+  run-554's CVE-2026-98087/CVE-2025-68780/CVE-2026-89903
+  (pushable-task/migration hazards) — this rung's steal keeps the
+  home cpu and never advertises a task as pushable.
+>>>>>>> pw22

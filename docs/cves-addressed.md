@@ -860,6 +860,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-68756 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2025-68780 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
+| CVE-2025-68780 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
+| CVE-2025-68780 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
 | CVE-2025-68785 | ports-nlattr | verbatim policy engine (fixed-len table, NESTED flag enforcement, REJECT, NUL_STRING scan, NESTED/NESTED_ARRAY recursion, BITFIELD32 triple-check, MASK, s16-packed ranges + range… |
 | CVE-2025-68805 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2025-68805 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
@@ -1297,6 +1299,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89852 | statx(2) syscall NR 332: sys_statx (flags EINVAL on unknown AT_* bits incl AT_SYMLINK_FOL… |  |
 | CVE-2026-89903 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2026-89903 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
+| CVE-2026-89903 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
+| CVE-2026-89903 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
 | CVE-2026-89971 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-89971 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-89972 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
@@ -1346,6 +1350,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98059 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2026-98087 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2026-98087 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
+| CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
+| CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98124 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |

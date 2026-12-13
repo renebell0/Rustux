@@ -305,7 +305,7 @@ fn shm_pin_all(t: &Task) {
 /// 160 and 192 reproduce execveat/capset breakage in a 2-task
 /// isolated credtest boot (mechanism unknown — see HANDOVER
 /// run-107). Any future bump must first solve that.
-const MAX_TASKS: usize = 224;
+pub(crate) const MAX_TASKS: usize = 224;
 const _: () = assert!(MAX_TASKS < u8::MAX as usize);
 
 /// A resumable user-mode context: the 15 GPRs in sched_dispatch's
@@ -4094,9 +4094,17 @@ pub struct Task {
     /// tasks on their own CPU and steals foreign ones when idle;
     /// the periodic balancer re-homes tasks to correct imbalance.
     /// Always an online CPU inside cpu_mask: spawn mints the
-    /// least-loaded allowed CPU, fork/clone inherit it, and
+    /// least-loaded allowed CPU, and fork/clone/NT-thread mint it
+    /// too at creation (run-15: inheriting the parent's home piled
+    /// a fork burst onto one cpu — runqtest (A) proves the spread);
     /// sched_setaffinity re-homes when the new mask excludes it.
     home_cpu: u8,
+    /// True while this task's slot sits in some RUNQ ring — the
+    /// dedupe guard for enqueue (a slot is on at most one queue).
+    /// Cleared on dequeue; stale ring entries (reaped slot, exited
+    /// task, re-homed task) are dropped lazily at pop time, and
+    /// reconcile re-adds any Runnable task that lost its entry.
+    on_runq: bool,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -6957,6 +6965,281 @@ fn pick_held(i: usize) -> bool {
                 .enumerate()
                 .any(|(c, &x)| c != slot && x == i)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Per-CPU run queues (run-15, rung 15)
+// ---------------------------------------------------------------------------
+// The global run queue is split into one FIFO ring of task slots
+// per cpu slot (`crate::runq::RunQueue`). A Runnable task lives on
+// exactly one ring — its home cpu's (`Task::home_cpu`) — or on no
+// ring while it is running (dequeued at pick) or blocked. The
+// policy lives here, next to TASKS/CUR_I; the ring mechanics live
+// in `runq.rs` (pure, host-testable). All ring mutation happens
+// under the BKL, the same discipline as TASKS — every pick,
+// spawn, fork, clone and setaffinity path holds it — so RUNQ
+// needs no lock of its own. `static mut` access follows the
+// file's existing pattern (addr_of! reads, addr_of_mut! writes).
+static mut RUNQ: [crate::runq::RunQueue<MAX_TASKS>; crate::smp::WORK_SLOTS] =
+    [const { crate::runq::RunQueue::new() }; crate::smp::WORK_SLOTS];
+
+/// Queue length of cpu `c` — the load signal for home placement
+/// and stealing. Out-of-range slots read as empty, never fault.
+fn runq_len(c: usize) -> usize {
+    if c >= crate::smp::WORK_SLOTS {
+        return 0;
+    }
+    unsafe { (*core::ptr::addr_of!(RUNQ))[c].len() }
+}
+
+/// Placement load of cpu `c`: queued tasks plus 1 when the cpu
+/// currently names a running task in CUR_I.
+fn runq_load(c: usize) -> usize {
+    runq_len(c)
+        + usize::from(
+            c < crate::smp::WORK_SLOTS
+                && unsafe { (*core::ptr::addr_of!(CUR_I))[c] } != usize::MAX,
+        )
+}
+
+/// Least-loaded online cpu allowed by `mask` — the initial
+/// placement (Linux's `select_task_rq`, first-fit flavour: no
+/// wakeup-path rebalancing here, that is rung 03's balancer).
+/// Ties go to the lowest cpu id (deterministic; keeps the BSP
+/// favoured while it is tied). Falls back to cpu 0 when the mask
+/// names no online cpu — unreachable in practice (spawn mints the
+/// online mask, setaffinity intersects with it), but a fallback
+/// beats an out-of-range home.
+fn select_home_cpu(mask: u64) -> usize {
+    let ncpu = crate::smp::cpu_count() as usize;
+    let mut best = 0usize;
+    let mut best_load = usize::MAX;
+    for c in 0..ncpu {
+        if mask & (1u64 << c) == 0 {
+            continue;
+        }
+        let load = runq_load(c);
+        if load < best_load {
+            best_load = load;
+            best = c;
+        }
+    }
+    best
+}
+
+/// Enqueue slot `i` (borrowed as `t`) on its home cpu's queue.
+/// No-op unless the task is Runnable, not already queued, and its
+/// home is a valid cpu its mask allows; a bad home is repaired
+/// first (re-home to the least-loaded allowed cpu). Takes the task
+/// already borrowed so spawn/fork insert sites need no second
+/// TASKS borrow. A full ring drops the entry, not the task —
+/// reconcile re-adds it at the next pick on its home cpu.
+fn runq_enqueue_task(i: usize, t: &mut Task) {
+    if t.state != TaskState::Runnable || t.on_runq {
+        return;
+    }
+    if t.home_cpu as usize >= crate::smp::WORK_SLOTS
+        || t.cpu_mask & (1u64 << t.home_cpu) == 0
+    {
+        t.home_cpu = select_home_cpu(t.cpu_mask) as u8;
+    }
+    let home = t.home_cpu as usize;
+    if unsafe { (*core::ptr::addr_of_mut!(RUNQ))[home].push(i as u16) } {
+        t.on_runq = true;
+    }
+}
+
+/// Enqueue a newborn task on its home queue and, when that home is
+/// a different cpu, kick it so the dispatch is prompt instead of
+/// waiting for the home cpu's next timer tick (spawn's kick
+/// discipline, same bound). No-op for a Blocked child (a suspended
+/// NT thread): reconcile re-adds it when it wakes.
+fn runq_enqueue_and_kick(i: usize, t: &mut Task) {
+    runq_enqueue_task(i, t);
+    if t.state == TaskState::Runnable {
+        let home = t.home_cpu as usize;
+        if home != cpu::cpu_slot() && home < crate::smp::WORK_SLOTS {
+            crate::smp::resched_kick(home as u32);
+        }
+    }
+}
+
+/// Drop slot `i` from cpu `c`'s ring (re-home path). Only touches
+/// the ring — the caller owns the task borrow and clears `on_runq`.
+fn runq_remove(c: usize, i: usize) {
+    if c < crate::smp::WORK_SLOTS {
+        unsafe { (*core::ptr::addr_of_mut!(RUNQ))[c].remove(i as u16) };
+    }
+}
+
+/// Repair pass (run-15): scan the task table for Runnable tasks
+/// homed to `cpu` that are not on any queue and enqueue them.
+/// This is the correctness net under the ~70 wake sites that set
+/// `state = Runnable` directly: no wake path needs to know about
+/// queues, because the next pick on the home cpu re-adds the task
+/// before anything is chosen. Tasks running on ANOTHER cpu
+/// (`pick_held`) are skipped — re-queueing them would let this
+/// cpu pick a task that is already executing. A task whose home
+/// is offline or mask-disallowed is re-homed first.
+fn runq_reconcile(cpu: usize) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for (i, s) in tasks.iter_mut().enumerate() {
+        let Some(t) = s else { continue };
+        if t.state != TaskState::Runnable || t.on_runq || pick_held(i) {
+            continue;
+        }
+        if t.home_cpu as usize >= crate::smp::WORK_SLOTS
+            || t.cpu_mask & (1u64 << t.home_cpu) == 0
+        {
+            t.home_cpu = select_home_cpu(t.cpu_mask) as u8;
+        }
+        if t.home_cpu as usize == cpu {
+            runq_enqueue_task(i, t);
+        }
+    }
+}
+
+/// Pop the head of cpu `cpu`'s queue until a valid pick is found:
+/// the slot still holds a Runnable task, the entry is live
+/// (`on_runq` — a steal, re-home or reap clears it), the task is
+/// homed here, its mask allows this cpu, and no other cpu is
+/// running it (`pick_held`). Invalid entries are dropped — the
+/// task is re-added by reconcile if it still belongs here. The
+/// returned task leaves the queue (`on_runq` cleared): it is now
+/// running, not queued.
+fn runq_pop_valid(cpu: usize) -> Option<usize> {
+    loop {
+        let n = unsafe { (*core::ptr::addr_of_mut!(RUNQ))[cpu].pop()? } as usize;
+        let valid = {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            tasks.get(n).and_then(|s| s.as_ref()).is_some_and(|t| {
+                t.on_runq
+                    && t.state == TaskState::Runnable
+                    && t.home_cpu as usize == cpu
+                    && t.cpu_mask & (1u64 << cpu) != 0
+                    && !pick_held(n)
+            })
+        };
+        if valid {
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+                t.on_runq = false;
+            }
+            return Some(n);
+        }
+        // Stale entry: the task blocked, exited, migrated, or was
+        // claimed by another cpu's fallback pick. Clear the flag
+        // only when the entry can be this task's own — its home is
+        // this cpu. A slot reused by a new task homed elsewhere
+        // leaves a stale entry behind (the previous occupant's);
+        // clearing the new task's flag would orphan ITS entry, so
+        // the flag is untouched and the next pop drops the stale
+        // entry on the `on_runq` check instead. (The same-slot /
+        // same-cpu reuse stays ambiguous without a generation
+        // counter; reconcile re-adds the task if it loses its
+        // entry, so the worst case is one dropped entry.)
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+            if t.home_cpu as usize == cpu {
+                t.on_runq = false;
+            }
+        }
+    }
+}
+
+/// Work stealing (run-15, initial balancing): when this cpu's own
+/// queue is empty, take one Runnable task from the longest other
+/// online cpu's queue — only when the victim keeps at least one
+/// (len >= 2), only a task whose mask allows this cpu and that no
+/// cpu is running. The stolen task keeps its home cpu: the steal
+/// is a one-shot execution loan, not a migration — when it blocks
+/// it re-queues on its home cpu, and only a re-home
+/// (setaffinity) moves it. Rung 03 (automatic balancer) owns
+/// bulk/periodic migration.
+fn runq_steal(cpu: usize) -> Option<usize> {
+    let ncpu = crate::smp::cpu_count() as usize;
+    let mut victim = None;
+    let mut victim_len = 1; // steal only when the victim keeps one
+    for v in 0..ncpu {
+        if v == cpu {
+            continue;
+        }
+        let l = runq_len(v);
+        if l > victim_len {
+            victim_len = l;
+            victim = Some(v);
+        }
+    }
+    let v = victim?;
+    let pick = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let mut found = None;
+        for pos in 0..runq_len(v) {
+            let Some(n) = (unsafe { (*core::ptr::addr_of!(RUNQ))[v].entry(pos) }) else {
+                break;
+            };
+            let n = n as usize;
+            let Some(t) = tasks.get(n).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            if !t.on_runq || t.state != TaskState::Runnable {
+                continue;
+            }
+            // A ring entry for a task homed elsewhere is stale (a
+            // previous occupant's, left behind by slot reuse) — the
+            // task's own entry lives on its home cpu's ring, so
+            // stealing through this one would orphan it. The
+            // victim's own pop drops the stale entry later.
+            if t.home_cpu as usize != v {
+                continue;
+            }
+            if t.cpu_mask & (1u64 << cpu) == 0 || pick_held(n) {
+                continue;
+            }
+            found = Some((pos, n));
+            break;
+        }
+        found
+    };
+    let (pos, n) = pick?;
+    unsafe { (*core::ptr::addr_of_mut!(RUNQ))[v].remove_at(pos) };
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    if let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) {
+        t.on_runq = false;
+    }
+    Some(n)
+}
+
+/// Boot-time invariant audit (run-15): count Runnable tasks and
+/// split them into queued (on some RUNQ ring) vs running (named
+/// by some cpu's CUR_I). Called under the BKL from main after the
+/// spawn loop, so no pick is mid-flight. The split is NOT exact:
+/// the ~70 wake sites set `state = Runnable` directly without
+/// enqueueing, so a Runnable task may be on neither ring nor
+/// cursor yet — that is reconcile lag by design, not starvation:
+/// `runq_reconcile` re-adds it at the next pick on its home cpu.
+/// A task that is both (a fallback pick that left its ring entry
+/// behind) counts as running. So `queued + running <= runnable`,
+/// and the shortfall is the unreconciled-lag count. Returns
+/// (runnable, queued, running); main prints the counts.
+pub fn runq_audit() -> (usize, usize, usize) {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let mut runnable = 0usize;
+    let mut queued = 0usize;
+    let mut running = 0usize;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s else { continue };
+        if t.state != TaskState::Runnable {
+            continue;
+        }
+        runnable += 1;
+        if unsafe { (*core::ptr::addr_of!(CUR_I)).contains(&i) } {
+            running += 1;
+        } else if t.on_runq {
+            queued += 1;
+        }
+    }
+    (runnable, queued, running)
 }
 
 /// Lifetime task creations — /proc/stat's "processes" counter.
@@ -11966,6 +12249,7 @@ fn load(img: &[u8]) -> Option<Task> {
         kstack_top: 0,
         cpu_mask: spawn_mask,
         home_cpu: spawn_home,
+        on_runq: false,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -15400,7 +15684,16 @@ fn setaffinity_common(pid: u64, m: u64) -> u64 {
     // itself still migrates lazily — this only moves the balancer's
     // placement hint, never the running context).
     if m & (1u64 << t.home_cpu) == 0 {
+        // Per-cpu run queues (run-15): the queue entry follows the
+        // home — drop the old ring entry before the home changes,
+        // so a stale entry can never pop as live; reconcile
+        // re-adds the task on its new home if it is Runnable.
+        runq_remove(t.home_cpu as usize, i);
+        t.on_runq = false;
         t.home_cpu = m.trailing_zeros() as u8;
+        if t.state == TaskState::Runnable {
+            runq_enqueue_task(i, t);
+        }
     }
     if t.state == TaskState::Runnable {
         let mut k = m & !1;
@@ -29142,7 +29435,8 @@ pub fn nt_thread_create(
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
         cpu_mask: p.cpu_mask,
-        home_cpu: p.home_cpu,
+        home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
+        on_runq: false,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -29418,6 +29712,11 @@ pub fn nt_thread_create(
     iop_inherit(p.tgid, c.tgid);
     tasks[slot] = Some(c);
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // Per-cpu run queues (run-15): enqueue the NT thread on its
+    // inherited home queue (kick the home cpu when it is not ours;
+    // a suspended thread is Blocked, so the enqueue no-ops and
+    // reconcile re-adds it when it wakes).
+    runq_enqueue_and_kick(slot, tasks[slot].as_mut().unwrap());
     Some((idx, tid))
 }
 
@@ -61789,6 +62088,10 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
         t.state = TaskState::Blocked;
         t.wait_on = WaitOn::NtSuspend;
     }
+    // Per-cpu run queues (run-15): the home was already picked in
+    // load() (spawn_home, least-loaded allowed cpu) and the cputest
+    // pin above rewrote it when pinned; the enqueue below names
+    // that final home (and re-picks it if it ever goes invalid).
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for (i, s) in tasks.iter_mut().enumerate() {
         if s.is_none() {
@@ -61799,6 +62102,11 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
             let kicks = t.cpu_mask & !1;
             *s = Some(t);
             PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // Enqueue on the home cpu's run queue (no-op when held:
+            // a Blocked task is not Runnable and reconcile re-adds
+            // it when it wakes). Uses the live slot borrow — no
+            // second TASKS borrow inside the insert loop.
+            runq_enqueue_task(i, s.as_mut().unwrap());
             let mut m = kicks;
             while m != 0 {
                 let c = m.trailing_zeros();
@@ -61812,41 +62120,72 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     None
 }
 
-/// Reap reapable zombies — Exited tasks whose parent can't collect
-/// them (ppid==0 means orphaned, spawned, or already collected) —
-/// except the running one (its kstack may be underfoot). Zombies
-/// with a living parent persist until wait4 or the parent's exit.
+/// Pick the next task for THIS cpu (run-15: per-cpu run queues).
+/// Reaps reapable zombies first — Exited tasks whose parent can't
+/// collect them (ppid==0 means orphaned, spawned, or already
+/// collected) — except the running one (its kstack may be
+/// underfoot). Zombies with a living parent persist until wait4 or
+/// the parent's exit. Then, in order: this cpu's own run queue
+/// (FIFO fast path), reconcile + pop again (wake paths enqueue
+/// nothing directly — the repair pass re-adds what they woke),
+/// work stealing from the longest other queue, and finally the
+/// the balancer's two-pass home-first scan as a last resort, so a
+/// task the queues somehow missed can never starve.
 fn pick_next() -> Option<usize> {
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    // Snapshot living pids — a zombie is reapable only when no living
-    // task can still wait4 it. Blocked counts as living.
-    let mut live = [0u64; MAX_TASKS];
-    for (i, s) in tasks.iter().enumerate() {
-        if let Some(t) = s {
-            if t.state != TaskState::Exited {
-                live[i] = t.pid;
+    // Reap sweep in its own scope: the runq helpers below borrow
+    // TASKS themselves, so this &mut borrow must end first.
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        // Snapshot living pids — a zombie is reapable only when no living
+        // task can still wait4 it. Blocked counts as living.
+        let mut live = [0u64; MAX_TASKS];
+        for (i, s) in tasks.iter().enumerate() {
+            if let Some(t) = s {
+                if t.state != TaskState::Exited {
+                    live[i] = t.pid;
+                }
+            }
+        }
+        for (i, s) in tasks.iter_mut().enumerate() {
+            // mm_busy: skip zombies whose mm teardown is mid-flight on
+            // another task's frame — the in-flight reap owns the slot.
+            let reapable = s.as_ref().is_some_and(|t| {
+                t.state == TaskState::Exited
+                    && (t.ppid == 0 || !live.contains(&t.ppid))
+                    && !mm_busy(t.pml4)
+            });
+            // The reap guard scans EVERY cpu's cursor, not just the local
+            // one: once tasks run on APs an Exited task can still be
+            // unwinding its final switch on another cpu — reaping it here
+            // would free its kernel stack under that cpu's feet.
+            let held = task_held(i);
+            if !held && reapable {
+                s.as_mut().unwrap().reap();
+                *s = None;
             }
         }
     }
-    for (i, s) in tasks.iter_mut().enumerate() {
-        // mm_busy: skip zombies whose mm teardown is mid-flight on
-        // another task's frame — the in-flight reap owns the slot.
-        let reapable = s.as_ref().is_some_and(|t| {
-            t.state == TaskState::Exited
-                && (t.ppid == 0 || !live.contains(&t.ppid))
-                && !mm_busy(t.pml4)
-        });
-        // The reap guard scans EVERY cpu's cursor, not just the local
-        // one: once tasks run on APs an Exited task can still be
-        // unwinding its final switch on another cpu — reaping it here
-        // would free its kernel stack under that cpu's feet.
-        let held = task_held(i);
-        if !held && reapable {
-            s.as_mut().unwrap().reap();
-            *s = None;
-        }
+    let cpu = cpu::cpu_slot();
+    // Fast path: this cpu's own run queue (FIFO).
+    if let Some(n) = runq_pop_valid(cpu) {
+        return Some(n);
     }
+    // Slow path: reconcile re-adds Runnable tasks homed here that
+    // lost their queue entry, then pop again.
+    runq_reconcile(cpu);
+    if let Some(n) = runq_pop_valid(cpu) {
+        return Some(n);
+    }
+    // Idle cpu: steal one Runnable task from the longest other
+    // queue (initial balancing — a one-shot execution loan).
+    if let Some(n) = runq_steal(cpu) {
+        return Some(n);
+    }
+    // Last resort: the balancer's two-pass scan (rung 03) — home
+    // tasks first, then any affine Runnable task — so a task the
+    // queues somehow missed can never starve.
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
     // Two passes, same round-robin order (after cur) in each:
     // home tasks first — placement stickiness is what makes the
     // balancer's per-CPU loads mean something — then any affine
@@ -61927,6 +62266,15 @@ fn balance_load() {
         return;
     };
     let (pid, from) = (t.pid, t.home_cpu);
+    // Per-cpu run queues (run-15): the queue entry follows the
+    // home — drop the old ring entry before the home changes, so
+    // the task is never stranded with on_runq set but no entry
+    // (reconcile re-adds it on the new home at the next pick; the
+    // fallback scan would have found it anyway, this just keeps
+    // the queued-or-running invariant exact). No-op when the task
+    // is running (already dequeued) or blocked (never queued).
+    runq_remove(from as usize, i);
+    t.on_runq = false;
     t.home_cpu = dst;
     BAL_MIGRATIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     crate::log::printk(format_args!(
@@ -64191,7 +64539,8 @@ pub fn fork(
         kstack_base: 0,
         kstack_top: 0,
         cpu_mask: p.cpu_mask,
-        home_cpu: p.home_cpu,
+        home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
+        on_runq: false,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -64416,6 +64765,9 @@ pub fn fork(
     // Construction complete — the child is schedulable now.
     t2[slot].as_mut().unwrap().state = TaskState::Runnable;
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // Per-cpu run queues (run-15): enqueue the child on its
+    // inherited home queue (kick the home cpu when it is not ours).
+    runq_enqueue_and_kick(slot, t2[slot].as_mut().unwrap());
     cpid
 }
 
@@ -64644,7 +64996,8 @@ fn clone_vm(
         kstack_base: ks,
         kstack_top: ks + KSTACK_SIZE as u64,
         cpu_mask: p.cpu_mask,
-        home_cpu: p.home_cpu,
+        home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
+        on_runq: false,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
@@ -64848,6 +65201,10 @@ fn clone_vm(
     iop_inherit(p.tgid, c.tgid);
     tasks[slot] = Some(c);
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // Per-cpu run queues (run-15): enqueue the CLONE_VM child on
+    // its inherited home queue (kick the home cpu when it is not
+    // ours).
+    runq_enqueue_and_kick(slot, tasks[slot].as_mut().unwrap());
     cpid
 }
 

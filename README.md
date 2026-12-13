@@ -199,9 +199,10 @@ rungs landed in ten days — the git log is the honest measure of that.
 Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Still missing: automatic SMP load
 balancing (run-561: tasks now carry a balancer-owned home CPU with
 spawn placement to the least-loaded allowed CPU, a periodic 100 ms
-balance pass, and home-preferring picks with work stealing — the
-single global run queue remains, but imbalance is now corrected
-automatically; per-CPU runqueues are still absent), in-kernel
+balance pass, and home-preferring picks with work stealing) and
+per-CPU run queues (one FIFO ring per CPU, least-loaded placement
+at spawn, a reconcile repair pass, and work stealing from len>=2
+victims — rung 15, prerequisite of the balancer), in-kernel
 filesystem writes
 (ext2/ext3/ext4 are read paths; installs write disk from a userspace
 mke2, and the installed root rehydrates into a RAM overlay — nothing
