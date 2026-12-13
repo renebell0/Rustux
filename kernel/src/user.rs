@@ -4105,6 +4105,25 @@ pub struct Task {
     /// task, re-homed task) are dropped lazily at pop time, and
     /// reconcile re-adds any Runnable task that lost its entry.
     on_runq: bool,
+    /// SCHED_DEADLINE state (run-599): the policy this task runs
+    /// under — 0 OTHER, 3 BATCH, 5 IDLE, 6 DEADLINE (FIFO/RR are
+    /// rejected at the syscall: the scheduler has no RT classes).
+    /// sched_flags holds the accepted sched_attr flags (only
+    /// RESET_ON_FORK/RECLAIM/DL_OVERRUN for DL tasks, 0 otherwise).
+    /// dl_runtime/dl_deadline/dl_period are the admitted static
+    /// parameters (period 0 stored as dl_deadline, the implicit
+    /// case); dl_bw is the admitted bandwidth in 2^20 units and the
+    /// task's share of the DL_TOTAL_BW ledger, released on exit.
+    /// The live CBS state (absolute deadline, runtime left) is NOT
+    /// stored: the pick order is still round-robin, so this rung
+    /// lands the math + admission + ABI state and a follow-up rung
+    /// wires the live state into the EDF pick.
+    sched_policy: u32,
+    sched_flags: u64,
+    dl_runtime: u64,
+    dl_deadline: u64,
+    dl_period: u64,
+    dl_bw: u64,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -6934,6 +6953,16 @@ impl Task {
 /// The task table — the scheduler's world. Tasks are never moved
 /// once slotted: ctx pointers handed to the asm must stay stable.
 static mut TASKS: [Option<Task>; MAX_TASKS] = [const { None }; MAX_TASKS];
+
+/// SCHED_DEADLINE admission ledger (run-599): the sum of the dl_bw
+/// of every admitted DL task in the root domain, in 2^20 units
+/// (upstream dl_bw.total_bw). The cap is DL_BW_PER_CPU * cpus —
+/// 95% of a CPU each, the sched_rt_runtime_us/period_us defaults
+/// (klib::dl_math::dl_default_bw()). The ledger is only touched
+/// from the syscall path and the exit path, both serialized by the
+/// BKL like the other global ledgers; AtomicU64 so the exit path
+/// can release without taking the task table lock.
+static DL_TOTAL_BW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// A non-leader thread exited — its slot waits for the sweep; the
 /// exit path must not free the kstack/cr3 it still runs on.
 static mut DEAD_THREADS: bool = false;
@@ -12310,6 +12339,12 @@ fn load(img: &[u8]) -> Option<Task> {
         cpu_mask: spawn_mask,
         home_cpu: spawn_home,
         on_runq: false,
+        sched_policy: 0,
+        sched_flags: 0,
+        dl_runtime: 0,
+        dl_deadline: 0,
+        dl_period: 0,
+        dl_bw: 0,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -17214,9 +17249,10 @@ pub fn sys_setpriority(which: u64, who: u64, prio: i64) -> u64 {
     0
 }
 
-/// sched_setparam(pid, param): only SCHED_OTHER exists (priority
-/// must be 0 in it — anything else EINVALs like Linux), so this
-/// validates pid + pointer and stores nothing.
+/// sched_setparam(pid, param): changes only the static priority
+/// within the task's current policy — for every policy this
+/// kernel has (OTHER/BATCH/IDLE/DEADLINE) the priority must be 0,
+/// so this validates pid + pointer and stores nothing.
 pub fn sys_sched_setparam(pid: u64, param: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     if !range_ok(param, 4) {
@@ -17248,36 +17284,58 @@ pub fn sys_sched_getparam(pid: u64, param: u64) -> u64 {
     0
 }
 
-/// sched_setscheduler(pid, policy, param): policy must be
-/// SCHED_OTHER(0) — FIFO/RR would need real priorities the
-/// scheduler doesn't have, so they EINVAL honestly rather than
-/// silently degrade. param's priority must be 0 to match.
+/// sched_setscheduler(pid, policy, param): the legacy API — it
+/// can set OTHER/BATCH/IDLE (priority must be 0) but not
+/// SCHED_DEADLINE: sched_param carries no runtime/deadline/period,
+/// so upstream's __checkparam_dl fails it with EINVAL (use
+/// sched_setattr for DL). FIFO/RR EINVAL (no RT classes).
+/// Leaving DL through here releases the task's bandwidth, like
+/// leaving through sched_setattr.
 pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
-    if policy != 0 {
+    if !matches!(policy, 0 | 3 | 5) {
         return EINVAL;
     }
     if !range_ok(param, 4) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
+    let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
-    }
+    };
     let pri = unsafe { (param as *const i32).read_unaligned() };
     if pri != 0 {
         return EINVAL;
     }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
+        return ESRCH_;
+    };
+    if t.sched_policy == SCHED_DEADLINE {
+        DL_TOTAL_BW.fetch_sub(t.dl_bw, core::sync::atomic::Ordering::Relaxed);
+    }
+    t.sched_policy = policy as u32;
+    t.sched_flags = 0;
+    t.dl_runtime = 0;
+    t.dl_deadline = 0;
+    t.dl_period = 0;
+    t.dl_bw = 0;
     0
 }
 
-/// sched_getscheduler(pid): always SCHED_OTHER(0) — the only
-/// policy this kernel implements.
+/// sched_getscheduler(pid): the target's stored policy (0 OTHER
+/// by default; 3 BATCH, 5 IDLE, 6 DEADLINE once sched_setattr
+/// admitted them).
 pub fn sys_sched_getscheduler(pid: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
-    if pid != 0 && vpid_resolve(pid).is_none() {
+    let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
-    }
-    0
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks
+        .get(i)
+        .and_then(|s| s.as_ref())
+        .map(|t| t.sched_policy as u64)
+        .unwrap_or(ESRCH_)
 }
 
 /// sched_get_priority_max/min(policy): the ABI answers for the
@@ -30414,6 +30472,14 @@ pub fn nt_thread_create(
         cpu_mask: p.cpu_mask,
         home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
         on_runq: false,
+        // NT thread: inherits the creator's policy/params like a
+        // clone, but no reservation (dl_bw 0) — same rule as fork().
+        sched_policy: p.sched_policy,
+        sched_flags: 0,
+        dl_runtime: p.dl_runtime,
+        dl_deadline: p.dl_deadline,
+        dl_period: p.dl_period,
+        dl_bw: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -50204,60 +50270,109 @@ pub fn sys_getcpu(cpu: u64, node: u64, _tcache: u64) -> u64 {
     0
 }
 
+/// SCHED_DEADLINE policy number (uapi sched.h).
+const SCHED_DEADLINE: u32 = 6;
+/// sched_attr flags (uapi sched.h) this kernel accepts for DL
+/// tasks. KEEP_PARAMS/KEEP_POLICY/UTIL_CLAMP are not implemented
+/// and EINVAL (documented gap, not silent acceptance).
+const SCHED_FLAG_RESET_ON_FORK: u64 = 0x01;
+const SCHED_FLAG_RECLAIM: u64 = 0x02;
+const SCHED_FLAG_DL_OVERRUN: u64 = 0x04;
+const SCHED_FLAG_DL_MASK: u64 = SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_RECLAIM | SCHED_FLAG_DL_OVERRUN;
+
+/// SCHED_DEADLINE fork rule (run-599, sched(7)): a DL task forks
+/// only with SCHED_FLAG_RESET_ON_FORK, and the child is reset to
+/// SCHED_OTHER with the flag cleared; otherwise fork/clone/vfork
+/// fail with EAGAIN. Returns Ok(reset) — reset=true for a DL
+/// parent carrying the flag — or Err(EAGAIN).
+fn dl_fork_check(p: &Task) -> Result<bool, u64> {
+    if p.sched_policy != SCHED_DEADLINE {
+        return Ok(false);
+    }
+    if p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+        Ok(true)
+    } else {
+        Err((-11i64) as u64)
+    }
+}
+
 /// The sched_attr ABI block sched_getattr fills / sched_setattr
 /// reads: {size32, policy32, flags64, nice32, priority32,
 /// runtime64, deadline64, period64} = 48 bytes. Our scheduler is a
 /// fixed normal-class runner — policy/nice/priority are uniform.
 const SCHED_ATTR_SIZE: u64 = 48;
 
-fn sched_pid_ok(pid: u64) -> bool {
-    pid == 0 || pidfd_alive(pid)
-}
-
-/// sched_getattr(pid, attr, size, flags): reports the fixed
-/// SCHED_OTHER parameters every task runs — size>=48 like Linux's
-/// minimum, zero-fills the caller's whole `size` window.
+/// sched_getattr(pid, attr, size, flags): reports the target's
+/// stored scheduling parameters — policy/flags/deadline triple.
+/// size>=48 like Linux's minimum, zero-fills the caller's whole
+/// `size` window. nice/priority report 0: nice is validated but
+/// not stored (the pre-existing model), and DL tasks have no
+/// static priority.
 pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     if flags != 0 || !(SCHED_ATTR_SIZE..=4096).contains(&size) {
         return EINVAL;
     }
-    if !sched_pid_ok(pid) {
+    let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
-    }
+    };
     if !range_ok_w(attr, size) {
         return EFAULT;
     }
+    let (policy, sflags, runtime, deadline, period) = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let Some(t) = tasks.get(i).and_then(|s| s.as_ref()) else {
+            return ESRCH_;
+        };
+        (t.sched_policy, t.sched_flags, t.dl_runtime, t.dl_deadline, t.dl_period)
+    };
     // SAFETY: validated user window under cur cr3 — {size=48,
-    // policy=SCHED_OTHER(0), everything else 0}.
+    // policy, flags, nice=0, priority=0, runtime, deadline,
+    // period}; the rest of the window stays zeroed.
     unsafe {
         core::ptr::write_bytes(attr as *mut u8, 0, size as usize);
         *(attr as *mut u32) = SCHED_ATTR_SIZE as u32;
+        *((attr + 4) as *mut u32) = policy;
+        *((attr + 8) as *mut u64) = sflags;
+        *((attr + 24) as *mut u64) = runtime;
+        *((attr + 32) as *mut u64) = deadline;
+        *((attr + 40) as *mut u64) = period;
     }
     0
 }
 
-/// sched_setattr(pid, attr, size, flags): accepts the normal-class
-/// shapes our fixed scheduler can honor — SCHED_OTHER/BATCH/IDLE
-/// with nice in [-20,19], priority 0, no deadline fields. Anything
-/// RT (FIFO/RR/DEADLINE) or unknown EINVALs like a kernel without
-/// those policies; flags!=0 EINVALs.
+/// sched_setattr(pid, attr, size, flags): the normal-class shapes
+/// (OTHER/BATCH/IDLE, nice in [-20,19], priority 0, no deadline
+/// fields, no attr flags) plus SCHED_DEADLINE, admitted through
+/// the klib deadline math. FIFO/RR still EINVAL (no RT classes).
+/// Error order follows upstream: shape EINVAL, capability and
+/// ownership EPERM, affinity-span EPERM, admission EBUSY.
+/// A DL task that leaves the class releases its bandwidth; a
+/// task that stays in the class replaces its old bandwidth
+/// (dl_overflow's three branches). The live CBS state is not
+/// touched: new parameters take effect at the next period, like
+/// upstream keeping runtime/deadline across the change.
 pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const E2BIG_: u64 = (-7i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    const EBUSY_: u64 = (-16i64) as u64;
     if flags != 0 || !(SCHED_ATTR_SIZE..=4096).contains(&size) {
         return EINVAL;
     }
-    if !sched_pid_ok(pid) {
+    let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
-    }
+    };
     if !range_ok(attr, size) {
         return EFAULT;
     }
-    // SAFETY: validated user window under cur cr3.
-    let (policy, nice, priority, runtime, deadline, period) = unsafe {
+    // SAFETY: validated user window under cur cr3. Layout:
+    // {size32, policy32, flags64, nice32, priority32,
+    // runtime64, deadline64, period64}.
+    let (policy, aflags, nice, priority, runtime, deadline, period) = unsafe {
         (
             *((attr + 4) as *const u32),
+            *((attr + 8) as *const u64),
             *((attr + 16) as *const i32),
             *((attr + 20) as *const u32),
             *((attr + 24) as *const u64),
@@ -50272,15 +50387,111 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
             return E2BIG_;
         }
     }
-    let policy_ok = matches!(policy, 0 | 3 | 5); // OTHER | BATCH | IDLE
-    if !policy_ok
-        || !(-20..=19).contains(&nice)
-        || priority != 0
-        || runtime != 0
-        || deadline != 0
-        || period != 0
+    match policy {
+        0 | 3 | 5 => {
+            // OTHER | BATCH | IDLE: nice validated, not stored
+            // (pre-existing model); no deadline fields, no flags.
+            if !(-20..=19).contains(&nice)
+                || priority != 0
+                || aflags != 0
+                || runtime != 0
+                || deadline != 0
+                || period != 0
+            {
+                return EINVAL;
+            }
+        }
+        6 => {
+            // DEADLINE: flags are the DL mask only, priority 0,
+            // nice ignored (upstream ignores it for DL too), and
+            // the triple must pass __checkparam_dl.
+            if aflags & !SCHED_FLAG_DL_MASK != 0
+                || priority != 0
+                || !klib::dl_math::dl_checkparam(runtime, deadline, period)
+            {
+                return EINVAL;
+            }
+        }
+        _ => return EINVAL, // FIFO | RR | unknown: no RT classes
+    }
+    // u32::MAX when there's no resolvable caller — a syscall always
+    // has one, and failing closed beats a phantom-root bypass.
+    let cuid = unsafe {
+        (*core::ptr::addr_of!(TASKS))
+            .get((*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()])
+            .and_then(|s| s.as_ref())
+            .map(|t| t.uid)
+            .unwrap_or(u32::MAX)
+    };
+    // CAP_SYS_NICE (uid==0 stand-in) is required to set DL at all.
+    if policy == SCHED_DEADLINE && cuid != 0 {
+        return EPERM_;
+    }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
+        return ESRCH_;
+    };
+    // Cross-task writes need caller euid == target ruid or euid
+    // (root short-circuits) — the setaffinity rule.
+    if cuid != 0 && cuid != t.uid && cuid != t.ruid {
+        return EPERM_;
+    }
+    // CONFIG_SMP __sched_setscheduler rule: a task whose affinity
+    // mask does not cover the whole root-domain span cannot become
+    // SCHED_DEADLINE.
+    if policy == SCHED_DEADLINE
+        && t.cpu_mask & crate::smp::online_mask() != crate::smp::online_mask()
     {
-        return EINVAL;
+        return EPERM_;
+    }
+    let old_policy = t.sched_policy;
+    let old_bw = t.dl_bw;
+    if policy == SCHED_DEADLINE {
+        let period = klib::dl_math::dl_stored_period(period, deadline);
+        let new_bw = klib::dl_math::dl_bw_of(period, runtime, deadline);
+        // Admission: cap is dl_default_bw() (95%) per CPU in the
+        // root domain. Check and commit are serialized by the BKL
+        // like the other global ledgers.
+        let cpus = crate::smp::cpu_count().max(1) as u64;
+        let total = DL_TOTAL_BW.load(core::sync::atomic::Ordering::Relaxed);
+        let staying = old_policy == SCHED_DEADLINE;
+        if klib::dl_math::dl_overflow_check(
+            klib::dl_math::dl_default_bw() as i64,
+            cpus,
+            total,
+            if staying { old_bw } else { 0 },
+            new_bw,
+        ) {
+            return EBUSY_;
+        }
+        if staying {
+            if new_bw != old_bw {
+                DL_TOTAL_BW.fetch_add(
+                    new_bw.wrapping_sub(old_bw),
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        } else {
+            DL_TOTAL_BW.fetch_add(new_bw, core::sync::atomic::Ordering::Relaxed);
+        }
+        t.sched_policy = SCHED_DEADLINE;
+        t.sched_flags = aflags;
+        t.dl_runtime = runtime;
+        t.dl_deadline = deadline;
+        t.dl_period = period;
+        t.dl_bw = new_bw;
+    } else {
+        // Leaving DL (or staying normal-class) releases any held
+        // bandwidth and clears the deadline triple.
+        if old_policy == SCHED_DEADLINE {
+            DL_TOTAL_BW.fetch_sub(old_bw, core::sync::atomic::Ordering::Relaxed);
+        }
+        t.sched_policy = policy;
+        t.sched_flags = 0;
+        t.dl_runtime = 0;
+        t.dl_deadline = 0;
+        t.dl_period = 0;
+        t.dl_bw = 0;
     }
     0
 }
@@ -64702,6 +64913,16 @@ fn exit_bookkeeping_body(n: usize) {
         return;
     };
     t.state = TaskState::Exited;
+    // SCHED_DEADLINE (run-599): dying releases the task's
+    // reservation — otherwise total_bw leaks and the domain
+    // eventually refuses every DL task (the "release the bandwidth
+    // of a task that leaves the class" class). Zeroing dl_bw makes
+    // the release idempotent if this body ever runs twice for one
+    // slot; the policy/params stay readable for the reaper.
+    if t.sched_policy == SCHED_DEADLINE && t.dl_bw != 0 {
+        DL_TOTAL_BW.fetch_sub(t.dl_bw, core::sync::atomic::Ordering::Relaxed);
+        t.dl_bw = 0;
+    }
     let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid) = (
         t.pid,
         t.ppid,
@@ -66204,6 +66425,14 @@ pub fn fork(
     let Some(p) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         return EAGAIN;
     };
+    // SCHED_DEADLINE fork rule (run-599, sched(7)): a DL parent
+    // forks only with RESET_ON_FORK, and the child is reset to
+    // SCHED_OTHER; otherwise EAGAIN. Checked before any table
+    // is duplicated so a refused fork has nothing to roll back.
+    let dl_reset = match dl_fork_check(p) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     // CLONE_FILES shares the parent's table (users++); otherwise a
     // private copy with each named OFD ref bumped (fdtab_dup).
     // Dispositions always copy at fork (SIGHAND needs VM).
@@ -66368,6 +66597,19 @@ pub fn fork(
         cpu_mask: p.cpu_mask,
         home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
         on_runq: false,
+        sched_policy: if dl_reset { 0 } else { p.sched_policy },
+        // Reset-on-fork is consumed by the fork (upstream clears
+        // it in the child); a DL child never exists without reset,
+        // and a non-DL parent can only carry this flag — so the
+        // child always starts with no flags.
+        sched_flags: 0,
+        dl_runtime: if dl_reset { 0 } else { p.dl_runtime },
+        dl_deadline: if dl_reset { 0 } else { p.dl_deadline },
+        dl_period: if dl_reset { 0 } else { p.dl_period },
+        // Never inherited: a child holds no reservation until it
+        // re-admits itself (the copy would double the reserved
+        // bandwidth without passing admission control).
+        dl_bw: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -66631,6 +66873,12 @@ fn clone_vm(
     let Some(p) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         return EAGAIN;
     };
+    // SCHED_DEADLINE fork rule (run-599): same EAGAIN/reset as
+    // fork() — clone and vfork go through sched_fork upstream too.
+    let dl_reset = match dl_fork_check(p) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let ks = kstack_alloc();
     if ks == 0 {
         return ENOMEM;
@@ -66825,6 +67073,14 @@ fn clone_vm(
         cpu_mask: p.cpu_mask,
         home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
         on_runq: false,
+        sched_policy: if dl_reset { 0 } else { p.sched_policy },
+        // Same rule as fork(): the flag is consumed by the fork
+        // and a child never inherits a bandwidth reservation.
+        sched_flags: 0,
+        dl_runtime: if dl_reset { 0 } else { p.dl_runtime },
+        dl_deadline: if dl_reset { 0 } else { p.dl_deadline },
+        dl_period: if dl_reset { 0 } else { p.dl_period },
+        dl_bw: 0,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
