@@ -13,6 +13,14 @@
 // so A never reports after the handler phase — the launcher is the
 // only observer of it. Timeouts keep a broken handler phase from
 // wedging the boot (init exits 9, A exits 1 as a fallback).
+// Phase-2 synchronization is a HANDSHAKE, not a fixed sleep: the
+// init writes one "A" (armed) byte to pipe_ack right after
+// signal(), and A polls for it (bounded 30 s) before kill(1,
+// SIGTERM). A fixed msleep(300) raced the init under TCG — the
+// SIGTERM arrived while the disposition was still SIG_DFL and was
+// correctly discarded (pid_namespaces(7): only signals with an
+// installed handler reach a namespace init), so A fell through to
+// _exit(1) and the init to _exit(8). Same poll pattern as phase1.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +43,7 @@ static int fails = 0;
 
 static int pipe_res[2];   // A/handler -> launcher (fixed 8-byte msgs)
 static int pipe_sig[2];   // A -> init ("P" = arm the handler)
+static int pipe_ack[2];   // init -> A ("A" = handler armed)
 static char init_stack[65536];
 
 static void msleep(int ms) { usleep(ms * 1000); }
@@ -159,7 +168,22 @@ static void phase1(void) {
     msg[7] = '\n';
     if (write(pipe_res[1], msg, 8) < 0) { /* ignore */ }
     if (write(pipe_sig[1], "P", 1) < 0) { /* ignore */ }
-    msleep(300); // init installs the handler
+    // Handshake, not a fixed sleep: the init writes "A" to pipe_ack
+    // right after signal(), and A waits for it (bounded 30 s)
+    // before kill(1, SIGTERM) — the SIGTERM must only be sent once
+    // the handler is known installed (pid_namespaces(7): only
+    // signals with an installed handler reach a namespace init).
+    // A dedicated pipe: pipe_res carries the launcher's fixed
+    // 8-byte messages and must not gain a byte. On handshake
+    // failure A exits 1; the launcher then sees init_st 8/9 and a
+    // short result pipe, so the failure stays visible.
+    { struct pollfd pfd = { .fd = pipe_ack[0], .events = POLLIN };
+      int pr = poll(&pfd, 1, 30000);
+      char ab = 0;
+      if (pr <= 0 || read(pipe_ack[0], &ab, 1) != 1 || ab != 'A') {
+          printf("pidns5test: phase2 handshake failed (poll=%d)\n", pr);
+          _exit(1);
+      } }
     kill(1, SIGTERM); // handler fires -> init _exits(7) -> zap kills A
     msleep(6000);
     _exit(1); // fallback: the zap should have killed us first
@@ -211,6 +235,9 @@ static int init_fn(void *arg) {
     // Arm the handler: a SIGTERM now must be DELIVERED (a handler
     // is installed), proving the protection is disposition-gated.
     signal(SIGTERM, term_handler);
+    // Handshake: tell A the handler is armed (see phase1). Written
+    // immediately after signal() so A can only kill once armed.
+    if (write(pipe_ack[1], "A", 1) < 0) { /* ignore */ }
     // Bounded wait for A to kill us; 5s then fail instead of
     // wedging the boot if the handler phase never runs.
     for (int i = 0; i < 50; i++) {
@@ -277,15 +304,16 @@ static int run_launcher(void) {
 }
 
 int main(void) {
-    if (pipe(pipe_res) != 0 || pipe(pipe_sig) != 0) return 1;
+    if (pipe(pipe_res) != 0 || pipe(pipe_sig) != 0 || pipe(pipe_ack) != 0) return 1;
     pid_t launcher = fork();
     if (launcher == 0) {
-        // The launcher keeps all four pipe ends: init1/A inherit
+        // The launcher keeps all pipe ends: init1/A inherit
         // them at clone/fork time (main closes its write ends below).
         _exit(run_launcher());
     }
     close(pipe_res[1]);
     close(pipe_sig[1]);
+    close(pipe_ack[1]);
     int st = 0;
     if (launcher > 0) check(waitpid(launcher, &st, 0) == launcher);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
