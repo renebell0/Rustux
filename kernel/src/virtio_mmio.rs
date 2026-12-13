@@ -200,7 +200,7 @@ fn model_read(off: u32) -> u32 {
             m.cfg_gen
         }
         _ => {
-            if off >= R_CFG && off <= R_CFG + 256 - 4 {
+            if (R_CFG..=R_CFG + 256 - 4).contains(&off) {
                 m.cfg[((off - R_CFG) / 4) as usize]
             } else {
                 0
@@ -315,7 +315,7 @@ fn model_write(off: u32, v: u32) {
             }
         }
         _ => {
-            if off >= R_CFG && off <= R_CFG + 256 - 4 {
+            if (R_CFG..=R_CFG + 256 - 4).contains(&off) {
                 let idx = ((off - R_CFG) / 4) as usize;
                 if idx >= 2 {
                     // capacity (words 0..1) is read-only
@@ -684,9 +684,7 @@ fn bind_model_disk() -> Option<usize> {
     if sectors != MODEL_SECTORS {
         return None;
     }
-    let Some(ring) = virtio::Vq::alloc_ring(128) else {
-        return None;
-    };
+    let ring = virtio::Vq::alloc_ring(128)?;
     let desc = ring;
     let drv = ring + 16 * 128;
     let devp = ring + virtio::used_off(128) as u64;
@@ -915,7 +913,7 @@ pub fn mmio_selftest() -> (u32, u32) {
     bus.wr32(R_QDESCLO, 0x89ab_cdef);
     bus.wr32(R_QDESCHI, 0x1234_5678);
     c.check(
-        model_mut().map_or(false, |m| m.qdesc[0] == 0x1234_5678_89ab_cdef),
+        model_mut().is_some_and(|m| m.qdesc[0] == 0x1234_5678_89ab_cdef),
         "QueueDesc low/high split",
     );
     // 7. ACPI discovery through a synthetic DSDT.
