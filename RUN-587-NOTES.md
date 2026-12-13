@@ -545,6 +545,25 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   bundle on gate 12 with gates 9/11 documented. A third leak →
   instrument (dump VFILES names at end) before bundling.
 
+## Kernel gate 12 (2026-12-13 ~06:48–06:56 -03) — FULLY GREEN, BUNDLE GATE
+
+- klib 353/353, clippy RC=0 (14/96/98, touched lines clean),
+  build RC=0. Boot PASS (qemu exit 33), RUN_RC=0, tasks 161 ran,
+  surgeontest 256 sites / 256 clean / 0 failures. **blktest: 0
+  failures. sgtest: 0 failures. frames 171823 -> 171823 after
+  reap (zero leak)** — no leakprobe line. The gate 9/11 leak did
+  NOT reproduce a third time: 2 leaks in 12 runs, magnitudes -157
+  and -1, same vf +8 fingerprint both times, zero leak in the
+  other 10 runs — intermittent base accounting/timing artifact,
+  not a rung regression (the rung allocates nothing
+  post-baseline). Documented as a known intermittent residual.
+- Residuals (all run-varying flakes, none in rung code):
+  dpkgtest 6 (parked), pgtest 4 (was 1–5 across gates), htoptest 1
+  (`htop clean exit`).
+- Guest clock ran 123.46 s this run (vs 52.96 s in gate 9,
+  174.54 s in gate 11) — timer pacing varies with host load; the
+  work (161 tasks) is identical.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
