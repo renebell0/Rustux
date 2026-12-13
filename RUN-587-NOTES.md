@@ -201,6 +201,42 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   SIG after, identify ok/FAILED), one diagnostic gate, then remove
   them before the final commit.
 
+## Kernel gate 4 (2026-12-13 ~02:43–02:47 -03) — ABORTED, toolchain wiped by restart
+
+- The service restarted mid-gate; the gate-4 exec was SIGTERMed
+  during `make build` (clippy RC=0 already recorded). /tmp wiped
+  (all gate/clippy logs + janitor script lost; key numbers survive
+  in these notes). Slot 1 still held.
+- The restart rolled /usr back to the base image: qemu-system-x86_64,
+  mformat (mtools) and OVMF.fd all GONE (same as the 2026-12-12
+  restart). The cell os-intent replay reinstalled them from the
+  local archive cache (~05:56 -03): QEMU 8.2.2, mtools 4.0.43,
+  OVMF.fd present again — verified, not reinstalled by hand.
+  Lesson: after any restart, verify the toolchain before gating.
+
+## Kernel gate 4b (diagnostic retry, 2026-12-13 ~02:57 -03) — ROOT CAUSE FOUND
+
+- make build RC=0 (gate-4's `BUILD_RC=0` was tail's rc, not make's —
+  the script piped make through tail; fixed in the 4b script).
+- DBG output (decisive):
+  `ahci: DBG PI=0x3f` — 6 ports implemented.
+  `port 0 detach=true ssts0=0x113` — link UP (DET=3) after detach.
+  `port 0 up ssts=0x113 sig=0xffffffff` — **PxSIG reads all-ones**.
+  Same on port 2 (the CD): ssts=0x113, sig=0xffffffff. Ports 1/3/4/5:
+  ssts0=0x0 (empty, correct).
+- So the failing stage is the SIG check, not the link, not detach,
+  not identify (never reached): after the HBA reset the HBA only
+  fills PxSIG from the device's first D2H FIS, and the kernel read
+  it while DET was already 3 but the FIS hadn't landed → 0xffffffff
+  != SIG_ATA (0x101) / SIG_ATAPI (0xeb140101) → every port skipped.
+  Pre-rung code never saw this because OVMF had enumerated the
+  devices long before, so SIG was already set.
+- Fix 3: after DET==3, poll PxTFD for BSY|DRQ clear (the D2H FIS
+  sets TFD — same readiness wait run_slot0 already uses) before
+  reading PxSIG. Bounded 200k spins; a stuck device leaves SIG
+  unread and the port skipped. DBG lines kept for the confirming
+  gate, then removed.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.

@@ -610,6 +610,21 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
             continue;
         }
         let ssts = r32(port_reg(p, PXSSTS));
+        // Signature wait: after a (COM)RESET the HBA only fills
+        // PxSIG from the device's first D2H FIS; reading it while
+        // DET is already 3 but the FIS hasn't landed returns
+        // 0xffffffff and every port is skipped as unknown (gate 4b:
+        // ssts=0x113, sig=0xffffffff on ports 0 and 2). Poll PxTFD
+        // for BSY|DRQ clear — the D2H FIS sets TFD — then read SIG.
+        // Bounded like run_slot0's readiness wait; a stuck device
+        // just leaves SIG unread and the port skipped.
+        let tfd_r = port_reg(p, PXTFD);
+        for _ in 0..200_000u32 {
+            if r32(tfd_r) & (TFD_BSY | TFD_DRQ) == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
         let sig = r32(port_reg(p, PXSIG));
         crate::log::printk(format_args!(
             "rustux: ahci: DBG port {} up ssts={:#x} sig={:#x}",
