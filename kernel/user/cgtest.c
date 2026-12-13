@@ -194,7 +194,7 @@ int main(void) {
     check(open(CG, O_WRONLY) < 0 && errno == EISDIR,
           "open cg dir O_WRONLY EISDIR");
     errno = 0;
-    check(open(CG "/cgroup.procs", O_RDONLY | O_CREAT | O_EXCL) < 0
+    check(open(CG "/cgroup.procs", O_RDONLY | O_CREAT | O_EXCL, 0) < 0
           && errno == EEXIST, "open existing O_CREAT|O_EXCL EEXIST");
     {
         int fd = open(CG "/cgroup.procs", O_RDONLY);
