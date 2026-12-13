@@ -241,8 +241,13 @@ int main(void) {
     // per-namespace allocation deterministically; and auto-bind one
     // socket per family so the child can prove an ephemeral port
     // held in root does not block the same port in its namespace.
-    int hold_udp = bind_udp(49152) >= 0;
-    int hold_tcp = bind_tcp(49152) >= 0;
+    // The hold fds are kept (not just the booleans) and closed once
+    // the child is done: the old code leaked both fds into every
+    // forked child, eating slots of the 16-fd table (MAX_FDS).
+    int hold_udp_fd = bind_udp(49152);
+    int hold_tcp_fd = bind_tcp(49152);
+    int hold_udp = hold_udp_fd >= 0;
+    int hold_tcp = hold_tcp_fd >= 0;
     int root_eph_u = bind_udp(0);
     check(root_eph_u >= 0);
     int p_udp = root_eph_u >= 0 ? sock_port(root_eph_u) : -1;
@@ -283,10 +288,21 @@ int main(void) {
             }
             check(got == (int)sizeof(msg));
             close(pfd2[0]);
+            // Drop every fd inherited from the parent that this
+            // child never uses (root1, rserv, the root hold and
+            // ephemeral sockets). The table holds only 16 fds
+            // (MAX_FDS): with ~7 inherited live plus the sockets
+            // this child opens, socket() died EMFILE at §7
+            // (uconn, the 17th fd). Keep stdio and pfd[1] — pfd[1]
+            // is the pipe this child signals completion on.
+            for (int i = 3; i < 16; i++)
+                if (i != pfd[1]) close(i);
             int par_eph_u = msg[0], par_eph_t = msg[1];
             int par_hold_u = msg[2], par_hold_t = msg[3];
 
             // 1. port independence: same port binds fine here
+            // (kept open until exit: §10 counts it among the 3
+            // live in-ns UDP sockets).
             int mine = bind_udp(45678);
             check(mine >= 0);
             printf("netnstest: in-ns bind of root-used port succeeds\n");
@@ -354,6 +370,11 @@ int main(void) {
                               sizeof(sa_family_t) + 1 + 5);
             check(cr2 == 0); // now resolves to the in-ns binding
             printf("netnstest: in-ns abstract connect resolves locally\n");
+            // §6 done; these unix sockets are never used again and
+            // each one costs a slot of the 16-fd table.
+            close(uc);
+            close(ub);
+            close(uc2);
 
             // 7. slice 3: the fresh namespace's loopback is DOWN.
             // UDP sendto/connect and TCP connect to 127.0.0.1 all
@@ -631,6 +652,10 @@ int main(void) {
     int st = 0;
     if (launcher > 0) check(waitpid(launcher, &st, 0) == launcher);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    // The child has finished §11; release the root-side holds.
+    if (hold_udp_fd >= 0) close(hold_udp_fd);
+    if (hold_tcp_fd >= 0) close(hold_tcp_fd);
 
     // 5. outside unaffected: root still owns its bind, and a new
     // root-ns bind of a DIFFERENT port the container used is fine
