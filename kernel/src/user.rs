@@ -50599,7 +50599,12 @@ fn ppoll_impl(
 // payload + sockaddr through the SLEEPER's page tables.
 
 /// Max UDP sockets — same fixed-table discipline as MAX_PIPES.
-const MAX_SOCKS: usize = 8;
+/// 16, matching MAX_TCPS: the table is global across net
+/// namespaces, and the suite's concurrent UDP holders outgrew 8
+/// (netnstest alone peaks at 7 root+in-ns sockets while
+/// dual6test/e1kctest hold their own — socket() died ENFILE
+/// mid-test on the post-dual-stack base, run-610 re-gate).
+const MAX_SOCKS: usize = 16;
 /// A datagram payload cap: fits a full-size ethernet frame.
 const MAX_DGRAM: usize = 1600;
 /// First ephemeral port, Linux's default range start.
