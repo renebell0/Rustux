@@ -235,7 +235,9 @@ int main(void) {
         if (rem_id >= 0) live += rem;
     }
     check(live == 65536, "fill reaches the cap exactly");
-    unsigned char si[40];
+    // 48B, not 40B: SHM_INFO writes the full struct shm_info
+    // (same overflow the si0 buffer above had).
+    unsigned char si[48];
     memset(si, 0, sizeof si);
     errno = 0;
     check(shmctl(0, SHM_INFO, si) >= 0 &&
