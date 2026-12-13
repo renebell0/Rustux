@@ -72,3 +72,30 @@ rung, as recorded in HANDOVER run-586:
 - nvmtest exit / failures: TBD
 - frames X -> X: TBD
 - residual base FAILs: TBD
+
+## Retoma 2026-12-13 ~00:10–02:14 -03 — BLOCKED on build lock (resume agent)
+
+- State re-verified at resume: HEAD `fa7f2b24` (notes commit from the
+  2026-12-12 retoma), base upstream/main still `03994eb`, linux-ref
+  v7.4-rc3, rust-anything 5.2.0. QEMU toolchain reinstalled post-restart
+  (coordinator's background apt: qemu-system-x86_64, mformat, mcopy,
+  /usr/share/ovmf/OVMF.fd all present).
+- Docs re-verified present, no gaps: HANDOVER run-586 section (line
+  15743), cve-matrix row 584, ledger 845 CVEs per `tools/cve-ledger.py`
+  (incl. CVE-2026-143288 / CVE-2026-143517 / CVE-2026-139401),
+  README milestone row 290. Nothing to fill.
+- Kernel gate NEVER STARTED: no build slot obtained in 3 acquire
+  attempts (3600 s each), per task instruction — stop and report.
+  - Attempt 1 (~23:10–00:10 -03): timeout, exit 1. RAM 3171 MB,
+    holders run-613 (slot 1) / seq-buf (slot 2).
+  - Attempt 2 (~00:10–01:12 -03): killed by SIGTERM after ~60 min
+    (runtime restart), no output; afterwards holders run-613 / run-610.
+  - Attempt 3 (~01:12–02:14 -03): timeout, exit 1. RAM 5535 MB,
+    holders ahci-conformance (slot 1) / migration-hardening (slot 2).
+  - MEMORY-JANITOR ran before attempts 2 and 3; the 2nd cycle was
+    OOM-killed at 1024 MB (by design, oom_score_adj=1000) but freed
+    cache: MemAvailable 1318 -> 2987 MB. /tmp was wiped by the restart;
+    the janitor script was recreated at /tmp/memory-janitor.py.
+- NOT DONE (blocked, for the next resume): kernel gate (klib, clippy,
+  build, make run), git bundle, PR draft. No code was changed in this
+  resume; tree is exactly the verified 2026-12-12 state + this note.
