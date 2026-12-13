@@ -110,12 +110,22 @@ int main(void) {
     check(fsb_out == (unsigned long)faketls,
           "SETTLS fs_base live in thread");
 
-    /* Still honest: an unimplemented flag class ENOSYSs, invalid
-       namespace+sharing combos EINVAL, and unpriv CLONE_NEW* EPERMs. */
+    /* CLONE_NEWCGROUP is a real namespace now (run-614, rung C1):
+       the clone succeeds and the child lands in a fresh cgroup ns
+       rooted at the caller's cgroup; an unimplemented flag class
+       still ENOSYSs, invalid combos still EINVAL, and unpriv
+       CLONE_NEW* still EPERMs. The child exits at once (a raw
+       syscall clone has no child fn) and the parent reaps it. */
     errno = 0;
     long e = syscall(SYS_clone, CLONE_VM | 0x02000000 /*CLONE_NEWCGROUP*/,
                      s3 + sizeof(s3), 0, 0, 0);
-    check(e == -1 && errno == ENOSYS, "CLONE_NEWCGROUP -> ENOSYS");
+    if (e == 0) _exit(0);
+    check(e > 0, "CLONE_NEWCGROUP clone succeeds");
+    if (e > 0) {
+        st = 0;
+        check(waitpid(e, &st, 0) == e && WIFEXITED(st) &&
+              WEXITSTATUS(st) == 0, "CLONE_NEWCGROUP child exits clean");
+    }
 
     errno = 0;
     e = syscall(SYS_clone, CLONE_VM | CLONE_FS | 0x20000 /*CLONE_NEWNS*/,
