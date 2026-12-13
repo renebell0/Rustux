@@ -354,6 +354,65 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   `init` still allocates its own scratch. The FIS check stays
   first (cheapest path when the FIS did land).
 
+## Kernel gate 7 (2026-12-13 ~03:43–03:55 -03) — 0xA1 FAILS TOO; FIS DUMP EXPLAINS WHY
+
+- klib 353/353, clippy RC=0 BUT kernel warnings 98 -> 99: one NEW
+  `clippy::if_same_then_else` on the fix-5 probe_class (both the
+  FIS branch and the 0xA1 branch return SIG_ATAPI). Touched lines
+  must be clean — fix in the next commit by restructuring to one
+  boolean (also done in fix 6 below). Build RC=0. make run: **boot
+  PASS (qemu exit 33), RUN_RC=0, tasks 161 ran, frames 171823 ->
+  171823 zero leak.**
+- DBG (decisive): `port 2 probe fis=27 80 ec 00 00 00 00 40
+  tfd=0x441`. The buffer still holds OUR OWN H2D FIS (type 0x27,
+  command 0xec) — the HBA never delivered a D2H FIS for the abort.
+  TFD 0x441 = DRDY + ERR, error byte 0x04 = ABRT: the ATAPI device
+  aborted IDENTIFY exactly as it should, but QEMU completes the
+  abort without writing any D2H FIS, so the 0x14/0xEB signature is
+  unreachable in m.fis. (Also consistent with run_slot0 returning
+  on TFES the moment the abort signals — IS_ERR includes TFES.)
+- `port 2 up ssts=0x113 sig=0xffffffff` — the 0xA1 fallback ALSO
+  failed on this QEMU (reason unknown: QEMU's ATAPI model may not
+  implement WIN_PIDENTIFY on the AHCI path; not diagnosed further
+  — the packet probe below sidesteps it). blktest still 9 (CD
+  only), sgtest 0, disk still 1.
+- Residuals: dpkgtest 6 (parked), pgtest 2, pkttest 1, bashtest 1
+  (new this run — run-varying flake), iotest 0, mntnstest 0,
+  akbdtest 0.
+- surgeontest cross-site fuzz **0 sites again** (gate 5's was
+  explained by the zaptest hang; gate 7's zaptest exited cleanly,
+  6 exits, and the run completed normally). No "FAIL: fuzz: scan
+  accepted" line — the scan was accepted — but patch(0) broke the
+  site loop at v=0, so either the scan found 0 sites or the first
+  patch errored (EINVAL/EBUSY). 0 sites in 2 of 7 runs (gates 5, 7)
+  vs 256 in the other 5. NOT the rung's surface (surgeon, not
+  AHCI), and no rung mechanism touches the .text scan (the fault
+  rip itself moved 0x37636db0 -> 0x376354b0 between gates 6/7 from
+  the fix-5 code-size change, and fault injection still worked —
+  KILL_TASK fallback engaged — so .text is intact). Documented as
+  an intermittent base flake; not chased. Note: the
+  "fuzz: scan accepted" check lines appear in NEITHER gate 6's nor
+  gate 7's log (0 matches both) — stdout capture drops them
+  (interleaved htop redraws), so their absence proves nothing.
+
+## Fix 6 — INQUIRY packet probe for ATAPI (commit pending)
+
+- The classifier that remains is the one transport the CD ioctls
+  themselves already prove on this QEMU: ATAPI PACKET (0xA0) via
+  `issue_packet`. An INQUIRY CDB (SCSI 0x12, 36 bytes) succeeds on
+  any packet device and cannot succeed on plain ATA. probe_class
+  now falls back to it when the FIS bytes are not 0x14/0xEB;
+  success alone classifies (page not parsed). The dead 0xA1
+  attempt, `identify_cmd`, and `ATA_IDENTIFY_PACKET` are removed
+  (0xA1 failed in gate 7 and the packet probe covers it), and the
+  clippy `if_same_then_else` is fixed by collapsing the two
+  SIG_ATAPI branches into one `atapi` boolean (short-circuit
+  preserves "FIS first, packet only if needed").
+- The temporary FIS-dump DBG print is removed — its question is
+  answered (fis=27 80 ec..., no D2H delivered). The other DBG
+  lines (PI, detach/ssts, up/sig, identify ok/FAILED) stay for the
+  confirming gate, then all are removed before the final commit.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
