@@ -84,6 +84,41 @@
   cargo clippy --target x86_64-unknown-uefi, make build, make run
   (boot PASS exit 33, evtest exit(0), frames X -> X, residuals).
 
+## Resume attempt 2026-12-12 ~23:07 -03 -> 2026-12-13 ~02:13 -03 (BLOCKED: build lock, 3 attempts exhausted)
+- State re-verified at resume: HEAD a0416b39, branch
+  rung/evdev-conformance, tree clean, merge-base == upstream/main
+  == fork/main == 03994eb; linux-ref EXTRAVERSION -rc3.
+- Env: VM restarted ~23:04 -03; apt reinstall (qemu/mtools/ovmf)
+  finished ~02:09 -03, all three verified present.
+- Docs re-verified, no gaps: HANDOVER §run-591, cve-matrix row,
+  README milestone (843 CVEs) all present; ledger regenerated
+  (`python3 tools/cve-ledger.py` -> 843 CVEs, no diff; the grep
+  count 844 is a pre-existing truncation artifact
+  "CVE-2026-996…" in an xattr-family cell, not this rung).
+- MEMORY-JANITOR cycle 1 ran ~02:07 -03: flushed cache
+  (buff/cache 2837 -> 356 MB) but the python process was OOM-killed
+  by the sandbox cgroup at 2560 MB (shared limit ~6.1 GB); the
+  flush itself held. No further cycles run (no slot ever acquired).
+- Build-lock acquire log (run-591, 3600 s each, fair queue, never
+  bypassed): attempt 1 ~02:08-03:08 UTC TIMEOUT ("RAM 3468 MB,
+  2 permisos ocupados"); attempt 2 ~03:08-04:08 UTC TIMEOUT
+  ("RAM 4030 MB, 2 permisos ocupados"); attempt 3 launched
+  ~04:10 UTC, killed by a second runtime restart ~04:12 with no
+  confirmed result (no slot held at interruption — verified via
+  status + no `acquire run-591` process alive), relaunched
+  ~04:12-05:12 UTC TIMEOUT ("RAM 5582 MB, 2 permisos ocupados").
+  Slot holders observed across the wait: run-613, seq-buf,
+  cve-ledger-validation (held slot 1 02:08-~04:03, ~1h55m),
+  run-611, run-610, rbtree, run-612, ahci-conformance,
+  migration-hardening. At one point (~03:24) slot 2 freed but
+  RAM was 1213 MB (< 1500 MB slot-1 floor) and run-611 grabbed
+  it before the next 15 s acquire cycle. No slot was ever held
+  by run-591, so nothing to release.
+- Kernel gate NEVER RAN (klib/clippy/build/make run all unrun).
+  No bundle, no PR draft. Worktree still clean at a0416b39 on
+  base 03994eb (verified 05:13 UTC). STOPPED per task rule after
+  3 attempts; awaiting coordinator decision (re-queue vs other).
+
 ## Ledger
 - Regenerated after rebase: 843 unique CVEs (842 + CVE-2026-143398 NEW).
 - README counts updated to 843 (both the flat-ledger line, which
