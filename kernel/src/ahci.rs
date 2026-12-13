@@ -525,6 +525,39 @@ fn identify(p: usize, m: &PortMem) -> Option<u64> {
     klib::ahci_parse::parse_identify(&page)
 }
 
+/// Classify a port whose PxSIG is unreadable (0xffffffff after an
+/// HBA reset): IDENTIFY answers on ATA; on ATAPI it aborts and the
+/// error D2H FIS carries the 0x14/0xEB taskfile signature in its LBA
+/// mid/high bytes (FIS bytes 5,6 — libata `ata_dev_classify`,
+/// libata-core.c:1072). Returns SIG_ATA, SIG_ATAPI, or 0xffffffff
+/// when neither answers. The probe scratch is freed (after a
+/// detach, like the other failure paths); the caller's store path
+/// allocates its own and re-runs IDENTIFY, which is idempotent.
+fn probe_class(p: usize, s64a: bool) -> u32 {
+    let Some(m) = PortMem::alloc(s64a) else {
+        return 0xffff_ffff;
+    };
+    let r = if identify(p, &m).is_some() {
+        SIG_ATA
+    } else {
+        // SAFETY: m.fis is our frame; a failed command leaves the
+        // error D2H FIS there (zeroed when no FIS arrived at all).
+        let (lbam, lbah) = unsafe {
+            let f = phys_ptr(m.fis);
+            (*f.add(5), *f.add(6))
+        };
+        if lbam == 0x14 && lbah == 0xeb {
+            SIG_ATAPI
+        } else {
+            0xffff_ffff
+        }
+    };
+    if port_detach(p) {
+        m.free();
+    }
+    r
+}
+
 /// Probe the controller and fill the disk table. Returns the disk
 /// count. `is_mmio` must confirm the ABAR is device memory.
 pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
@@ -625,14 +658,23 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
             }
             core::hint::spin_loop();
         }
-        let sig = r32(port_reg(p, PXSIG));
+        let mut sig = r32(port_reg(p, PXSIG));
+        if ssts & 0xf != 3 {
+            continue; // no device, or link not established
+        }
+        if sig != SIG_ATA && sig != SIG_ATAPI {
+            // Unknown signature (0xffffffff after an HBA reset — the
+            // HBA only fills PxSIG from the first D2H FIS, and the
+            // TFD wait above doesn't guarantee it landed; gate 5
+            // still read 0xffffffff). Resolve it by command probe
+            // instead (libata ata_dev_classify, libata-core.c:1072:
+            // taskfile LBA mid/high — 0x14/0xEB is ATAPI).
+            sig = probe_class(p, s64a);
+        }
         crate::log::printk(format_args!(
             "rustux: ahci: DBG port {} up ssts={:#x} sig={:#x}",
             p, ssts, sig
         ));
-        if ssts & 0xf != 3 {
-            continue; // no device, or link not established
-        }
         if sig == SIG_ATAPI {
             // Allocate once during init so the frames sit inside the
             // boot leak-check baseline, only publishing ATAPI_PORT if
