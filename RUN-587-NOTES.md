@@ -413,6 +413,43 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   lines (PI, detach/ssts, up/sig, identify ok/FAILED) stay for the
   confirming gate, then all are removed before the final commit.
 
+## Kernel gate 8 (2026-12-13 ~03:58–04:16 -03) — OWN SURFACE GREEN; RUN HALTED IN THE SURGEON FUZZ
+
+- klib 353/353, clippy RC=0 (kernel warnings back to 98 — the
+  `if_same_then_else` is gone; zero ahci.rs warnings), build RC=0.
+  Boot PASS. DBG: `port 0 up sig=0x101 identify ok secs=393216`,
+  **`port 2 up ssts=0x113 sig=0xeb140101`** — the INQUIRY packet
+  probe classified the CD as ATAPI. `ahci: 1 disk(s)`.
+- **blktest: 0 failures. sgtest: 0 failures.** Every CD ioctl now
+  passes (LOCKDOOR 1/0, READTOCHDR, READTOCENTRY track1/leadout,
+  READMODE1, PVD CD001, TOCENTRY EFAULT) plus the whole rung sda
+  section and HDIO_GET_IDENTITY. The rung's own surface is fully
+  green; base behavior (disk + CD, as on 03994eb) is restored.
+- BUT **RUN_RC=124 — the run halted at guest 104.01s** before the
+  summary: `surgeon: kernel fault #GP task=surgeontest
+  rip=0x3751808f ... UNSURVIVABLE (NoTask) -- halting`, then
+  `cpu: EXCEPTION #GP ... halting`. No `tasks: N ran`, no frames
+  line, no qemu exit 33 — the leak check for this run is missing
+  (gates 6/7 both showed zero leak). Residuals before the halt:
+  pgtest 3, dpkgtest 2 (varies 2–6 across gates — flake).
+- Halt analysis (not the rung): the faulting insn is
+  `4c 8b 24 08` (a real load, not the deliberate `c7 00 ef be ad
+  de` deadbeef store — that one sits at runtime 0x37637db0 in
+  gate 8). At 103.9s dozens of surgeontest storm children were
+  exiting(0) — the cross-site fuzz was mid-loop, NOPing one .text
+  store at a time. Mapping the fault rip through the unique
+  deadbeef store (file VA 0x140124db0): the halt lands at file VA
+  0x14000508f, offset 0x408f in .text — core page-table code that
+  walks entries and clears them (`movq $0x0,(%rax,%rcx,1)` is the
+  very next store at 0x140005099). The fuzz elided a load-bearing
+  store in the MM page-table path; the ensuing wild load faulted
+  with no task context (NoTask), which the surgeon cannot survive
+  → halt. No AHCI code runs during the fuzz storm (fork/pipe/mmap/
+  open only), and the fault address is in early core .text, not in
+  the rung's code. A base fuzz hazard, 1 of 8 runs; documented, not
+  chased. Gate 9 (after DBG removal) must produce the complete
+  green run for the bundle.
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
