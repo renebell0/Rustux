@@ -765,7 +765,15 @@ enum FdKind {
     /// reads and stats see one consistent image even if the task
     /// it describes exits before the last read. `mode` carries the
     /// proc inode's st_mode (0400 for slabinfo/fdinfo, else 0444)
-    /// so fstat on the fd matches the path stat like Linux.
+    /// so fstat on the fd matches the path stat like Linux. `sys`
+    /// names a writable /proc/sys/kernel leaf (hostname/domainname)
+    /// or None — a live sysctl OFD: writes apply to the opener's
+    /// UTS namespace (upstream proc_dostring) and refresh the
+    /// snapshot, so a same-fd read after lseek(0) sees the new
+    /// value; every other proc file keeps sys=None and writes
+    /// EBADF. Cross-fd staleness stays snapshot semantics (see
+    /// run-612 HANDOVER): a fd opened before a write keeps the old
+    /// image, like every other proc snapshot here.
     Proc {
         buf: u64,
         len: usize,
@@ -776,6 +784,7 @@ enum FdKind {
         /// init-userns identity map is fixed and no user namespace
         /// exists to write a map into.
         werr: u64,
+        sys: Option<&'static [u8]>,
     },
     /// /proc/<pid>/mem — a live seekable window into the target
     /// task's address space, NOT a snapshot: reads/writes translate
@@ -4872,6 +4881,76 @@ fn utstab_release(i: u8) {
     if tb.users == 0 {
         *tb = UTS_EMPTY;
     }
+}
+
+/// The CALLER's live UTS names (node + domain with lengths) —
+///
+/// the /proc/sys/kernel/{hostname,domainname} render side. Falls
+/// back to the pinned boot slot when there is no current task
+/// (early boot); the snapshot is taken at open, so the opener's
+/// namespace is what the file shows.
+fn uts_cur_names() -> ([u8; 64], usize, [u8; 64], usize) {
+    match cur_mut() {
+        Some(t) => {
+            let tb = utst(t);
+            (tb.node, tb.nlen as usize, tb.domain, tb.dlen as usize)
+        }
+        None => {
+            let i = uts_root();
+            let ts = unsafe { &*core::ptr::addr_of!(UTSTABS) };
+            let tb = &ts[i as usize];
+            (tb.node, tb.nlen as usize, tb.domain, tb.dlen as usize)
+        }
+    }
+}
+
+/// Apply one proc_dostring write (upstream kernel/sysctl.c
+/// _proc_do_string, write side) to the CALLER's UTS namespace
+/// field: `name` is b"hostname" or b"domainname", `input` the
+/// user bytes of one write() call. Returns the count the write
+/// reports (consumed input bytes, like write(2)) or a negative
+/// errno. Semantics, verified against upstream source (see
+/// run-612 record notes — the host's ro /proc/sys mount made a
+/// live recording impossible): scan to the first NUL or '\n'
+/// (the value stops there, the rest is ignored); truncate to 64
+/// chars (maxlen 65, no EINVAL); an empty write is a no-op
+/// success returning 0; the OFD position is ignored (the whole
+/// value is replaced, like upstream's string sysctls). The gate
+/// is the collapsed CAP_SYS_ADMIN proxy (uid == 0), the same one
+/// sys_sethostname uses; needs_validation: upstream's
+/// sysctl_writes_strict handling of a non-zero-position write
+/// (warn-and-ignore vs replace) was not observable on this host.
+fn uts_sys_write(name: &[u8], input: &[u8], total: usize) -> i64 {
+    const EPERM_: i64 = -1;
+    const EINVAL_: i64 = -22;
+    if cur_mut().is_some_and(|t| t.uid != 0) {
+        return EPERM_;
+    }
+    let Some(t) = cur_mut() else {
+        return EINVAL_;
+    };
+    if input.is_empty() {
+        return 0;
+    }
+    let mut len = 0usize;
+    while len < input.len() && input[len] != 0 && input[len] != b'\n' {
+        len += 1;
+    }
+    if len > 64 {
+        len = 64;
+    }
+    let tb = utst(t);
+    let (dst, dstlen) = if name == b"hostname" {
+        (&mut tb.node, &mut tb.nlen)
+    } else {
+        (&mut tb.domain, &mut tb.dlen)
+    };
+    dst[..64].fill(0);
+    dst[..len].copy_from_slice(&input[..len]);
+    *dstlen = len as u8;
+    // write(2) reports the consumed input bytes, not the stored
+    // prefix — the caller passes the full count as `total`.
+    total as i64
 }
 
 /// sysvipc/mqueue namespace table — CLONE_NEWIPC. Identity-only
@@ -30840,6 +30919,8 @@ pub fn nt_dir_next(
     dir_add(dpath, &mut names, &mut n, b"proc/thread-self");
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
+    dir_add(dpath, &mut names, &mut n, b"proc/sys");
+    dir_add(dpath, &mut names, &mut n, b"proc/sys/kernel");
     dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
         for (name, _) in crate::cpio::entries(arc) {
@@ -32460,6 +32541,64 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
 /// write(fd, buf, len) for non-console fds — pipes only; everything
 /// else (initrd files are read-only, dirs, stdin, read-end) is EBADF.
 /// Blocks when the ring can't take the write atomically.
+/// Apply one proc_dostring write to a writable /proc/sys/kernel
+/// OFD (hostname/domainname): validate the user range, apply to
+/// the caller's UTS namespace, refresh the snapshot frame so a
+/// same-fd read after lseek(0) sees the new value. `pos_adv`
+/// true (write(2)) advances the OFD position by the consumed
+/// count like upstream's *ppos += *lenp; false (pwrite(2))
+/// leaves it alone. Returns the consumed count or a negative
+/// errno. The fixed uname strings never reach here writable
+/// (the proc arm's EROFS wall); a forged fd still answers EROFS.
+fn proc_sys_apply(
+    o: &mut OpenFile,
+    kbuf: u64,
+    name: &'static [u8],
+    buf: u64,
+    len: u64,
+    pos_adv: bool,
+) -> u64 {
+    const EROFS_: u64 = (-30i64) as u64;
+    if o.accmode == 0 {
+        return EBADF; // O_RDONLY
+    }
+    if name != b"hostname" && name != b"domainname" {
+        return EROFS_;
+    }
+    // An empty write is a no-op success (upstream !*lenp) — no
+    // grow, no validation, no snapshot refresh.
+    if len == 0 {
+        return 0;
+    }
+    if !range_ok(buf, len) {
+        return EFAULT;
+    }
+    // Only the first 65 bytes can affect the stored value (scan
+    // stops at NUL/'\n', store caps at 64); the full count is
+    // still the consumed total upstream reports.
+    let take = (len as usize).min(65);
+    let mut prefix = [0u8; 65];
+    // SAFETY: range_ok proved [buf, buf+len) readable; take <= len.
+    unsafe {
+        core::ptr::copy_nonoverlapping(buf as *const u8, prefix.as_mut_ptr(), take);
+    }
+    let r = uts_sys_write(name, &prefix[..take], len as usize);
+    if r < 0 {
+        return r as u64;
+    }
+    let dst = unsafe { core::slice::from_raw_parts_mut(crate::mm::pmap(kbuf) as *mut u8, 4096) };
+    let mut s = klib::seqbuf::SeqBuf::new(dst);
+    proc_fill(&ProcEnt::SysKernel(name), &mut s);
+    let nlen = s.used();
+    if let FdKind::Proc { len: dlen, .. } = &mut o.kind {
+        *dlen = nlen;
+    }
+    if pos_adv {
+        o.pos += r as usize;
+    }
+    r as u64
+}
+
 pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
@@ -32483,6 +32622,20 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         }
         if *werr != 0 {
             return *werr;
+        }
+        // Writable /proc/sys/kernel OFD (hostname/domainname) — the
+        // proc_dostring write side. Every other Proc OFD has sys=None
+        // and falls through to the EBADF tail below.
+        let sys = match &o.kind {
+            FdKind::Proc {
+                buf: kbuf,
+                sys: Some(name),
+                ..
+            } => Some((*kbuf, *name)),
+            _ => None,
+        };
+        if let Some((kbuf, name)) = sys {
+            return proc_sys_apply(o, kbuf, name, buf, len, true);
         }
         return EBADF;
     }
@@ -33353,6 +33506,16 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // Same for the sysvipc tables.
             st[2] = 1;
             st[3] = 0o100444;
+        } else if let ProcEnt::SysKernel(name) = pe {
+            // /proc/sys/kernel leaves: 0644 for the mutable pair,
+            // 0444 for the fixed uname strings; size 0 like every
+            // generated proc file.
+            st[2] = 1;
+            st[3] = if name == b"hostname" || name == b"domainname" {
+                0o100644
+            } else {
+                0o100444
+            };
         } else if matches!(
             pe,
             ProcEnt::SndTop(_) | ProcEnt::SndCardFile(..) | ProcEnt::SndSubFile(..)
@@ -34680,6 +34843,8 @@ fn is_file(p: &[u8]) -> bool {
         Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
             | Some(ProcEnt::IpcDir)
+            | Some(ProcEnt::SysDir)
+            | Some(ProcEnt::SysKDir)
             | Some(ProcEnt::SndDir)
             | Some(ProcEnt::SndCardDir(_))
             | Some(ProcEnt::SndPcmDir(..))
@@ -34711,6 +34876,8 @@ fn dir_exists(p: &[u8]) -> bool {
         || p == b"proc/self"
         || p == b"proc/net"
         || p == b"proc/sysvipc"
+        || p == b"proc/sys"
+        || p == b"proc/sys/kernel"
         || p == b"proc/thread-self"
         || p == b"proc/asound"
     {
@@ -34849,6 +35016,16 @@ enum ProcEnt {
     IpcDir,
     /// proc/sysvipc/<file> — a generated file from PROC_SFILES.
     IpcFile(&'static [u8]),
+    /// proc/sys — the sysctl pseudo-dir (only the kernel subdir
+    /// exists here; abi/debug/dev/fs/net/user/vm are unimplemented).
+    SysDir,
+    /// proc/sys/kernel — the sysctl kernel dir.
+    SysKDir,
+    /// proc/sys/kernel/<file> — a generated file from
+    /// PROC_SYSK_FILES. hostname/domainname are the caller's live
+    /// UTS namespace names (writable, 0644); ostype/osrelease/
+    /// version are the fixed uname strings (read-only, 0444).
+    SysKernel(&'static [u8]),
     /// proc/thread-self — the caller's own tid dir. Like proc/self
     /// it's a magic link, but scoped to the THREAD: upstream
     /// resolves it to /proc/<tgid>/task/<tid>, never the bare tgid
@@ -34895,6 +35072,21 @@ const PROC_NFILES: [&[u8]; 11] = [
 /// Synthetic files under /proc/sysvipc — the three SysV IPC
 /// object tables (msg queues, shm segments, sem sets), all real.
 const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
+
+/// Synthetic files under /proc/sys/kernel — upstream's
+/// kernel/sysctl.c kern_table subset with real backing here:
+/// hostname + domainname are the UTS namespace's mutable pair
+/// (proc_dostring, maxlen 65), ostype/osrelease/version the fixed
+/// uname strings. Every other upstream entry (hostname's ~150
+/// neighbours: panic, pid_max, random, ...) has no backing in
+/// Rustux and stays ENOENT.
+const PROC_SYSK_FILES: [&[u8]; 5] = [
+    b"hostname",
+    b"domainname",
+    b"ostype",
+    b"osrelease",
+    b"version",
+];
 
 /// Synthetic top-level files under /proc/asound.
 const PROC_AFILES: [&[u8]; 4] = [b"cards", b"pcm", b"devices", b"version"];
@@ -35022,6 +35214,22 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
             .iter()
             .find(|f| **f == leaf)
             .map(|f| ProcEnt::IpcFile(*f));
+    }
+    // /proc/sys — the sysctl tree; only the kernel subdir exists.
+    if rest == b"sys" {
+        return Some(ProcEnt::SysDir);
+    }
+    if rest == b"sys/kernel" {
+        return Some(ProcEnt::SysKDir);
+    }
+    if let Some(leaf) = rest.strip_prefix(b"sys/kernel/") {
+        if leaf.contains(&b'/') || leaf.is_empty() {
+            return None;
+        }
+        return PROC_SYSK_FILES
+            .iter()
+            .find(|f| **f == leaf)
+            .map(|f| ProcEnt::SysKernel(*f));
     }
     // /proc/asound — the ALSA tree: flat top files, cardN dirs,
     // pcm device dirs, sub0 dirs, and their leaf files. "asound"
@@ -37103,6 +37311,35 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             }
             _ => {}
         },
+        ProcEnt::SysKernel(name) => {
+            // /proc/sys/kernel/* — upstream kernel/sysctl.c
+            // kern_table, proc_dostring for the mutable pair. The
+            // render is the READER's (opener's) UTS namespace:
+            // hostname/domainname come from uts_cur_names, the
+            // fixed three mirror sys_uname's fields. The trailing
+            // '\n' is _proc_do_string's read side (appended iff
+            // the caller's buffer had room past the value); the
+            // snapshot model reproduces it exactly for sequential
+            // reads from pos 0 (see run-612 record notes).
+            match name {
+                b"hostname" | b"domainname" => {
+                    let (node, nlen, domain, dlen) = uts_cur_names();
+                    let v = if name == b"hostname" {
+                        &node[..nlen]
+                    } else {
+                        &domain[..dlen]
+                    };
+                    s.putmem(v);
+                    s.putc(b'\n');
+                }
+                // Fixed uname strings — same bytes sys_uname
+                // reports (sysname/release/version).
+                b"ostype" => s.puts(b"Rustux\n"),
+                b"osrelease" => s.puts(b"0.1.0\n"),
+                b"version" => s.puts(b"rustux kernel\n"),
+                _ => {}
+            }
+        },
         ProcEnt::SndTop(name) => {
             // /proc/asound top files — upstream sound/core/init.c
             // card_info_read, pcm.c snd_pcm_proc_read,
@@ -37542,6 +37779,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
         | ProcEnt::Ns(..)
         | ProcEnt::NetDir
         | ProcEnt::IpcDir
+        | ProcEnt::SysDir
+        | ProcEnt::SysKDir
         | ProcEnt::SndDir
         | ProcEnt::SndCardDir(_)
         | ProcEnt::SndPcmDir(..)
@@ -37645,16 +37884,32 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
     // files are 0400 upstream and slabinfo carries
     // SLABINFO_RIGHTS=0400; uid_map/gid_map/setgroups are 0644
     // upstream (host-verified) so an O_WRONLY open can reach the
-    // write handler; everything else is the usual 0444.
-    let (mode, werr): (u32, u64) = match ent {
-        ProcEnt::TaskFdi(..) => (0o100400, 0),
-        ProcEnt::Global(gi) if PROC_GFILES[gi] == &b"slabinfo"[..] => (0o100400, 0),
+    // write handler; sysctl strings are 0644 upstream (writable
+    // by root) and the fixed uname strings 0444; everything else
+    // is the usual 0444.
+    let (mode, werr, sys): (u32, u64, Option<&'static [u8]>) = match ent {
+        ProcEnt::TaskFdi(..) => (0o100400, 0, None),
+        ProcEnt::Global(gi) if PROC_GFILES[gi] == &b"slabinfo"[..] => (0o100400, 0, None),
         ProcEnt::Task(_, b"uid_map" | b"gid_map" | b"setgroups") => {
-            (0o100644, (-1i64) as u64)
+            (0o100644, (-1i64) as u64, None)
         }
-        _ => (0o100444, 0),
+        ProcEnt::SysKernel(name) => {
+            let mode = if name == b"hostname" || name == b"domainname" {
+                0o100644
+            } else {
+                0o100444
+            };
+            (mode, 0, Some(name))
+        }
+        _ => (0o100444, 0, None),
     };
-    Some(FdKind::Proc { buf, len, mode, werr })
+    Some(FdKind::Proc {
+        buf,
+        len,
+        mode,
+        werr,
+        sys,
+    })
 }
 
 /// The name a proc link resolves to — exe's "/"+image, cwd/root's
@@ -39492,6 +39747,8 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // identity-map trio (uid_map/gid_map/setgroups) rides the
         // same exemption: their O_WRONLY open must reach the proc
         // arm's EPERM handler, not die here with EROFS.
+        // /proc/sys/kernel/{hostname,domainname} are the other
+        // writable proc leaves (run-612) — same carve-out.
         && !matches!(
             proc_parse(path),
             Some(ProcEnt::Task(_, leaf))
@@ -39499,6 +39756,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                     || leaf == b"uid_map"
                     || leaf == b"gid_map"
                     || leaf == b"setgroups"
+        )
+        && !matches!(
+            proc_parse(path),
+            Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
         )
     {
         return EROFS;
@@ -39761,6 +40022,8 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         None | Some(ProcEnt::TaskDir)
             | Some(ProcEnt::NetDir)
             | Some(ProcEnt::IpcDir)
+            | Some(ProcEnt::SysDir)
+            | Some(ProcEnt::SysKDir)
             | Some(ProcEnt::SndDir)
             | Some(ProcEnt::SndCardDir(_))
             | Some(ProcEnt::SndPcmDir(..))
@@ -39776,16 +40039,34 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // EACCES'd every foreign opener before this line) — plus the
         // three identity-map files, whose O_WRONLY open must reach
         // the write handler (EPERM on the fixed init-userns map)
-        // instead of dying here with EROFS.
+        // instead of dying here with EROFS, and the two writable
+        // sysctl leaves (run-612).
         let proc_writable = matches!(
             proc_parse(path),
             Some(ProcEnt::Task(_, b"mem"))
                 | Some(ProcEnt::Task(_, b"uid_map"))
                 | Some(ProcEnt::Task(_, b"gid_map"))
                 | Some(ProcEnt::Task(_, b"setgroups"))
+                | Some(ProcEnt::SysKernel(b"hostname"))
+                | Some(ProcEnt::SysKernel(b"domainname"))
         );
         if writing && !proc_writable {
             return EROFS;
+        }
+        // /proc/sys/kernel/{hostname,domainname} are 0644 upstream
+        // — a non-root writable open is EACCES at open
+        // (inode_permission on the 0644 mode), not a write-time
+        // surprise. The generated-file arm does no DAC of its own,
+        // so the gate lives here; the write path re-checks uid==0
+        // (EPERM) for defence in depth.
+        if writing
+            && matches!(
+                proc_parse(path),
+                Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
+            )
+            && t.uid != 0
+        {
+            return (-13i64) as u64; // EACCES
         }
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
             return EEXIST;
@@ -42207,6 +42488,20 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     let Some(o) = ofd(t, fd) else { return EBADF };
     if o.accmode == 0 {
         return EBADF; // O_RDONLY — fmode check precedes kind checks
+    }
+    // pwrite on a writable sysctl OFD replaces the whole value
+    // like write (upstream string sysctls ignore the position);
+    // the OFD position is left alone.
+    let sys = match &o.kind {
+        FdKind::Proc {
+            buf: kbuf,
+            sys: Some(name),
+            ..
+        } => Some((*kbuf, *name)),
+        _ => None,
+    };
+    if let Some((kbuf, name)) = sys {
+        return proc_sys_apply(o, kbuf, name, buf, len, false);
     }
     match &o.kind {
         FdKind::File(_) => EBADF,
@@ -62967,6 +63262,8 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     dir_add(dpath, &mut names, &mut n, b"proc/net");
     dir_add(dpath, &mut names, &mut n, b"proc/sysvipc");
     dir_add(dpath, &mut names, &mut n, b"proc/asound");
+    dir_add(dpath, &mut names, &mut n, b"proc/sys");
+    dir_add(dpath, &mut names, &mut n, b"proc/sys/kernel");
     dir_add(dpath, &mut names, &mut n, b"proc/kmsg");
     // /proc enumeration — task slots can't be reaped mid-syscall, so
     // the pid set is stable across this pass. pidbuf backs the
@@ -63041,6 +63338,20 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         } else if rest == b"sysvipc" {
             // /proc/sysvipc — the PROC_SFILES leaves.
             for f in PROC_SFILES {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
+            }
+        } else if rest == b"sys" {
+            // /proc/sys — only the kernel subdir exists.
+            if n < names.len() {
+                names[n] = Some(b"kernel");
+                n += 1;
+            }
+        } else if rest == b"sys/kernel" {
+            // /proc/sys/kernel — the PROC_SYSK_FILES leaves.
+            for f in PROC_SYSK_FILES {
                 if n < names.len() {
                     names[n] = Some(f);
                     n += 1;
