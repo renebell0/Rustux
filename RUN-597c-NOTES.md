@@ -70,8 +70,15 @@
     o estado previo).
 
 ## Fix probable (si se confirma profundidad de stack)
+- CORRECCIÓN a la sospecha inicial: `Ext2Fs` NO mide ~8,5 KiB sino
+  **~33.044 B (~32,3 KiB)**: `cache: [Option<CacheEnt>; 8]` con
+  `CacheEnt { blk u64, dirty bool, used u64, data: [u8; 4096] }` =
+  4.120 B x 8 = 32.960 B + Super + io + clock + now. Los dos
+  `Ext2Fs` del self-test (fase 1 escritura + fase 2 rmdir/truncate)
+  suman ~64,5 KiB si LLVM no reutiliza sus slots, y eso explica el
+  delta de +57 KiB del frame de main (29,68 -> 85,63 KiB).
 - El frame de main creció +57 KiB por el bloque self-test ext2
-  (arrays `img` 4 KiB + `bad` 4 KiB + `fs` 8 KiB + Ext2Fs ~8,5 KiB x2
+  (arrays `img` 4 KiB + `bad` 4 KiB + `fs` 8 KiB + Ext2Fs ~32,3 KiB x2
   y el buffer de args de kprintln en rsp+0x3460). La base ya tenía
   el bloque de lectura (16 KiB); el rung añadió el bloque de
   escritura fase 1 + fase 2. Mover esos arrays a statics (como
