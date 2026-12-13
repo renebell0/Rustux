@@ -183,7 +183,9 @@ fn cstrlen(b: &[u8]) -> usize {
 /// pass. `S` is a byte slice containing a NUL (read like `const char *`);
 /// `P` is the %p arg — already a pool offset (C prints `p - data_base`).
 /// `Null` is a NULL pointer argument: %s renders "(null)" (upstream's
-/// check_pointer_msg), other conversions read it as zero.
+/// check_pointer_msg), other conversions read it as zero. Never
+/// constructed by the wrappers (no wrapper passes a NULL arg); kept
+/// so the Arg model covers the check_pointer_msg case.
 #[derive(Clone, Copy)]
 enum Arg<'a> {
     I(i64),
@@ -191,6 +193,7 @@ enum Arg<'a> {
     C(i64),
     S(&'a [u8]),
     P(u64),
+    #[allow(dead_code)]
     Null,
 }
 
@@ -781,10 +784,10 @@ fn seq_buf_path(s: &mut SeqBuf, path: &[u8], esc: &[u8]) -> i64 {
         // d_path() writes into the tail; mangle works on the tail
         // slice with offsets relative to it.
         let tail = &mut s.buf[off..off + size];
-        if let Some(p) = d_path_model(tail, path) {
-            if let Some(end) = seq_mangle_path(tail, 0, p, esc) {
-                res = end as i64;
-            }
+        if let Some(p) = d_path_model(tail, path)
+            && let Some(end) = seq_mangle_path(tail, 0, p, esc)
+        {
+            res = end as i64;
         }
     }
     seq_buf_commit(s, res);
@@ -975,9 +978,9 @@ fn bin_emit_u64(one: &mut [u8], o: &mut usize, cap: usize, mut v: u64) {
 /// from omitted). Returns the length written (excluding the NUL).
 /// Copy fmt[from..to] into `one` at `o` (bounded by `cap`).
 fn bin_copy(one: &mut [u8], o: &mut usize, cap: usize, fmt: &[u8], from: usize, to: usize) {
-    for i in from..to {
+    for &b in &fmt[from..to] {
         if *o < cap {
-            one[*o] = fmt[i];
+            one[*o] = b;
             *o += 1;
         }
     }
@@ -1028,11 +1031,17 @@ fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) 
 /// promoted int.
 fn bin_save_small(cur: &mut usize, bin: &mut [u32], val: i64, n: usize) {
     let cap = bin.len() * 4;
-    *cur = (*cur + n - 1) / n * n; // align to n
+    *cur = (*cur).div_ceil(n) * n; // align to n
     if *cur + n <= cap {
         for i in 0..n {
             let off = *cur + i;
-            bin[off / 4] |= ((val as u64 >> (8 * i)) as u32 & 0xff) << (8 * (off % 4));
+            let shift = 8 * (off % 4);
+            let byte = ((val as u64 >> (8 * i)) as u32) & 0xff;
+            // Overwrite the byte lane: the C side assigns (*str)[i],
+            // so stale bits from an earlier encoding of a reused
+            // buffer must not survive (|= kept them and corrupted
+            // later encodings at the same offsets).
+            bin[off / 4] = (bin[off / 4] & !(0xffu32 << shift)) | (byte << shift);
         }
     }
     *cur += n;
@@ -1042,7 +1051,7 @@ fn bin_save_small(cur: &mut usize, bin: &mut [u32], val: i64, n: usize) {
 /// low word then the high word when they fit, always advance.
 fn bin_save_8(cur: &mut usize, bin: &mut [u32], val: u64) {
     let cap = bin.len() * 4;
-    *cur = (*cur + 3) / 4 * 4; // align to u32
+    *cur = (*cur).div_ceil(4) * 4; // align to u32
     if *cur + 8 <= cap {
         bin[*cur / 4] = val as u32;
         bin[*cur / 4 + 1] = (val >> 32) as u32;
@@ -1054,7 +1063,7 @@ fn bin_save_8(cur: &mut usize, bin: &mut [u32], val: u64) {
 /// read the low bytes (missing bytes past the end read as 0 — the
 /// sbyte model), always advance. Returns the zero-extended bits.
 fn bin_get_small(cur: &mut usize, binary: &[u32], n: usize) -> u64 {
-    *cur = (*cur + n - 1) / n * n; // align to n
+    *cur = (*cur).div_ceil(n) * n; // align to n
     let mut v = 0u64;
     for i in 0..n {
         v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
@@ -1066,7 +1075,7 @@ fn bin_get_small(cur: &mut usize, binary: &[u32], n: usize) -> u64 {
 /// get_arg() for an 8-byte value: align the cursor to u32, read the
 /// low word then the high word, always advance.
 fn bin_get_8(cur: &mut usize, binary: &[u32]) -> u64 {
-    *cur = (*cur + 3) / 4 * 4; // align to u32
+    *cur = (*cur).div_ceil(4) * 4; // align to u32
     let mut v = 0u64;
     for i in 0..8 {
         v |= (bin_byte(binary, *cur + i) as u64) << (8 * i);
@@ -1136,17 +1145,25 @@ fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
             BinVKind::Str => {
                 // check_pointer_msg: NULL -> "(null)".
                 let s: &[u8] = match args.get(ai) {
-                    Some(Arg::S(s)) => *s,
+                    Some(Arg::S(s)) => s,
                     Some(Arg::Null) => b"(null)",
                     _ => &[],
                 };
                 ai += 1;
                 let len = cstrlen(s) + 1;
                 if cur + len < bin.len() * 4 {
-                    for i in 0..len {
+                    for (i, b) in s
+                        .iter()
+                        .take(len - 1)
+                        .copied()
+                        .chain(std::iter::once(0u8))
+                        .enumerate()
+                    {
                         let off = cur + i;
-                        let b = if i < len - 1 { s[i] } else { 0 };
-                        bin[off / 4] |= (b as u32) << (8 * (off % 4));
+                        let shift = 8 * (off % 4);
+                        // Overwrite the byte lane, like the C memcpy:
+                        // no stale bits from an earlier encoding.
+                        bin[off / 4] = (bin[off / 4] & !(0xffu32 << shift)) | ((b as u32) << shift);
                     }
                 }
                 cur += len;
@@ -1315,10 +1332,8 @@ fn cstrlen_bin(binary: &[u32], off: usize) -> usize {
 /// C shim does not clamp; klib's fmt.rs does — see its own copy).
 fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, i64) {
     let mut left = false;
-    for i in sp.start + 1..sp.f_end {
-        if fmt[i] == b'-' {
-            left = true;
-        }
+    if fmt[sp.start + 1..sp.f_end].contains(&b'-') {
+        left = true;
     }
     let mut w: i64;
     if sp.width_star {
@@ -1329,22 +1344,21 @@ fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, 
         }
     } else {
         w = 0;
-        for i in sp.f_end..sp.w_end {
-            w = w * 10 + (fmt[i] - b'0') as i64;
+        for &d in &fmt[sp.f_end..sp.w_end] {
+            w = w * 10 + (d - b'0') as i64;
         }
     }
-    let pr: i64;
-    if sp.prec_star {
-        pr = prec;
+    let pr: i64 = if sp.prec_star {
+        prec
     } else if sp.p_end > sp.w_end {
         let mut p = 0i64;
-        for i in sp.w_end + 1..sp.p_end {
-            p = p * 10 + (fmt[i] - b'0') as i64;
+        for &d in &fmt[sp.w_end + 1..sp.p_end] {
+            p = p * 10 + (d - b'0') as i64;
         }
-        pr = p;
+        p
     } else {
-        pr = -1;
-    }
+        -1
+    };
     (left, w, pr)
 }
 

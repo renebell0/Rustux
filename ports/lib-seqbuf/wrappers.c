@@ -447,34 +447,34 @@ static int do_bprintf(unsigned int fidx, uint64_t a, uint64_t b, size_t soff)
 
 	switch (fidx % 12) {
 	case 0:
-		words = vbin_printf(binbuf, BINW, "x=%d y=%u",
+		words = bprintf(binbuf, BINW, "x=%d y=%u",
 				    (int)a, (unsigned)b);
 		break;
 	case 1:
-		words = vbin_printf(binbuf, BINW, "s=%s n=%x",
+		words = bprintf(binbuf, BINW, "s=%s n=%x",
 				    strpool + soff, (unsigned)b);
 		break;
 	case 2:
-		words = vbin_printf(binbuf, BINW, "%5d|%-8x|%c", (int)a,
+		words = bprintf(binbuf, BINW, "%5d|%-8x|%c", (int)a,
 				    (unsigned)b, (int)(a & 0x7f));
 		break;
 	case 3:
 		/* `*` precision in [-5, 39]: negatives exercise the
 		 * mini-printer's "omitted" rule on both sides. */
-		words = vbin_printf(binbuf, BINW, "%.3s:%.*s",
+		words = bprintf(binbuf, BINW, "%.3s:%.*s",
 				    strpool + soff, (int)((b % 45) - 5),
 				    strpool + soff);
 		break;
 	case 4:
-		words = vbin_printf(binbuf, BINW, "p=%p",
+		words = bprintf(binbuf, BINW, "p=%p",
 				    (void *)(data + (a % DSZ)));
 		break;
 	case 5:
-		words = vbin_printf(binbuf, BINW, "%08lx",
+		words = bprintf(binbuf, BINW, "%08lx",
 				    (unsigned long)(a | 1));
 		break;
 	case 6:
-		words = vbin_printf(binbuf, BINW, "%%done %04u",
+		words = bprintf(binbuf, BINW, "%%done %04u",
 				    (unsigned)(b % 10000));
 		break;
 	case 7:
@@ -482,23 +482,23 @@ static int do_bprintf(unsigned int fidx, uint64_t a, uint64_t b, size_t soff)
 		 * two mini-printers disagree on huge widths (the C shim
 		 * does not clamp to FIELD_WIDTH_MAX), so the harness
 		 * keeps `*` widths in [-20, 20] like do_printf() does. */
-		words = vbin_printf(binbuf, BINW, "%*d",
+		words = bprintf(binbuf, BINW, "%*d",
 				    (int)((b % 41) - 20), (int)a);
 		break;
 	case 8:
-		words = vbin_printf(binbuf, BINW, "%-+6i", (int)a);
+		words = bprintf(binbuf, BINW, "%-+6i", (int)a);
 		break;
 	case 9:
-		words = vbin_printf(binbuf, BINW, "%#x %#o",
+		words = bprintf(binbuf, BINW, "%#x %#o",
 				    (unsigned)a, (unsigned)b);
 		break;
 	case 10:
-		words = vbin_printf(binbuf, BINW, "%llu/%llx",
+		words = bprintf(binbuf, BINW, "%llu/%llx",
 				    (unsigned long long)a,
 				    (unsigned long long)b);
 		break;
 	default:
-		words = vbin_printf(binbuf, BINW, "%.8x:%-10.5s|",
+		words = bprintf(binbuf, BINW, "%.8x:%-10.5s|",
 				    (unsigned)b, strpool + soff);
 		break;
 	}
@@ -731,7 +731,7 @@ uint64_t wrap_seqbuf_bprintf(uint64_t seed, int64_t bsz_i, int64_t nops_i)
 			break;
 		case 4: {		/* encoder into a tiny buffer: the
 					 * would-be word count is the point */
-			int words = vbin_printf(binbuf, (size_t)((r >> 8) % 3),
+			int words = bprintf(binbuf, (size_t)((r >> 8) % 3),
 						"x=%d y=%u %s",
 						(int)(r >> 16),
 						(unsigned)(r >> 32),

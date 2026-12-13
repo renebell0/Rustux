@@ -452,50 +452,50 @@ int bstr_printf(char *buf, size_t size, const char *fmt, const u32 *bin_buf)
 		dst = (str < end) ? str : end;
 		switch (spec.vkind) {
 		case BIN_VI1:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(int)(signed char)bin_get_small(&args, 1));
 			break;
 		case BIN_VI2:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(int)(short)bin_get_small(&args, 2));
 			break;
 		case BIN_VI4:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(int)bin_get_small(&args, 4));
 			break;
 		case BIN_VI8:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(long long)bin_get_8(&args));
 			break;
 		case BIN_VU1:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(unsigned int)bin_get_small(&args, 1));
 			break;
 		case BIN_VU2:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(unsigned int)bin_get_small(&args, 2));
 			break;
 		case BIN_VU4:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(unsigned int)bin_get_small(&args, 4));
 			break;
 		case BIN_VU8:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(unsigned long long)bin_get_8(&args));
 			break;
 		case BIN_VCHAR:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(int)(char)bin_get_small(&args, 1));
 			break;
 		case BIN_VSTR: {
 			const char *str_arg = args;
 
 			args += strlen(str_arg) + 1;
-			ret = vsnprintf(dst, rem, one, str_arg);
+			ret = snprintf(dst, rem, one, str_arg);
 			break;
 		}
 		case BIN_VPTR:
-			ret = vsnprintf(dst, rem, one,
+			ret = snprintf(dst, rem, one,
 					(void *)(uintptr_t)bin_get_8(&args));
 			break;
 		default:

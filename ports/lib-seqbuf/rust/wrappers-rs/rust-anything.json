@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "/home/zorin/.wt-nvmsix/ports/lib-seqbuf",
+  "root": "/home/hatch/workspace/rustux-team/seq-buf/ports/lib-seqbuf",
   "unit": "wrappers.c",
   "language": "c",
   "kind": "c-abi",
