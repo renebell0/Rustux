@@ -83,11 +83,19 @@
   - Attempt 3 (~04:10–05:10 UTC): RUNNING (final allowed attempt per
     coordinator instruction; if it times out, report back with the
     acquire log and stop).
-  - Attempt 3 INTERRUPTED by a second runtime restart ~04:12 UTC
-    (~74 s in, no slot held, no acquire process survived — verified by
-    ps + lock status). Relaunched as attempt 3b ~04:12 UTC (fresh
-    3600 s): the attempt never ran to a conclusion, so this is a
-    relaunch of attempt 3, not a 4th attempt.
+  - Attempt 3b (~04:12–05:12 UTC, relaunch of attempt 3): TIMEOUT,
+    rc=1, "timeout sin slot (RAM 5737 MB, 2 permisos ocupados)" —
+    slot 1: ahci-conformance, slot 2: migration-hardening at expiry.
+    Slot churn during 3b: run-613 → run-612 → ahci-conformance (slot 1),
+    run-610 → migration-hardening (slot 2). Every freed slot was taken
+    within seconds by another waiting agent; the lock has no fair queue.
+- OUTCOME 2026-12-13 ~02:13 -03 (05:13 UTC): 3 attempts exhausted
+  (1 + 2 + 3b), NO SLOT OBTAINED. Kernel gate NOT RUN (klib, clippy,
+  build, make run all pending). No bundle, no PR draft. Per coordinator
+  instruction: STOP and report with the acquire log. Worktree state is
+  committed and clean at 9421ccc3 (docs only since 5fc4675c); branch
+  rung/e1000-conformance, base still 03994eb (re-verify before any
+  future gate — main may have advanced by then).
 - Slot holders seen during the wait: run-613, cve-ledger-validation,
   seq-buf, run-611, rbtree, run-610. RAM swung 416–5170 MB (two
   concurrent kernel rustc builds + Rogue AI experiments.py + QEMU runs).
