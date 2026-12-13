@@ -450,6 +450,55 @@ Base: upstream/main `03994eb` (rebased 2026-12-12 ~21:45 -03 from old base `021d
   chased. Gate 9 (after DBG removal) must produce the complete
   green run for the bundle.
 
+## Lock loss + re-acquire for gate 9 (2026-12-13 ~04:19–06:03 -03)
+
+- Slot 1 (held since ~02:00 -03) was reaped by the 2 h staleness
+  rule while gate 8's 900 s timeout + analysis ran: run-606 took
+  slot 1, run-609 slot 2. Lesson: a slot's mtime ages from the
+  acquire; a long gate + analysis can outlive it. Re-acquire
+  attempt 1 (~04:31 -03) was killed by another runtime restart
+  after ~12 min (no slot taken; /tmp wiped again — janitor script
+  recreated, toolchain re-verified: the os-intent replay restored
+  QEMU 8.2.2 / mtools / OVMF within ~2 min this time). Attempt 2
+  (~04:33–05:34 -03) timed out after 3600 s (RC=1, RAM 1861 MB at
+  timeout, both slots busy). Attempt 3 (~05:35–06:02 -03) SUCCEEDED
+  after ~27 min: slot 1, RAM 5361 MB. Queue turnover observed:
+  run-606, ptrace-opts, run-611, e1000-conformance, run-609 cycled
+  through both slots during the wait.
+
+## Kernel gate 9 (2026-12-13 ~06:03–06:17 -03) — SURFACE GREEN, BUT FRAMES LEAK (-157)
+
+- klib 353/353, clippy RC=0 (14/96/98, touched lines clean),
+  build RC=0. Boot PASS (qemu exit 33), RUN_RC=0, tasks 161 ran,
+  surgeontest 256 sites / 256 clean / 0 failures. **blktest: 0
+  failures. sgtest: 0 failures.** Only residual: dpkgtest 6
+  (parked flake).
+- BUT: **`frames 171823 -> 171666 after reap (LEAK)` — 157 frames
+  fewer at end than at baseline.** The leakprobe (only printed
+  when after != before; gates 6/7 printed none) shows everything
+  flat except `vf 50->58` (+8 vfiles, vb unchanged 16384):
+  shmfr/pipe/pf/tcp/aio/iop all 0->0, mmr=0, bal=0.
+- The `before` baseline is taken AFTER dev_init + smp::start
+  (main.rs ~2141), i.e. after AHCI init — so the rung's permanent
+  allocations (MEM[0], ATAPI_MEM, IDENTIFY pages) are INSIDE the
+  baseline and cannot be this leak, and the probe scratch is freed
+  during init. Gates 1, 3, 4b, 6, 7 all showed zero leak on
+  nearly identical code, so this is 1 leak in 9 runs — but 157
+  frames is too big to wave away without a second data point.
+- One correlation worth recording: gates 1–7 the CD ioctls FAILED
+  fast (ATAPI_PORT unset → atapi_cmd returns false before any
+  DMA); gates 8–9 they SUCCEED and run the full issue_packet path.
+  The +8 vfiles is close to the number of CD ioctl calls, but the
+  ioctl path uses pre-allocated ATAPI_MEM and allocates nothing
+  per call, so this is a lead, not a cause. The other anomaly in
+  gate 9: the guest clock advanced only 52.96 s for the same 161
+  tasks (vs 167–178 s in gates 6/7) — host contention from run-609
+  gating on slot 2 in parallel starved TCG, so timer-driven paths
+  ran on a different schedule.
+- Next: gate 10 on the same code. Zero leak there → gate 9 was a
+  one-off flake, documented. A repeat leak → investigate the
+  post-baseline allocators (vfiles +8 first).
+
 ## Kernel gate plan (once the lock lands)
 
 1. MEMORY-JANITOR pressure cycles immediately before the gate.
