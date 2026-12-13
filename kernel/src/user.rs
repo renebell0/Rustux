@@ -13731,10 +13731,13 @@ fn shm_fill_shmid_ds(slot: usize, buf: u64, compat: bool, compat64: bool) -> u64
     0
 }
 
-/// Highest live SysV shm slot index in the caller's ipc ns, 0
-/// when the namespace holds no segment — the IPC_INFO/SHM_INFO
-/// return value (host oracle: gapped table -> live max, empty
-/// ns -> 0). Anon (MAP_SHARED) segments never count: only sysv.
+/// Highest live SysV shm slot index in the caller's ipc ns —
+/// the IPC_INFO/SHM_INFO return value (upstream ipc_get_maxidx,
+/// ipc/util.h: -1 when the namespace holds no segment; msg/sem
+/// clamp to 0, shm does not — the run-611 oracle claim of 0 was
+/// wrong, corrected on the rebase onto main, where run-582
+/// already documents -1). Anon (MAP_SHARED) segments never
+/// count: only sysv.
 fn shm_highest_live() -> u64 {
     let ns = ipc_cur();
     let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
@@ -13743,7 +13746,7 @@ fn shm_highest_live() -> u64 {
         .filter(|(_, s)| s.as_ref().is_some_and(|s| s.sysv && !s.rmid && s.ns == ns))
         .map(|(i, _)| i as u64)
         .max()
-        .unwrap_or(0)
+        .map_or((-1i64) as u64, |i| i)
 }
 
 /// shmctl IPC_INFO (3): kernel uapi struct shminfo — FIVE longs,
@@ -13753,9 +13756,11 @@ fn shm_highest_live() -> u64 {
 /// kernel writes 0x1000 at both @16 and @24, i.e. shmmni/shmseg
 /// are full longs; i386 halves them, 20B) with this namespace's
 /// limits; return the highest live segment index.
-/// shmall is "no cap" here: Rustux has no SHMALL-style
-/// total-page ceiling (rung 76 owns the cap; run-560 audit) —
-/// ULONG_MAX is the honest statement, not a limit.
+/// shmall is the enforced cap: run-582 (SHMALL_PAGES = 65536)
+/// merged while this rung was in flight, so the old "no cap /
+/// ULONG_MAX" statement is stale — in Linux shmall IS the cap
+/// shmget enforces (ipc/shm.c newseg), and Rustux enforces
+/// SHMALL_PAGES the same way, so that is what IPC_INFO reports.
 fn shm_info_ret(buf: u64, compat: bool) -> u64 {
     const EFAULT_: u64 = EFAULT;
     let sz = if compat { 20u64 } else { 40u64 };
@@ -13769,13 +13774,13 @@ fn shm_info_ret(buf: u64, compat: bool) -> u64 {
         write_task_u32(t.pml4, buf + 4, 1);
         write_task_u32(t.pml4, buf + 8, MAX_SHM_SEGS as u32);
         write_task_u32(t.pml4, buf + 12, MAX_SHM_SEGS as u32);
-        write_task_u32(t.pml4, buf + 16, u32::MAX);
+        write_task_u32(t.pml4, buf + 16, SHMALL_PAGES as u32);
     } else {
         write_task_u64(t.pml4, buf, shmmax);
         write_task_u64(t.pml4, buf + 8, 1);
         write_task_u64(t.pml4, buf + 16, MAX_SHM_SEGS as u64);
         write_task_u64(t.pml4, buf + 24, MAX_SHM_SEGS as u64);
-        write_task_u64(t.pml4, buf + 32, u64::MAX);
+        write_task_u64(t.pml4, buf + 32, SHMALL_PAGES as u64);
     }
     shm_highest_live()
 }

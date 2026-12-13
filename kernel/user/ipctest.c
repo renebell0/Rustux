@@ -221,7 +221,7 @@ int main(void) {
         struct shminfo shi;
         hi_shm = syscall(31, 0, 3 /*IPC_INFO*/, &shi);
         check(hi_shm >= 0 && shi.shmmax == 16777216UL && shi.shmmin == 1
-              && shi.shmmni == 256 && shi.shmall == ~0UL);
+              && shi.shmmni == 256 && shi.shmall == 65536UL); // SHMALL cap (run-582)
         struct shm_info_k hk;
         check(syscall(31, 0, 14 /*SHM_INFO*/, &hk) == hi_shm
               && hk.used_ids >= 1 && hk.shm_tot >= 1);
@@ -253,8 +253,11 @@ int main(void) {
         errno = 0;
         if (syscall(66, 0, 0, 18, &csds) != -1 || errno != EINVAL) _exit(7);
         struct shm_info_k chk;
+        // SHM_INFO on an empty table returns -1 (upstream
+        // ipc_get_maxidx), unlike MSG_INFO/SEM_INFO which clamp
+        // to 0 — the run-611 oracle claim of 0 was wrong.
         long chr = syscall(31, 0, 14, &chk);
-        if (chr != 0 || chk.used_ids != 0 || chk.shm_tot != 0) _exit(8);
+        if (chr != -1 || chk.used_ids != 0 || chk.shm_tot != 0) _exit(8);
         struct shmid_ds chds;
         errno = 0;
         if (syscall(31, 0, 13, &chds) != -1 || errno != EINVAL) _exit(9);
