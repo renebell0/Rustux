@@ -35229,7 +35229,7 @@ fn proc_parse(p: &[u8]) -> Option<ProcEnt> {
         return PROC_SYSK_FILES
             .iter()
             .find(|f| **f == leaf)
-            .map(|f| ProcEnt::SysKernel(*f));
+            .map(|f| ProcEnt::SysKernel(f));
     }
     // /proc/asound — the ALSA tree: flat top files, cardN dirs,
     // pcm device dirs, sub0 dirs, and their leaf files. "asound"
@@ -37334,9 +37334,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 }
                 // Fixed uname strings — same bytes sys_uname
                 // reports (sysname/release/version).
-                b"ostype" => s.puts(b"Rustux\n"),
-                b"osrelease" => s.puts(b"0.1.0\n"),
-                b"version" => s.puts(b"rustux kernel\n"),
+                b"ostype" => { s.puts(b"Rustux\n"); }
+                b"osrelease" => { s.puts(b"0.1.0\n"); }
+                b"version" => { s.puts(b"rustux kernel\n"); }
                 _ => {}
             }
         },
