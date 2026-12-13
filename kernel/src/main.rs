@@ -31,6 +31,7 @@ mod nvme;
 mod amlparse;
 mod nvdriver;
 mod virtio;
+mod xhci;
 mod elf;
 mod net;
 mod nt;
@@ -1824,6 +1825,16 @@ pub(crate) fn rustux_main(
     if n_nvme > 0 {
         kprintln!(con, "rustux: nvme: {n_nvme} disk(s)");
     }
+    // xHCI: USB host controller (qemu-xhci on the `run` target).
+    // Pure-logic selftest first (TRB/ring/cap encodings), then the
+    // live bring-up: reset, rings, No-Op + Enable/Disable Slot.
+    // A machine without an xHCI function keeps booting — the driver
+    // logs and returns false instead of failing the run.
+    let xhci_st = xhci::selftest();
+    kprintln!(con, "rustux: xhci: ring/TRB/cap selftest {xhci_st}");
+    assert!(xhci_st);
+    let xhci_ok = xhci::init(bar_is_mmio);
+    kprintln!(con, "rustux: xhci: controller up {xhci_ok}");
     // virtio-rng: the canonical guest entropy tap — feed the pool
     // a reseed after the one-shot rdrand seed.
     virtio::rng_init();
@@ -2082,6 +2093,13 @@ pub(crate) fn rustux_main(
         if nvme::disks() > 0 {
             let nirq = nvme::irq_selftest();
             kprintln!(con, "rustux: nvme: I/O-CQ MSI receive path {nirq}");
+        }
+        // The xHCI interrupter's MSI-X path: one No-Op command must
+        // drop an IRQ on 0xf9 — count-only handler, completions
+        // still consumed by the event-ring poll.
+        if xhci::present() {
+            let xirq = xhci::irq_selftest();
+            kprintln!(con, "rustux: xhci: MSI-X receive path {xirq}");
         }
         // virtio-input's eventq path: QMP send-key taps must drain
         // as EV_KEY records — counted on the virtio queue itself so

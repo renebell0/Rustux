@@ -200,6 +200,7 @@ run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
 		-device nvme-ns,drive=nvm1,nsid=2 \
 		-device nvme-ns,drive=nvm2,nsid=3 \
 		-netdev user,id=n0 -device e1000e,netdev=n0,romfile=roms/test-rom.bin \
+		-device qemu-xhci \
 		-netdev user,id=n1 -device virtio-net-pci-non-transitional,netdev=n1 \
 		-device virtio-rng-pci \
 		-device virtio-serial-pci \
