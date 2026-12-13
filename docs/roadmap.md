@@ -116,6 +116,15 @@ paths (no RCU semantics in klib yet). Thin surface closed by run-578 (rung
 subtree, `Augment` with two fields) — 2122/2122 differential cases
 (postorder_safe 221, empty_root 154, augmented_multi 154), gate passed,
 klib 333/333.
+paths for the publication half (a plain store in the index model); the
+grace-period half now lives in `klib::rcu` (run-580: read-side critical
+sections, `call_rcu`/`kfree_rcu` deferred free, `synchronize_rcu`,
+`rcu_barrier`, `get_state`/`cond_synchronize` — `ports/rcu/`). Wiring
+the data-structure frees through a shared `RcuState` is the follow-up.
+Remaining thin surface for a later
+pass: `rbtree_postorder_for_each_entry_safe`/`rb_entry_safe` macros,
+`RB_EMPTY_ROOT` inline (trivial), multi-field `RB_DECLARE_CALLBACKS`.
+>>>>>>> pw23
 
 `lib/string.c` done (8038/8038 differential cases, gate passed): all 34
 functions — case-insensitive compares, strcpy/stpcpy/strcat/strncat/strlcat,
