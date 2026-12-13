@@ -119,6 +119,49 @@
   base 03994eb (verified 05:13 UTC). STOPPED per task rule after
   3 attempts; awaiting coordinator decision (re-queue vs other).
 
+## Resume attempt 2 — 2026-12-13 ~02:15 -> ~05:33 -03 (BLOCKED: build lock, 3 attempts exhausted again)
+- State re-verified at resume: HEAD 8c6320be, branch
+  rung/evdev-conformance, tree clean, merge-base == upstream/main
+  == fork/main == 03994eb (fresh `git fetch upstream` + `git fetch
+  fork`); linux-ref EXTRAVERSION -rc3; qemu/mformat/OVMF present.
+- MEMORY-JANITOR cycles: cycle 1 ~02:16 -03 OOM-killed by the
+  sandbox cgroup (buff/cache 1570 -> 310 MB, flush held);
+  cycle 2 ~02:44 -03 clean (held 1280 MB, stopped MemAvailable
+  49 MB, recovered to 5238 MB); cycle 3 ~03:44 -03 clean (held
+  full 3072 MB, recovered to 3556 MB); cycle 4 ~04:31 -03
+  stopped at 256 MB held (MemAvailable start was only 193 MB),
+  recovered to 1660 MB.
+- Build-lock acquire log (run-591, 3600 s each, fair queue, never
+  bypassed): attempt 1 ~02:16-02:44 -03 (05:16-05:44 UTC) KILLED
+  by a runtime restart at ~28 min in, no slot held at interruption
+  (verified via status + no `acquire run-591` process alive);
+  attempt 2 ~02:44-03:44 -03 (05:44-06:44 UTC) full TIMEOUT
+  ("RAM 3156 MB, 2 permisos ocupados"); attempt 3 launched
+  ~03:45 -03 (06:45 UTC), KILLED by a second runtime restart
+  ~04:31 -03 (~45 min in), no slot held — relaunched per the
+  previous resume's precedent (a restart-killed attempt does not
+  count as a completed attempt) ~04:31-05:32 -03 (07:31-08:32 UTC)
+  full TIMEOUT ("RAM 1491 MB" — no free-slot clause: at the final
+  check a slot was free but RAM was 9 MB below the 1500 MB
+  slot-1 floor). Slot 2 freed ~seconds after the timeout
+  (run-606 released; verified 08:32 UTC: slot 2 libre, RAM
+  1573 MB) — too late for this attempt.
+  Slot holders observed across the wait: ahci-conformance (slot 1
+  05:00-~07:00 UTC, ~2 h, went stale at 07:00:29 UTC and run-606
+  won the race for it), migration-hardening, virtio-snd,
+  memfd-mseal, run-606, run-609, ptrace-opts, run-611,
+  e1000-conformance (also seen acquiring). Two slots freed
+  during the wait and were lost to other agents in the 15 s
+  acquire cycle: slot 2 ~07:42 UTC (run-609 -> run-606) and
+  slot 1 at staleness ~07:00 UTC (ahci-conformance -> run-606).
+  No slot was ever held by run-591, so nothing to release.
+- Kernel gate NEVER RAN (klib/clippy/build/make run all unrun).
+  No bundle, no PR draft. Worktree still clean at 8c6320be on
+  base 03994eb (verified 08:32 UTC). STOPPED per task rule after
+  3 attempts; awaiting coordinator decision (re-queue vs other).
+  Cumulative lock-wait for run-591 across both resume agents:
+  6 acquire attempts, 0 slots, ~5 h of waiting.
+
 ## Ledger
 - Regenerated after rebase: 843 unique CVEs (842 + CVE-2026-143398 NEW).
 - README counts updated to 843 (both the flat-ledger line, which
