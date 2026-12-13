@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**842 unique CVEs recorded.**
+**848 unique CVEs recorded.**
 
 ## klib ports
 
@@ -523,6 +523,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53344 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2023-53344 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
 | CVE-2023-53463 | ports-dql | verbatim POSDIFF/AFTER_EQ signed-diff idioms, u32 wrapping arithmetic, jiffies modeled as u64, 4-word stall-history ring, C-order clamp (min(max(v,lo),hi)) and cast-first max_t fi… |
+| CVE-2023-53515 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2023-53515 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2023-53578 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2023-53614 | run-465 | every level clears its entry BEFORE the free: leaf PTEs (both loops), PD/PDPT entries before table frees, PML4 slot before the PDPT free (was backwards — cleared after); TEARDOWN_… |
 | CVE-2023-53614 | run-465 | every level clears its entry BEFORE the free: leaf PTEs (both loops), PD/PDPT entries before table frees, PML4 slot before the PDPT free (was backwards — cleared after); TEARDOWN_… |
@@ -752,6 +754,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38051 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2025-38051 | run-488 | fixed in-tree — fd_getdents legacy:bool -> fmt:u8 (0=dirent64 both ABIs, 1=x86-64 legacy nr78, 2=i386 dirent); fmt2 reclen (11+namelen+1+3)&!3, u32 ino/off@0/4, u16 reclen@8, u8 t… |
 | CVE-2025-38064 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
+| CVE-2025-38064 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2025-38064 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2025-38064 | virtio-console rung (/dev/hvc0): virtio.rs gains the virtio-serial channel — transitional… |  |
 | CVE-2025-38064 | virtio-console rung (/dev/hvc0): virtio.rs gains the virtio-serial channel — transitional… |  |
 | CVE-2025-38175 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -894,6 +898,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
+| CVE-2026-143155 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-143155 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143196 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
@@ -902,8 +908,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
+| CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2026-143401 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
+| CVE-2026-143467 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-143467 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-19669 | run-364 |  |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
@@ -1015,6 +1025,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-46333 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
+| CVE-2026-46655 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-46655 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-48914 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
+| CVE-2026-48914 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-49415 | run-467 | fixed in-tree — exec_args_alloc/free (kmalloc 34KiB + ExecArgs::empty) replaces EXEC_BUF; execve heap-stages before teardown (ENOMEM pre-teardown, freed after exec() returns on bo… |
 | CVE-2026-49424 | run-487 | fixed in-tree — waitid gained compat param (x86-64 arm false, int80 284 true); new waitid_sig_rec emits the i386 siginfo_t layout (signo@0, code@8, pid@12, uid@16, status@20, utim… |
 | CVE-2026-49424 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
