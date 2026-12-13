@@ -571,24 +571,33 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         if !port_detach(p) {
             continue;
         }
-        // Staggered spin-up (AHCI §10.3.2): with CAP.SSS the device
-        // stays spun down until the driver sets PxCMD.SUD; wait for
-        // the link before the DET check below. No-op when SSS is
-        // clear — the link is already up.
+        // Link-up wait — every port, not just SSS. Two reasons
+        // share one wait: (1) AHCI §10.4.3 HBA reset (done above)
+        // drops every PHY link, and PxSSTS DET only returns to 3
+        // after the OOB/COMRESET exchange the device side drives —
+        // reading DET right after the reset sees 0/1 and the port
+        // is skipped as empty (gate 1: `0 disk(s)`, /dev/sda then
+        // resolves to the virtio-scsi disk, HDIO/CD ioctls fail);
+        // libata does the same wait as `sata_link_debounce`
+        // (libata-sata.c:235 — SStatus must reach a stable state
+        // before DET is trusted) after every reset/hardreset.
+        // (2) Staggered spin-up (AHCI §10.3.2): with CAP.SSS the
+        // device stays spun down until the driver sets PxCMD.SUD.
+        // SUD is SSS-only; the DET wait runs regardless.
         if capi.sss {
             let cmd = port_reg(p, PXCMD);
             w32(cmd, r32(cmd) | CMD_SUD);
-            let mut up = false;
-            for _ in 0..2_000_000u32 {
-                if r32(port_reg(p, PXSSTS)) & 0xf == 3 {
-                    up = true;
-                    break;
-                }
-                core::hint::spin_loop();
+        }
+        let mut up = false;
+        for _ in 0..2_000_000u32 {
+            if r32(port_reg(p, PXSSTS)) & 0xf == 3 {
+                up = true;
+                break;
             }
-            if !up {
-                continue;
-            }
+            core::hint::spin_loop();
+        }
+        if !up {
+            continue;
         }
         let ssts = r32(port_reg(p, PXSSTS));
         if ssts & 0xf != 3 {
