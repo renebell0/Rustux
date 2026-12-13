@@ -21678,20 +21678,36 @@ fn snd_decode(o: &OpenFile) -> Option<(usize, u8, u8)> {
     crate::sound::minor_decode((v.rdev & 0xff) as u64)
 }
 
-/// read() on a major-116 node. Only the ctl minor carries a stream
-/// (the 72-byte snd_ctl_event ring upstream); pcm nodes have no
-/// read fop — EINVAL. With no mixer elements no event ever exists:
-/// unsubscribed → EBADFD, nonblocking → EAGAIN, blocking → sleep
-/// until a signal (SigWait supplies -EINTR like upstream's
-/// wait_event_interruptible on an idle mixer).
-fn snd_ctl_read(t: &mut Task, ctx: &mut UCtx, o: &mut OpenFile, _buf: u64, len: u64) -> u64 {
+/// read() on a major-116 node. The ctl minor carries the stream
+/// (the 72-byte snd_ctl_event ring upstream); the capture pcm
+/// minor reads frames out of the streaming engine; the playback
+/// minor has no read fop upstream — EINVAL. With no mixer elements
+/// no ctl event ever exists: unsubscribed → EBADFD, nonblocking →
+/// EAGAIN, blocking → sleep until a signal (SigWait supplies
+/// -EINTR like upstream's wait_event_interruptible on an idle
+/// mixer).
+fn snd_ctl_read(t: &mut Task, ctx: &mut UCtx, o: &mut OpenFile, buf: u64, len: u64) -> u64 {
     const EBADF_: u64 = (-9i64) as u64;
     const EINVAL_: u64 = (-22i64) as u64;
     const EAGAIN: u64 = (-11i64) as u64;
     const EINTR: u64 = (-4i64) as u64;
-    let Some((_, kind, _)) = snd_decode(o) else {
+    const EFAULT_: u64 = (-14i64) as u64;
+    let Some((cn, kind, dev)) = snd_decode(o) else {
         return EINVAL_;
     };
+    if kind == 2 {
+        // Capture node: frames from the engine, or EAGAIN when the
+        // backend produced nothing (audiodev none).
+        if len == 0 {
+            return 0;
+        }
+        if !range_ok_w(buf, len) {
+            return EFAULT_;
+        }
+        // SAFETY: validated user window under cur cr3.
+        let dst = unsafe { core::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+        return crate::sound::pcm_read(cn, dev, klib::snd_pcm::CAPTURE, dst, o.nonblock) as u64;
+    }
     if kind != 0 {
         return EINVAL_;
     }
@@ -21858,7 +21874,7 @@ fn snd_ctl_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
             if sub != 0 {
                 return (-6i64) as u64; // ENXIO — one substream only
             }
-            let b = crate::sound::pcm_info_bytes(c, p, si);
+            let b = crate::sound::pcm_info_bytes(c, p, si, crate::sound::pcm_avail(cn, dev as u8, si));
             // SAFETY: arg validated writable for 288 bytes.
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), arg as *mut u8, 288) };
             0
@@ -21889,17 +21905,17 @@ fn snd_ctl_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
     }
 }
 
-/// /dev/snd/pcmC<N>D<d><p|c> ioctls — the 'A' request family. This
-/// rung answers the queries that need no stream state (PVERSION,
-/// INFO, TSTAMP) and returns EBADFD for everything else: upstream
-/// answers -EBADFD on every stream ioctl while no substream is
-/// open, and the PCM engine (hw_params rules, ring buffer,
-/// triggers) is the next rung — an unopened substream IS our
-/// permanent state until then.
+/// /dev/snd/pcmC<N>D<d><p|c> ioctls — the 'A' request family, now
+/// backed by the streaming engine: hw_params refine + device
+/// SET_PARAMS, sw_params, triggers, status/delay, and the
+/// writei/readi data path. State errors come from the klib model
+/// (EBADFD while unconfigured, EPIPE on xrun); unknown requests
+/// answer ENOTTY like upstream.
 fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
     const ENOTTY_: u64 = (-25i64) as u64;
     const EFAULT_: u64 = (-14i64) as u64;
     const EBADFD_: u64 = (-77i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
     let Some((cn, kind, dev)) = snd_decode(o) else {
         return ENOTTY_;
     };
@@ -21907,6 +21923,19 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
         return ENOTTY_; // 'A' requests belong to the pcm file ops
     }
     let stream = (kind - 1) as usize; // 1->PLAYBACK, 2->CAPTURE
+    // Convert a sound-engine Result into the syscall return.
+    let conv = |r: Result<(), i32>| match r {
+        Ok(()) => 0u64,
+        Err(e) => (-(e as i64)) as u64,
+    };
+    // Read an int arg, or EFAULT when the window is bad.
+    let rd_i32 = |arg: u64| -> Result<i32, u64> {
+        if !range_ok(arg, 4) {
+            return Err(EFAULT_);
+        }
+        // SAFETY: arg validated readable for 4 bytes.
+        Ok(unsafe { (arg as *const i32).read_unaligned() })
+    };
     match req {
         // SNDRV_PCM_IOCTL_PVERSION — _IOR('A',0,int).
         0x80044100 => {
@@ -21925,15 +21954,299 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
             if !range_ok_w(arg, 288) {
                 return EFAULT_;
             }
-            let b = crate::sound::pcm_info_bytes(c, p, stream);
+            let b = crate::sound::pcm_info_bytes(c, p, stream, crate::sound::pcm_avail(cn, dev, stream));
             // SAFETY: arg validated writable for 288 bytes.
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), arg as *mut u8, 288) };
             0
         }
-        // SNDRV_PCM_IOCTL_TSTAMP — _IOW('A',2,int): timestamp-type
-        // selection needs the runtime; with no substream open the
-        // honest answer is the same EBADFD the rest get.
-        _ => EBADFD_,
+        // SNDRV_PCM_IOCTL_TSTAMP — _IOW('A',2,int): 0..=3.
+        0x40044102 => {
+            let v = match rd_i32(arg) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if !(0..=3).contains(&v) {
+                return EINVAL_;
+            }
+            conv(crate::sound::pcm_tstamp(cn, dev, stream, v as u32))
+        }
+        // SNDRV_PCM_IOCTL_USER_PVERSION — _IOW('A',3,int).
+        0x40044103 => {
+            let v = match rd_i32(arg) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if v < 0 {
+                return EINVAL_;
+            }
+            conv(crate::sound::pcm_user_pversion(cn, dev, stream, v as u32))
+        }
+        // SNDRV_PCM_IOCTL_TTSTAMP — _IOW('A',4,int): 0..=3.
+        0x40044104 => {
+            let v = match rd_i32(arg) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if !(0..=3).contains(&v) {
+                return EINVAL_;
+            }
+            conv(crate::sound::pcm_ttstamp(cn, dev, stream, v as u32))
+        }
+        // SNDRV_PCM_IOCTL_HW_REFINE — _IOWR('A',0x10,hw_params).
+        0xc2604110 => {
+            if !(range_ok(arg, 608) && range_ok_w(arg, 608)) {
+                return EFAULT_;
+            }
+            let mut b = [0u8; 608];
+            // SAFETY: arg validated rw for 608 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(arg as *const u8, b.as_mut_ptr(), 608) };
+            match crate::sound::pcm_hw_refine(cn, dev, stream, &b) {
+                Ok(out) => {
+                    // SAFETY: arg validated writable for 608 bytes.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(out.as_ptr(), arg as *mut u8, 608)
+                    };
+                    0
+                }
+                Err(e) => (-(e as i64)) as u64,
+            }
+        }
+        // SNDRV_PCM_IOCTL_HW_PARAMS — _IOWR('A',0x11,hw_params).
+        0xc2604111 => {
+            if !(range_ok(arg, 608) && range_ok_w(arg, 608)) {
+                return EFAULT_;
+            }
+            let mut b = [0u8; 608];
+            // SAFETY: arg validated rw for 608 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(arg as *const u8, b.as_mut_ptr(), 608) };
+            match crate::sound::pcm_hw_params(cn, dev, stream, &b) {
+                Ok(out) => {
+                    // SAFETY: arg validated writable for 608 bytes.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(out.as_ptr(), arg as *mut u8, 608)
+                    };
+                    0
+                }
+                Err(e) => (-(e as i64)) as u64,
+            }
+        }
+        // SNDRV_PCM_IOCTL_HW_FREE — _IO('A',0x12).
+        0x4112 => conv(crate::sound::pcm_hw_free(cn, dev, stream)),
+        // SNDRV_PCM_IOCTL_SW_PARAMS — _IOWR('A',0x13,sw_params).
+        0xc0884113 => {
+            if !(range_ok(arg, 136) && range_ok_w(arg, 136)) {
+                return EFAULT_;
+            }
+            let mut b = [0u8; 136];
+            // SAFETY: arg validated rw for 136 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(arg as *const u8, b.as_mut_ptr(), 136) };
+            match crate::sound::pcm_sw_params(cn, dev, stream, &b) {
+                Ok(()) => {
+                    if let Some(out) = crate::sound::pcm_sw_bytes(cn, dev, stream) {
+                        // SAFETY: arg validated writable for 136 bytes.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(out.as_ptr(), arg as *mut u8, 136)
+                        };
+                    }
+                    0
+                }
+                Err(e) => (-(e as i64)) as u64,
+            }
+        }
+        // SNDRV_PCM_IOCTL_STATUS — _IOR('A',0x20,pcm_status).
+        // State first: an unconfigured stream answers EBADFD
+        // before the arg window is ever touched (upstream's
+        // snd_pcm_status checks the stream, not the pointer).
+        0x80984120 | 0x80984124 => {
+            // STATUS_EXT answers the same 152-byte status here.
+            match crate::sound::pcm_status(cn, dev, stream) {
+                Some(b) => {
+                    if !range_ok_w(arg, 152) {
+                        return EFAULT_;
+                    }
+                    // SAFETY: arg validated writable for 152 bytes.
+                    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), arg as *mut u8, 152) };
+                    0
+                }
+                None => EBADFD_,
+            }
+        }
+        // SNDRV_PCM_IOCTL_DELAY — _IOR('A',0x21,int): delay frames.
+        // Same state-first order as STATUS.
+        0x80084121 => {
+            match crate::sound::pcm_delay(cn, dev, stream) {
+                Some(d) => {
+                    if !range_ok_w(arg, 4) {
+                        return EFAULT_;
+                    }
+                    let v = if d > i32::MAX as i64 { i32::MAX } else { d as i32 };
+                    // SAFETY: arg validated writable for 4 bytes.
+                    unsafe { (arg as *mut i32).write_unaligned(v) };
+                    0
+                }
+                None => EBADFD_,
+            }
+        }
+        // SNDRV_PCM_IOCTL_HWSYNC — _IO('A',0x22): hw is always
+        // current on the sync transport; needs a configured stream.
+        0x4122 => {
+            if crate::sound::pcm_delay(cn, dev, stream).is_some() {
+                0
+            } else {
+                EBADFD_
+            }
+        }
+        // SNDRV_PCM_IOCTL_SYNC_PTR — _IOWR('A',0x23,sync_ptr).
+        0xc0884123 => {
+            if !(range_ok(arg, 136) && range_ok_w(arg, 136)) {
+                return EFAULT_;
+            }
+            let mut b = [0u8; 136];
+            // SAFETY: arg validated rw for 136 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(arg as *const u8, b.as_mut_ptr(), 136) };
+            let flags = u32::from_le_bytes(b[0..4].try_into().unwrap());
+            let appl = u64::from_le_bytes(b[72..80].try_into().unwrap());
+            let amin = u32::from_le_bytes(b[80..84].try_into().unwrap());
+            match crate::sound::pcm_sync_ptr(cn, dev, stream, flags, appl, amin) {
+                Some(out) => {
+                    // SAFETY: arg validated writable for 136 bytes.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(out.as_ptr(), arg as *mut u8, 136)
+                    };
+                    0
+                }
+                None => EBADFD_,
+            }
+        }
+        // SNDRV_PCM_IOCTL_CHANNEL_INFO — no channel-map model.
+        0x81204132 => ENOTTY_,
+        // Triggers — _IO('A',0x40..0x48).
+        0x4140 => conv(crate::sound::pcm_prepare(cn, dev, stream)),
+        0x4141 => conv(crate::sound::pcm_reset(cn, dev, stream)),
+        0x4142 => conv(crate::sound::pcm_start(cn, dev, stream)),
+        0x4143 | 0x4144 => {
+            // DROP and DRAIN share the stop path here; DRAIN pushes
+            // pending periods first, DROP discards them.
+            if req == 0x4144 {
+                conv(crate::sound::pcm_drain(cn, dev, stream))
+            } else {
+                conv(crate::sound::pcm_stop(cn, dev, stream))
+            }
+        }
+        // SNDRV_PCM_IOCTL_PAUSE — _IOW('A',0x45,int).
+        0x40044145 => {
+            let v = match rd_i32(arg) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            conv(crate::sound::pcm_pause(cn, dev, stream, v != 0))
+        }
+        // SNDRV_PCM_IOCTL_REWIND — _IOWR('A',0x46,sframes): frames
+        // in, rewound frames out.
+        0x40084146 => {
+            if !(range_ok(arg, 8) && range_ok_w(arg, 8)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 8 bytes.
+            let v = unsafe { (arg as *const i64).read_unaligned() };
+            if v < 0 {
+                return EINVAL_;
+            }
+            match crate::sound::pcm_rewind(cn, dev, stream, v as u64) {
+                Ok(n) => {
+                    // SAFETY: arg validated writable for 8 bytes.
+                    unsafe { (arg as *mut i64).write_unaligned(n as i64) };
+                    0
+                }
+                Err(e) => (-(e as i64)) as u64,
+            }
+        }
+        // SNDRV_PCM_IOCTL_RESUME — _IO('A',0x47): no suspend model.
+        0x4147 => conv(crate::sound::pcm_resume(cn, dev, stream)),
+        // SNDRV_PCM_IOCTL_XRUN — _IO('A',0x48).
+        0x4148 => conv(crate::sound::pcm_xrun(cn, dev, stream)),
+        // SNDRV_PCM_IOCTL_FORWARD — _IOWR('A',0x49,sframes).
+        0x40084149 => {
+            if !(range_ok(arg, 8) && range_ok_w(arg, 8)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 8 bytes.
+            let v = unsafe { (arg as *const i64).read_unaligned() };
+            if v < 0 {
+                return EINVAL_;
+            }
+            match crate::sound::pcm_forward(cn, dev, stream, v as u64) {
+                Ok(n) => {
+                    // SAFETY: arg validated writable for 8 bytes.
+                    unsafe { (arg as *mut i64).write_unaligned(n as i64) };
+                    0
+                }
+                Err(e) => (-(e as i64)) as u64,
+            }
+        }
+        // SNDRV_PCM_IOCTL_WRITEI / READI — _IOWR('A',0x50/0x51,
+        // snd_xferi): {result s64, buf u64, frames u64}.
+        0x40184150 | 0x80184151 => {
+            let is_write = req == 0x40184150;
+            if is_write != (stream == klib::snd_pcm::PLAYBACK) {
+                return EINVAL_; // writei on capture, readi on playback
+            }
+            if !(range_ok(arg, 24) && range_ok_w(arg, 24)) {
+                return EFAULT_;
+            }
+            // SAFETY: arg validated rw for 24 bytes.
+            let (ubuf, frames) = unsafe {
+                (
+                    u64::from_le_bytes(core::ptr::read_unaligned(
+                        (arg + 8) as *const [u8; 8],
+                    )),
+                    u64::from_le_bytes(core::ptr::read_unaligned(
+                        (arg + 16) as *const [u8; 8],
+                    )),
+                )
+            };
+            let Some(fb) = crate::sound::pcm_frame_bytes(cn, dev, stream) else {
+                return EBADFD_;
+            };
+            let Some(nbytes) = (frames as usize).checked_mul(fb as usize) else {
+                return EINVAL_;
+            };
+            if nbytes == 0 {
+                // SAFETY: arg validated writable for 8 bytes.
+                unsafe { (arg as *mut i64).write_unaligned(0) };
+                return 0;
+            }
+            if is_write {
+                if !range_ok(ubuf, nbytes as u64) {
+                    return EFAULT_;
+                }
+                // SAFETY: validated user window under cur cr3.
+                let src =
+                    unsafe { core::slice::from_raw_parts(ubuf as *const u8, nbytes) };
+                let w = crate::sound::pcm_write(cn, dev, stream, src);
+                // SAFETY: arg validated writable for 8 bytes.
+                unsafe {
+                    (arg as *mut i64)
+                        .write_unaligned(if w < 0 { w } else { w / fb as i64 })
+                };
+                0
+            } else {
+                if !range_ok_w(ubuf, nbytes as u64) {
+                    return EFAULT_;
+                }
+                // SAFETY: validated user window under cur cr3.
+                let dst =
+                    unsafe { core::slice::from_raw_parts_mut(ubuf as *mut u8, nbytes) };
+                let r = crate::sound::pcm_read(cn, dev, stream, dst, o.nonblock);
+                // SAFETY: arg validated writable for 8 bytes.
+                unsafe {
+                    (arg as *mut i64)
+                        .write_unaligned(if r < 0 { r } else { r / fb as i64 })
+                };
+                0
+            }
+        }
+        _ => ENOTTY_,
     }
 }
 
@@ -28745,6 +29058,7 @@ const ESPIPE: u64 = (-29i64) as u64;
 const ENOTDIR: u64 = (-20i64) as u64;
 const EISDIR: u64 = (-21i64) as u64;
 const EAGAIN: u64 = (-11i64) as u64;
+const EBUSY: u64 = (-16i64) as u64;
 const ENOLCK: u64 = (-37i64) as u64;
 const EOVERFLOW: u64 = (-75i64) as u64;
 
@@ -32302,8 +32616,9 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 // unsubscribed reads EBADFD, nonblocking subscribed
                 // reads EAGAIN, and a blocking read sleeps until a
                 // signal like an idle upstream mixer (SigWait's
-                // wake supplies -EINTR). Pcm minors have no read
-                // fop upstream — EINVAL inside snd_ctl_read.
+                // wake supplies -EINTR). Capture pcm nodes read
+                // frames from the engine; playback nodes EINVAL
+                // inside snd_ctl_read.
                 r if r >> 8 == crate::sound::MAJOR => snd_ctl_read(t, ctx, o, buf, len),
                 // Unreachable while open() whitelists rdevs — belt
                 // and braces against a future arm forgetting this.
@@ -32780,10 +33095,21 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
                 wake_pollers();
                 len
             }
-            // /dev/snd/* — neither the ctl nor the pcm file ops has
-            // a write() upstream; the VFS answer is EINVAL, not a
-            // silent sink.
-            r if r >> 8 == crate::sound::MAJOR => (-22i64) as u64,
+            // /dev/snd/* — the ctl file ops has no write() upstream
+            // (EINVAL); the playback pcm node writes frames into
+            // the streaming engine, the capture node EINVALs.
+            r if r >> 8 == crate::sound::MAJOR => {
+                let Some((cn, k, dev)) = crate::sound::minor_decode((r & 0xff) as u64) else {
+                    return (-22i64) as u64;
+                };
+                if k != 1 {
+                    return (-22i64) as u64;
+                }
+                // SAFETY: buf/len validated by the Dev-arm prologue.
+                let src =
+                    unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
+                crate::sound::pcm_write(cn, dev, klib::snd_pcm::PLAYBACK, src) as u64
+            }
             // Everything else sinks the bytes: null/zero discard,
             // random/urandom fold them into the pool (Linux's
             // write-to-urandom is accepted and never fails),
@@ -37306,12 +37632,93 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     s.putmem(id);
                     s.puts(b"\nname: ");
                     s.putmem(nm);
-                    s.puts(b"\nsubname: subdevice #0\nclass: 0\nsubclass: 0\nsubdevices_count: 1\nsubdevices_avail: 1\n");
+                    s.puts(b"\nsubname: subdevice #0\nclass: 0\nsubclass: 0\nsubdevices_count: 1\nsubdevices_avail: ");
+                    s.printf(b"%u", &[Arg::U(crate::sound::pcm_avail(cn, d, dir as usize) as u64)]);
+                    s.puts(b"\n");
                 }
                 b"hw_params" | b"sw_params" | b"status" => {
-                    // No PCM engine yet — upstream prints "closed\n"
+                    // Live engine text while the substream is open
+                    // and configured; upstream prints "closed\n"
                     // for a never-opened substream.
-                    s.puts(b"closed\n");
+                    match crate::sound::pcm_rt_ref(cn, d, dir as usize)
+                        .and_then(|r| r.rt.chosen.map(|c| (r, c)))
+                    {
+                        Some((rt, c)) => match leaf {
+                            b"hw_params" => {
+                                s.puts(b"access: RW_INTERLEAVED\nformat: ");
+                                s.puts(klib::snd_pcm::fmt_name(c.format).as_bytes());
+                                s.puts(b"\nsubformat: STD\nchannels: ");
+                                s.printf(b"%u", &[Arg::U(c.channels as u64)]);
+                                s.puts(b"\nrate: ");
+                                s.printf(b"%u", &[Arg::U(c.rate as u64)]);
+                                s.puts(b" (");
+                                s.printf(b"%u", &[Arg::U(c.rate as u64)]);
+                                s.puts(b"/1)\nperiod_size: ");
+                                s.printf(b"%u", &[Arg::U(c.period_size as u64)]);
+                                s.puts(b"\nperiods: ");
+                                s.printf(b"%u", &[Arg::U(c.periods as u64)]);
+                                s.puts(b"\nbuffer_size: ");
+                                s.printf(b"%u", &[Arg::U(c.buffer_size as u64)]);
+                                s.puts(b"\nperiod_bytes: ");
+                                s.printf(b"%u", &[Arg::U(c.period_bytes as u64)]);
+                                s.puts(b"\nbuffer_bytes: ");
+                                s.printf(b"%u", &[Arg::U(c.buffer_bytes as u64)]);
+                                s.puts(b"\n");
+                            }
+                            b"sw_params" => {
+                                let sw = rt.rt.sw();
+                                s.puts(b"tstamp_mode: ");
+                                s.puts(match sw.tstamp_mode {
+                                    1 => b"MONOTONIC",
+                                    2 => b"MONOTONIC_RAW",
+                                    _ => b"NONE",
+                                });
+                                s.puts(b"\nperiod_step: ");
+                                s.printf(b"%u", &[Arg::U(sw.period_step as u64)]);
+                                s.puts(b"\navail_min: ");
+                                s.printf(b"%u", &[Arg::U(sw.avail_min as u64)]);
+                                s.puts(b"\nstart_threshold: ");
+                                s.printf(b"%u", &[Arg::U(sw.start_threshold)]);
+                                s.puts(b"\nstop_threshold: ");
+                                s.printf(b"%u", &[Arg::U(sw.stop_threshold)]);
+                                s.puts(b"\nsilence_threshold: ");
+                                s.printf(b"%u", &[Arg::U(sw.silence_threshold)]);
+                                s.puts(b"\nsilence_size: ");
+                                s.printf(b"%u", &[Arg::U(sw.silence_size)]);
+                                s.puts(b"\nboundary: ");
+                                s.printf(b"%u", &[Arg::U(sw.boundary)]);
+                                s.puts(b"\n");
+                            }
+                            _ => {
+                                let (sec, nsec) = crate::rtc::wall_now();
+                                let boundary = rt.rt.sw().boundary.max(1);
+                                s.puts(b"state: ");
+                                s.puts(klib::snd_pcm::state_name(rt.rt.state).as_bytes());
+                                s.puts(b"\ntrigger_time: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.trig_sec)]);
+                                s.puts(b".");
+                                s.printf(b"%u", &[Arg::U(rt.rt.trig_nsec as u64)]);
+                                s.puts(b"\ntstamp: ");
+                                s.printf(b"%u", &[Arg::U(sec)]);
+                                s.puts(b".");
+                                s.printf(b"%u", &[Arg::U(nsec)]);
+                                s.puts(b"\nappl_ptr: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.appl % boundary)]);
+                                s.puts(b"\nhw_ptr: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.hw % boundary)]);
+                                s.puts(b"\ndelay: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.delay())]);
+                                s.puts(b"\navail: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.avail())]);
+                                s.puts(b"\navail_max: ");
+                                s.printf(b"%u", &[Arg::U(rt.rt.avail_max)]);
+                                s.puts(b"\n");
+                            }
+                        },
+                        None => {
+                            s.puts(b"closed\n");
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -40005,6 +40412,20 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     // Mask from the resolved open path (upstream file->f_path) —
     // a hardlink alias must not inherit the primary name's grants.
     let ll_allowed = ll_path_allowed(t, path);
+    // /dev/snd pcm nodes claim their substream here — the second
+    // opener gets EBUSY (upstream's one-substream rule); the claim
+    // is released at last close in ofd_release.
+    if let FdKind::Dev(i) = &kind {
+        if let Some(v) = vfile(*i) {
+            if v.rdev >> 8 == crate::sound::MAJOR {
+                if let Some((cn, k, dev)) = crate::sound::minor_decode((v.rdev & 0xff) as u64) {
+                    if k != 0 && !crate::sound::pcm_open(cn, dev, (k - 1) as usize) {
+                        return EBUSY;
+                    }
+                }
+            }
+        }
+    }
     ofds[oi] = Some(OpenFile {
         own_pid: 0,
         own_pgid: 0,
@@ -43552,6 +43973,17 @@ fn ofd_release(oi: usize) {
         }
     }
     if let FdKind::Dev(i) = kind {
+        // /dev/snd pcm nodes release their substream at last close
+        // — RELEASE on the device, ring/staging freed.
+        if let Some(v) = vfile(i) {
+            if v.rdev >> 8 == crate::sound::MAJOR {
+                if let Some((cn, k, dev)) = crate::sound::minor_decode((v.rdev & 0xff) as u64) {
+                    if k != 0 {
+                        crate::sound::pcm_close(cn, dev, (k - 1) as usize);
+                    }
+                }
+            }
+        }
         // pty end closed: masters are rdev 128, slaves 136 — the
         // index rides the minor. A dead master gives slave reads/
         // writes EIO (the tty hangup); a dead last-slave does the
@@ -44667,10 +45099,16 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
                     POLLOUT
                 }
             } else if vfile(*i).is_some_and(|v| v.rdev >> 8 == crate::sound::MAJOR) {
-                // snd nodes: ioctls are always ready; neither the
-                // ctl event stream nor the (future) pcm ring
-                // reports read readiness here.
-                POLLOUT
+                // snd nodes: ctl is ioctl-ready (POLLOUT); pcm
+                // nodes report the engine's real readiness.
+                match vfile(*i)
+                    .and_then(|v| crate::sound::minor_decode((v.rdev & 0xff) as u64))
+                {
+                    Some((cn, k, dev)) if k != 0 => {
+                        crate::sound::pcm_poll(cn, dev, (k - 1) as usize)
+                    }
+                    _ => POLLOUT,
+                }
             } else {
                 // null/zero/full/random never block either way.
                 POLLIN | POLLOUT
