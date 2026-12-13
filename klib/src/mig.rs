@@ -13,9 +13,8 @@
 //! These are the exact predicates the kernel's tick/yield/
 //! setaffinity paths evaluate; the decision table is recorded and
 //! diffed against the independent C reference in
-//! `ports/migration-hardening/` (no `~/linux-ref` on this machine —
-//! the reference is written from the Linux semantics, not from a
-//! kernel-tree copy). Pure, `no_std`, `forbid(unsafe_code)`.
+//! `ports/migration-hardening/` (written from the Linux semantics,
+//! not from a kernel-tree copy). Pure, `no_std`, `forbid(unsafe_code)`.
 
 #![forbid(unsafe_code)]
 

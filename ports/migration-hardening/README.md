@@ -7,8 +7,7 @@ predicates the kernel's tick/yield/setaffinity paths evaluate.
   semantics (`kernel/sched/core.c`: a task runs only on a cpu in
   its `cpus_allowed`; a stranded Runnable task must not resume
   outside its mask; setaffinity kicks the cpu it runs on).
-  No `~/linux-ref` exists on this machine, so the reference is
-  written from the semantics, not copied from a kernel tree.
+  Written from the semantics, not copied from a kernel tree.
 - `wrappers.c` — rust-anything bridge unit over the same logic.
 - `rust/mig-rs/` — the rust-anything crate (`port.rs` is the port).
 - `klib/src/mig.rs` — the kernel's copy of the port (same
