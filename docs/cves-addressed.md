@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**922 unique CVEs recorded.**
 
 ## klib ports
 
@@ -615,6 +615,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-6238 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2023-6238 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2023-6238 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
+| CVE-2023-6238 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2023-6238 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2023-6535 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
@@ -809,9 +811,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-22022 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2025-22022 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2025-22060 | Windows-personality groundwork: Task.pers dual-personality dispatch, PE32+ parser/loader… |  |
-| CVE-2025-22077 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2025-22077 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2025-22077 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2025-23141 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
 | CVE-2025-23141 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
 | CVE-2025-23161 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
@@ -1002,6 +1001,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139280 | run-578 | N/A to the ported mechanism — klib::rbtree has no BPF/netfilter consumer and no allocator; nodes live in caller-owned pools; the stale-linkage class is closed by construction in t… |
 | CVE-2026-139281 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-139281 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1021,9 +1023,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2026-143087 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143087 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
-| CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-143138 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-143155 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
@@ -1037,9 +1036,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143209 | ports-locking-core | distilled single-threaded interleaving documented: blocking is instantaneous enqueue, harness delivers wakes; 445/445 corpus, gate passed, selftest PASS (13 groups) |
-| CVE-2026-143255 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-143255 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-143255 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-143259 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143259 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
@@ -1049,6 +1045,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
@@ -1061,6 +1060,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143467 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1264,9 +1266,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63981 | run-105 |  |
 | CVE-2026-63981 | run-364 |  |
 | CVE-2026-63981 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
-| CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… |  |
@@ -1338,14 +1337,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68187 | run-376 | fixed in-tree — `pe.rs` checked header offsets + `opt_size >= 112` + `entry_rva < size` + `raw_len` page-span clamp; `elf.rs` upfront `PT_LOAD` (`filesz <= memsz`, checked extents… |
 | CVE-2026-68294 | run-105 |  |
 | CVE-2026-68294 | run-105 |  |
-| CVE-2026-68294 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-68294 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-68294 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-68335 | run-105 |  |
 | CVE-2026-68335 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
-| CVE-2026-68335 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-68335 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-68335 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-68347 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
 | CVE-2026-68379 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-68379 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
@@ -1614,6 +1607,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98801 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
 | CVE-2026-98814 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-98814 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
+| CVE-2026-98814 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-98838 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
 | CVE-2026-98839 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
 | CVE-2026-98852 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
@@ -1657,9 +1651,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99186 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
-| CVE-2026-99201 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-99201 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-99201 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
 | CVE-2026-99205 | run-561 | fixed/mitigated in-tree — Task.home_cpu + spawn placement to least-loaded allowed CPU + periodic 100 ms balance pass (one migration per pass, single bounded 224-slot scan, no-op w… |
@@ -1694,9 +1685,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
 | CVE-2026-99514 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
-| CVE-2026-99528 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-99528 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
-| CVE-2026-99528 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-99563 | run-372 | fixed in-tree — broadcast-while-possible in both wakers (dead/fin resolve ALL, rxl drains per-task disjoint ranges), `wait_deadline` clear parity with unix_wake_accept, `len==0→0`… |
 | CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
@@ -1714,6 +1702,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
+| CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-99603 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
@@ -1745,8 +1735,6 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99798 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2026-99800 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2026-99800 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
-| CVE-2026-99843 | run-613 | fixed in-tree — real capability model (K1): five sets + securebits/keep-caps, capget/capset with versioned header, exec recalculation recorded on host (root exec keeps P masked by… |
-| CVE-2026-99843 | run-613 | fixed in-tree — real capability model (K1): five sets + securebits/keep-caps, capget/capset with versioned header, exec recalculation recorded on host (root exec keeps P masked by… |
 | CVE-2026-99844 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99844 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
