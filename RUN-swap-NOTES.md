@@ -88,10 +88,34 @@ Lectura:
   (used fantasma sin slots) o nombre.
 - swapoff errno EINVAL con dispositivo activo -> nombre no coincide.
 
+## Progreso 2026-12-12 ~21:36–21:50 -03
+- Rebase COMPLETO sobre 03994eb: 68b87ccf (impl) + ef652ca1 (docs) +
+  770be163 (fix: marcadores sobrantes en cve-matrix — el resolver
+  automático falló con HEAD vacío y el `git add` los commiteó; se
+  corrigió con commit propio) + 99286b33 (notas) + 8ccf6b77 (DIAG).
+  HEAD actual 8ccf6b77, base 03994eb verificada ancestro, 0 marcadores
+  en todo el árbol (grep verificado). Conflictos resueltos: Makefile
+  (USER_ELFS + mkinitrd: lista HEAD + swaptest insertado tras shmtest),
+  user.rs (comentario madvise: REMOVE de HEAD + COLD/PAGEOUT míos),
+  HANDOVER (secciones nuevas de HEAD + sección rung 08 después),
+  cve-matrix (separador + fila swap).
+- DIAG aplicado y commiteado (8ccf6b77): diag_print() con
+  SwapTotal/SwapFree/nr_swapcached/pswpin/pswpout en (a) tras swapon,
+  (b) tras PAGEOUT 16, (c) antes del swapoff tras swap-in con
+  `swapoff r=%ld errno=%d`, (d) antes del swapoff final con errno.
+  gcc -fsyntax-only limpio.
+- Toolchain: apt lo reinstaló OTRO agente (PID 70788:
+  `apt-get install -y qemu-system-x86 mtools ovmf` — idéntico a lo que
+  necesitaba). Verificado: qemu-system-x86_64, mcopy, mformat,
+  /usr/share/ovmf/OVMF.fd presentes. No instalé nada yo.
+- RAM: oscila 660 MB–5,5 GB; al lanzar el acquire había 5558 MB libres.
+- Lock: ambos slots tomados (bitmap-alloc, perf-sampling). Acquire
+  `swap 3600` lanzado en background (proc_ed67c2bef08c), en espera.
+- Push: ruta nueva por orden de Ale — bundle, nunca snapshot
+  (AGENTS.md actualizado). Solo si gate verde.
+
 ## Pasos pendientes
-1. Rebase rung/swap sobre 03994eb (81 commits; user.rs +7108 líneas
-   aguas arriba — esperar conflictos en user.rs/Makefile/main.rs/
-   syscall.rs/cpu.rs; resolver conservando los hunks swap).
+1. ~~Rebase rung/swap sobre 03994eb~~ HECHO (HEAD 8ccf6b77).
 2. apt reinstall: qemu-system-x86, mtools, ovmf (+ verificar make run).
 3. Aplicar DIAG, build-lock.sh acquire swap, MEMORY-JANITOR, make build,
    make run (timeout 5400), log a ~/workspace/rustux-team/swap-gate-*.log.
