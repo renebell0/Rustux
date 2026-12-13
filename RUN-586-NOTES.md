@@ -1,0 +1,74 @@
+# RUN-586 NOTES — rung 90, NVMe conformance (LOTE 5)
+
+Branch: `rung/nvme-conformance` in `~/workspace/rustux-team/nvme-conformance`.
+Base: upstream/main `03994eb` (verified 2026-12-12 21:32 -03, re-fetched at retoma).
+HEAD: `0fa4ccbc` (7 commits).
+
+## Docs read before iterating (hard rule)
+
+The implementation was surveyed in the first session (see HANDOVER run-586);
+no new fix was iterated in this retoma except the port-gate literals fix,
+which is pure port arithmetic, not kernel behaviour. Documents read for the
+rung, as recorded in HANDOVER run-586:
+
+- Host UAPI header `/usr/include/linux/nvme_ioctl.h` (gcc printout): the real
+  Linux ioctl numbers are `_IOWR('N', 0x41, 72B)` = `0xC0484E41` (ADMIN_CMD)
+  and `_IOWR('N', 0x43, 72B)` = `0xC0484E43` (IO_CMD); the old Rustux
+  `0x41B5`/`0x41B7` are not Linux numbers (real nvme-cli got ENOTTY).
+- Upstream `drivers/nvme/host/ioctl.c` (source mirror, web) + libnvme man
+  pages: return semantics — `NVME_IOCTL_ID` returns the nsid as the positive
+  return value (`force_successful_syscall_return`); passthrough writes the
+  CQE DW0 into the struct's `result` field (`*result = nvme_req(req)->result`).
+- NVMe Base Specification §7.6.2 (shutdown notification, as implemented by
+  libnvme): CC.SHN=0b10, poll CSTS.SHST==0b10, bounded spin, best-effort.
+- Get Log Page CDW layout from the spec as implemented by libnvme.
+
+## What the rung does (summary)
+
+- Passthrough accepts Linux numbers alongside legacy spellings.
+- New ioctls RESET/SUBSYS_RESET (0x4E44/0x4E45), RESCAN (0x4E46), ID (0x4E40).
+- CQE DW0 captured into LAST_RESULT, written to passthrough `result`.
+- Write Zeroes opcode 0x08 + BLKZEROOUT 0x127F.
+- Probe validates CAP.MQES + CSTS.CFS; shutdown notification on reboot +
+  suite exit.
+- REAL BUG fixed: IO_CMD forced nsid `d+1` instead of bound `NSID[i]`.
+- nvmtest 21 -> 35 checks (+14).
+
+## Retoma 2026-12-12 ~21:40 -03 (this session)
+
+- Rebase 021d3d5f -> 03994eb: 5 commits replayed clean except docs
+  conflicts (HANDOVER/README/cve-matrix/cves-addressed) — resolved per
+  rule (branch section/row first, main's sections/rows kept verbatim);
+  cves-addressed.md briefly truncated by a greedy-regex resolver bug
+  (DOTALL `.*` swallowed to EOF) — restored from main with
+  `git checkout --ours`, then regenerated from the matrix.
+- Semantic re-verification post-rebase: diff vs 03994eb is exactly the
+  rung's files (nvme.rs, user.rs, main.rs, nvmtest.c, docs, ports);
+  lstest.S untouched (no new USER_ELF); user.rs arms intact
+  (0xC0484E41, nsid_of, BLKZEROOUT).
+- Ledger regen: 842 -> 845 unique CVEs (CVE-2026-143288, CVE-2026-143517,
+  CVE-2026-139401 added).
+- Port gate (record + verify-all.sh, post-rebase):
+  - record: 714 cases; C selftest 38/38 (ref_nvme: 0 failures);
+    check-sources.sh ok; oracle 2781 cases 0 mismatches.
+  - Gate FAILED first on `literals`: the six _IO numbers written as hex
+    literals in port.rs while recorded inputs carry them as values; the
+    gate does not see hex literals in the C original. Fix (port only):
+    compute them via `_IO(t,nr)=(t<<8)|nr` and
+    `_IOWR('N',nr,72)=(2<<30)|(72<<16)|_IO` — the way Linux builds them.
+    (Also dropped the ULL suffixes on the C case labels; no semantic
+    change.) Re-record + re-gate: **Gate passed** — behavior 714/714,
+    diff exact, fmt/clippy/cargo-test/unsafe/lockfile all pass.
+  - Commits: `8ac3d298` (port gate fix) + `0fa4ccbc` (ledger regen).
+- Kernel gate: PENDING (see below).
+
+## Kernel gate (to fill)
+
+- klib: TBD
+- clippy UEFI (touched lines): TBD
+- make build: TBD
+- make run: TBD (watch for the known base stall: nettest recvfrom without
+  timeout after failed DNS poll — base bug, not this rung)
+- nvmtest exit / failures: TBD
+- frames X -> X: TBD
+- residual base FAILs: TBD
