@@ -1894,13 +1894,21 @@ fn vinput_caps_read(
     }
     let mut evbits = [0u8; 4];
     evbits[0] = 0x01; // EV_SYN — input_register_device always sets it
+    let mut any_type = false;
     for ty in [
         EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW, EV_LED, EV_SND, EV_REP, EV_FF,
     ] {
         let mut b = [0u8; 128];
         if read(CFG_EV_BITS, ty as u8, &mut b) > 0 {
+            any_type = true;
             evbits[(ty / 8) as usize] |= 1 << (ty % 8);
         }
+    }
+    if !any_type {
+        // No type probe answered at all (a device that does not
+        // implement EV_BITS subsel queries): fall back to the PS/2
+        // keyboard shape, as the pre-rebase code did.
+        evbits = [0x03, 0, 0x12, 0];
     }
     let mut keybits = [0u8; 96];
     if read(CFG_EV_BITS, EV_KEY as u8, &mut keybits) == 0 {
