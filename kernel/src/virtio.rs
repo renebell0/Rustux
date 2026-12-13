@@ -1894,7 +1894,9 @@ fn vinput_caps_read(
     }
     let mut evbits = [0u8; 4];
     evbits[0] = 0x01; // EV_SYN — input_register_device always sets it
-    for ty in [EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW, EV_LED, EV_SND, EV_REP, EV_FF] {
+    for ty in [
+        EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW, EV_LED, EV_SND, EV_REP, EV_FF,
+    ] {
         let mut b = [0u8; 128];
         if read(CFG_EV_BITS, ty as u8, &mut b) > 0 {
             evbits[(ty / 8) as usize] |= 1 << (ty % 8);
@@ -1912,12 +1914,30 @@ fn vinput_caps_read(
 }
 
 /// Caps over the modern (MMIO) transport.
-fn vinput_caps_modern(dev: u64) -> ([u8; 64], usize, (u16, u16, u16, u16), [u8; 4], [u8; 96], [u8; 2]) {
+fn vinput_caps_modern(
+    dev: u64,
+) -> (
+    [u8; 64],
+    usize,
+    (u16, u16, u16, u16),
+    [u8; 4],
+    [u8; 96],
+    [u8; 2],
+) {
     vinput_caps_read(|sel, sub, out| vin_cfg_modern(dev, sel, sub, out))
 }
 
 /// Caps over the legacy (I/O) transport.
-fn vinput_caps_legacy(io: u16) -> ([u8; 64], usize, (u16, u16, u16, u16), [u8; 4], [u8; 96], [u8; 2]) {
+fn vinput_caps_legacy(
+    io: u16,
+) -> (
+    [u8; 64],
+    usize,
+    (u16, u16, u16, u16),
+    [u8; 4],
+    [u8; 96],
+    [u8; 2],
+) {
     vinput_caps_read(|sel, sub, out| vin_cfg_legacy(io, sel, sub, out))
 }
 

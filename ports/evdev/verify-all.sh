@@ -30,8 +30,17 @@ def extract(path, start, end):
     # trailing blank lines are file layout, not region formatting
     return "".join(lines[s:e]).rstrip("\n") + "\n"
 regions = [
-    ("../../kernel/src/kbd.rs", "/// evdev record:", "/// E0 extended make code"),
-    ("../../kernel/src/virtio.rs", "/// One virtio-input config port", "static mut VINQ"),
+    # kbd.rs is split in two: main's pointer ring (run-620, between
+    # the two markers) is NOT rustfmt-clean on upstream/main itself
+    # (verified: same rustfmt diff on the main-tree extract), so the
+    # gate scopes fmt to this rung's regions only, as before.
+    ("../../kernel/src/kbd.rs", "/// evdev record:", "/// Pointer evdev ring:"),
+    ("../../kernel/src/kbd.rs", "/// /dev/input/event0 read source — one stamped record or None.", "/// E0 extended make code"),
+    # Rebase note: the old virtio region (VinCfg/vinput_caps up to
+    # `static mut VINQ`) is gone — the multi-device probe (run-620)
+    # replaced it. The region below is this rung's new code on the
+    # rebased tree: the legacy config reader + the caps helpers.
+    ("../../kernel/src/virtio.rs", "/// Read one virtio-input config item", "/// Scale a raw ABS value"),
 ]
 for path, start, end in regions:
     src = extract(path, start, end)

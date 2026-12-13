@@ -27,7 +27,7 @@ each other and of the kernel Rust):
 | `EVIOCSCLOCKID` | timestamp clock | ENOTTY | only `CLOCK_MONOTONIC` (1); anything else EINVAL |
 | `FIONREAD` | queued `input_event` bytes | always 0 on evdev | `records * 24`, grab-aware |
 | `write()` | injects events (`input_inject_event`) | silently discarded (`_ => len` sink) | whole records only (else EINVAL); EV_KEY 0..2, EV_LED 0..1, EV_SYN/EV_MSC pass; anything else EINVAL; wakes readers/pollers |
-| virtio-input config | name/id/caps from config selects | name read with select `0x08` (size 0 — boot log showed an empty name); caps never queried; EV_SYN dropped, non-KEY types dropped | name select `0x01`, `ID_DEVID` subsel 0..3, `EVBITS`/`KEYBITS`/`LEDBITS`; typed passthrough (KEY/MSC/LED/SYN) |
+| virtio-input config | name/id/caps from config selects | name read with select `0x08` (size 0 — boot log showed an empty name); caps never queried; EV_SYN dropped, non-KEY types dropped | name select `0x01`, `ID_DEVIDS` subsel 0..3, per-type bitmaps via `EV_BITS` (`0x11`) subsel = event type (KEY/LED/...), `ABS_INFO` (`0x12`) subsel = axis; typed passthrough (KEY/MSC/LED/SYN) |
 
 ## Bugs found by the survey (fixed in the kernel)
 
