@@ -21185,16 +21185,12 @@ fn snd_pcm_ioctl(o: &mut OpenFile, req: u64, arg: u64) -> u64 {
             // SAFETY: arg validated rw for 24 bytes.
             let (ubuf, frames) = unsafe {
                 (
-                    u64::from_le_bytes(
-                        core::ptr::read_unaligned((arg + 8) as *const [u8; 8])
-                            .try_into()
-                            .unwrap(),
-                    ),
-                    u64::from_le_bytes(
-                        core::ptr::read_unaligned((arg + 16) as *const [u8; 8])
-                            .try_into()
-                            .unwrap(),
-                    ),
+                    u64::from_le_bytes(core::ptr::read_unaligned(
+                        (arg + 8) as *const [u8; 8],
+                    )),
+                    u64::from_le_bytes(core::ptr::read_unaligned(
+                        (arg + 16) as *const [u8; 8],
+                    )),
                 )
             };
             let Some(fb) = crate::sound::pcm_frame_bytes(cn, dev, stream) else {
@@ -35968,7 +35964,7 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                                 s.puts(b"\ntstamp: ");
                                 s.printf(b"%u", &[Arg::U(sec)]);
                                 s.puts(b".");
-                                s.printf(b"%u", &[Arg::U(nsec as u64)]);
+                                s.printf(b"%u", &[Arg::U(nsec)]);
                                 s.puts(b"\nappl_ptr: ");
                                 s.printf(b"%u", &[Arg::U(rt.rt.appl % boundary)]);
                                 s.puts(b"\nhw_ptr: ");

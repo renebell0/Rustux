@@ -764,7 +764,7 @@ pub fn pcm_write(cn: usize, dev: u8, dir: usize, data: &[u8]) -> i64 {
     if data.is_empty() {
         return 0;
     }
-    if data.len() % c.frame_bytes as usize != 0 {
+    if !data.len().is_multiple_of(c.frame_bytes as usize) {
         return EINVAL_;
     }
     let want = (data.len() / c.frame_bytes as usize) as u64;
@@ -810,7 +810,7 @@ pub fn pcm_read(cn: usize, dev: u8, dir: usize, out: &mut [u8], nonblock: bool) 
     if out.is_empty() {
         return 0;
     }
-    if out.len() % c.frame_bytes as usize != 0 {
+    if !out.len().is_multiple_of(c.frame_bytes as usize) {
         return EINVAL_;
     }
     rx_drain(rt);
@@ -843,9 +843,7 @@ pub fn pcm_read(cn: usize, dev: u8, dir: usize, out: &mut [u8], nonblock: bool) 
 /// STATUS / DELAY / poll helpers.
 pub fn pcm_status(cn: usize, dev: u8, dir: usize) -> Option<[u8; 152]> {
     let rt = pcm_rt_ref(cn, dev, dir)?;
-    if rt.rt.chosen.is_none() {
-        return None;
-    }
+    rt.rt.chosen?;
     let (sec, nsec) = crate::rtc::wall_now();
     Some(rt.rt.status_bytes(sec, nsec as u32))
 }
@@ -863,9 +861,7 @@ pub fn pcm_sync_ptr(
     avail_min: u32,
 ) -> Option<[u8; 136]> {
     let rt = pcm_rt(cn, dev, dir)?;
-    if rt.rt.chosen.is_none() {
-        return None;
-    }
+    rt.rt.chosen?;
     if flags & 2 != 0 {
         // SNDRV_PCM_SYNC_PTR_APPL
         let boundary = rt.rt.sw().boundary.max(1);

@@ -2996,8 +2996,10 @@ pub fn snd_set_params(stream_id: u32, c: &klib::snd_pcm::Chosen) -> bool {
 
 /// Submit one playback period: desc chain hdr(4B stream id) +
 /// data(period_bytes) + status(8B) at the staging page. Returns
-/// the device latency_bytes on S_OK, else EIO (-5).
-pub fn snd_tx_submit(stream_id: u32, stage_pa: u64, period_bytes: u32) -> Result<u32, i32> {
+/// the device latency_bytes on S_OK, else EIO (-5). The stream id
+/// header is written by the caller (sound.rs tx_submit_pending),
+/// so this function takes it only for signature stability.
+pub fn snd_tx_submit(_stream_id: u32, stage_pa: u64, period_bytes: u32) -> Result<u32, i32> {
     let Some(q) = (unsafe { (*core::ptr::addr_of_mut!(SND_TX)).as_mut() }) else {
         return Err(5);
     };
