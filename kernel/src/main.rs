@@ -14,6 +14,12 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType};
 #[cfg(target_os = "uefi")]
 use uefi::prelude::*;
 
+// Traits del self-test de arranque (ext3/jbd2): sin estos imports
+// `e3io.read` y `mj.read_home` no resuelven (E0599 — el motor nunca
+// compiló el crate del kernel, solo el hosttest standalone).
+use crate::ext2::BlockIo;
+use crate::jbd2::JournalIo;
+
 mod acpi;
 mod ahci;
 
@@ -21,12 +27,17 @@ mod ahci;
 /// scanning partitions; consumed by the task-spawn step, which boots it
 /// INSTEAD of the initrd payload (the pivot).
 static mut ROOT_EXE: Option<(*const u8, usize)> = None;
+
+/// Scratch image for the jbd2 boot self-test (12-block journal +
+/// home blocks). BSS, only touched by that test.
+static mut JBD2_TEST_IMG: [u8; 16384] = [0; 16384];
 mod apic;
 mod ata;
 mod cpu;
 mod cpio;
 mod e1000;
 mod ext2;
+mod jbd2;
 mod nvme;
 mod amlparse;
 mod nvdriver;
@@ -1761,6 +1772,100 @@ pub(crate) fn rustux_main(
             None => false,
         };
         kprintln!(con, "rustux: ext3: real image {e3_ok}");
+        // jbd2: journal write + crash + recovery on a synthetic
+        // image in BSS, plus the real ext3 image's journal
+        // superblock parsed with the values dumpe2fs reports
+        // (V2, 1024/1024/1/seq 1/start 0).
+        let (jbd2_ok, jbd2_txns, jbd2_blocks, jbd2_hits, jbd2_torn) = {
+            let img = unsafe { &mut *core::ptr::addr_of_mut!(JBD2_TEST_IMG) };
+            img.fill(0);
+            let mut sc = [0u8; 1024];
+            let mut data = [0u8; 1024];
+            let mut ok = jbd2::hostile_selftest();
+            let e3sb = match ext2::parse_super(&e3io) {
+                Some(sb3) => ext2::inode(&e3io, &sb3, 8)
+                    .and_then(|n| ext2::block_map(&e3io, &sb3, &n, 0))
+                    .map(|phys| {
+                        let mut jb = [0u8; 1024];
+                        e3io.read(phys * 1024, &mut jb)
+                            && matches!(jbd2::parse_superblock(&jb), Some(js)
+                                if js.version == jbd2::SUPERBLOCK_V2
+                                && js.block_size == 1024 && js.maxlen == 1024
+                                && js.first == 1 && js.sequence == 1 && js.start == 0)
+                    })
+                    .unwrap_or(false),
+                None => false,
+            };
+            ok = ok && e3sb;
+            {
+                let mut mj = jbd2::MemJournal {
+                    data: &mut img[..],
+                    jstart: 0,
+                    jlen: 12,
+                    block_size: 1024,
+                };
+                ok = ok
+                    && jbd2::format(
+                        &mut mj,
+                        1024,
+                        12,
+                        [0x42u8; 16],
+                        jbd2::INCOMPAT_REVOKE | jbd2::INCOMPAT_CSUM_V3,
+                        &mut sc,
+                    )
+                    .is_some();
+                if let Some(mut j) = jbd2::Journal::open(&mut mj) {
+                    let mut w = j.begin();
+                    w = w && j.append(12, &[0x5au8; 1024], &mut sc);
+                    w = w && j.commit(1_700_000_000, 0, &mut sc);
+                    ok = ok && w;
+                } else {
+                    ok = false;
+                }
+                // Sin checkpoint: el corte simulado.
+            }
+            let (mut txns, mut blocks, mut hits, mut torn) = (0u32, 0u32, 0u32, false);
+            {
+                let mut mj = jbd2::MemJournal {
+                    data: &mut img[..],
+                    jstart: 0,
+                    jlen: 12,
+                    block_size: 1024,
+                };
+                match jbd2::Journal::open(&mut mj) {
+                    Some(mut j) => {
+                        let need = j.needs_recovery();
+                        let info = j.recover(&mut sc, &mut data);
+                        txns = info.replayed_txns;
+                        blocks = info.replayed_blocks;
+                        hits = info.revoke_hits;
+                        torn = info.torn;
+                        ok = ok
+                            && need
+                            && !info.failed
+                            && txns == 1
+                            && blocks == 1
+                            && j.superblock().start == 0
+                            && j.next_sequence() == 2
+                            && info.last_commit_sec == 1_700_000_000;
+                    }
+                    None => ok = false,
+                }
+                // `j` ya soltó el préstamo al cerrar el match: el
+                // home se lee con `mj` sin `drop()` (clippy marca
+                // drop() de un tipo sin Drop).
+                let mut home = [0u8; 1024];
+                ok = ok
+                    && mj.read_home(12, &mut home)
+                    && home.iter().all(|&b| b == 0x5a);
+            }
+            (ok, txns, blocks, hits, torn)
+        };
+        kprintln!(
+            con,
+            "rustux: jbd2: journal write/crash/recover {jbd2_ok} txns={jbd2_txns} blocks={jbd2_blocks} revoke_hits={jbd2_hits} torn={jbd2_torn}"
+        );
+        assert!(jbd2_ok);
         // ext4: extents + 64bit descriptors + flex_bg + 256-byte
         // inodes. big.bin is sparse-with-8-holes — enough extents to
         // push the tree to depth 1, so the index->leaf walk is proven
