@@ -114,13 +114,40 @@ Lectura:
 - Push: ruta nueva por orden de Ale — bundle, nunca snapshot
   (AGENTS.md actualizado). Solo si gate verde.
 
-## Pasos pendientes
-1. ~~Rebase rung/swap sobre 03994eb~~ HECHO (HEAD 8ccf6b77).
-2. apt reinstall: qemu-system-x86, mtools, ovmf (+ verificar make run).
-3. Aplicar DIAG, build-lock.sh acquire swap, MEMORY-JANITOR, make build,
-   make run (timeout 5400), log a ~/workspace/rustux-team/swap-gate-*.log.
+## Progreso 2026-12-13 ~00:05–00:10 -03 (retoma, agente nuevo)
+- Estado heredado VERIFICADO: HEAD b20740b6, base 03994eb al día
+  (fetch: origin/main = 03994eb), árbol limpio, DIAG presente en
+  swaptest.c (líneas 84–95, 211, 269), rust-anything 5.2.0,
+  ~/linux-ref v7.4-rc3 (aebb72744, EXTRAVERSION = -rc3). RAM al
+  arrancar: 5179 MB libres.
+- Toolchain BARRIDO de nuevo por el restart drain: sin qemu/mtools/
+  ovmf (listas apt también vacías). Reinstalado: `apt-get update &&
+  apt-get install -y qemu-system-x86 mtools ovmf` — verificado:
+  qemu-system-x86_64, mcopy, mformat, /usr/share/ovmf/OVMF.fd.
+  cargo vive en ~/.cargo/bin (no en PATH del shell).
+- Lock: acquire `swap 3600` lanzado ~02:06 UTC (proc_97742cc612df).
+  Cola durante la espera: run-613 + perf-sampling, luego
+  cve-ledger-validation (slot 1) + seq-buf (slot 2). seq-buf terminó
+  su 1.er gate 02:48 (RUN_RC=2) y relanzó retry inmediato (mismo
+  slot). cve-ledger-validation en QEMU desde ~02:56; seq-buf retry
+  en QEMU desde ~02:58. run-606 también en cola desde 02:10.
+- RAM: osciló 5179 -> 1326 -> 4036 (janitor) -> 1127 -> 5382 ->
+  1677 -> 4682 (janitor OOM-killeado, por diseño) -> 85 MB (ciclo
+  janitor AJENO en curso, 2 procesos) -> 2996 -> 4771 -> 3162.
+  Ciclos MEMORY-JANITOR propios: 2 (02:1x y 02:30).
+- ACQUIRE #1 EXPIRÓ 03:06 UTC sin slot: ACQUIRE_EXIT=1,
+  "timeout sin slot (RAM 3284 MB, 2 permisos ocupados)",
+  dueños cve-ledger-validation + seq-buf. Decisión: RELANZAR un
+  2.º acquire (3600 s) en vez de reportar bloqueado — los dos gates
+  en curso están a mitad de corrida y la cola avanza (seq-buf ya
+  terminó una vez); el bloqueo es contención temporal, no
+  estructural. Si el 2.º también expira, se reporta bloqueado por
+  lock con dueños y RAM.
+- Acquire #2 lanzado 03:10 UTC (3600 s).
+
+## Pasos pendientes (actualizado)
+1. ~~Rebase~~ HECHO. 2. ~~Toolchain~~ REINSTALADO 2026-12-13.
+3. Acquire #2 en curso; con slot: janitor, make build, make run
+   (timeout 5400), log a ~/workspace/rustux-team/swap-gate-*.log.
 4. Con el DIAG: fix probado (máx 2 gates) o diagnóstico cerrado.
-5. Solo si gate verde (criterio mantenedor): commit, bundle
-   ~/workspace/rustux-push/swap.bundle (03994eb..HEAD), verify, PR draft
-   ~/workspace/rustux-team/swap-pr-draft.md, reportar al coordinador.
-   NO pushear (lo sube el agente principal por navegador/Codespace).
+5. Solo si gate verde: commit, bundle, PR draft, reportar.
