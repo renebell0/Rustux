@@ -24315,6 +24315,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0002_0000 // CLONE_NEWNS
         | 0x2000_0000 // CLONE_NEWPID
         | 0x1000_0000 // CLONE_NEWUSER
+        | 0x0200_0000 // CLONE_NEWCGROUP (run-614)
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
