@@ -13006,7 +13006,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             let FdKind::Perf(i) = &o.kind else {
                 return ENODEV;
             };
-            match perf_mmap_validate(*i, len, prot, off) {
+            match perf_mmap_validate(*i, len, prot, off, flags) {
                 Ok(pages) => perf_slot = Some((*i, pages)),
                 Err(e) => return e,
             }
@@ -44988,21 +44988,34 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
             }
         }
         // perf: a count is always read()able in counting mode; a
-        // sampling event is readable only when its ring holds
-        // unread records (data_head != data_tail).
+        // sampling event is readable only once its wakeup threshold
+        // has fired (wake_armed latch, set in perf_emit when
+        // wakeup_events/watermark is crossed) and while unread
+        // records remain — the latch clears when the reader drains
+        // the ring (head == tail). A timeout-0 poll therefore stays
+        // quiet below the threshold, and a blocked poller wakes only
+        // at the threshold (perf_wake_drain -> wake_pollers).
         FdKind::Perf(i) => {
-            let ps = unsafe { &*core::ptr::addr_of!(PERFS) };
-            match ps.get(*i).and_then(|s| s.as_ref()) {
+            let ps = perfs();
+            match ps.get_mut(*i).and_then(|s| s.as_mut()) {
                 None => POLLNVAL,
                 Some(p) => {
                     if !p.sampling {
                         POLLIN
                     } else {
-                        match &p.ring {
-                            Some(r) => {
-                                let tail = read_task_u64(r.pml4, r.va + 1032)
-                                    .unwrap_or(r.head);
-                                if r.head != tail { POLLIN } else { 0 }
+                        let ring = p.ring.as_ref().map(|r| (r.pml4, r.va, r.head));
+                        match ring {
+                            Some((pml4, va, head)) => {
+                                let tail = read_task_u64(pml4, va + 1032)
+                                    .unwrap_or(head);
+                                if head == tail {
+                                    p.wake_armed = false;
+                                    0
+                                } else if p.wake_armed {
+                                    POLLIN
+                                } else {
+                                    0
+                                }
                             }
                             None => 0,
                         }
@@ -73923,6 +73936,7 @@ struct Perf {
     refresh_left: u64, // 0 = no limit; else overflows left before disable
     paused: bool, // IOC_PAUSE_OUTPUT: count, don't emit
     need_wake: bool, // samples landed: tick wakes poll/epoll/SIGIO
+    wake_armed: bool, // wakeup threshold crossed, reader not yet drained
     ring: Option<PerfRing>,
 }
 
@@ -74218,6 +74232,7 @@ pub fn sys_perf_event_open(arg: u64, pid: u64, cpu: u64, group_fd: u64, flags: u
         refresh_left: 0,
         paused: false,
         need_wake: false,
+        wake_armed: false,
         ring: None,
     };
     let live0 = perf_live(&p);
@@ -74356,13 +74371,13 @@ pub fn perf_ioctl(i: usize, req: u64, arg: u64) -> u64 {
         IOC_PAUSE_OUTPUT => {
             // arg is the pause flag itself (0/1), not a pointer —
             // the perf tool passes the value straight through.
-            // Unpausing re-arms next_sample: the overflows missed
-            // while paused are lost, not burst-emitted on resume.
-            let was = p.paused;
+            // Pausing only suppresses emission: the counter keeps
+            // running, so on resume the crossings missed while
+            // paused emit on the next check (bounded burst of 16,
+            // the rest counted lost). No re-arm: re-arming
+            // next_sample to live+period would swallow the first
+            // post-resume period (pftest: resume emits again).
             p.paused = arg != 0;
-            if was && !p.paused && p.sampling {
-                p.next_sample = perf_live(p).saturating_add(p.sample_period);
-            }
             0
         }
         _ => EINVAL,
@@ -74613,6 +74628,11 @@ fn perf_emit(
                 r.head = nh;
                 r.lost = 0;
                 write_task_u64(r.pml4, r.va + 1024, r.head);
+                // A LOST record is data the reader must see: arm the
+                // wakeup latch like a sample (the sample below may
+                // still be under threshold).
+                p.wake_armed = true;
+                p.need_wake = true;
             } else {
                 p.ring = None;
                 return;
@@ -74648,6 +74668,7 @@ fn perf_emit(
             if perf_wake_due(p.watermark, p.wakeup, r.head, tail, r.since_wake) {
                 r.since_wake = 0;
                 p.need_wake = true;
+                p.wake_armed = true;
             }
             p.ring = Some(r);
         } else {
@@ -74809,7 +74830,12 @@ pub fn perf_note_pfault(rip: u64, cs: u64) {
 /// Validate a perf ring mmap: MAP_SHARED, off 0, prot R+W,
 /// len (1 + 2^n) * 4096 with 1..=256 data pages, no existing
 /// ring on the event. Returns the data page count or an errno.
-fn perf_mmap_validate(i: usize, len: u64, prot: u64, off: u64) -> Result<u32, u64> {
+fn perf_mmap_validate(i: usize, len: u64, prot: u64, off: u64, flags: u64) -> Result<u32, u64> {
+    if flags & 0x01 == 0 {
+        // MAP_SHARED (0x01) — the ring is a shared window into the
+        // kernel's records; MAP_PRIVATE has no ring to share.
+        return Err(EINVAL);
+    }
     if off != 0 {
         return Err(EINVAL);
     }
@@ -74850,6 +74876,7 @@ fn perf_mmap_finish(t: &Task, i: usize, va: u64, pages: u32) {
     // data_head/data_tail stay 0 (zeroed above).
     let ps = perfs();
     if let Some(p) = ps.get_mut(i).and_then(|s| s.as_mut()) {
+        p.wake_armed = false; // fresh ring: nothing readable yet
         p.ring = Some(PerfRing {
             pml4: t.pml4,
             owner_pid: t.pid,
