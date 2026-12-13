@@ -634,6 +634,16 @@ enum WaitOn {
     /// through the sleeper's pml4; poll_expire drains whatever is
     /// queued when the deadline lands.
     Aio(usize),
+    /// io_uring_enter(GETEVENTS) below min_complete — the payload
+    /// is the URINGS slot; `wait_ptr` is the cq.tail snapshot at
+    /// arm time (a debug record), `wait_len` how many unread CQEs
+    /// the sleeper needs, `wait_ptr2` the submitted count its
+    /// syscall returns. uring_post_cqe wakes it when the ring's
+    /// unread-CQE count (tail - head) reaches the owed minimum;
+    /// the generic signal wake covers -EINTR. No deadline:
+    /// GETEVENTS without a timeout SQE waits until completions
+    /// land (or a signal arrives).
+    Uring(usize),
 }
 
 /// Max fds per task — a hard bound so a hostile process cannot
@@ -41795,6 +41805,7 @@ fn ofd_release(oi: usize) {
         perf_release(i);
     }
     if let FdKind::Uring(i) = kind {
+        uring_wake_closed(i); // a GETEVENTS waiter answers -EBADF
         unsafe { (*core::ptr::addr_of_mut!(URINGS))[i] = None };
     }
     if let FdKind::Timerfd(i) = kind {
@@ -43446,6 +43457,9 @@ fn wake_pollers() {
             t.state = TaskState::Runnable;
         }
     }
+    // Any fd-state change may have completed a parked io_uring op —
+    // the retry posts its CQE and wakes its GETEVENTS waiter.
+    uring_retry_all();
 }
 
 /// Wake up to `n` tasks futex-waiting on `uaddr` in `pml4`'s space.
@@ -62860,7 +62874,7 @@ fn run_over(tasks: &[Option<Task>]) -> bool {
             || (t.state == TaskState::Blocked
                 && match t.wait_on {
                     WaitOn::Stdin => true,
-                    WaitOn::Poll | WaitOn::Pselect | WaitOn::Epoll(_) => {
+                    WaitOn::Poll | WaitOn::Pselect | WaitOn::Epoll(_) | WaitOn::Uring(_) => {
                         !wait_revives_externally(t)
                     }
                     _ => false,
@@ -62930,6 +62944,21 @@ fn wait_revives_externally(t: &Task) -> bool {
             let eps = unsafe { &*core::ptr::addr_of!(EPOLLS) };
             eps.get(ei).and_then(|e| e.as_ref()).is_some_and(|e| {
                 e.ents.iter().flatten().any(|ent| ofd_revives_externally(ent.ofd))
+            })
+        }
+        WaitOn::Uring(ui) => {
+            // A parked TIMEOUT self-revives on the tick; a parked op
+            // on an externally-fed fd revives when its source fires
+            // (the `ext` bit was sampled at park time — the fd kind
+            // can't change under the parked OFD-index guard). Pipe
+            // parks need a live task to feed them, so they don't
+            // revive a consensus of otherwise-finished tasks.
+            let us = unsafe { &*core::ptr::addr_of!(URINGS) };
+            us.get(ui).and_then(|s| s.as_ref()).is_some_and(|u| {
+                u.pend
+                    .iter()
+                    .flatten()
+                    .any(|p| p.op == 11 || p.ext)
             })
         }
         _ => false,
@@ -63286,6 +63315,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
 /// can't freeze deadline service for its whole duration.
 fn tick_services() {
     poll_expire(); // timed poll waits age one tick
+    uring_tick(); // parked io_uring TIMEOUTs fire
     timerfd_expire(); // armed timerfds fire + wake their readers
     itimer_expire(); // alarm/setitimer deadlines -> SIGALRM family
     ptimer_expire(); // timer_create deadlines -> SIGEV notifications
@@ -67746,30 +67776,71 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
     }
 }
 
-/// ---------- io_uring(425-427): synchronous-completion subset ----------
+/// ---------- io_uring(425-427): async-completion engine ----------
 ///
 /// The rings are user memory — io_uring_setup mints an FdKind::Uring
 /// fd, the task mmap()s the three fixed offsets (SQ 0, CQ 0x8000000,
 /// SQEs 0x10000000) as private zero-fill pages whose VAs get recorded
 /// on the Uring slot, and io_uring_enter drains SQEs through the
-/// fd layer posting CQEs inline (the aio_run discipline — nothing is
-/// ever in flight, so GETEVENTS never blocks and io_uring_register's
-/// fixed-table ops answer ENXIO honestly). Single-mapper model:
-/// rings belong to the mapping task's address space.
-/// Op set (run-596): 44 opcodes in 0..=62 — the sync-completable
-/// file/net/path/xattr/timeout family. Fixed-buffer/file ops (4, 5,
-/// 20, 31, 32, 54), MSG_RING (40), URING_CMD (46), zero-copy (47,
-/// 48), multishot (49), WAITID/FUTEX_* (50-53) and undefined 58-61
-/// stay EINVAL: no async wait, no fixed tables, no buffer rings.
+/// fd layer. Ops that are ready complete inline (the old synchronous
+/// path); an op that would block parks its SQE copy in the ring's
+/// `pend` queue instead of parking the submitting task — Linux's
+/// io-wq shape at fixed-table scale — and a later retry completes
+/// it: wake_pollers() re-runs every parked op whenever any fd state
+/// changes, the owner's next enter re-runs its own ring's, and the
+/// tick expires parked TIMEOUTs. The retry runs in the waker's
+/// context, so it moves data through the owner's pml4 explicitly
+/// (translate + physmap copies, the wake_pipe_readers discipline) —
+/// parked pipe READ/WRITE/READV/WRITEV, POLL_ADD (pure readiness)
+/// and TIMEOUT (pure deadline) are retryable; anything else that
+/// would block runs synchronously as before (a socket RECV on an
+/// empty socket still blocks the task inside enter — the pre-existing
+/// latent shape, documented, not widened: only retryable ops park).
+/// GETEVENTS with min_complete blocks the task in WaitOn::Uring
+/// until enough CQEs land. Single-mapper model: rings belong to the
+/// mapping task's address space.
+/// Op set (run-596, merged run-562): 44 opcodes in 0..=62 — the
+/// sync-completable file/net/path/xattr/timeout family. Fixed-buffer/
+/// file ops (4, 5, 20, 31, 32, 54), MSG_RING (40), URING_CMD (46),
+/// zero-copy (47, 48), multishot (49), WAITID/FUTEX_* (50-53) and
+/// undefined 58-61 stay EINVAL: no async wait, no fixed tables, no
+/// buffer rings. TIMEOUT (11) never runs inline in uring_run —
+/// uring_submit_one owns it (count rule, deadline, park).
 const MAX_URINGS: usize = 8;
+/// Max SQEs parked in flight on one ring — the io-wq stand-in.
+/// A submit past it completes -EAGAIN (backpressure, not a hang);
+/// the bound keeps a hostile task from parking unbounded kernel
+/// state, the same fixed-table discipline as MAX_URINGS.
+const MAX_URING_PEND: usize = 8;
+/// One in-flight SQE: the whole 64-byte submission copied at park
+/// time (Linux's io_kiocb holds the SQE fields; the user ring is
+/// free to reuse the slot once the head advances). `oi` is the OFD
+/// index the fd named at park time — the retry re-resolves the
+/// owner's fd table and refuses a closed/reused fd (a stale
+/// number must never run an op against a different file). `ext`
+/// samples ofd_revives_externally at park time for run_over.
+/// `deadline` is a TIMEOUT's absolute tick (u64::MAX = none).
+#[derive(Clone, Copy)]
+struct UringPend {
+    sqe: [u8; 64],
+    ud: u64,
+    op: u8,
+    fd: i32,
+    oi: u16,
+    ext: bool,
+    pipe_id: usize,
+    deadline: u64,
+}
 struct Uring {
     pml4: u64,    // owning address space
+    owner: u64,   // pid of the setup task (retry resolves its fdt)
     entries: u32, // sq entries (cq is 2x like Linux)
     sq_va: u64,
     cq_va: u64,
     sqes_va: u64,
     efd: i32,     // REGISTER_EVENTFD's eventfd index, -1 none
     efd_gen: u64, // generation guard against dangling EVENTFDS slot reuse
+    pend: [Option<UringPend>; MAX_URING_PEND],
 }
 static mut URINGS: [Option<Uring>; MAX_URINGS] = [const { None }; MAX_URINGS];
 fn urings() -> &'static mut [Option<Uring>; MAX_URINGS] {
@@ -67819,14 +67890,17 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         return ENFILE_;
     };
     let t_pml4 = cur_mut().map(|t| t.pml4).unwrap_or(0);
+    let owner = cur_mut().map(|t| t.pid).unwrap_or(0);
     us[i] = Some(Uring {
         pml4: t_pml4,
+        owner,
         entries: entries as u32,
         sq_va: 0,
         cq_va: 0,
         sqes_va: 0,
         efd: -1,
         efd_gen: 0,
+        pend: [None; MAX_URING_PEND],
     });
     let fd = anon_fd(FdKind::Uring(i), false);
     if (fd as i64) < 0 {
@@ -67881,9 +67955,11 @@ fn uring_timeout_check(t: &Task, addr: u64, count: u32) -> Option<i64> {
 }
 
 /// Run one SQE through the fd layer — the synchronous model means a
-/// cqe lands immediately with the op's result. `posted` is how many
-/// CQEs this enter drain already posted (TIMEOUT's count>0 rule).
-fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
+/// cqe lands immediately with the op's result. `ui` is the ring, for
+/// the cancel/remove ops that reach into its in-flight queue.
+/// TIMEOUT (11) has no arm here — uring_submit_one intercepts it
+/// before this runs (count rule, deadline, park).
+fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
     let (op, fd, ioprio, off, addr, len, rwf, ud, bufidx, fidx, a3) = unsafe {
         (
             s[0],
@@ -67910,7 +67986,81 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
         2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64, // WRITEV
         3 => fd_fsync(fd as u64) as i64,                                     // FSYNC
         6 => poll_revents(t, fd, rwf as u16) as i64,                         // POLL_ADD
-        7 | 14 => -2, // POLL_REMOVE/ASYNC_CANCEL: nothing parks — -ENOENT
+        7 => {
+            // POLL_REMOVE: addr@16 is the user_data of the parked
+            // POLL_ADD. The removed poll completes -ECANCELED (its
+            // CQE posts before this op's own); nothing parked under
+            // that user_data answers -ENOENT, like Linux.
+            if off != 0 || len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 || a3 != 0 {
+                EINVAL as i64
+            } else {
+                let mut target = None;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for slot in u.pend.iter_mut() {
+                        if let Some(p) = slot {
+                            if p.op == 6 && p.ud == addr {
+                                target = Some(p.ud);
+                                *slot = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+                match target {
+                    Some(ud) => {
+                        uring_post_cqe(ui, ud, -125); // -ECANCELED
+                        0
+                    }
+                    None => -2, // -ENOENT
+                }
+            }
+        }
+        14 => {
+            // ASYNC_CANCEL: addr@16 is the target user_data
+            // (flags==0), rwf@28 the cancel_flags: ANY=1 (first
+            // parked op), FD=2 (every parked op on sqe->fd),
+            // ALL=4 (every parked op). Each cancelled op completes
+            // -ECANCELED; none matching answers -ENOENT.
+            if rwf & !7 != 0 || off != 0 || len != 0 || bufidx != 0 || fidx != 0 || a3 != 0 {
+                EINVAL as i64
+            } else {
+                let mut targets = [0u64; MAX_URING_PEND];
+                let mut n = 0usize;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for slot in u.pend.iter_mut() {
+                        let Some(p) = slot else { continue };
+                        let hit = if rwf & 1 != 0 {
+                            true // ANY: first parked op
+                        } else if rwf & 2 != 0 {
+                            p.fd == fd // FD (+ALL): every parked op on the fd
+                        } else if rwf & 4 != 0 {
+                            true // ALL: every parked op
+                        } else {
+                            p.ud == addr
+                        };
+                        if hit {
+                            targets[n] = p.ud;
+                            n += 1;
+                            *slot = None;
+                            // Upstream cancels only the FIRST match
+                            // unless IORING_ASYNC_CANCEL_ALL is set
+                            // (ANY is first-match by definition).
+                            if rwf & 1 != 0 || rwf & 4 == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                for t in targets.iter().take(n) {
+                    uring_post_cqe(ui, *t, -125); // -ECANCELED
+                }
+                if n > 0 {
+                    0
+                } else {
+                    -2 // -ENOENT
+                }
+            }
+        }
         15 => {
             // LINK_TIMEOUT — the linked op already completed (the
             // drain is sequential), so the timeout is disarmed and
@@ -67928,30 +68078,44 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
         }
         9 => fd_sendmsg(ctx, fd as u64, addr, rwf as u64) as i64, // SENDMSG
         10 => fd_recvmsg(ctx, fd as u64, addr, rwf as u64) as i64, // RECVMSG
-        11 => {
-            // TIMEOUT — the synchronous engine has no async wait, so
-            // a timeout can only be observed as elapsed: a bare
-            // timer fires -ETIME. With count>0 it fires early once
-            // `count` completions are already posted in this drain.
-            match uring_timeout_check(t, addr, len) {
-                Some(e) => e,
-                None => {
-                    if len > 0 && posted >= len {
-                        0
-                    } else {
-                        -62 // -ETIME
-                    }
-                }
-            }
-        }
+        // NOTE: no arm 11 (TIMEOUT) here — uring_submit_one
+        // intercepts it before this runs (count rule, deadline,
+        // park); the tick/retry complete parked timeouts.
         12 => {
-            // TIMEOUT_REMOVE — nothing ever parks, so the named
-            // timeout is never found: -ENOENT like POLL_REMOVE.
-            // Only IORING_TIMEOUT_REMOVE_ALL (1) is a defined flag.
+            // TIMEOUT_REMOVE — addr@16 is the user_data of the
+            // parked TIMEOUT. The removed timeout completes
+            // -ECANCELED (its CQE posts before this op's own);
+            // nothing parked under that user_data answers -ENOENT.
+            // Only IORING_TIMEOUT_REMOVE_ALL (1) is a defined flag:
+            // with it, every parked timeout with that user_data is
+            // removed; without it, only the first.
             if rwf & !1 != 0 {
                 EINVAL as i64
             } else {
-                -2 // -ENOENT
+                let mut targets = [0u64; MAX_URING_PEND];
+                let mut n = 0usize;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for slot in u.pend.iter_mut() {
+                        if let Some(p) = slot {
+                            if p.op == 11 && p.ud == addr {
+                                targets[n] = p.ud;
+                                n += 1;
+                                *slot = None;
+                                if rwf & 1 == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                for t in targets.iter().take(n) {
+                    uring_post_cqe(ui, *t, -125); // -ECANCELED
+                }
+                if n > 0 {
+                    0
+                } else {
+                    -2 // -ENOENT
+                }
             }
         }
         13 => {
@@ -68254,11 +68418,673 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, s: &[u8; 64], posted: u32) -> i64 {
     }
 }
 
-/// io_uring_enter(fd, to_submit, min_complete, flags, sig, sz): drain
-/// up to to_submit SQEs synchronously, posting a cqe each; answer
-/// with the submitted count. GETEVENTS is a no-op — completions are
-/// always ready in a synchronous engine. sig must be absent or a
-/// valid 8-byte set (the set itself is inert — nothing blocks).
+/// Wake every GETEVENTS waiter on ring `ui` whose owed minimum is
+/// now satisfied: unread CQEs (tail - head) reach wait_len. The
+/// answer is the submitted count the sleeper stashed in
+/// wait_ptr2 — the io_uring_enter return.
+fn uring_wake_waiters(ui: usize) {
+    let (pml4, cq_va) = match urings()[ui].as_ref() {
+        Some(u) if u.cq_va != 0 => (u.pml4, u.cq_va),
+        _ => return,
+    };
+    let rd32 = |va: u64| -> u32 {
+        read_task_u64(pml4, va & !7)
+            .map(|w| (w >> ((va & 7) * 8)) as u32)
+            .unwrap_or(0)
+    };
+    let head = rd32(cq_va);
+    let tail = rd32(cq_va + 4);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        if !matches!(t.wait_on, WaitOn::Uring(i) if i == ui) {
+            continue;
+        }
+        if tail.wrapping_sub(head) as u64 >= t.wait_len {
+            t.ctx.rax = t.wait_ptr2;
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            psel_restore(t);
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// Post one CQE {user_data, res, 0} to ring `ui` — the single
+/// posting path for the sync drain, the async retry, cancel/remove
+/// and the tick. A full CQ bumps cq.overflow instead of overwriting
+/// unread CQEs (the CVE-2023-52903 overflow class) and reports
+/// false; every posted CQE signals the registered eventfd once and
+/// re-checks GETEVENTS waiters.
+fn uring_post_cqe(ui: usize, ud: u64, res: i64) -> bool {
+    let (pml4, cq_va, entries, efd, efd_gen) = match urings()[ui].as_ref() {
+        Some(u) if u.cq_va != 0 => (u.pml4, u.cq_va, u.entries, u.efd, u.efd_gen),
+        _ => return false,
+    };
+    let rd32 = |va: u64| -> u32 {
+        read_task_u64(pml4, va & !7)
+            .map(|w| (w >> ((va & 7) * 8)) as u32)
+            .unwrap_or(0)
+    };
+    let wr32 = |va: u64, v: u32| {
+        let old = read_task_u64(pml4, va & !7).unwrap_or(0);
+        let sh = (va & 7) * 8;
+        write_task_u64(
+            pml4,
+            va & !7,
+            (old & !(0xffff_ffffu64 << sh)) | ((v as u64) << sh),
+        );
+    };
+    let cq_cap = entries * 2;
+    let cq_mask = cq_cap - 1;
+    let cq_head = rd32(cq_va);
+    let cq_tail = rd32(cq_va + 4);
+    if cq_tail.wrapping_sub(cq_head) >= cq_cap {
+        wr32(cq_va + 16, rd32(cq_va + 16).wrapping_add(1));
+        return false;
+    }
+    let cva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
+    write_task_u64(pml4, cva, ud);
+    write_task_u64(pml4, cva + 8, (res as i32 as u32) as u64);
+    wr32(cq_va + 4, cq_tail.wrapping_add(1));
+    if efd >= 0 {
+        let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
+        if let Some(e) = evs.get_mut(efd as usize).and_then(|s| s.as_mut()) {
+            if e.gen == efd_gen {
+                e.count = e.count.saturating_add(1).min(EFD_MAX);
+                eventfd_wake_readers(efd as usize);
+            }
+        }
+    }
+    uring_wake_waiters(ui);
+    true
+}
+
+/// The ring died under a GETEVENTS waiter (shared-table close):
+/// wake it with -EBADF like the epoll instance sweep.
+fn uring_wake_closed(ui: usize) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state == TaskState::Blocked && matches!(t.wait_on, WaitOn::Uring(i) if i == ui) {
+            t.ctx.rax = (-9i64) as u64; // EBADF
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            psel_restore(t);
+            t.state = TaskState::Runnable;
+        }
+    }
+}
+
+/// Would this SQE's op return promptly right now? Readiness only —
+/// never runs the op. `events` is the POLL_ADD mask (0 otherwise).
+/// A terminal revents (ERR/HUP/NVAL) counts as ready: the op
+/// answers at once instead of sleeping on a dead fd.
+fn uring_ready(t: &Task, op: u8, fd: i32, len: u64, events: u16) -> bool {
+    let wanted: u16 = match op {
+        22 => {
+            if len == 0 {
+                return true; // zero-length reads never block
+            }
+            POLLIN
+        }
+        23 => {
+            if len == 0 {
+                return true; // zero-length writes never block
+            }
+            POLLOUT
+        }
+        6 => {
+            if events == 0 {
+                return true;
+            }
+            events
+        }
+        _ => return true,
+    };
+    let r = poll_revents(t, fd, wanted);
+    r & (wanted | POLLERR | POLLHUP | POLLNVAL) != 0
+}
+
+/// Can this op park? Only ops whose retry the executor can run
+/// cross-task: streaming pipe READ/WRITE (data moves through the
+/// owner's pml4 explicitly) and POLL_ADD (pure readiness).
+/// READV/WRITEV never park: fd_preadv2 routes through positioned
+/// pread, which ESPIPEs pipes and never blocks on files — there is
+/// nothing to wait for. Socket/fd ops keep the synchronous path.
+fn uring_parkable(op: u8, off: i64, kind: &FdKind) -> bool {
+    match op {
+        22 | 23 => off == -1 && matches!(kind, FdKind::Pipe { .. }),
+        6 => true,
+        _ => false,
+    }
+}
+
+/// Resolve a park candidate's guards from the submitting task:
+/// the OFD index the fd names now, whether that OFD is externally
+/// fed (run_over), and the pipe identity for pipe ops.
+fn uring_park_info(t: &Task, fd: i32) -> Option<(u16, bool, usize)> {
+    if !(0..MAX_FDS as i32).contains(&fd) {
+        return None;
+    }
+    let oi = fdt(t).fds[fd as usize]?;
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    let o = ofds.get(oi as usize).and_then(|s| s.as_ref())?;
+    let pipe_id = match &o.kind {
+        FdKind::Pipe { id, .. } => *id,
+        _ => usize::MAX,
+    };
+    Some((oi, ofd_revives_externally(oi), pipe_id))
+}
+
+/// Park one SQE copy on ring `ui`'s in-flight queue. False when
+/// the queue is full — the caller completes -EAGAIN instead.
+#[allow(clippy::too_many_arguments)]
+fn uring_park(
+    ui: usize,
+    sqe: &[u8; 64],
+    ud: u64,
+    op: u8,
+    fd: i32,
+    oi: u16,
+    ext: bool,
+    pipe_id: usize,
+    deadline: u64,
+) -> bool {
+    let Some(u) = urings()[ui].as_mut() else {
+        return false;
+    };
+    let Some(slot) = u.pend.iter().position(|s| s.is_none()) else {
+        return false;
+    };
+    u.pend[slot] = Some(UringPend {
+        sqe: *sqe,
+        ud,
+        op,
+        fd,
+        oi,
+        ext,
+        pipe_id,
+        deadline,
+    });
+    true
+}
+
+/// Parse an IORING_OP_TIMEOUT SQE into an absolute tick deadline.
+/// `addr` is the __kernel_timespec pointer (0 = never fires);
+/// only IORING_TIMEOUT_ABS (bit 0 of timeout_flags) is accepted —
+/// BOOTTIME/REALTIME are EINVAL (monotonic-only subset). Err is the
+/// -errno for an invalid SQE (bad timespec, bad flags, bad pads).
+fn uring_timeout_deadline(t: &Task, sqe: &[u8; 64]) -> Result<u64, i64> {
+    let (addr, rwf, bufidx, fidx, a3) = unsafe {
+        (
+            (sqe.as_ptr().add(16) as *const u64).read_unaligned(),
+            (sqe.as_ptr().add(28) as *const u32).read_unaligned(),
+            (sqe.as_ptr().add(40) as *const u16).read_unaligned(),
+            (sqe.as_ptr().add(44) as *const u32).read_unaligned(),
+            (sqe.as_ptr().add(48) as *const u64).read_unaligned(),
+        )
+    };
+    if rwf & !1 != 0 || bufidx != 0 || fidx != 0 || a3 != 0 {
+        return Err(-22); // EINVAL
+    }
+    if addr == 0 {
+        return Ok(u64::MAX); // no timespec: fires only via cancel
+    }
+    let mut ts = [0u8; 16];
+    if !read_task_bytes(t.pml4, addr, &mut ts) {
+        return Err(-14); // EFAULT
+    }
+    let sec = i64::from_le_bytes(ts[0..8].try_into().unwrap());
+    let nsec = i64::from_le_bytes(ts[8..16].try_into().unwrap());
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+        return Err(-22); // EINVAL
+    }
+    let dur = (sec as u64)
+        .saturating_mul(100)
+        .saturating_add(nsec as u64 / 10_000_000);
+    if rwf & 1 != 0 {
+        Ok(dur) // ABS: monotonic ticks since boot
+    } else {
+        Ok(crate::apic::TICKS
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .saturating_add(dur))
+    }
+}
+
+/// Copy up to `len` bytes from pipe `id`'s ring into the owner's
+/// buffer at `buf` (owner pml4) — the nonblocking half of fd_read's
+/// pipe arm, callable from a waker's context. Returns bytes moved,
+/// 0 on EOF (all writers gone), -EAGAIN when empty-but-live, or
+/// -EFAULT when the buffer is unmapped (a partial copy reports the
+/// bytes moved, the wake_pipe_readers rule).
+fn uring_pipe_read(pml4: u64, id: usize, buf: u64, len: u64) -> i64 {
+    let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
+    let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
+        return -9; // EBADF — pipe torn down
+    };
+    let avail = p.tail - p.head;
+    if avail == 0 {
+        if p.writers == 0 {
+            return 0; // EOF
+        }
+        return -11; // EAGAIN
+    }
+    let n = (len as usize).min(avail);
+    let mut done = 0usize;
+    while done < n {
+        // SAFETY: ring index wraps inside the pipe-owned frame.
+        let b = unsafe {
+            ((crate::mm::pmap(p.buf) + ((p.head + done) % p.cap) as u64) as *const u8).read()
+        };
+        match translate(pml4, buf + done as u64) {
+            // SAFETY: pa is a present user frame in the owner's tables.
+            Some(pa) => unsafe { (crate::mm::pmap(pa) as *mut u8).write(b) },
+            None => break,
+        }
+        done += 1;
+    }
+    p.head += done;
+    if done > 0 {
+        pipe_wake_dir(id, false, true); // freed space may unblock writers
+    }
+    if done == 0 {
+        -14 // EFAULT
+    } else {
+        done as i64
+    }
+}
+
+/// Copy up to `len` bytes from the owner's buffer at `buf` (owner
+/// pml4) into pipe `id`'s ring — the nonblocking half of fd_write's
+/// pipe arm. <=PIPE_BUF writes stay atomic (whole request or
+/// -EAGAIN); larger ones take what fits. -EPIPE when the last
+/// reader is gone (the caller pends SIGPIPE on the owner, the
+/// fd_write rule).
+fn uring_pipe_write(pml4: u64, id: usize, buf: u64, len: u64) -> i64 {
+    let pipes = unsafe { &mut *core::ptr::addr_of_mut!(PIPES) };
+    let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
+        return -9; // EBADF — pipe torn down
+    };
+    if len == 0 {
+        return 0;
+    }
+    if p.readers == 0 {
+        return -32; // EPIPE
+    }
+    let free = p.cap - (p.tail - p.head);
+    let want = len as usize;
+    if want > free && (want <= PIPE_BUF || free == 0) {
+        return -11; // EAGAIN
+    }
+    let wlen = want.min(free);
+    let mut done = 0usize;
+    while done < wlen {
+        match translate(pml4, buf + done as u64) {
+            // SAFETY: pa is a present user frame in the owner's
+            // tables; the ring index wraps inside our frame.
+            Some(pa) => unsafe {
+                let b = (crate::mm::pmap(pa) as *const u8).read();
+                ((crate::mm::pmap(p.buf) + ((p.tail + done) % p.cap) as u64) as *mut u8).write(b)
+            },
+            None => break,
+        }
+        done += 1;
+    }
+    p.tail += done;
+    if done > 0 {
+        pipe_wake_dir(id, true, false); // new data may unblock readers
+    }
+    if done == 0 {
+        -14 // EFAULT
+    } else {
+        done as i64
+    }
+}
+
+/// One parked op's retry verdict: Keep (still not ready), Done(res)
+/// (complete it), or Drop (owner gone — remove silently, never
+/// touch a dead address space).
+enum UringRetry {
+    Keep,
+    Done(i64),
+    Drop,
+}
+
+/// Decide one parked SQE's fate in the caller's context. The fd
+/// guard re-resolves the owner's fd table: a closed/reused fd
+/// completes -EBADF instead of running against a different file.
+/// TIMEOUT carries no fd, so it skips the guard (only the
+/// owner-liveness check applies).
+fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
+    // Owner liveness + fd->OFD guard (brief borrows only).
+    let owner_task = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        tasks
+            .iter()
+            .flatten()
+            .find(|t| t.pid == owner && t.state != TaskState::Exited)
+            .map(|t| t as *const Task)
+    };
+    let Some(owner_ptr) = owner_task else {
+        return UringRetry::Drop;
+    };
+    // SAFETY: single-threaded under the BKL; the pointer names a
+    // live TASKS slot for the duration of this call.
+    let owner_ref = unsafe { &*owner_ptr };
+    if p.op != 11 {
+        if !(0..MAX_FDS as i32).contains(&p.fd) {
+            return UringRetry::Done(-9); // EBADF
+        }
+        if fdt(owner_ref).fds[p.fd as usize] != Some(p.oi) {
+            return UringRetry::Done(-9); // EBADF — fd closed or reused
+        }
+    }
+    match p.op {
+        11 => {
+            // TIMEOUT: the tick (uring_tick) usually fires these;
+            // the retry is the second path for the same deadline.
+            let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            if p.deadline != u64::MAX && now >= p.deadline {
+                UringRetry::Done(-62) // -ETIME
+            } else {
+                UringRetry::Keep
+            }
+        }
+        6 => {
+            let events = unsafe { (p.sqe.as_ptr().add(28) as *const u16).read_unaligned() };
+            let r = poll_revents(owner_ref, p.fd, events);
+            if r != 0 {
+                UringRetry::Done(r as i64)
+            } else {
+                UringRetry::Keep
+            }
+        }
+        22 | 23 => {
+            let (addr, len) = unsafe {
+                (
+                    (p.sqe.as_ptr().add(16) as *const u64).read_unaligned(),
+                    (p.sqe.as_ptr().add(24) as *const u32).read_unaligned(),
+                )
+            };
+            // The OFD must still be the parked pipe (same id and
+            // direction) — a reused OFD slot must never serve.
+            let pipe_ok = {
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                matches!(
+                    ofds.get(p.oi as usize).and_then(|s| s.as_ref()),
+                    Some(o) if matches!(&o.kind, FdKind::Pipe { id, write }
+                        if *id == p.pipe_id && *write == (p.op == 23))
+                )
+            };
+            if !pipe_ok {
+                return UringRetry::Done(-9); // EBADF
+            }
+            let r = if p.op == 22 {
+                uring_pipe_read(pml4, p.pipe_id, addr, len as u64)
+            } else {
+                uring_pipe_write(pml4, p.pipe_id, addr, len as u64)
+            };
+            match r {
+                -11 => UringRetry::Keep,
+                -32 => {
+                    // EPIPE: pend SIGPIPE on the owner, fd_write's rule.
+                    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+                    if let Some(t) = tasks
+                        .iter_mut()
+                        .flatten()
+                        .find(|t| t.pid == owner && t.state != TaskState::Exited)
+                    {
+                        t.pending |= 1u32 << (SIGPIPE_ - 1);
+                    }
+                    UringRetry::Done(-32)
+                }
+                _ => UringRetry::Done(r),
+            }
+        }
+        _ => UringRetry::Keep, // unreachable: only parkable ops park
+    }
+}
+
+/// One retry pass over every ring's parked SQEs. Returns true when
+/// any parked op completed (the fixpoint driver loops on it).
+/// Slots are re-read live on every step: a nested pass (a retry's
+/// own pipe wake calls wake_pollers again) may have completed a
+/// later slot already, and a stale snapshot would post its CQE
+/// twice.
+fn uring_retry_pass() -> bool {
+    let mut progress = false;
+    for ui in 0..MAX_URINGS {
+        let (pml4, owner) = match urings()[ui].as_ref() {
+            Some(u) => (u.pml4, u.owner),
+            None => continue,
+        };
+        for slot in 0..MAX_URING_PEND {
+            let Some(p) = urings()[ui].as_ref().and_then(|u| u.pend[slot]) else {
+                continue;
+            };
+            match uring_retry_one(pml4, owner, p) {
+                UringRetry::Keep => {}
+                UringRetry::Drop => {
+                    if let Some(u) = urings()[ui].as_mut() {
+                        u.pend[slot] = None;
+                    }
+                }
+                UringRetry::Done(res) => {
+                    if let Some(u) = urings()[ui].as_mut() {
+                        u.pend[slot] = None;
+                    }
+                    uring_post_cqe(ui, p.ud, res);
+                    progress = true;
+                }
+            }
+        }
+    }
+    progress
+}
+
+static mut URING_RETRYING: bool = false;
+
+/// Take the sweep guard — a retry/tick sweep is already running on
+/// this cpu (a retry's own pipe wake calls wake_pollers again, and
+/// the outer sweep re-scans live slots anyway). True when taken.
+fn uring_guard_take() -> bool {
+    unsafe {
+        if *core::ptr::addr_of!(URING_RETRYING) {
+            return false;
+        }
+        *core::ptr::addr_of_mut!(URING_RETRYING) = true;
+    }
+    true
+}
+
+fn uring_guard_drop() {
+    unsafe {
+        *core::ptr::addr_of_mut!(URING_RETRYING) = false;
+    }
+}
+
+/// Re-run every parked op until a pass completes nothing — the
+/// wake_pollers hook: any fd-state change may have completed a
+/// parked op.
+fn uring_retry_all() {
+    if !uring_guard_take() {
+        return;
+    }
+    let mut passes = 0;
+    while passes < 64 {
+        passes += 1;
+        if !uring_retry_pass() {
+            break;
+        }
+    }
+    uring_guard_drop();
+}
+
+/// Retry just one ring's parked ops (owner context — the enter
+/// path's pre/post-drain sweep). Same fixpoint shape as the
+/// all-rings pass: an op completed late in the pass may have
+/// freed one parked earlier. Slots are re-read live like the
+/// all-rings pass — a nested retry may have completed one already.
+fn uring_retry_ring(ui: usize) {
+    if !uring_guard_take() {
+        return;
+    }
+    let mut passes = 0;
+    while passes < 8 {
+        passes += 1;
+        if !uring_retry_ring_pass(ui) {
+            break;
+        }
+    }
+    uring_guard_drop();
+}
+
+/// One retry pass over one ring's parked SQEs. Returns true when
+/// any parked op completed.
+fn uring_retry_ring_pass(ui: usize) -> bool {
+    let (pml4, owner) = match urings()[ui].as_ref() {
+        Some(u) => (u.pml4, u.owner),
+        None => return false,
+    };
+    let mut progress = false;
+    for slot in 0..MAX_URING_PEND {
+        let Some(p) = urings()[ui].as_ref().and_then(|u| u.pend[slot]) else {
+            continue;
+        };
+        match uring_retry_one(pml4, owner, p) {
+            UringRetry::Keep => {}
+            UringRetry::Drop => {
+                if let Some(u) = urings()[ui].as_mut() {
+                    u.pend[slot] = None;
+                }
+            }
+            UringRetry::Done(res) => {
+                if let Some(u) = urings()[ui].as_mut() {
+                    u.pend[slot] = None;
+                }
+                uring_post_cqe(ui, p.ud, res);
+                progress = true;
+            }
+        }
+    }
+    progress
+}
+
+/// Tick service: complete parked TIMEOUTs whose deadline passed.
+/// Slots are re-read live — a post's eventfd wake may re-enter
+/// the retry and complete one first.
+fn uring_tick() {
+    if !uring_guard_take() {
+        return;
+    }
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    for ui in 0..MAX_URINGS {
+        if urings()[ui].as_ref().is_none() {
+            continue;
+        }
+        for slot in 0..MAX_URING_PEND {
+            let Some(p) = urings()[ui].as_ref().and_then(|u| u.pend[slot]) else {
+                continue;
+            };
+            if p.op != 11 || p.deadline == u64::MAX || now < p.deadline {
+                continue;
+            }
+            if let Some(u) = urings()[ui].as_mut() {
+                u.pend[slot] = None;
+            }
+            uring_post_cqe(ui, p.ud, -62); // -ETIME
+        }
+    }
+    uring_guard_drop();
+}
+
+/// Drain one SQE: Some(res) when it completes synchronously, None
+/// when it parked (no CQE yet — the retry or the tick posts it).
+/// `t` is the submitting task, `ui` its ring.
+/// `posted` is how many CQEs this enter drain already posted
+/// inline (TIMEOUT's count>0 rule, run-596).
+fn uring_submit_one(t: &mut Task, ctx: &mut UCtx, ui: usize, sqe: &[u8; 64], posted: u32) -> Option<i64> {
+    let (op, fd, off, len, rwf, ud) = unsafe {
+        (
+            sqe[0],
+            (sqe.as_ptr().add(4) as *const i32).read_unaligned(),
+            (sqe.as_ptr().add(8) as *const i64).read_unaligned(),
+            (sqe.as_ptr().add(24) as *const u32).read_unaligned(),
+            (sqe.as_ptr().add(28) as *const u32).read_unaligned(),
+            (sqe.as_ptr().add(32) as *const u64).read_unaligned(),
+        )
+    };
+    // TIMEOUT never runs inline: zero/expired fires -ETIME at once,
+    // anything else parks until the tick (or a cancel). With count>0
+    // (sqe->len) it completes 0 at once once that many CQEs are
+    // already posted in this drain (run-596 rule: the linked
+    // completions it was waiting on have arrived; upstream's
+    // target_seq is the same idea against the live cq tail).
+    // A parked TIMEOUT with count>0 and posted<count is a known
+    // divergence (see HANDOVER run-562 rebase note): it fires
+    // -ETIME at its deadline instead of 0 on the count.
+    if op == 11 {
+        return match uring_timeout_deadline(t, sqe) {
+            Err(e) => Some(e),
+            Ok(dl) => {
+                if len > 0 && posted >= len {
+                    Some(0)
+                } else {
+                    let now =
+                        crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                    if dl <= now {
+                        Some(-62) // -ETIME
+                    } else if uring_park(ui, sqe, ud, op, fd, 0, false, usize::MAX, dl) {
+                        None
+                    } else {
+                        Some(-11) // -EAGAIN: in-flight queue full
+                    }
+                }
+            }
+        };
+    }
+    // Parkable ops: probe first; a not-ready op parks instead of
+    // parking the submitting task inside the fd layer.
+    if op == 6 || op == 22 || op == 23 {
+        let events = rwf as u16;
+        let parkable = if !(0..MAX_FDS as i32).contains(&fd) {
+            false
+        } else {
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            match fdt(t).fds[fd as usize]
+                .and_then(|oi| ofds.get(oi as usize).and_then(|s| s.as_ref()))
+            {
+                Some(o) => uring_parkable(op, off, &o.kind),
+                None => false,
+            }
+        };
+        if parkable && !uring_ready(t, op, fd, len as u64, events) {
+            match uring_park_info(t, fd) {
+                Some((oi, ext, pipe_id))
+                    if uring_park(ui, sqe, ud, op, fd, oi, ext, pipe_id, u64::MAX) =>
+                {
+                    return None;
+                }
+                Some(_) => return Some(-11), // -EAGAIN: in-flight queue full
+                None => {}                   // resolve failed — run synchronously below
+            }
+        }
+    }
+    Some(uring_run(t, ctx, ui, sqe))
+}
+
+/// io_uring_enter(fd, to_submit, min_complete, flags, sig, sz):
+/// drain up to to_submit SQEs — ready ops complete inline, ops
+/// that would block park in the ring's in-flight queue — and, with
+/// IORING_ENTER_GETEVENTS and min_complete > 0, block in
+/// WaitOn::Uring until that many fresh CQEs land. Answers the
+/// submitted count. sig must be absent or a valid 8-byte set; when
+/// the call blocks, the set is the wait's signal mask (restored on
+/// every wake path) and a deliverable signal answers -EINTR.
 pub fn sys_io_uring_enter(
     ctx: &mut UCtx,
     fd: u64,
@@ -68268,7 +69094,6 @@ pub fn sys_io_uring_enter(
     sig: u64,
     sz: u64,
 ) -> u64 {
-    let _ = min_complete;
     const EBADF_: u64 = (-9i64) as u64;
     if flags & !1 != 0 {
         return EINVAL; // only IORING_ENTER_GETEVENTS exists
@@ -68314,10 +69139,11 @@ pub fn sys_io_uring_enter(
     let mask = entries - 1;
     let avail = tail.wrapping_sub(head);
     let n = (to_submit as u32).min(avail).min(entries);
-    let cq_cap = entries * 2;
-    let cq_mask = cq_cap - 1;
-    let mut cq_tail = rd32_pa(cq_va + 4);
-    let mut posted = 0u32;
+    let mut posted = 0u32; // CQEs this drain posted inline (TIMEOUT's count>0 rule)
+    // Retry this ring's parked ops first (owner context): a
+    // readiness change since the last enter may already have
+    // completed them, and their CQEs count toward min_complete.
+    uring_retry_ring(ui);
     for i in 0..n {
         let idx = rd32_pa(sq_va + 32 + 4 * (head.wrapping_add(i) & mask) as u64);
         if idx >= entries {
@@ -68329,34 +69155,54 @@ pub fn sys_io_uring_enter(
         read_task_bytes(upml4, sqes_va + idx as u64 * 64, &mut sqe);
         let ud = unsafe { (sqe.as_ptr().add(32) as *const u64).read_unaligned() };
         let Some(t_cur) = cur_mut() else { break };
-        let res = uring_run(t_cur, ctx, &sqe, posted);
-        // Guard CQ ring against overwriting unread CQEs (`CVE-2023-52903`
-        // overflow class): if full, bump `cq.overflow` (`cq_va + 16`).
-        let cq_head = rd32_pa(cq_va);
-        if cq_tail.wrapping_sub(cq_head) >= cq_cap {
-            wr32_pa(cq_va + 16, rd32_pa(cq_va + 16).wrapping_add(1));
-        } else {
-            let cva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
-            write_task_u64(upml4, cva, ud);
-            write_task_u64(upml4, cva + 8, (res as i32 as u32) as u64);
-            cq_tail = cq_tail.wrapping_add(1);
-            posted += 1;
+        if let Some(res) = uring_submit_one(t_cur, ctx, ui, &sqe, posted) {
+            if uring_post_cqe(ui, ud, res) {
+                posted += 1;
+            }
         }
+        // None = parked: the CQE lands on completion, never here.
     }
     wr32_pa(sq_va, head.wrapping_add(n));
-    wr32_pa(cq_va + 4, cq_tail);
-    if posted > 0 {
-        let efd_pair = urings()[ui].as_ref().map(|u| (u.efd, u.efd_gen));
-        if let Some((efd_i, egen)) = efd_pair {
-            if efd_i >= 0 {
-                let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
-                if let Some(e) = evs.get_mut(efd_i as usize).and_then(|s| s.as_mut()) {
-                    if e.gen == egen {
-                        e.count = e.count.saturating_add(posted as u64).min(EFD_MAX);
-                        eventfd_wake_readers(efd_i as usize);
-                    }
-                }
+    // A park raced a readiness change between probe and pend insert:
+    // retry once more before deciding the GETEVENTS wait, so a CQE
+    // that is already producible never strands the waiter.
+    uring_retry_ring(ui);
+    if flags & 1 != 0 && min_complete > 0 {
+        let (cq_head, cq_tail) = (rd32_pa(cq_va), rd32_pa(cq_va + 4));
+        if (cq_tail.wrapping_sub(cq_head) as u64) < min_complete {
+            let Some(t) = cur_mut() else {
+                return n as u64;
+            };
+            if deliverable(t) {
+                return (-4i64) as u64; // -EINTR: signal before sleep
             }
+            // Install the enter sig mask for the sleep (the
+            // io_uring_enter sig semantics); every wake path
+            // restores the original via psel_restore.
+            if sig != 0 {
+                // SAFETY: validated 8-byte set under cur cr3.
+                let m = unsafe { (sig as *const u64).read_unaligned() };
+                t.psel_mask = t.sigmask as u64;
+                t.sigmask = (m as u32) & !PEND_FORCE;
+            }
+            t.wait_on = WaitOn::Uring(ui);
+            t.wait_ptr = cq_tail as u64;
+            t.wait_len = min_complete;
+            t.wait_ptr2 = n as u64;
+            t.wait_deadline = 0;
+            t.ctx = *ctx;
+            t.state = TaskState::Blocked;
+            // Armed recheck — a completion between the count read
+            // and the arming ran post+wake with nobody home.
+            let (h2, t2) = (rd32_pa(cq_va), rd32_pa(cq_va + 4));
+            if (t2.wrapping_sub(h2) as u64) >= min_complete {
+                t.wait_on = WaitOn::None;
+                t.wait_deadline = 0;
+                t.state = TaskState::Runnable;
+                psel_restore(t);
+                return n as u64;
+            }
+            block_switch()
         }
     }
     n as u64
@@ -68414,12 +69260,14 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             // entire output struct first, allow `nr_args <= 256` (liburing's
             // standard probe count), and return `EFAULT` on bad user VA.
             // last_op is the highest opcode this engine defines (62,
+            // last_op is the highest opcode this engine defines (62,
             // PIPE); ops_len covers 0..=last_op. POLL_REMOVE (7),
             // ASYNC_CANCEL (14), TIMEOUT_REMOVE (12) and LINK_TIMEOUT
-            // (15) list as supported even though they always complete
-            // -ENOENT/-ECANCELED in the synchronous engine — they are
-            // real ops whose Linux answer for "nothing pending" is
-            // exactly that.
+            // (15) list as supported — 7/14/12 are real against the
+            // in-flight queue since run-562 (they complete
+            // -ECANCELED/-ENOENT), 15 always completes -ECANCELED
+            // in the sequential drain, and TIMEOUT (11) is async
+            // (parks until the tick) rather than sync.
             if nr_args > 256 {
                 return EINVAL;
             }
