@@ -70,6 +70,22 @@
   do NOT run apt myself. Build lock: both slots held at resume
   (run-613 → cve-ledger-validation on slot 1, seq-buf on slot 2) — fair
   queue, acquire 3600 s.
+- Env verified ~23:20 -03 (02:20 UTC): qemu-system-x86_64, mformat,
+  /usr/share/ovmf/OVMF.fd all present; coordinator's apt install finished.
+- Build-lock acquire history (run-585, 3600 s each):
+  - Attempt 1 (~02:08–03:08 UTC): TIMEOUT, 2 permits held the whole hour
+    (slot 1: run-613 → cve-ledger-validation; slot 2: seq-buf).
+  - Attempt 2 (~03:09–04:10 UTC): TIMEOUT. Slot 2 freed once at ~03:24
+    (seq-buf released) but RAM was 416 MB (< 1500 minimum) and run-611
+    won the race when RAM recovered; slot 1 freed ~04:03
+    (cve-ledger-validation → run-613 instantly); slot 2 churned
+    run-611 → rbtree → run-610. No expropriation, no bypass.
+  - Attempt 3 (~04:10–05:10 UTC): RUNNING (final allowed attempt per
+    coordinator instruction; if it times out, report back with the
+    acquire log and stop).
+- Slot holders seen during the wait: run-613, cve-ledger-validation,
+  seq-buf, run-611, rbtree, run-610. RAM swung 416–5170 MB (two
+  concurrent kernel rustc builds + Rogue AI experiments.py + QEMU runs).
 
 ## Kernel gate (results)
 
