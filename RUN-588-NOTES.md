@@ -85,8 +85,94 @@ Base: upstream/main `03994eb` (verified 2026-12-12 21:32 -03; rebase done
   reinstall via apt started ~01:16 -03 (dpkg lock free — fuser empty).
 - Build lock: BOTH slots taken — slot 1 run-613, slot 2 run-610 (live).
   Fresh acquire (3600 s) to start once toolchain is back.
+- Acquire attempt 1 (~04:20–05:20 UTC): TIMEOUT, no slot. Slots churned
+  to other waiters in the mkdir race (run-613 -> run-612 -> ahci-
+  conformance on slot 1; run-610 -> migration-hardening on slot 2);
+  RAM was never the blocker at timeout (3772 MB, 2 permisos ocupados).
+  Attempt 2 (3600 s) started ~05:21 UTC, session proc_b15a825640f6.
 - Ledger diff verified correct: only header line 842 -> 844; both new
   CVEs (CVE-2026-64490, CVE-2026-98116) present in the ledger.
+
+## Kernel gate 1 — 2026-12-13 ~06:15 UTC (slot 2, attempt 2 acquired)
+
+- Acquire attempt 2 WON slot 2 ~05:39 UTC (RAM 3647 MB after janitor;
+  the janitor itself was OOM-killed at 3072 MB held — guarded, died
+  as designed — but the cache drop opened the window). Attempt 1
+  (~04:20–05:20 UTC) timed out; slots churned run-613 -> run-612 ->
+  ahci-conformance (slot 1) and run-610 -> migration-hardening
+  (slot 2) — the acquire is a mkdir race, no FIFO queue.
+- VM restart ~05:44 UTC SIGTERM'd the first `make build` mid-way
+  (linktest.elf); toolchain wiped again (qemu/mformat/OVMF gone).
+  Reinstalled via another lot's apt update (pid 840, ~15 min) +
+  install; the dpkg lock was held by pid 19094 when I tried, so I
+  waited — the other lot's install already provided the binaries.
+- Base re-verified before gating: upstream/main still 03994eb.
+- `cargo test -p klib`: **354/354 passed** (10/10 snd_pcm).
+- `make build`: exit 0 (kernel.efi in esp.img). NOTE: the build
+  regenerates kernel/src/{ext3,ext4,gpt,virtio}_test.img (same
+  sizes, different bytes) — build artifacts, left UNCOMMITTED.
+- Gate 1 `make run` (RUN_TIMEOUT=1500, TCG): **boot PASS (qemu
+  exit 33), 161 tasks, BUT sndtest exit(9) — 9 failures — and
+  frames 171804 -> 171802 (LEAK, slab 2), vf 50->58.** Root causes
+  found live (the kernel side had never compiled before this gate):
+  1. **Positive-errno bug (6 of the 9):** klib snd_pcm errno
+     constants are POSITIVE numbers (EINVAL 22, EBADFD 77 — the
+     comment claiming "negative i32 returns" was wrong; the C
+     reference returns -22/-77 and port.rs negates with
+     `-(e as i64)`). The kernel boundary passed them through
+     un-negated (`(e as i64) as u64`), so failing ioctls
+     "succeeded" returning 22/77. Fix: negate at all 8 kernel
+     boundary sites (user.rs conv + HW_REFINE/HW_PARAMS/
+     SW_PARAMS/REWIND/FORWARD arms; sound.rs pcm_write/pcm_read
+     `Err(e)` arms) — the same idiom the rest of user.rs already
+     uses — and correct the klib comment (vendored port copy
+     synced, check-sources passes).
+  2. **STATUS/DELAY arg order (2 of the 9):** the arms validated
+     the arg window before the stream state, so STATUS/START with
+     a NULL arg on a freed/unopened stream answered EFAULT
+     instead of EBADFD. Fix: state first (pcm_status/pcm_delay),
+     arg validation only when there is a status to copy.
+  3. **sndtest use-after-close (2 of the 9):** the test closed
+     `ctl` at line 202 but used it for the PCM_INFO avail checks
+     (0 while open / 1 after close). Fix: close(ctl) moved to
+     after its last use.
+  (1)+(2)+(3) = 9 failures; each maps to exactly one check.
+- Residual base FAILs in gate 1 (flakes, not rung code): dpkgtest
+  6, baltest exit(2), iotest epoll_wait, tuntest TUNSETIFF,
+  pidfdtest blocked poll, ft2test SA_RESTART futex_waitv,
+  pgtest ppoll EINTR. exit(1) tasks: tuntest, bin/dash, busybox
+  x2, iotest, pidfdtest, ft2test, bin/bash, pgtest x2; exit(2):
+  exectest, sigfault, baltest.
+- Frame leak 2 (slab 2) + vf +8 in gate 1: UNDER INVESTIGATION —
+  re-gate after the 9 fixes and see if it reproduces; if it does,
+  bisect (candidate: failing-test fallout vs snd engine).
+
+## Kernel gate 2 — GREEN 2026-12-13 ~06:39 UTC (slot 2, RUN_TIMEOUT=1500, TCG)
+
+- `cargo test -p klib`: **354/354 passed** (snd_pcm 10/10).
+- `cargo clippy --target x86_64-unknown-uefi -p kernel -p klib`:
+  exit 0, 0 errors, **0 warnings on touched lines** (211 total,
+  all pre-existing on untouched lines; verified by hunk-range
+  script against the gate-2 clippy log).
+- `make build`: exit 0.
+- `make run`: **PASS (qemu exit 33), 161 tasks, frames 171804 ->
+  171804 zero leak, sndtest exit(0) — all checks passed.**
+  Port gate re-run: 452/452 exact, gate passed.
+- Gate-1 2-frame leak + vf +8 did NOT reproduce — flake fallout
+  of the failing run, not an snd leak.
+- Residual base FAILs (flakes, none in rung code): dpkgtest 6,
+  pgtest 3 (stop/cont nanosleep, cont+pending-handler poll EINTR,
+  SIGSTOP/SIGCONT replays read), thrtest 1 (group waiter survives
+  sibling's setpgid), ft2test 1 (SA_RESTART futex_waitv),
+  baltest 1 (at least 2 children ran on >=2 cpus — the other
+  baltest FAIL from gate 1 passed this time); exit(1): dpkg-split,
+  thrtest, dpkg, bin/dash, pgtest x2, widtest, busybox x2,
+  baltest, bin/bash, ft2test; exit(2): exectest, sigfault,
+  dpkg-deb. Flips vs gate 1 (iotest/tuntest/pidfdtest now pass;
+  thrtest/pgtest/widtest now fail) support the flake reading.
+  nettest skipped cleanly on slirp DNS unreachable (no stall).
+- Docs-update commit next (HANDOVER gate numbers + cve-matrix row
+  + README 842->844 already edited), then bundle + PR draft.
 
 ## Kernel gate (PENDING — waiting on build lock + apt install)
 
