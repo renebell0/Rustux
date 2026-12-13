@@ -27618,6 +27618,7 @@ const ESPIPE: u64 = (-29i64) as u64;
 const ENOTDIR: u64 = (-20i64) as u64;
 const EISDIR: u64 = (-21i64) as u64;
 const EAGAIN: u64 = (-11i64) as u64;
+const EBUSY: u64 = (-16i64) as u64;
 const ENOLCK: u64 = (-37i64) as u64;
 const EOVERFLOW: u64 = (-75i64) as u64;
 
@@ -35981,7 +35982,9 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                                 s.puts(b"\n");
                             }
                         },
-                        None => s.puts(b"closed\n"),
+                        None => {
+                            s.puts(b"closed\n");
+                        }
                     }
                 }
                 _ => {}

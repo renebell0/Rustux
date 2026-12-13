@@ -306,7 +306,7 @@ impl PcmRt {
 }
 
 /// 64 slots: MAX_CARDS(4) * MAX_PCMS(8) * 2 directions.
-static mut PCM_RTS: [Option<PcmRt>; 64] = [None; 64];
+static mut PCM_RTS: [Option<PcmRt>; 64] = [const { None }; 64];
 
 pub fn rt_slot(cn: usize, dev: u8, dir: usize) -> usize {
     (cn * MAX_PCMS + dev as usize) * 2 + dir
@@ -831,11 +831,11 @@ pub fn pcm_read(cn: usize, dev: u8, dir: usize, out: &mut [u8], nonblock: bool) 
     }
     let want = (out.len() / c.frame_bytes as usize) as u64;
     let n = want.min(rt.rt.avail());
-    let bytes = (n * c.frame_bytes as usize) as usize;
+    let bytes = (n * c.frame_bytes as u64) as usize;
     let at = rt.rt.appl;
     ring_copy_out(rt, at, &mut out[..bytes], c.frame_bytes);
     match rt.rt.read_frames(n) {
-        Ok(took) => (took * c.frame_bytes as usize) as i64,
+        Ok(took) => (took * c.frame_bytes as u64) as i64,
         Err(e) => e as i64,
     }
 }
