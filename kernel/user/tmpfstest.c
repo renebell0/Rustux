@@ -339,7 +339,7 @@ int main(void) {
     check(rmdir("/tmpfs_t6") == 0, "rmdir /tmpfs_t6");
 
     // ---- sysfs registry gains ramfs at index 5 ----------------
-    check(sysfs3(3, 0, 0) == 6, "sysfs count is 6 with ramfs");
+    check(sysfs3(3, 0, 0) == 8, "sysfs count is 8 with ramfs+ext3/4");
     check(sysfs3(1, (long)"ramfs", 0) == 5,
           "sysfs name->index ramfs is 5");
     {

@@ -1117,7 +1117,7 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
         NR_VFORK => user::sys_vfork(ctx),
         NR_RSEQ => user::sys_rseq(a1, a2, a3, a4),
         NR_SENDFILE => user::sys_sendfile(a1, a2, a3, a4, false),
-        NR_SYNC => 0,
+        NR_SYNC => user::sys_sync(),
         NR_REBOOT => user::sys_reboot(a1, a2, a3),
         NR_CHDIR => sys_chdir(a1),
         NR_FCHDIR => user::sys_fchdir(a1),

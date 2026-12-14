@@ -1,12 +1,15 @@
-//! ext2/3/4 — read-only driver for the ext family.
+//! ext2/3/4 — ext family driver: reader + JBD2-journaled metadata writes.
 //!
 //! ext2 was the first rung: same superblock, group descriptors, inode
 //! table and directory format across the family. ext3 layers a
 //! journal on identical block maps — a read-only mount just skips the
 //! journal inode. ext4 layers extents, 64-bit block numbers, wider
 //! group descriptors and larger inode sizes — all handled per-inode
-//! and per-superblock here. The journal is never replayed: read-only
-//! mounts don't need it (same trade-off as Linux norecovery).
+//! and per-superblock here. Since run-644 the journal is wired in:
+//! `mount_recover` replays a dirty journal before exposing the fs,
+//! and `journaled_update` commits metadata blocks through JBD2
+//! (commit -> home -> checkpoint), so a crash replays instead of
+//! corrupting. Plain `mount` stays the read-only norecovery path.
 //!
 //! Everything goes through [`BlockIo`], so the same code reads an
 //! in-memory image (tests) or a real block device (a root partition)
@@ -788,4 +791,490 @@ pub fn hostile_selftest(valid_img: &[u8]) -> bool {
         iblock: iblk,
     };
     block_map(&MemIo { data: valid_img }, &sb, &bad_node, 0).is_none()
+}
+
+// ---- JBD2 wiring (run-644): journaled metadata writes + recovery ----
+//
+// Linux contract (Documentation/filesystems/ext4/journal.rst +
+// fs/ext4/super.c, v7.4-rc3): metadata goes through the journal in
+// transactions; a commit record makes the transaction durable in the
+// log; checkpoint later writes it home and erases the commit. On
+// mount, a dirty journal (INCOMPAT_RECOVER set, or journal s_start
+// != 0) is replayed before the fs is exposed RW, and the RECOVER
+// feature is cleared only after a successful replay; it is set
+// again before the first RW transaction and cleared on clean
+// unmount. A failed replay refuses the RW mount. The journal lives
+// in inode 8; log block i is inode 8's logical block i.
+
+/// Writable block device: the write half of [`BlockIo`].
+pub trait BlockIoMut: BlockIo {
+    fn write(&mut self, off: u64, buf: &[u8]) -> bool;
+}
+
+/// In-memory writable image (host tests / oracle).
+#[allow(dead_code)]
+pub struct MemIoMut<'a> {
+    pub data: &'a mut [u8],
+}
+impl BlockIo for MemIoMut<'_> {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> bool {
+        let Ok(s) = usize::try_from(off) else { return false };
+        match self.data.get(s..s.saturating_add(buf.len())) {
+            Some(x) if x.len() == buf.len() => {
+                buf.copy_from_slice(x);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+impl BlockIoMut for MemIoMut<'_> {
+    fn write(&mut self, off: u64, buf: &[u8]) -> bool {
+        let Ok(s) = usize::try_from(off) else { return false };
+        match self.data.get_mut(s..s.saturating_add(buf.len())) {
+            Some(x) if x.len() == buf.len() => {
+                x.copy_from_slice(buf);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl BlockIoMut for DiskIo {
+    fn write(&mut self, off: u64, buf: &[u8]) -> bool {
+        let total = self.len();
+        let Some(end) = off.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        if end > total {
+            return false;
+        }
+        let (tr, i) = transport(self.disk);
+        let mut done = 0usize;
+        while done < buf.len() {
+            let pos = off + done as u64;
+            let lba = pos / 512;
+            let insec = (pos % 512) as usize;
+            let take = (512 - insec).min(buf.len() - done);
+            // Read-modify-write the bounce sector (partial edges).
+            let mut sec = [0u8; 512];
+            if take < 512 {
+                let ok = match tr {
+                    0 => crate::ata::read_d(lba as u32, &mut sec, i),
+                    1 => crate::ahci::read_range(i, lba, 1, &mut sec),
+                    2 => crate::virtio::read_range(i, lba, 1, &mut sec),
+                    3 => crate::nvme::read_range(i, lba, 1, &mut sec),
+                    _ => crate::virtio::scsi_read(i, lba, 1, &mut sec),
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            sec[insec..insec + take].copy_from_slice(&buf[done..done + take]);
+            let ok = match tr {
+                0 => crate::ata::write_d(lba as u32, 1, sec.as_ptr(), i),
+                1 => crate::ahci::write_range(i, lba, 1, &sec),
+                2 => crate::virtio::write_range(i, lba, 1, &sec),
+                3 => crate::nvme::write_range(i, lba, 1, &sec),
+                _ => crate::virtio::scsi_write(i, lba, 1, &sec),
+            };
+            if !ok {
+                return false;
+            }
+            done += take;
+        }
+        true
+    }
+}
+
+/// Writable partition view (writer entry point).
+#[allow(dead_code)]
+pub struct PartIoMut<'a, D: BlockIoMut> {
+    pub dev: &'a mut D,
+    pub base: u64,
+    pub size: u64,
+}
+impl<D: BlockIoMut> BlockIo for PartIoMut<'_, D> {
+    fn len(&self) -> u64 {
+        self.size
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> bool {
+        let Some(end) = off.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        match self.base.checked_add(off) {
+            Some(o) => self.dev.read(o, buf),
+            None => false,
+        }
+    }
+}
+impl<D: BlockIoMut> BlockIoMut for PartIoMut<'_, D> {
+    fn write(&mut self, off: u64, buf: &[u8]) -> bool {
+        let Some(end) = off.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        match self.base.checked_add(off) {
+            Some(o) => self.dev.write(o, buf),
+            None => false,
+        }
+    }
+}
+
+/// Journal geometry resolved from inode 8.
+#[derive(Clone, Copy)]
+pub struct JournalGeom {
+    pub blocks: u32,
+    pub block_size: u32,
+}
+
+fn journal_inode(io: &dyn BlockIo, sb: &Super) -> Option<(Inode, JournalGeom)> {
+    if !sb.has_journal() {
+        return None;
+    }
+    let node = inode(io, sb, 8)?;
+    let bs = sb.block_size();
+    if bs == 0 || node.size == 0 || node.size % bs as u64 != 0 {
+        return None;
+    }
+    let blocks = u32::try_from(node.size / bs as u64).ok()?;
+    if blocks < 8 {
+        return None;
+    }
+    // Every log block must map inside the fs (no holes, no escape).
+    for l in 0..blocks {
+        match block_map(io, sb, &node, l) {
+            Some(p) if p != 0 && p < sb.blocks as u64 => {}
+            _ => return None,
+        }
+    }
+    Some((node, JournalGeom { blocks, block_size: bs }))
+}
+
+/// `JournalIo` over an ext fs: log via inode 8's block map, home by
+/// fs block number. Home writes refuse the journal's own blocks and
+/// anything outside the fs — a writer bug must not journal the log.
+pub struct ExtJournalIo<'a, D: BlockIoMut> {
+    pub dev: &'a mut D,
+    pub base: u64,
+    pub size: u64,
+    pub sb: Super,
+    node: Inode,
+    geom: JournalGeom,
+}
+
+impl<D: BlockIoMut> ExtJournalIo<'_, D> {
+    fn log_phys(&self, idx: u32) -> Option<u64> {
+        if idx >= self.geom.blocks {
+            return None;
+        }
+        let part = PartIo { dev: &*self.dev, base: self.base, size: self.size };
+        match block_map(&part, &self.sb, &self.node, idx) {
+            Some(p) if p != 0 && p < self.sb.blocks as u64 => Some(p),
+            _ => None,
+        }
+    }
+    fn is_journal_block(&self, phys: u64) -> bool {
+        (0..self.geom.blocks).any(|l| self.log_phys(l) == Some(phys))
+    }
+    fn read_phys(&self, phys: u64, buf: &mut [u8]) -> bool {
+        let bs = self.geom.block_size as u64;
+        if buf.len() as u64 != bs || phys >= self.sb.blocks as u64 {
+            return false;
+        }
+        match phys.checked_mul(bs).and_then(|o| self.base.checked_add(o)) {
+            Some(o) => self.dev.read(o, buf),
+            None => false,
+        }
+    }
+    fn write_phys(&mut self, phys: u64, buf: &[u8]) -> bool {
+        let bs = self.geom.block_size as u64;
+        if buf.len() as u64 != bs || phys >= self.sb.blocks as u64 {
+            return false;
+        }
+        match phys.checked_mul(bs).and_then(|o| self.base.checked_add(o)) {
+            Some(o) => self.dev.write(o, buf),
+            None => false,
+        }
+    }
+}
+
+impl<D: BlockIoMut> crate::jbd2::JournalIo for ExtJournalIo<'_, D> {
+    fn block_size(&self) -> usize {
+        self.geom.block_size as usize
+    }
+    fn journal_blocks(&self) -> u32 {
+        self.geom.blocks
+    }
+    fn read_log(&self, idx: u32, buf: &mut [u8]) -> bool {
+        match self.log_phys(idx) {
+            Some(p) => self.read_phys(p, buf),
+            None => false,
+        }
+    }
+    fn write_log(&mut self, idx: u32, buf: &[u8]) -> bool {
+        match self.log_phys(idx) {
+            Some(p) => self.write_phys(p, buf),
+            None => false,
+        }
+    }
+    fn read_home(&self, phys: u64, buf: &mut [u8]) -> bool {
+        self.read_phys(phys, buf)
+    }
+    fn write_home(&mut self, phys: u64, buf: &[u8]) -> bool {
+        if self.is_journal_block(phys) {
+            return false;
+        }
+        self.write_phys(phys, buf)
+    }
+}
+
+fn open_ext_journal<'a, D: BlockIoMut>(
+    dev: &'a mut D,
+    base: u64,
+    size: u64,
+    sb: Super,
+) -> Option<ExtJournalIo<'a, D>> {
+    let (node, geom) = {
+        let part = PartIo { dev: &*dev, base, size };
+        journal_inode(&part, &sb)?
+    };
+    Some(ExtJournalIo { dev, base, size, sb, node, geom })
+}
+
+/// Superblock block number (the block holding byte 1024).
+pub fn super_block_nr(sb: &Super) -> u64 {
+    1024 / sb.block_size() as u64
+}
+
+/// Fix the ext4 superblock checksum in a full block image when
+/// metadata_csum is on (crc32c(~0, sb[..1020]) at sb+1020).
+pub fn fix_super_csum(sb: &Super, block: &mut [u8]) {
+    const ROCOMPAT_METADATA_CSUM: u32 = 0x0400;
+    if sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0 {
+        return;
+    }
+    let off = (1024 % sb.block_size() as usize) + 1020;
+    if block.len() >= off + 4 {
+        let c = klib::crc::crc32c(!0, &block[off - 1020..off]);
+        block[off..off + 4].copy_from_slice(&c.to_le_bytes());
+    }
+}
+
+/// Set/clear INCOMPAT_RECOVER in the on-disk superblock directly
+/// (Linux does this outside the journal: set before RW use, clear
+/// after successful replay / clean unmount).
+pub fn set_recover_flag<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    on: bool,
+) -> bool {
+    let bs = sb.block_size() as usize;
+    let mut block = [0u8; MAX_BLOCK];
+    let part_off = super_block_nr(sb) * bs as u64;
+    let Some(off) = base.checked_add(part_off) else { return false };
+    if part_off + bs as u64 > size || !dev.read(off, &mut block[..bs]) {
+        return false;
+    }
+    let incompat_off = (1024 % bs) + 96;
+    let cur = rd32(&block, incompat_off).unwrap_or(0);
+    let new = if on { cur | INCOMPAT_RECOVER } else { cur & !INCOMPAT_RECOVER };
+    if new != cur {
+        block[incompat_off..incompat_off + 4].copy_from_slice(&new.to_le_bytes());
+        fix_super_csum(sb, &mut block[..bs]);
+        if !dev.write(off, &block[..bs]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mount with journal recovery: replay a dirty journal before the
+/// fs is exposed; refuse (None) when replay fails. Clean or
+/// journal-less filesystems mount as before. Returns the mount and
+/// what recovery did.
+pub fn mount_recover<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+) -> Option<(Mount, crate::jbd2::RecoveryInfo)> {
+    let m = mount(&*dev, base, size)?;
+    let mut info = crate::jbd2::RecoveryInfo::default();
+    if !m.sb.has_journal() {
+        return Some((m, info));
+    }
+    let mut io = open_ext_journal(dev, base, size, m.sb)?;
+    let mut j = crate::jbd2::Journal::open(&mut io)?;
+    if j.needs_recovery() || m.sb.incompat & INCOMPAT_RECOVER != 0 {
+        let mut scratch = [0u8; MAX_BLOCK];
+        let mut data = [0u8; MAX_BLOCK];
+        info = j.recover(&mut scratch, &mut data);
+        if info.failed {
+            return None;
+        }
+    }
+    // Journal/adapter borrows end here; dev is reused below.
+    let _ = j;
+    let _ = io;
+    if !set_recover_flag(dev, base, size, &m.sb, false) {
+        return None;
+    }
+    Some((m, info))
+}
+
+/// Commit one metadata block through the journal WITHOUT writing it
+/// home or checkpointing (the deferred half: durable in the log,
+/// replayed by the next mount if the machine dies now). Sets
+/// INCOMPAT_RECOVER first, like a RW mount does.
+pub fn journal_commit_block<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    phys: u64,
+    data: &[u8],
+    sec: u64,
+) -> bool {
+    let Some(m) = mount(&*dev, base, size) else { return false };
+    if data.len() != m.sb.block_size() as usize || !m.sb.has_journal() {
+        return false;
+    }
+    if !set_recover_flag(dev, base, size, &m.sb, true) {
+        return false;
+    }
+    let Some(mut io) = open_ext_journal(dev, base, size, m.sb) else {
+        return false;
+    };
+    if io.is_journal_block(phys) {
+        return false;
+    }
+    let Some(mut j) = crate::jbd2::Journal::open(&mut io) else {
+        return false;
+    };
+    let mut scratch = [0u8; MAX_BLOCK];
+    j.begin() && j.append(phys, data, &mut scratch) && j.commit(sec, 0, &mut scratch)
+}
+
+/// Checkpoint a previously committed block: write it home, mark the
+/// log clean, clear INCOMPAT_RECOVER (clean-unmount half).
+pub fn journal_checkpoint_block<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    phys: u64,
+    data: &[u8],
+) -> bool {
+    let Some(m) = mount(&*dev, base, size) else { return false };
+    if data.len() != m.sb.block_size() as usize || !m.sb.has_journal() {
+        return false;
+    }
+    let Some(mut io) = open_ext_journal(dev, base, size, m.sb) else {
+        return false;
+    };
+    use crate::jbd2::JournalIo as _;
+    if !io.write_home(phys, data) {
+        return false;
+    }
+    let Some(mut j) = crate::jbd2::Journal::open(&mut io) else {
+        return false;
+    };
+    let mut scratch = [0u8; MAX_BLOCK];
+    if !j.checkpoint(&mut scratch) {
+        return false;
+    }
+    // Journal/adapter borrows end here; dev is reused below.
+    let _ = j;
+    let _ = io;
+    set_recover_flag(dev, base, size, &m.sb, false)
+}
+
+/// Full journaled metadata update — the entry point the ext writer
+/// calls per transaction: recover-if-needed, commit, write home,
+/// checkpoint. A crash between commit and checkpoint replays.
+#[allow(dead_code)] // writer entry point; host oracle exercises it
+pub fn journaled_update<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    phys: u64,
+    data: &[u8],
+    sec: u64,
+) -> bool {
+    if mount_recover(dev, base, size).is_none() {
+        return false;
+    }
+    journal_commit_block(dev, base, size, phys, data, sec)
+        && journal_checkpoint_block(dev, base, size, phys, data)
+}
+
+/// Locate an ext filesystem on a whole device: whole-device first,
+/// then MBR partitions (type 0x83 or any non-empty). GPT device
+/// mounts are a follow-up; the boot scan already walks GPT.
+pub fn find_ext<D: BlockIoMut>(dev: &mut D) -> Option<(u64, u64, Mount)> {
+    let total = dev.len();
+    if let Some(m) = mount(&*dev, 0, total) {
+        return Some((0, total, m));
+    }
+    let mut mbr = [0u8; 512];
+    if !dev.read(0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xaa {
+        return None;
+    }
+    for i in 0..4 {
+        let e = 446 + i * 16;
+        let lba = rd32(&mbr, e + 8)? as u64;
+        let secs = rd32(&mbr, e + 12)? as u64;
+        if lba == 0 || secs == 0 || mbr[e + 4] == 0 {
+            continue;
+        }
+        let (base, size) = (lba * 512, secs * 512);
+        if base + size > total {
+            continue;
+        }
+        if let Some(m) = mount(&*dev, base, size) {
+            return Some((base, size, m));
+        }
+    }
+    None
+}
+
+/// Parse ext mount options (run-644): `data=ordered|journal|
+/// writeback`, `norecovery`, comma-separated. Returns the
+/// norecovery flag, None on an unknown option (EINVAL upstream).
+/// Mirrored by ports/jbd2-wiring (record/diff).
+pub fn parse_ext_opts(data: &[u8]) -> Option<bool> {
+    let mut norecovery = false;
+    if data.is_empty() {
+        return Some(false);
+    }
+    for opt in data.split(|&c| c == b',') {
+        match opt {
+            b"data=ordered" | b"data=journal" | b"data=writeback" => {}
+            b"norecovery" => norecovery = true,
+            _ => return None,
+        }
+    }
+    Some(norecovery)
+}
+
+/// Recovery decision (Linux ext4_load_journal): replay iff the fs
+/// has a journal, norecovery was not given, and the journal is
+/// dirty (INCOMPAT_RECOVER set or journal s_start != 0).
+#[allow(dead_code)] // decision surface; port record/diff mirrors it
+pub fn recovery_needed(
+    has_journal: bool,
+    incompat: u32,
+    journal_start: u32,
+    norecovery: bool,
+) -> bool {
+    has_journal && !norecovery && (incompat & INCOMPAT_RECOVER != 0 || journal_start != 0)
 }
