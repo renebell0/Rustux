@@ -5,8 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
-**844 unique CVEs recorded.**
+**926 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1529,11 +1528,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-90347 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-92499 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
-| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
-| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
-| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92499 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-92499 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
+| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92522 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-92522 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
 | CVE-2026-93134 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |

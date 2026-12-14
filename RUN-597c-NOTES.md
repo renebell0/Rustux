@@ -87,3 +87,21 @@
   main+ring a ~106 KiB (el valor que la base ya pasa).
 - El stack UEFI que usa el boot es el que limita; el valor exacto
   del límite no está medido (candidato: 128 KiB, sin verificar).
+
+## Gate 4a + fix + gate final (2026-12-14, base 49907c8e)
+- Gate 4a (bisect1 26c6de71, ring stubbed): build rc=0, klib
+  403/403, clippy rc=0; ext2w surface true; whole nvdriver
+  cluster true (SEC2/gsp/frag/scattered/bigfw); suite reached
+  pipetest4/surgeontest tail wedge (bash Stopped, timeout 124).
+  Verdict per table: ring-specific trigger = boot-stack depth
+  confirmed in practice (main+frag 144 KiB passes, main+ring
+  162 KiB triple-faulted 2/2).
+- Fix 494e14cf: ext2w self-test phases extracted to
+  #[inline(never)] ext2w_selftest_phase1/2 (one ~32.3 KiB
+  Ext2Fs per frame; rustux_main no longer carries +57 KiB).
+- Gate final (HEAD 494e14cf on 49907c8e): build rc=0, klib
+  403/403, clippy rc=0 (0 warnings in rung lines);
+  ring send/recv true, cluster true, ext2w rmdir/truncate
+  true; suite to the same known tail wedge (timeout 124).
+  Logs: ~/workspace/rustux-team/ext2-gate4a-*.log,
+  ext2-gate-final-*.log.
