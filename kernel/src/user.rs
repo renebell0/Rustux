@@ -44705,6 +44705,7 @@ fn blk_flush_all() {
 /// flush. nbytes == 0 means "to EOF". The flush itself is the
 /// fsync superset (the engine has no per-range writeback yet).
 pub fn fd_sync_range(fd: u64, offset: i64, nbytes: i64, flags: u32) -> u64 {
+    const ESPIPE_: u64 = (-29i64) as u64;
     let Some(t) = cur_mut() else { return EBADF };
     let Some(o) = ofd(t, fd) else { return EBADF };
     if matches!(o.kind, FdKind::Path { .. }) {
@@ -44713,7 +44714,27 @@ pub fn fd_sync_range(fd: u64, offset: i64, nbytes: i64, flags: u32) -> u64 {
     if crate::writeback::wb_sfr_validate(offset, nbytes, flags).is_err() {
         return EINVAL;
     }
-    fd_fsync(fd, false)
+    // fs/sync.c: endbyte = offset + nbytes must not wrap negative
+    // or below offset (nbytes == 0 means to-EOF, never wraps).
+    if nbytes > 0 && offset > i64::MAX - nbytes {
+        return EINVAL;
+    }
+    // fs/sync.c: only S_ISREG/S_ISBLK/S_ISDIR proceed; pipes,
+    // sockets and char devices get ESPIPE, not fsync's EINVAL.
+    match &o.kind {
+        FdKind::File(_)
+        | FdKind::Ram(_)
+        | FdKind::Dir(_)
+        | FdKind::Proc { .. }
+        | FdKind::ProcMem(_) => fd_fsync(fd, false),
+        FdKind::Dev(i) => match vfile(*i) {
+            Some(v) if v.fmt == 0o60000 && blk_window(v.rdev).is_some() => {
+                fd_fsync(fd, false)
+            }
+            _ => ESPIPE_,
+        },
+        _ => ESPIPE_,
+    }
 }
 
 /// lseek(fd, off, whence): regular files only — Stdin/Console return

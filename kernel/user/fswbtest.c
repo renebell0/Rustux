@@ -103,7 +103,7 @@ int main(void) {
     check(syscall(SYS_syncfs, p[0]) < 0 && errno == EINVAL,
           "syncfs pipe EINVAL");
     errno = 0;
-    check(sfr(p[0], 0, 0, 0) < 0 && errno == EINVAL, "sfr pipe EINVAL");
+    check(sfr(p[0], 0, 0, 0) < 0 && errno == ESPIPE, "sfr pipe ESPIPE");
     close(p[0]);
     close(p[1]);
 
@@ -123,6 +123,10 @@ int main(void) {
         errno = 0;
         check(sfr(fd, -4096, -4096, 0) < 0 && errno == EINVAL,
               "sfr neg/neg EINVAL");
+        errno = 0;
+        check(sfr(fd, (long)1 << 62, (long)1 << 62, 0) < 0 &&
+                  errno == EINVAL,
+              "sfr offset+nbytes overflow EINVAL");
         close(fd);
     }
 
