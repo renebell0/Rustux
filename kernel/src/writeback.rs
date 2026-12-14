@@ -174,7 +174,7 @@ pub fn wb_sfr_validate(offset: i64, nbytes: i64, flags: u32) -> Result<(u64, u64
 // ---- kernel glue: the mounted engine + periodic writeback ----
 
 use crate::ext2::{self, BlockIo};
-use crate::ext2w::{BlockIoMut, Ext2Fs};
+use crate::ext2w::{BlockIoMut, DiskIoMut, Ext2Fs};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 /// Default policy thresholds (the port's first cfg): background at
@@ -225,10 +225,10 @@ impl BlockIoMut for PartIoMut {
         let Some(abs) = self.base.checked_add(off) else {
             return false;
         };
-        ext2::DiskIoMut { disk: self.disk }.write(abs, buf)
+        DiskIoMut { disk: self.disk }.write(abs, buf)
     }
     fn flush(&mut self) -> bool {
-        ext2::DiskIoMut { disk: self.disk }.flush()
+        DiskIoMut { disk: self.disk }.flush()
     }
 }
 
@@ -265,7 +265,7 @@ pub fn wb_dirty_stats() -> (u64, u64) {
 /// after anything that dirties the engine or flushes it.
 fn wb_account_from_engine() {
     // SAFETY: BKL-held; only the mount/sync paths touch WB_FS.
-    let Some(fs) = (unsafe { WB_FS.as_ref() }) else {
+    let Some(fs) = (unsafe { &*core::ptr::addr_of!(WB_FS) }).as_ref() else {
         return;
     };
     let (blocks, bytes) = fs.dirty_stats();
@@ -295,6 +295,9 @@ fn wb_account_from_engine() {
 /// is already mounted. `open()` writes the dirty mark
 /// (`s_state = 2`) eagerly — mounting is a real rw mount, so it
 /// touches the disk; the clean mark returns only on close().
+// inline(never): Ext2Fs is ~32 KiB (8 x 4 KiB cache); keep its
+// construction out of the boot partition-scan frame.
+#[inline(never)]
 pub fn wb_mount(disk: usize, base: u64, size: u64) -> bool {
     if WB_MOUNTED.load(Ordering::Relaxed) {
         return true;
@@ -318,7 +321,7 @@ pub fn wb_mount(disk: usize, base: u64, size: u64) -> bool {
 /// only — the engine is not IRQ-safe.
 pub fn wb_flush_engine() -> bool {
     // SAFETY: BKL-held; only the mount/sync paths touch WB_FS.
-    let Some(fs) = (unsafe { WB_FS.as_mut() }) else {
+    let Some(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(WB_FS) }).as_mut() else {
         return true;
     };
     let ok = fs.sync();
@@ -375,7 +378,7 @@ extern "C" fn wb_flush_deferred(_a: u64) -> u64 {
 /// A failed close keeps the engine mounted.
 pub fn wb_unmount() -> bool {
     // SAFETY: BKL-held (reboot path); only the mount/sync paths touch WB_FS.
-    let Some(fs) = (unsafe { WB_FS.as_mut() }) else {
+    let Some(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(WB_FS) }).as_mut() else {
         return true;
     };
     let ok = fs.close();

@@ -42,7 +42,11 @@ mod cpio;
 mod e1000;
 mod ext2;
 mod jbd2;
+// Engine + policy surface is wider than today's callers (host
+// harness and the future VFS rung use the rest).
+#[allow(dead_code)]
 mod ext2w;
+#[allow(dead_code)]
 mod writeback;
 mod nvme;
 mod amlparse;
@@ -617,6 +621,147 @@ fn main() -> Status {
 /// Multiboot2 `bios::entry`) collects its map/framebuffer/RSDP/initrd,
 /// then lands here. `con` moves in by value and is re-registered with the
 /// panic path — the caller's frame stays live forever since we diverge.
+/// ext2w boot self-test phase (run-605 rebase): kept out of
+/// `rustux_main`'s frame — `Ext2Fs` carries an 8 x 4 KiB block
+/// cache (~32 KiB), and two of them inline in the boot frame
+/// (plus the 4 KiB readback buffer) overflow the boot stack
+/// (the lote-6 ext2/ext4 boot crash family). Each phase gets
+/// its own frame; they run sequentially, never nested.
+#[inline(never)]
+fn ext2w_boot_selftest() -> (bool, u32, usize, bool, bool) {
+    // SAFETY: single-threaded boot self-test; nothing else
+    // touches EXT2W_IMG.
+    let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
+    img.fill(0);
+    fn w32(img: &mut [u8], o: usize, v: u32) {
+        img[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w16(img: &mut [u8], o: usize, v: u16) {
+        img[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let sb = 1024;
+    w32(img, sb, 16);
+    w32(img, sb + 4, 16);
+    w32(img, sb + 12, 8); // free blocks
+    w32(img, sb + 16, 5); // free inodes (11 reserved)
+    w32(img, sb + 20, 1); // first_data_block
+    w32(img, sb + 32, 16); // bpg
+    w32(img, sb + 40, 16); // ipg
+    w16(img, sb + 56, ext2::MAGIC);
+    w16(img, sb + 58, 1); // state clean
+    w32(img, sb + 76, 1); // rev
+    w32(img, sb + 84, 11); // first_ino
+    w16(img, sb + 88, 128); // inode_size
+    w32(img, sb + 96, 0x2); // incompat FILETYPE
+    let g = 2048;
+    w32(img, g, 3);
+    w32(img, g + 4, 4);
+    w32(img, g + 8, 5);
+    w16(img, g + 12, 8);
+    w16(img, g + 14, 5);
+    w16(img, g + 16, 1);
+    img[3 * 1024] = 0x7f; // blocks 1..7 used
+    img[4 * 1024] = 0xff; // inodes 1..8 used
+    img[4 * 1024 + 1] = 0x07; // inodes 9..11 used
+    let i2 = 5 * 1024 + 128;
+    w16(img, i2, 0x41ed);
+    w32(img, i2 + 4, 1024);
+    w16(img, i2 + 26, 2);
+    w32(img, i2 + 28, 2);
+    w32(img, i2 + 40, 7);
+    let d = 7 * 1024;
+    w32(img, d, 2);
+    w16(img, d + 4, 12);
+    img[d + 6] = 1;
+    img[d + 7] = 2;
+    img[d + 8] = b'.';
+    w32(img, d + 12, 2);
+    w16(img, d + 16, 1012);
+    img[d + 18] = 2;
+    img[d + 19] = 2;
+    img[d + 20] = b'.';
+    img[d + 21] = b'.';
+    let mut opened = false;
+    let mut created = 0u32;
+    let mut wrote = 0usize;
+    let mut synced = false;
+    if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+        opened = true;
+        fs.set_time(1_700_000_000);
+        if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
+            created = ino;
+            wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
+            // close() (unmount) implies the sync and marks
+            // the image clean again, so the phase-3 test
+            // below can open it (run-605).
+            synced = fs.close();
+        }
+    }
+    // Read it back through the read-only driver.
+    let mut read_ok = false;
+    {
+        let mio = ext2::MemIo { data: &img[..] };
+        if let Some(sb2) = ext2::parse_super(&mio) {
+            if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
+                let mut body = [0u8; 32];
+                let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
+                read_ok = n == 18 && &body[..18] == b"rustux writes ext2";
+            }
+        }
+    }
+    (opened, created, wrote, synced, read_ok)
+}
+
+/// writeback boot self-test phase: same stack discipline as
+/// `ext2w_boot_selftest` (its own `Ext2Fs` + 4 KiB buffers).
+#[inline(never)]
+fn writeback_boot_selftest() -> (bool, bool, bool) {
+    // SAFETY: single-threaded boot self-test; nothing else
+    // touches EXT2W_IMG.
+    let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
+    let cfg = writeback::WB_CFG_DEFAULT;
+    let mut st = writeback::WbState::clean();
+    writeback::wb_mark(&mut st, 1024, 1, 0);
+    let bg0 = writeback::wb_background_needed(&cfg, &st, 0);
+    let exp0 = writeback::wb_background_needed(&cfg, &st, 499);
+    let exp1 = writeback::wb_background_needed(&cfg, &st, 500);
+    writeback::wb_mark(&mut st, 3 * 1024, 3, 10);
+    let bg = writeback::wb_background_needed(&cfg, &st, 10);
+    let thr = writeback::wb_throttle_needed(&cfg, &st);
+    writeback::wb_flushed(&mut st, 4 * 1024, 4, 20);
+    let clean =
+        !writeback::wb_sync_needed(&st) && st.oldest_tick == -1;
+    let policy_ok = !bg0 && !exp0 && exp1 && bg && !thr && clean;
+    let mut synced = false;
+    let mut closed = false;
+    if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+        fs.set_time(1_700_000_000);
+        if let Some(ino) = fs.create_file(2, b"wb.txt", 0o644) {
+            let data = [0xABu8; 4096];
+            let n = fs.write_file(ino, 0, &data).unwrap_or(0);
+            let (db, _) = fs.dirty_stats();
+            synced = n == 4096 && db >= cfg.bg_blocks && fs.sync();
+            // Still dirty on disk after sync is covered by
+            // the host unit test (state_transitions); here
+            // close() must mark it clean again.
+            closed = synced && fs.close();
+        }
+    }
+    // fs dropped: read back through the read-only driver.
+    let mio = ext2::MemIo { data: &img[..] };
+    let mut s = [0u8; 2];
+    let state_ok = mio.read(1024 + 58, &mut s) && u16::from_le_bytes(s) == 1;
+    let mut read_ok = false;
+    if let Some(sb2) = ext2::parse_super(&mio) {
+        if let Some(ino2) = ext2::lookup(&mio, &sb2, 2, b"wb.txt") {
+            let mut body = [0u8; 4096];
+            let rn = ext2::read_file(&mio, &sb2, ino2, &mut body).unwrap_or(0);
+            read_ok = rn == 4096 && body.iter().all(|&b| b == 0xAB);
+        }
+    }
+    (policy_ok, synced && closed && state_ok, read_ok)
+}
+
 pub(crate) fn rustux_main(
     mut con: Console,
     mmap: &'static [mm::MapEnt],
@@ -1929,89 +2074,7 @@ pub(crate) fn rustux_main(
         // hand in EXT2W_IMG — sb=1, gdt=2, bitmaps=3/4, itable=5..6,
         // root dir=7 — then create + write a file, sync, and read it
         // back through the read-only driver.
-        let (w_open, w_ino, w_wrote, w_sync, w_read) = {
-            // SAFETY: single-threaded boot self-test; nothing else
-            // touches EXT2W_IMG.
-            let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
-            img.fill(0);
-            fn w32(img: &mut [u8], o: usize, v: u32) {
-                img[o..o + 4].copy_from_slice(&v.to_le_bytes());
-            }
-            fn w16(img: &mut [u8], o: usize, v: u16) {
-                img[o..o + 2].copy_from_slice(&v.to_le_bytes());
-            }
-            let sb = 1024;
-            w32(img, sb, 16);
-            w32(img, sb + 4, 16);
-            w32(img, sb + 12, 8); // free blocks
-            w32(img, sb + 16, 5); // free inodes (11 reserved)
-            w32(img, sb + 20, 1); // first_data_block
-            w32(img, sb + 32, 16); // bpg
-            w32(img, sb + 40, 16); // ipg
-            w16(img, sb + 56, ext2::MAGIC);
-            w16(img, sb + 58, 1); // state clean
-            w32(img, sb + 76, 1); // rev
-            w32(img, sb + 84, 11); // first_ino
-            w16(img, sb + 88, 128); // inode_size
-            w32(img, sb + 96, 0x2); // incompat FILETYPE
-            let g = 2048;
-            w32(img, g, 3);
-            w32(img, g + 4, 4);
-            w32(img, g + 8, 5);
-            w16(img, g + 12, 8);
-            w16(img, g + 14, 5);
-            w16(img, g + 16, 1);
-            img[3 * 1024] = 0x7f; // blocks 1..7 used
-            img[4 * 1024] = 0xff; // inodes 1..8 used
-            img[4 * 1024 + 1] = 0x07; // inodes 9..11 used
-            let i2 = 5 * 1024 + 128;
-            w16(img, i2, 0x41ed);
-            w32(img, i2 + 4, 1024);
-            w16(img, i2 + 26, 2);
-            w32(img, i2 + 28, 2);
-            w32(img, i2 + 40, 7);
-            let d = 7 * 1024;
-            w32(img, d, 2);
-            w16(img, d + 4, 12);
-            img[d + 6] = 1;
-            img[d + 7] = 2;
-            img[d + 8] = b'.';
-            w32(img, d + 12, 2);
-            w16(img, d + 16, 1012);
-            img[d + 18] = 2;
-            img[d + 19] = 2;
-            img[d + 20] = b'.';
-            img[d + 21] = b'.';
-            let mut opened = false;
-            let mut created = 0u32;
-            let mut wrote = 0usize;
-            let mut synced = false;
-            if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
-                opened = true;
-                fs.set_time(1_700_000_000);
-                if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
-                    created = ino;
-                    wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
-                    // close() (unmount) implies the sync and marks
-                    // the image clean again, so the phase-3 test
-                    // below can open it (run-605).
-                    synced = fs.close();
-                }
-            }
-            // Read it back through the read-only driver.
-            let mut read_ok = false;
-            {
-                let mio = ext2::MemIo { data: &img[..] };
-                if let Some(sb2) = ext2::parse_super(&mio) {
-                    if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
-                        let mut body = [0u8; 32];
-                        let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
-                        read_ok = n == 18 && &body[..18] == b"rustux writes ext2";
-                    }
-                }
-            }
-            (opened, created, wrote, synced, read_ok)
-        };
+        let (w_open, w_ino, w_wrote, w_sync, w_read) = ext2w_boot_selftest();
         kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read}");
         assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read);
         // writeback policy + durability (run-605): the policy state
@@ -2021,52 +2084,7 @@ pub(crate) fn rustux_main(
         // threshold), sync, and read back through the read-only
         // driver; the on-disk superblock must be clean again only
         // after close() (a sync never claims the fs clean).
-        let (wb_policy, wb_sync, wb_read) = {
-            // SAFETY: single-threaded boot self-test; nothing else
-            // touches EXT2W_IMG.
-            let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
-            let cfg = writeback::WB_CFG_DEFAULT;
-            let mut st = writeback::WbState::clean();
-            writeback::wb_mark(&mut st, 1024, 1, 0);
-            let bg0 = writeback::wb_background_needed(&cfg, &st, 0);
-            let exp0 = writeback::wb_background_needed(&cfg, &st, 499);
-            let exp1 = writeback::wb_background_needed(&cfg, &st, 500);
-            writeback::wb_mark(&mut st, 3 * 1024, 3, 10);
-            let bg = writeback::wb_background_needed(&cfg, &st, 10);
-            let thr = writeback::wb_throttle_needed(&cfg, &st);
-            writeback::wb_flushed(&mut st, 4 * 1024, 4, 20);
-            let clean =
-                !writeback::wb_sync_needed(&st) && st.oldest_tick == -1;
-            let policy_ok = !bg0 && !exp0 && exp1 && bg && !thr && clean;
-            let mut synced = false;
-            let mut closed = false;
-            if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
-                fs.set_time(1_700_000_000);
-                if let Some(ino) = fs.create_file(2, b"wb.txt", 0o644) {
-                    let data = [0xABu8; 4096];
-                    let n = fs.write_file(ino, 0, &data).unwrap_or(0);
-                    let (db, _) = fs.dirty_stats();
-                    synced = n == 4096 && db >= cfg.bg_blocks && fs.sync();
-                    // Still dirty on disk after sync is covered by
-                    // the host unit test (state_transitions); here
-                    // close() must mark it clean again.
-                    closed = synced && fs.close();
-                }
-            }
-            // fs dropped: read back through the read-only driver.
-            let mio = ext2::MemIo { data: &img[..] };
-            let mut s = [0u8; 2];
-            let state_ok = mio.read(1024 + 58, &mut s) && u16::from_le_bytes(s) == 1;
-            let mut read_ok = false;
-            if let Some(sb2) = ext2::parse_super(&mio) {
-                if let Some(ino2) = ext2::lookup(&mio, &sb2, 2, b"wb.txt") {
-                    let mut body = [0u8; 4096];
-                    let rn = ext2::read_file(&mio, &sb2, ino2, &mut body).unwrap_or(0);
-                    read_ok = rn == 4096 && body.iter().all(|&b| b == 0xAB);
-                }
-            }
-            (policy_ok, synced && closed && state_ok, read_ok)
-        };
+        let (wb_policy, wb_sync, wb_read) = writeback_boot_selftest();
         kprintln!(con, "rustux: writeback: policy {wb_policy} sync {wb_sync} readback {wb_read}");
         assert!(wb_policy && wb_sync && wb_read);
     }

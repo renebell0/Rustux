@@ -332,7 +332,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 _ => {}
             }
         }
-        if let Some(ent) = core::mem::replace(&mut self.cache[victim], None) {
+        if let Some(ent) = self.cache[victim].take() {
             if ent.dirty {
                 let bs = self.bs();
                 let off = ent.blk.checked_mul(bs)?;
@@ -424,7 +424,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         let mut ok = true;
         let mut wrote = false;
         for i in 0..CACHE_SLOTS {
-            let Some(ent) = core::mem::replace(&mut self.cache[i], None) else {
+            let Some(ent) = self.cache[i].take() else {
                 continue;
             };
             if !ent.dirty {
@@ -456,10 +456,8 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         // The blocks are on the device but may still sit in its
         // volatile write cache — flush it whenever this sync moved
         // anything (or has a dirty fs to clean at close time).
-        if wrote || self.fs_dirty {
-            if !self.io.flush() {
-                return false;
-            }
+        if (wrote || self.fs_dirty) && !self.io.flush() {
+            return false;
         }
         true
     }
@@ -613,8 +611,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         let mut found = None;
         {
             let b = self.blk(s)?;
-            for byte in 0..nbytes {
-                let v = b[byte];
+            for (byte, &v) in b[..nbytes].iter().enumerate() {
                 if v == 0xff {
                     continue;
                 }
@@ -849,7 +846,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if l >= per {
             return None; // double indirect: not implemented
         }
-        let ind = direct(12)? as u64;
+        let ind = direct(12)?;
         if ind == 0 {
             return Some(0);
         }
@@ -926,7 +923,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         }
         let bs = self.sb.block_size();
         let per = bs / 4;
-        let nblocks = (node.size + bs as u64 - 1) / bs as u64;
+        let nblocks = node.size.div_ceil(bs as u64);
         let mut ind: u64 = 0;
         for lb in 0..nblocks {
             let phys = if lb < 12 {
@@ -1491,7 +1488,7 @@ mod tests {
         // (unmount) must leave it clean and reopenable.
         img[1024 + 58..1024 + 60].copy_from_slice(&1u16.to_le_bytes());
         {
-            let fs = open_mini(&mut img);
+            let mut fs = open_mini(&mut img);
             assert!(fs.close());
         }
         assert_eq!(sb_state(&img), 1);
