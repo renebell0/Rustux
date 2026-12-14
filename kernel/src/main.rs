@@ -2596,7 +2596,17 @@ extern "C" fn rustux_main_inner() -> ! {
                     _ => 65,      // virtio-scsi — sd's extended majors
                 };
                 user::dev_part_add(tmajor, tdrv, slot + 1, start, count);
-                if let Some(m) = ext2::mount(&io, base, size) {
+                // run-644: mount with JBD2 recovery — a dirty
+                // journal replays before the fs is walked/copied up,
+                // like a Linux RW root mount; failed replay refuses.
+                let mut io_mut = ext2::DiskIo { disk: d };
+                if let Some((m, rec)) = ext2::mount_recover(&mut io_mut, base, size) {
+                    if rec.replayed_txns > 0 || rec.torn {
+                        crate::log::printk(format_args!(
+                            "rustux: jbd2: disk {d} recovery replayed={} blocks={} torn={}",
+                            rec.replayed_txns, rec.replayed_blocks, rec.torn
+                        ));
+                    }
                     let part = ext2::PartIo { dev: &io, base, size };
                     let mut n = 0u32;
                     let walked = ext2::dir_walk(&part, &m.sb, 2, |_e| {

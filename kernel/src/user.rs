@@ -19074,6 +19074,7 @@ pub fn sys_syncfs(fd: u64) -> u64 {
     match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::File(_)) | Some(FdKind::Ram(_)) | Some(FdKind::Dir(_)) => {
             crate::writeback::wb_flush_engine();
+            ext_checkpoint_pending();
             0
         }
         Some(FdKind::Dev(i)) => match vfile(*i) {
@@ -28965,6 +28966,131 @@ fn tmpfs_stamp_root(mount_path: &[u8], mode: u32, uid: u32, gid: u32) -> Option<
 /// of an existing mount and re-parses `data` into its ceilings
 /// (Linux remount-with-size). MS_BIND/MOVE/REC etc. are real
 /// subtree mechanics -> EINVAL.
+//
+// run-644 JBD2 wiring: the one RW ext mount's deferred journal
+// transaction (superblock mount-count block, committed to the log
+// at mount, written home + checkpointed at sync/clean umount).
+// A forced umount drops it without checkpointing — the crash
+// shape: the next mount's recovery replays it. One RW ext mount
+// at a time (EBUSY otherwise); file data under the mount is not
+// served yet (the ext writer rungs own that surface).
+struct ExtPending {
+    disk: usize,
+    base: u64,
+    size: u64,
+    phys: u64,
+    block: [u8; 4096],
+    blen: usize,
+    path: [u8; 128],
+    plen: usize,
+}
+static mut EXT_PENDING: Option<ExtPending> = None;
+
+fn ext_pending() -> &'static mut Option<ExtPending> {
+    unsafe { &mut *core::ptr::addr_of_mut!(EXT_PENDING) }
+}
+
+/// Checkpoint the pending ext transaction (sync / clean umount).
+fn ext_checkpoint_pending() {
+    if let Some(p) = ext_pending().take() {
+        let mut dev = crate::ext2::DiskIo { disk: p.disk };
+        let _ = crate::ext2::journal_checkpoint_block(
+            &mut dev, p.base, p.size, p.phys, &p.block[..p.blen],
+        );
+    }
+}
+
+pub fn sys_sync() -> u64 {
+    ext_checkpoint_pending();
+    0
+}
+
+/// Global disk index for a block-device source name, by transport.
+fn ext_disk_for_src(src: &[u8]) -> Option<usize> {
+    let want: (u8, usize) = match src {
+        b"/dev/vda" | b"dev/vda" => (2, 0),
+        b"/dev/nvme0n1" | b"dev/nvme0n1" => (3, 0),
+        b"/dev/sda" | b"dev/sda" => {
+            // major 8 drv 0: ATA first, AHCI when no ATA disk.
+            return (0..crate::ext2::disk_count())
+                .find(|&d| matches!(crate::ext2::transport(d), (0, 0) | (1, 0)));
+        }
+        _ => return None,
+    };
+    (0..crate::ext2::disk_count()).find(|&d| crate::ext2::transport(d) == want)
+}
+
+/// Mount an ext2/3/4 filesystem with JBD2 recovery (run-644).
+/// Options: data=ordered|journal|writeback (accepted; metadata is
+/// journaled in all three until the writer lands), norecovery.
+/// Errno: ENODEV unknown source, EINVAL no ext fs / family mismatch
+/// / bad option, EBUSY a RW ext mount is already live, EIO replay
+/// or commit failure.
+fn ext_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> Result<(), u64> {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const ENODEV_: u64 = (-19i64) as u64;
+    const EBUSY_: u64 = (-16i64) as u64;
+    const EIO_: u64 = (-5i64) as u64;
+    let Some(norecovery) = crate::ext2::parse_ext_opts(data) else {
+        return Err(EINVAL_);
+    };
+    let Some(disk) = ext_disk_for_src(src) else {
+        return Err(ENODEV_);
+    };
+    let readonly = flags & 0x1 != 0; // MS_RDONLY
+    if !readonly && ext_pending().is_some() {
+        return Err(EBUSY_);
+    }
+    let mut dev = crate::ext2::DiskIo { disk };
+    let Some((base, size, m)) = crate::ext2::find_ext(&mut dev) else {
+        return Err(EINVAL_);
+    };
+    let journal = m.sb.has_journal();
+    let family_ok = match fstype {
+        b"ext2" => !journal,
+        b"ext3" => journal,
+        _ => true, // ext4 mounts the whole family
+    };
+    if !family_ok {
+        return Err(EINVAL_);
+    }
+    if journal && !norecovery {
+        // Recovery before exposure; failed replay refuses RW.
+        if crate::ext2::mount_recover(&mut dev, base, size).is_none() {
+            return Err(EIO_);
+        }
+    }
+    if readonly || !journal || norecovery {
+        return Ok(());
+    }
+    // RW journaled mount: commit the superblock mount-count update
+    // to the log now, defer home+checkpoint to sync/umount.
+    let bs = m.sb.block_size() as usize;
+    let phys = crate::ext2::super_block_nr(&m.sb);
+    let mut block = [0u8; 4096];
+    use crate::ext2::BlockIo as _;
+    if !dev.read(base + phys * bs as u64, &mut block[..bs]) {
+        return Err(EIO_);
+    }
+    let soff = (1024 % bs) + 52; // s_mnt_count
+    let count = u16::from_le_bytes([block[soff], block[soff + 1]]);
+    block[soff..soff + 2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
+    let ioff = (1024 % bs) + 96; // s_feature_incompat |= RECOVER
+    let inc = u32::from_le_bytes(block[ioff..ioff + 4].try_into().unwrap()) | 0x4;
+    block[ioff..ioff + 4].copy_from_slice(&inc.to_le_bytes());
+    crate::ext2::fix_super_csum(&m.sb, &mut block[..bs]);
+    let (sec, _) = crate::rtc::wall_now();
+    if !crate::ext2::journal_commit_block(&mut dev, base, size, phys, &block[..bs], sec) {
+        return Err(EIO_);
+    }
+    let mut path = [0u8; 128];
+    path[..tgt.len()].copy_from_slice(tgt);
+    *ext_pending() = Some(ExtPending {
+        disk, base, size, phys, block, blen: bs, path, plen: tgt.len(),
+    });
+    Ok(())
+}
+
 pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
@@ -29081,20 +29207,42 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
     // get_fs_type), so a bogus type on an already-mounted target
     // is ENODEV, not EBUSY (cgtest's bad-fstype probe).
     let is_ramfs = fstype == b"ramfs";
+    let is_ext = matches!(fstype, b"ext2" | b"ext3" | b"ext4");
     // cgroup2 (run-614) mounts alongside tmpfs/ramfs: the unified
     // hierarchy's fstype, magic 0x63677270 ("cgrp").
-    if fstype != b"tmpfs" && !is_ramfs && fstype != b"cgroup2" {
+    if fstype != b"tmpfs" && !is_ramfs && !is_ext && fstype != b"cgroup2" {
         return ENODEV_; // unknown fstype to the mounter
     }
     if mount_exact(p).is_some() {
         return EBUSY_;
     }
+    if is_ext && (p.len() > 128 || src.len() > 32) {
+        return ENAMETOOLONG_;
+    }
     // Parse the option string before minting anything: a bad
-    // tmpfs option fails the mount (EINVAL), like Linux.
+    // tmpfs option fails the mount (EINVAL), like Linux. The ext
+    // arm runs recovery + the journaled mount transaction here,
+    // before the mount entry exists.
     let pages = crate::kalloc::total_frames();
-    let opts = match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
-        Ok(o) => o,
-        Err(e) => return e as u64,
+    let opts = if is_ext {
+        if let Err(e) = ext_mount(src, p, fstype, flags, data) {
+            return e;
+        }
+        crate::tmpfs::TmpfsOpts {
+            max_blocks: u64::MAX,
+            max_inodes: u64::MAX,
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+            has_uid: false,
+            has_gid: false,
+            is_ramfs: false,
+        }
+    } else {
+        match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
+            Ok(o) => o,
+            Err(e) => return e as u64,
+        }
     };
     if p.len() > 128 || src.len() > 32 {
         return ENAMETOOLONG_;
@@ -29225,6 +29373,19 @@ pub fn sys_umount2(tgt: &[u8], flags: u64) -> u64 {
                 d.ctime = s;
                 d.ctime_ns = ns;
             }
+        }
+    }
+    // run-644: clean umount checkpoints the pending journal
+    // transaction; MNT_FORCE drops it uncheckpointed (crash shape,
+    // next mount replays). Only the mount that owns it.
+    if ext_pending()
+        .as_ref()
+        .is_some_and(|e| &e.path[..e.plen] == p)
+    {
+        if flags & 0x1 != 0 {
+            *ext_pending() = None;
+        } else {
+            ext_checkpoint_pending();
         }
     }
     mounts()[i] = None;
@@ -77939,8 +78100,11 @@ fn ttou_gate() -> u64 {
 /// name to its index, 2 copies index's name to user buf, 3 is the
 /// count. The registry is the fstypes this kernel can serve:
 /// the seeded ramfs namespace, tmpfs, ramfs (both mountable),
-/// proc, devtmpfs, ext2 (the disk adapter parses it), and cgroup2.
-const SYSFS_FS: [&[u8]; 7] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs", b"cgroup2"];
+/// proc, devtmpfs, ext2 (the disk adapter parses it), cgroup2,
+/// and ext3/ext4 (the journaled mounts, run-644).
+const SYSFS_FS: [&[u8]; 9] = [
+    b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs", b"cgroup2", b"ext3", b"ext4",
+];
 
 pub fn sys_sysfs(option: u64, a2: u64, a3: u64, name: Option<&[u8]>) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
