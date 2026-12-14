@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**928 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1105,6 +1105,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23450 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-23450 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-23450 | run-372 | fixed in-tree — broadcast-while-possible in both wakers (dead/fin resolve ALL, rxl drains per-task disjoint ranges), `wait_deadline` clear parity with unix_wake_accept, `len==0→0`… |
+| CVE-2026-31404 | run-645 | publish-before-retire in vfile_grow; callbacks leaf under BKL; queue-full self-limits via synchronize_rcu, counted leak never early free; boot selftest proves no free before GP /… |
 | CVE-2026-31407 | ports-nlattr | verbatim policy engine (fixed-len table, NESTED flag enforcement, REJECT, NUL_STRING scan, NESTED/NESTED_ARRAY recursion, BITFIELD32 triple-check, MASK, s16-packed ranges + range… |
 | CVE-2026-31433 | NT directory enumeration: NtQueryDirectoryFile (FileDirectoryInformation records, wildcar… |  |
 | CVE-2026-31446 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
@@ -1236,6 +1237,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53157 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-53162 | run-398 | fixed in-tree — `irq_save`/`irq_restore` + `Release`/`Acquire` `SEEDED` around `RNG`, Linux `crng_fast_key_erasure` 32B ChaCha20 key ratcheting + `write_volatile` zeroization of s… |
 | CVE-2026-53192 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
+| CVE-2026-53264 | run-645 | publish-before-retire in vfile_grow; callbacks leaf under BKL; queue-full self-limits via synchronize_rcu, counted leak never early free; boot selftest proves no free before GP /… |
 | CVE-2026-53275 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-53275 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-53322 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
@@ -1459,6 +1461,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89515 | SG_IO rung (sg(4) generic pass-through): /dev/sgN char nodes (major 21, minor=sdisk index… |  |
 | CVE-2026-89545 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-89545 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
+| CVE-2026-89545 | run-645 | publish-before-retire in vfile_grow; callbacks leaf under BKL; queue-full self-limits via synchronize_rcu, counted leak never early free; boot selftest proves no free before GP /… |
 | CVE-2026-89560 | char devices + real /dev: VFile.fmt/rdev + FdKind::Dev + mknod/mknodat + dev_init boot no… |  |
 | CVE-2026-89560 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2026-89560 | run-502 | fixed in-tree — VERSION→4; handled_access_net accepts TCP BIND/CONNECT only; NET_PORT rule type 2 (16B attr, ENOMSG empty, EINVAL unhandled/port>65535, EBUSY frozen, OR-merge same… |
@@ -1543,6 +1546,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-97594 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
 | CVE-2026-97594 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
 | CVE-2026-97594 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
+| CVE-2026-97611 | run-645 | publish-before-retire in vfile_grow; callbacks leaf under BKL; queue-full self-limits via synchronize_rcu, counted leak never early free; boot selftest proves no free before GP /… |
 | CVE-2026-97617 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-97617 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
@@ -1593,6 +1597,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98273 | run-396 | fixed in-tree — extended `touches_rsp_dest` across all 2-byte `0x0F` `RSP`-writing opcodes (`-> InsnClass::Stack`), classified `CLD`/`STD` and `WRFSBASE`/`WRGSBASE` as `Privileged… |
 | CVE-2026-98300 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-98300 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
+| CVE-2026-98432 | run-645 | publish-before-retire in vfile_grow; callbacks leaf under BKL; queue-full self-limits via synchronize_rcu, counted leak never early free; boot selftest proves no free before GP /… |
 | CVE-2026-98545 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
 | CVE-2026-98621 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
