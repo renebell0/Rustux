@@ -40438,29 +40438,29 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
     s.used()
 }
 
-/// ---- /sys -------------------------------------------------------------
-/// The virtual device/driver view, generated like /proc: file contents
-/// render at open() into a kernel frame the OFD owns (the seq_file
-/// snapshot model), so a reader sees one consistent image. Everything
-/// served is live kernel state — the UTS strings, the block
-/// enumeration /proc/partitions walks, the lo/eth0 pair netlink
-/// reports, PCI config space re-read live, and the smp cpu count.
-/// No attribute is invented: where Linux has state this kernel does
-/// not model (power states, firmware tables, per-fs tunables), the
-/// node simply does not exist.
-/// Two deliberate layout divergences from upstream:
-/// - /sys/bus/pci/devices/<bdf> and /sys/class/block/<dev> are real
-///   directories with the same leaves as their /sys/devices and
-///   /sys/block twins — upstream serves them as symlinks, and this
-///   kernel mints no symlinks outside the ramfs namespace.
-/// - Every live PCI function lists flat under
-///   /sys/devices/pci0000:00/ by its BDF name, whatever bus it is on
-///   — upstream nests secondary-bus devices under their bridge.
-///   The BDF name itself carries the bus, so nothing is lost.
-/// - /sys/kernel has no `hostname` (upstream keeps it in /proc/sys).
-/// Values render through crate::sysfmt — the ported formatters
-/// `ports/sysfs` gates — never through ad-hoc formatting here.
-
+// ---- /sys -------------------------------------------------------------
+// The virtual device/driver view, generated like /proc: file contents
+// render at open() into a kernel frame the OFD owns (the seq_file
+// snapshot model), so a reader sees one consistent image. Everything
+// served is live kernel state — the UTS strings, the block
+// enumeration /proc/partitions walks, the lo/eth0 pair netlink
+// reports, PCI config space re-read live, and the smp cpu count.
+// No attribute is invented: where Linux has state this kernel does
+// not model (power states, firmware tables, per-fs tunables), the
+// node simply does not exist.
+// Two deliberate layout divergences from upstream:
+// - /sys/bus/pci/devices/<bdf> and /sys/class/block/<dev> are real
+//   directories with the same leaves as their /sys/devices and
+//   /sys/block twins — upstream serves them as symlinks, and this
+//   kernel mints no symlinks outside the ramfs namespace.
+// - Every live PCI function lists flat under
+//   /sys/devices/pci0000:00/ by its BDF name, whatever bus it is on
+//   — upstream nests secondary-bus devices under their bridge.
+//   The BDF name itself carries the bus, so nothing is lost.
+// - /sys/kernel has no `hostname` (upstream keeps it in /proc/sys).
+//   Values render through crate::sysfmt — the ported formatters
+//   `ports/sysfs` gates — never through ad-hoc formatting here.
+//
 /// What a canonical "sys/..." path names — a directory, or a
 /// generated leaf file carrying its identity.
 enum SysEnt {
@@ -40797,12 +40797,12 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
         (2, b"kernel") => SYS_KFILES
             .iter()
             .find(|f| **f == comps[1])
-            .map(|f| SysEnt::Kernel(*f)),
+            .map(|f| SysEnt::Kernel(f)),
         (2, b"block") => sys_block_by_name(comps[1]).map(|_| SysEnt::Dir),
         (3, b"block") => {
             let d = sys_block_by_name(comps[1])?;
             if let Some(leaf) = SYS_BFILES.iter().find(|f| **f == comps[2]) {
-                Some(SysEnt::BlockFile(d.major, d.minor, d.drv, *leaf))
+                Some(SysEnt::BlockFile(d.major, d.minor, d.drv, leaf))
             } else {
                 // A partition dir: <dev><part>.
                 sys_part_by_name(d.major, d.drv, comps[2]).map(|_| SysEnt::Dir)
@@ -40814,7 +40814,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
             SYS_BFILES
                 .iter()
                 .find(|f| **f == comps[3])
-                .map(|f| SysEnt::PartFile(d.major, d.drv, part, *f))
+                .map(|f| SysEnt::PartFile(d.major, d.drv, part, f))
         }
         (2, b"class") => match comps[1] {
             b"net" | b"block" => Some(SysEnt::Dir),
@@ -40834,7 +40834,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
                     SYS_NFILES
                         .iter()
                         .find(|f| **f == comps[3])
-                        .map(|f| SysEnt::NetFile(idx, *f))
+                        .map(|f| SysEnt::NetFile(idx, f))
                 }
             }
             b"block" => {
@@ -40842,7 +40842,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
                 SYS_BFILES
                     .iter()
                     .find(|f| **f == comps[3])
-                    .map(|f| SysEnt::BlockFile(d.major, d.minor, d.drv, *f))
+                    .map(|f| SysEnt::BlockFile(d.major, d.minor, d.drv, f))
             }
             _ => None,
         },
@@ -40855,7 +40855,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
                 SYS_SFILES
                     .iter()
                     .find(|f| **f == comps[4])
-                    .map(|f| SysEnt::NetStatFile(idx, *f))
+                    .map(|f| SysEnt::NetStatFile(idx, f))
             }
             // class/block/<dev>/<part>/<leaf> — the same PartFile
             // the /sys/block twin serves (getdents already lists
@@ -40866,7 +40866,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
                 SYS_BFILES
                     .iter()
                     .find(|f| **f == comps[4])
-                    .map(|f| SysEnt::PartFile(d.major, d.drv, part, *f))
+                    .map(|f| SysEnt::PartFile(d.major, d.drv, part, f))
             }
             _ => None,
         },
@@ -40888,7 +40888,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
                 SYS_PFILES
                     .iter()
                     .find(|f| **f == comps[3])
-                    .map(|f| SysEnt::PciFile(slot, *f))
+                    .map(|f| SysEnt::PciFile(slot, f))
             }
             b"system" => {
                 if comps[2] != b"cpu" {
@@ -40936,7 +40936,7 @@ fn sys_parse(p: &[u8]) -> Option<SysEnt> {
             SYS_PFILES
                 .iter()
                 .find(|f| **f == comps[4])
-                .map(|f| SysEnt::PciFile(slot, *f))
+                .map(|f| SysEnt::PciFile(slot, f))
         }
         _ => None,
     }
@@ -40958,12 +40958,12 @@ fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
             // The uname fields: sysname "Rustux", release "0.1.0",
             // version "rustux kernel" — one source of truth, in
             // sys_uname's `fields` table.
-            b"ostype" => s.puts(b"Rustux\n"),
-            b"osrelease" => s.puts(b"0.1.0\n"),
-            b"version" => s.puts(b"rustux kernel\n"),
+            b"ostype" => { s.puts(b"Rustux\n"); }
+            b"osrelease" => { s.puts(b"0.1.0\n"); }
+            b"version" => { s.puts(b"rustux kernel\n"); }
             // No uevents are ever generated, so the counter sits at
             // its start value — honest, not a placeholder.
-            b"uevent_seqnum" => s.puts(b"0\n"),
+            b"uevent_seqnum" => { s.puts(b"0\n"); }
             _ => {}
         },
         SysEnt::BlockFile(major, minor, drv, leaf) => {
@@ -40978,7 +40978,7 @@ fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
                     let n = crate::sysfmt::fmt_u64(&mut buf, blk_capacity(rdev) / 512);
                     sys_put(s, &buf, n);
                 }
-                b"removable" => s.puts(b"0\n"),
+                b"removable" => { s.puts(b"0\n"); }
                 b"ro" => {
                     // Only loop devices can be read-only here (the
                     // LO_FLAGS_READ_ONLY bind); every transport
@@ -41015,8 +41015,8 @@ fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
                     let n = crate::sysfmt::fmt_u64(&mut buf, sectors);
                     sys_put(s, &buf, n);
                 }
-                b"removable" => s.puts(b"0\n"),
-                b"ro" => s.puts(b"0\n"),
+                b"removable" => { s.puts(b"0\n"); }
+                b"ro" => { s.puts(b"0\n"); }
                 _ => {}
             }
         }
@@ -41045,7 +41045,7 @@ fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
                     sys_put(s, &buf, n);
                 }
                 // Netlink reports OPERSTATE=UP for both ifaces.
-                b"operstate" => s.puts(b"up\n"),
+                b"operstate" => { s.puts(b"up\n"); }
                 b"type" => {
                     let n = crate::sysfmt::fmt_u64(&mut buf, typ);
                     sys_put(s, &buf, n);
@@ -41145,11 +41145,19 @@ fn sys_fill(ent: &SysEnt, s: &mut klib::seqbuf::SeqBuf) {
                 _ => {}
             }
         }
-        SysEnt::CpuTop(_) => {
+        SysEnt::CpuTop(leaf) => {
+            // online and possible report the same range here:
+            // every present CPU is online (no hotplug-off state).
+            let _ = leaf;
             let n = crate::sysfmt::fmt_cpu_range(&mut buf, crate::smp::cpu_count().max(1));
             sys_put(s, &buf, n);
         }
-        SysEnt::CpuFile(_) => s.puts(b"1\n"),
+        SysEnt::CpuFile(cpu) => {
+            // Present CPUs are online; sys_parse only mints this
+            // for cpu < cpu_count.
+            let _ = cpu;
+            s.puts(b"1\n");
+        }
     }
 }
 
@@ -41175,6 +41183,9 @@ fn sys_open(path: &[u8]) -> Option<FdKind> {
         buf,
         len,
         mode: 0o100444,
+        werr: 0,
+        map: PROC_MAP_NONE,
+        sys: None,
     })
 }
 
@@ -66797,6 +66808,14 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     static mut PROC_PIDBUF: [[u8; 26]; MAX_TASKS] = [[0; 26]; MAX_TASKS];
     let pidbuf = unsafe { &mut *core::ptr::addr_of_mut!(PROC_PIDBUF) };
     let mut fdbuf = [[0u8; 3]; MAX_FDS];
+    // /sys name staging — block/partition/cpu names names[] borrows;
+    // declared at fn scope so the borrows outlive the fill branches
+    // (main's getdents stream reads names[] after the branch chain).
+    let mut blkbuf = [[0u8; 8]; 24];
+    let mut blklen = [0usize; 24];
+    let mut partbuf = [[0u8; 12]; 16];
+    let mut partlen = [0usize; 16];
+    let mut cpubuf = [[0u8; 6]; 9];
     // /proc/asound name staging — "cardN"/"pcm<D><p|c>" render here
     // because names[] borrows must outlive the enumeration arm.
     let mut sndbuf = [[0u8; 8]; 24];
@@ -67124,11 +67143,6 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         // functions x 12 bytes is too much for this stack.
         static mut SYS_PCIBUF: [[u8; 12]; 64] = [[0; 12]; 64];
         let pcibuf = unsafe { &mut *core::ptr::addr_of_mut!(SYS_PCIBUF) };
-        let mut blkbuf = [[0u8; 8]; 24];
-        let mut blklen = [0usize; 24];
-        let mut partbuf = [[0u8; 12]; 16];
-        let mut partlen = [0usize; 16];
-        let mut cpubuf = [[0u8; 6]; 9];
         if rest == b"kernel" {
             for f in SYS_KFILES {
                 if n < names.len() {
@@ -67257,9 +67271,9 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
             for (i, s) in slots[..ns].iter().enumerate() {
                 sys_bdf_name(*s, &mut pcibuf[i]);
             }
-            for i in 0..ns {
+            for buf in pcibuf[..ns].iter() {
                 if n < names.len() {
-                    names[n] = Some(&pcibuf[i]);
+                    names[n] = Some(buf);
                     n += 1;
                 }
             }
@@ -67310,22 +67324,18 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                 }
             }
         } else if let Some(cpu) = rest.strip_prefix(b"devices/system/cpu/") {
-            if !cpu.contains(&b'/') {
-                if n < names.len() {
-                    names[n] = Some(b"online");
-                    n += 1;
-                }
+            if !cpu.contains(&b'/') && n < names.len() {
+                names[n] = Some(b"online");
+                n += 1;
             }
         } else if rest == b"bus" {
             if n < names.len() {
                 names[n] = Some(b"pci");
                 n += 1;
             }
-        } else if rest == b"bus/pci" {
-            if n < names.len() {
-                names[n] = Some(b"devices");
-                n += 1;
-            }
+        } else if rest == b"bus/pci" && n < names.len() {
+            names[n] = Some(b"devices");
+            n += 1;
         }
     }
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
