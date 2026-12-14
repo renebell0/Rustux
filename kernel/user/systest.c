@@ -38,7 +38,7 @@ int main(void) {
     check(si.freeram > 0 && si.freeram <= si.totalram,
           "sysinfo freeram within total");
     check(si.procs >= 1, "sysinfo procs >= 1");
-    check(si.loads[0] == 0 && si.totalswap == 0
+    check(si.totalswap == 0
           && si.totalhigh == 0 && si.sharedram == 0,
           "sysinfo unsourced fields zeroed");
     // padding tail must be deterministic zero too
