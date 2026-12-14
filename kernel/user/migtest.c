@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1 /* sched_getcpu declaration in <sched.h> — glibc gates it behind __USE_GNU; newer gcc errors on the implicit decl */
 /* Rustux userspace: run-558 cpu-mask affinity + lazy migration proof.
  * cpu_mask is the task's cpus_allowed set (one bit per cpu): spawn
  * mints the online mask, fork inherits, setaffinity rewrites. pick
