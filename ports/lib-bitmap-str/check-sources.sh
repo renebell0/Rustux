@@ -57,8 +57,8 @@ def seg(a, b):
 
 blocks = [
     seg(216, 229), seg(230, 276), seg(278, 316), seg(460, 579),
-    seg(595, 610), seg(621, 640), seg(641, 660), seg(681, 693),
-    seg(695, 723), seg(1025, 1028), seg(1224, 1267), seg(1268, 1295),
+    seg(595, 611), seg(621, 640), seg(641, 660), seg(681, 693),
+    seg(695, 723), seg(1025, 1028), seg(1224, 1267), seg(1268, 1296),
 ]
 want = '\n\n'.join(blocks) + '\n'
 # Linkage-only adaptation: bitmap_string/bitmap_list_string lose `static`
@@ -67,6 +67,15 @@ want = want.replace('static noinline_for_stack\nchar *bitmap_string(',
                     'char *bitmap_string(')
 want = want.replace('static noinline_for_stack\nchar *bitmap_list_string(',
                     'char *bitmap_list_string(')
+# LP64 adaptation (documented in vsprintf-bitmap.c header): the
+# #if BITS_PER_LONG==64 block is closed with #endif after put_dec();
+# the #elif 32-bit branch is dead on this target and not extracted.
+want = want.replace('\treturn put_dec_trunc8(buf, n);\n}\n',
+                    '\treturn put_dec_trunc8(buf, n);\n}\n\n'
+                    '#endif /* BITS_PER_LONG == 64 && BITS_PER_LONG_LONG == 64'
+                    ' \u2014 LP64 only;\n'
+                    '\t* the #elif 32-bit put_dec_full4 branch is dead on'
+                    ' this target */\n', 1)
 
 got = open('vsprintf-bitmap.c').read()
 start = got.index('static const u16 decpair')
