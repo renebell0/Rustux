@@ -136,12 +136,13 @@ int main(void) {
           "ID on ctrl ENOTTY");
 
     // Get Log Page — error log (LID 1), 4096 bytes: cdw10 carries
-    // LID|NUMDU<<16, cdw11 NUMDL (1024 dwords - 1).
+    // LID|NUMDL<<16, cdw11 NUMDU (1024 dwords - 1 = 1023, all in
+    // NUMDL; struct nvme_get_log_page_command, linux/nvme.h).
     memset(id, 0, sizeof(id));
     memset(&c, 0, sizeof(c));
     c.opcode = 0x02;
-    c.cdw10 = 1;
-    c.cdw11 = 1023;
+    c.cdw10 = 1 | (1023u << 16);
+    c.cdw11 = 0;
     c.addr = (unsigned long long)id;
     c.data_len = 4096;
     check(pass(fd, NVME_IOCTL_ADMIN_CMD, &c) == 0, "GET LOG PAGE errlog");
