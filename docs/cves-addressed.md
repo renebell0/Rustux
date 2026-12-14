@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**926 unique CVEs recorded.**
 
 ## klib ports
 
@@ -369,6 +369,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-3759 | run-489 | fixed in-tree — sys_ipc dispatch vs Linux ipc/syscall.c: SEMCTL arg read THROUGH ptr (NULL->EINVAL, u32 get_user), MSGRCV v0 ipc_kludge {msgp u32,msgtyp i32} vs v!=0 mtype=fifth,… |
 | CVE-2021-4034 | shebang-exec rung: `#!` scripts all exec'd ENOENT — the shebang's absolute interp path ("… |  |
 | CVE-2021-4083 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
+| CVE-2021-4197 | run-614 | audited: 0 confirmed, 0 fixed; name cap 32 ENAMETOOLONG, dot/dotdot/empty rejected, interface-file collision EEXIST, pids.max checked arithmetic capped u32::MAX, freeze EOPNOTSUPP… |
 | CVE-2021-43267 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
 | CVE-2021-43975 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2021-43975 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
@@ -416,6 +417,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-0185 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2022-0435 | run-364 |  |
 | CVE-2022-0435 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
+| CVE-2022-0492 | run-614 | audited: 0 confirmed, 0 fixed; name cap 32 ENAMETOOLONG, dot/dotdot/empty rejected, interface-file collision EEXIST, pids.max checked arithmetic capped u32::MAX, freeze EOPNOTSUPP… |
 | CVE-2022-0847 | pipes: pipe/pipe2 + blocking IPC over fork | ring is a dedicated kernel frame — zeroed, never aliases page cache, no buffer flags at all (Dirty Pipe class structurally absent); endpoints counted per-OFD so dup/fork share cor… |
 | CVE-2022-0847 | real Debian package install: busybox dpkg-deb -x extracts hello-traditional_2.10-6 (ar +… |  |
 | CVE-2022-0847 | rseq(334) registration + sendfile(40): per-task rseq_va (not fork-inherited, exec-cleared… | 0847 architecturally absent: Dirty Pipe was uninit flags in pipe_buffer letting partial writes merge into shared page-cache pages; Rustux pipes are private kernel rings and sendfi… |
