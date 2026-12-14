@@ -1,7 +1,7 @@
 // urtest — io_uring(425-427): setup params/flags/EINVAL ladder,
 // the three fixed mmap offsets, SQE->CQE synchronous completions
 // (NOP/READ/WRITE/bad-op), eventfd notification, PROBE +
-// REGISTER_BUFFERS ENXIO, EBADF on a non-uring fd.
+// REGISTER_BUFFERS, EBADF on a non-uring fd.
 // run-596: +16 ops (TIMEOUT family, STATX, FADVISE, MADVISE,
 // OPENAT2, EPOLL_CTL, SPLICE, TEE, RENAMEAT, UNLINKAT, MKDIRAT,
 // SYMLINKAT, LINKAT, FTRUNCATE) + PROBE last_op 62 / 44 ops.
@@ -22,6 +22,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/epoll.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 
 static int fails;
@@ -341,10 +343,11 @@ int main(void) {
         check(probe[0] == 62 && probe[1] == 63,
               "probe: last_op 62, ops_len 63");
         check(probe[8 + 2] == 1 && probe[8 + 22 * 8 + 2] == 1
-              && probe[8 + 23 * 8 + 2] == 1 && probe[8 + 5 * 8 + 2] == 0,
+              && probe[8 + 23 * 8 + 2] == 1 && probe[8 + 5 * 8 + 2] == 1,
               "probe: supported-op flags");
-        // run-596: the new ops report supported; fixed-buffer/file,
-        // msg-ring, zc, multishot, waitid/futex stay 0.
+        // run-596 + run-644: fixed-buffer/file, msg-ring, zc,
+        // waitid/futex/epoll-wait report supported; only URING_CMD,
+        // READ_MULTISHOT and RECV_ZC stay 0 (buffer rings).
         check(probe[8 + 11 * 8 + 2] == 1 && probe[8 + 12 * 8 + 2] == 1
               && probe[8 + 15 * 8 + 2] == 1 && probe[8 + 21 * 8 + 2] == 1
               && probe[8 + 24 * 8 + 2] == 1 && probe[8 + 25 * 8 + 2] == 1
@@ -354,19 +357,21 @@ int main(void) {
               && probe[8 + 37 * 8 + 2] == 1 && probe[8 + 38 * 8 + 2] == 1
               && probe[8 + 39 * 8 + 2] == 1 && probe[8 + 55 * 8 + 2] == 1
               && probe[8 + 62 * 8 + 2] == 1, "probe: run-596 ops supported");
-        check(probe[8 + 4 * 8 + 2] == 0 && probe[8 + 20 * 8 + 2] == 0
-              && probe[8 + 31 * 8 + 2] == 0 && probe[8 + 32 * 8 + 2] == 0
-              && probe[8 + 40 * 8 + 2] == 0 && probe[8 + 46 * 8 + 2] == 0
-              && probe[8 + 47 * 8 + 2] == 0 && probe[8 + 49 * 8 + 2] == 0
-              && probe[8 + 51 * 8 + 2] == 0 && probe[8 + 52 * 8 + 2] == 0
-              && probe[8 + 54 * 8 + 2] == 0, "probe: unsupported stay 0");
+        check(probe[8 + 4 * 8 + 2] == 1 && probe[8 + 20 * 8 + 2] == 1
+              && probe[8 + 31 * 8 + 2] == 1 && probe[8 + 32 * 8 + 2] == 1
+              && probe[8 + 40 * 8 + 2] == 1 && probe[8 + 46 * 8 + 2] == 0
+              && probe[8 + 47 * 8 + 2] == 1 && probe[8 + 49 * 8 + 2] == 0
+              && probe[8 + 51 * 8 + 2] == 1 && probe[8 + 52 * 8 + 2] == 1
+              && probe[8 + 54 * 8 + 2] == 1 && probe[8 + 58 * 8 + 2] == 0
+              && probe[8 + 59 * 8 + 2] == 1 && probe[8 + 60 * 8 + 2] == 1
+              && probe[8 + 61 * 8 + 2] == 1, "probe: run-644 ops");
         int efd = eventfd(0, 0);
         check(efd >= 0, "eventfd minted");
         check(uring_register(fd, 4, &efd, 1) == 0,
               "register: EVENTFD ok");
         errno = 0;
-        check(uring_register(fd, 0, probe, 1) == -1 && errno == ENXIO,
-              "register: BUFFERS -> ENXIO");
+        check(uring_register(fd, 0, probe, 0) == -1 && errno == EINVAL,
+              "register: BUFFERS nr 0 -> EINVAL");
         errno = 0;
         check(uring_register(fd, 99, 0, 0) == -1 && errno == EINVAL,
               "register: bad opcode -> EINVAL");
@@ -844,7 +849,7 @@ int main(void) {
         check(probe[8 + 11 * 8 + 2] == 1, "async probe: TIMEOUT supported");
         check(probe[8 + 13 * 8 + 2] == 1, "async probe: ACCEPT supported");
         check(probe[8 + 62 * 8 + 2] == 1, "async probe: PIPE supported");
-        check(probe[8 + 5 * 8 + 2] == 0, "async probe: op 5 unsupported");
+        check(probe[8 + 5 * 8 + 2] == 1, "async probe: op 5 supported");
     }
 
     // ---------- unmapped ring -> EINVAL ----------
@@ -857,6 +862,306 @@ int main(void) {
         check(uring_enter(f2, 1, 0, 0) == -1 && errno == EINVAL,
               "enter: unmapped rings -> EINVAL");
         close(f2);
+    }
+
+
+    // ---------- run-644: deferred ops ----------
+    {
+        // helpers via macros on the live ring: ct0 = cq tail before
+        // a one-SQE submit; the SQE slot is (tail-1)&7 after push.
+        char fbuf[64], fbuf2[64];
+        memset(fbuf, 0, sizeof fbuf);
+        memset(fbuf2, 0, sizeof fbuf2);
+        struct iovec biov[2] = {
+            { fbuf, sizeof fbuf }, { fbuf2, sizeof fbuf2 }
+        };
+        check(uring_register(fd, 0, biov, 2) == 0, "644: REGISTER_BUFFERS");
+        errno = 0;
+        check(uring_register(fd, 0, biov, 2) == -1 && errno == EBUSY,
+              "644: re-register buffers -> EBUSY");
+        int rfd = open("/motd.txt", O_RDONLY);
+        check(rfd >= 0, "644: open motd");
+        uint32_t ct0, t;
+        // READ_FIXED into registered buf 0
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 4, rfd, 0, (uint64_t)fbuf, 16, 0, 0xc01);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 0;
+        check(uring_enter(fd, 1, 0, 0) == 1, "644: READ_FIXED enter");
+        check(cqe_res(cq, ct0) == 16 && fbuf[0] == 'M', "644: READ_FIXED data");
+        // READ_FIXED bad index -> -EINVAL; escaping window -> -EFAULT
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 4, rfd, 0, (uint64_t)fbuf, 16, 0, 0xc02);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 9;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "644: READ_FIXED bad idx -EINVAL");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 4, rfd, 0, (uint64_t)fbuf + 60, 16, 0, 0xc03);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EFAULT, "644: READ_FIXED escape -EFAULT");
+        // WRITE_FIXED + READV_FIXED through a pipe
+        int pfd[2];
+        check(pipe(pfd) == 0, "644: pipe");
+        memcpy(fbuf2, "fixed-write!", 12);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 5, pfd[1], -1, (uint64_t)fbuf2, 12, 0, 0xc04);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 1;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 12, "644: WRITE_FIXED 12");
+        memset(fbuf, 0, sizeof fbuf);
+        struct iovec riov[1] = { { fbuf, 12 } };
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 60, pfd[0], -1, (uint64_t)riov, 1, 0, 0xc05);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 12 && memcmp(fbuf, "fixed-write!", 12) == 0,
+              "644: READV_FIXED data");
+
+        // fixed files: register [rfd, -1], READ via slot 0
+        int fds2[2] = { rfd, -1 };
+        check(uring_register(fd, 2, fds2, 2) == 0, "644: REGISTER_FILES");
+        memset(fbuf, 0, sizeof fbuf);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, 0, 0, (uint64_t)fbuf, 8, 0, 0xc06);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 1; // FIXED_FILE
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 8 && fbuf[0] == 'M', "644: READ fixed file");
+        // empty slot -> -EBADF
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, 1, 0, (uint64_t)fbuf, 8, 0, 0xc07);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 1;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EBADF, "644: empty fixed slot -EBADF");
+        // FILES_UPDATE op fills slot 1 with the pipe read end
+        int upd[1] = { pfd[0] };
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 20, -1, 1, (uint64_t)upd, 1, 0, 0xc08);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 1, "644: FILES_UPDATE 1");
+        // FIXED_FD_INSTALL slot 1 -> real fd, read pipe data via it
+        check(write(pfd[1], "inst", 4) == 4, "644: pipe write inst");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 54, 1, 0, 0, 0, 0, 0xc09);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 1;
+        uring_enter(fd, 1, 0, 0);
+        int ifd = cqe_res(cq, ct0);
+        check(ifd >= 0, "644: FIXED_FD_INSTALL minted");
+        char ib[8] = {0};
+        check(ifd >= 0 && read(ifd, ib, 4) == 4 && memcmp(ib, "inst", 4) == 0,
+              "644: installed fd reads");
+        if (ifd >= 0) close(ifd);
+        // CLOSE file_slot 2 (slot 1 + 1)
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 19, 0, 0, 0, 0, 0, 0xc0a);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 2;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0, "644: CLOSE fixed slot");
+
+        // PROVIDE_BUFFERS + BUFFER_SELECT read
+        static char pool[2][32];
+        memset(pool, 0, sizeof pool);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 31, 2, 10, (uint64_t)pool, 32, 0, 0xc0b);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7; // bgid
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0, "644: PROVIDE_BUFFERS");
+        check(write(pfd[1], "selbuf", 6) == 6, "644: pipe write selbuf");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, pfd[0], -1, 0, 32, 0, 0xc0c);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20; // BUFFER_SELECT
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        uint32_t cfl = *(uint32_t *)((char *)cq + 32 + 16 * (ct0 & 15) + 12);
+        check(cqe_res(cq, ct0) == 6 && memcmp(pool[0], "selbuf", 6) == 0,
+              "644: BUFFER_SELECT read data");
+        check(cfl == (1u | (10u << 16)), "644: cqe F_BUFFER|bid10");
+        // drain second buffer, third read -> -ENOBUFS
+        check(write(pfd[1], "two", 3) == 3, "644: pipe write two");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, pfd[0], -1, 0, 32, 0, 0xc0d);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        cfl = *(uint32_t *)((char *)cq + 32 + 16 * (ct0 & 15) + 12);
+        check(cqe_res(cq, ct0) == 3 && cfl == (1u | (11u << 16)),
+              "644: second provided buffer bid11");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 22, pfd[0], -1, 0, 32, 0, 0xc0e);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -ENOBUFS, "644: empty group -ENOBUFS");
+        // REMOVE_BUFFERS on a missing group -> -ENOENT
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 32, 1, 0, 0, 0, 0, 0xc0f);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -ENOENT, "644: REMOVE missing -ENOENT");
+        close(pfd[0]); close(pfd[1]);
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // SEND_ZC / SENDMSG_ZC / fixed-buf SEND+RECV on socketpair
+        int sv[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "644: socketpair");
+        memcpy(fbuf, "zc-data", 7);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 47, sv[0], 0, (uint64_t)fbuf, 7, 0, 0xc10);
+        ((struct sqe *)sqes)[(t - 1) & 7].ioprio = 4; // FIXED_BUF
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 0;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = 0xc11; // addr3 notif ud
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0 + 2, "644: SEND_ZC 2 cqes");
+        cfl = *(uint32_t *)((char *)cq + 32 + 16 * (ct0 & 15) + 12);
+        check(cqe_res(cq, ct0) == 7 && cfl == 2, "644: SEND_ZC res+F_MORE");
+        cfl = *(uint32_t *)((char *)cq + 32 + 16 * ((ct0 + 1) & 15) + 12);
+        check(cqe_ud(cq, ct0 + 1) == 0xc11 && cqe_res(cq, ct0 + 1) == 0
+              && cfl == 8, "644: SEND_ZC notif F_NOTIF");
+        char sb[16] = {0};
+        check(recv(sv[1], sb, 7, 0) == 7 && memcmp(sb, "zc-data", 7) == 0,
+              "644: SEND_ZC bytes arrived");
+        // RECV fixed buf
+        check(send(sv[1], "back", 4, 0) == 4, "644: peer send");
+        memset(fbuf2, 0, sizeof fbuf2);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 27, sv[0], 0, (uint64_t)fbuf2, 4, 0, 0xc12);
+        ((struct sqe *)sqes)[(t - 1) & 7].ioprio = 4;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 1;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 4 && memcmp(fbuf2, "back", 4) == 0,
+              "644: RECV fixed buf");
+        // SEND_ZC bad fd: single error cqe, no notif
+        int badfd = dup(sv[0]); close(badfd);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 47, badfd, 0, (uint64_t)fbuf, 4, 0, 0xc13);
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0 + 1 && cqe_res(cq, ct0) < 0,
+              "644: SEND_ZC bad fd 1 error cqe");
+        close(sv[0]); close(sv[1]);
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // FUTEX_WAIT park + FUTEX_WAKE op; mismatch -EAGAIN
+        static volatile uint32_t fword = 42;
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 51, 2 /*FUTEX_32*/, 41, (uint64_t)&fword, 0, 0, 0xc14);
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = ~0u; // mask
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EAGAIN, "644: FUTEX_WAIT mismatch -EAGAIN");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 51, 2, 42, (uint64_t)&fword, 0, 0, 0xc15);
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = ~0u;
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0, "644: FUTEX_WAIT parked");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 52, 2, 1, (uint64_t)&fword, 0, 0, 0xc16);
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = ~0u;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_ud(cq, ct0) == 0xc15 && cqe_res(cq, ct0) == 0,
+              "644: FUTEX_WAIT woken res 0");
+        check(cqe_ud(cq, ct0 + 1) == 0xc16 && cqe_res(cq, ct0 + 1) == 1,
+              "644: FUTEX_WAKE res 1");
+        // FUTEX_WAITV park, wake second word via syscall futex
+        static volatile uint32_t fw2[2] = { 1, 2 };
+        struct { uint64_t val, uaddr; uint32_t flags, res; } waitv[2] = {
+            { 1, (uint64_t)&fw2[0], 2, 0 }, { 2, (uint64_t)&fw2[1], 2, 0 }
+        };
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 53, 0, 0, (uint64_t)waitv, 2, 0, 0xc17);
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0, "644: FUTEX_WAITV parked");
+        long fw = syscall(202, &fw2[1], 1 /*FUTEX_WAKE*/, 1, 0, 0, 0);
+        check(fw == 1, "644: syscall FUTEX_WAKE counts uring waiter");
+        check(cqe_ud(cq, ct0) == 0xc17 && cqe_res(cq, ct0) == 1,
+              "644: FUTEX_WAITV res index 1");
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // EPOLL_WAIT park + ready
+        int ep = epoll_create1(0);
+        int pp[2];
+        check(ep >= 0 && pipe(pp) == 0, "644: epoll+pipe");
+        struct epoll_event ev = { .events = EPOLLIN, .data.fd = pp[0] };
+        check(epoll_ctl(ep, EPOLL_CTL_ADD, pp[0], &ev) == 0, "644: epoll ctl");
+        struct epoll_event evs[2];
+        memset(evs, 0, sizeof evs);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 59, ep, 0, (uint64_t)evs, 2, 0, 0xc18);
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0, "644: EPOLL_WAIT parked");
+        check(write(pp[1], "e", 1) == 1, "644: epoll pipe write");
+        check(rd32((char *)cq + 4) == ct0 + 1 && cqe_res(cq, ct0) == 1
+              && evs[0].data.fd == pp[0], "644: EPOLL_WAIT cqe+event");
+        close(pp[0]); close(pp[1]); close(ep);
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // WAITID: child exits, parked wait collects it
+        pid_t c = fork();
+        if (c == 0) _exit(7);
+        check(c > 0, "644: waitid fork");
+        static unsigned char siginfo[128];
+        memset(siginfo, 0, sizeof siginfo);
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        // len=P_PID(1), fd=pid, off=infop, fidx=WEXITED(4)
+        t = push_sqe(sq, sqes, t, 50, (int)c, (uint64_t)siginfo, 0, 1, 0, 0xc19);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 4;
+        uring_enter(fd, 1, 0, 0);
+        for (int i = 0; i < 40 && rd32((char *)cq + 4) == ct0; i++)
+            usleep(50000);
+        check(rd32((char *)cq + 4) == ct0 + 1 && cqe_res(cq, ct0) == 0,
+              "644: WAITID cqe 0");
+        check(*(int *)(siginfo + 16) == (int)c, "644: WAITID si_pid");
+        check(*(int *)(siginfo + 24) == 7, "644: WAITID si_status 7");
+        // WAITID again on reaped child -> -ECHILD
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 50, (int)c, (uint64_t)siginfo, 0, 1, 0, 0xc1a);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 4;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -ECHILD, "644: WAITID reaped -ECHILD");
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // MSG_RING DATA + SEND_FD to a second ring
+        struct u_params p3;
+        memset(&p3, 0, sizeof(p3));
+        int fd2 = (int)uring_setup(8, &p3);
+        check(fd2 >= 0, "644: second ring");
+        void *cq2 = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd2, 0x8000000);
+        void *sq2 = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd2, 0);
+        void *sqes2 = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd2, 0x10000000);
+        check(cq2 != MAP_FAILED && sq2 != MAP_FAILED && sqes2 != MAP_FAILED,
+              "644: second ring mmap");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        // addr=MSG_DATA(0), off=target ud, len=target res
+        t = push_sqe(sq, sqes, t, 40, fd2, 0xd01, 0, 123, 0, 0xc1b);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0, "644: MSG_RING DATA own cqe 0");
+        check(cqe_ud(cq2, 0) == 0xd01 && cqe_res(cq2, 0) == 123,
+              "644: MSG_RING DATA target cqe");
+        // target sparse file table via FILES2, then SEND_FD slot0->slot0
+        struct { uint32_t nr, flags; uint64_t resv2, data, tags; } rr =
+            { 2, 1, 0, 0, 0 };
+        check(uring_register(fd2, 13, &rr, 32) == 0, "644: FILES2 sparse");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        // addr=MSG_SEND_FD(1), off=target ud, fidx=dst slot+1, a3=src slot
+        t = push_sqe(sq, sqes, t, 40, fd2, 0xd02, 1, 0, 0, 0xc1c);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 1;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = 0;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0, "644: MSG_SEND_FD own cqe slot 0");
+        check(cqe_ud(cq2, 1) == 0xd02 && cqe_res(cq2, 1) == 0,
+              "644: MSG_SEND_FD target cqe");
+        // MSG_RING to a non-ring fd -> -EBADFD
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 40, rfd, 0xd03, 0, 1, 0, 0xc1d);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EBADFD, "644: MSG_RING non-ring -EBADFD");
+        close(fd2);
+
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume (cq cap 16)
+        // unregister tables; READ_FIXED then -EINVAL
+        check(uring_register(fd, 3, 0, 0) == 0, "644: UNREGISTER_FILES");
+        check(uring_register(fd, 1, 0, 0) == 0, "644: UNREGISTER_BUFFERS");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 4, rfd, 0, (uint64_t)fbuf, 8, 0, 0xc1e);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "644: READ_FIXED unregistered -EINVAL");
+        close(rfd);
+        wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume all
     }
 
     close(fd);

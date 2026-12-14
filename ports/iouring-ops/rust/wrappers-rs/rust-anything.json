@@ -137,7 +137,7 @@
   ],
   "kind": "c-abi",
   "language": "c",
-  "root": "/home/hatch/workspace/rustux-team/iouring-ops/ports/iouring-ops",
+  "root": "/home/hatch/workspace/rustux-team/io-uring-ops/ports/iouring-ops",
   "schema": "rust-anything/bridge@1",
   "unit": "wrappers.c"
 }

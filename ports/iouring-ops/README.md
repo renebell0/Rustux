@@ -1,8 +1,9 @@
-# ports/iouring-ops — io_uring dispatch table (run-596)
+# ports/iouring-ops — io_uring dispatch table (run-596, extended run-644)
 
 Pure-model port of the Rustux io_uring sync-engine dispatcher
 (`kernel/src/user.rs`: `uring_run` + the `REGISTER_PROBE` support
-bitmap). The kernel implements 44 opcodes in 0..=62; this port pins
+bitmap). The kernel implements 60 opcodes in 0..=62 (only URING_CMD 46,
+READ_MULTISHOT 49, RECV_ZC 58 unsupported — buffer rings); this port pins
 the dispatch contract: which ops exist, which SQE field combinations
 each arm rejects with `-EINVAL`, and the pure timeout outcomes
 (`-ETIME` / `-ENOENT` / `-ECANCELED`).
@@ -31,7 +32,7 @@ each arm rejects with `-EINVAL`, and the pure timeout outcomes
 - `rust/wrappers-rs/` — Rust port (`src/port.rs`, `src/lib.rs`),
   `rust-anything.json`, `inputs.jsonl` (deterministic cases from
   `gen_cases.py`), `cases.jsonl` (recorded from the original).
-- `selftest.c` — host selftest of the C reference (44-op bitmap,
+- `selftest.c` — host selftest of the C reference (60-op bitmap,
   timeout matrix, one-field-bad vectors).
 - `check-sources.sh` — sentinel check against `kernel/src/user.rs`
   (the in-tree reference; `~/linux-ref` does not exist here).

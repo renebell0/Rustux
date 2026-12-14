@@ -9,11 +9,12 @@ pub const EINVAL: i32 = -22;
 pub const ENOENT: i32 = -2;
 pub const ETIME: i32 = -62;
 pub const ECANCELED: i32 = -125;
+pub const E2BIG: i32 = -7;
 
-/// Supported-op bitmap, index == opcode: 44 of 0..=62.
+/// Supported-op bitmap, index == opcode: 60 of 0..=62 (run-644).
 pub const SUP: [u8; 63] = [
-    1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
-    0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1,
 ];
 
 /// 1 if the sync engine implements `op`, 0 otherwise.
@@ -61,8 +62,123 @@ pub fn uring_op_classify(
 ) -> i32 {
     match op {
         0 | 1 | 2 | 3 | 6 | 9 | 10 | 22 | 23 => 0,
-        4 | 5 | 20 | 31 | 32 | 40 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 58 | 59 | 60
-        | 61 => EINVAL,
+        46 | 49 | 58 => EINVAL,
+        4 | 5 => 0,
+        60 | 61 => {
+            if len > 1024 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        20 => {
+            if rwf != 0 || fidx != 0 || len == 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        31 => {
+            if rwf != 0 || fidx != 0 || len == 0 {
+                EINVAL
+            } else if fd <= 0 || fd > 32 || !(0..=65535).contains(&off) {
+                E2BIG
+            } else if off + fd as i64 > 65536 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        32 => {
+            if rwf != 0 || addr != 0 || len != 0 || off != 0 || fidx != 0 || fd <= 0 || fd > 32 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        40 => {
+            if bufidx != 0 || rwf & !3 != 0 || addr > 1 {
+                EINVAL
+            } else if addr == 0 && (a3 != 0 || rwf & 1 != 0 || (rwf & 2 == 0 && fidx != 0)) {
+                EINVAL
+            } else if addr == 1 && len != 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        47 => {
+            if ioprio & !0x3d != 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        48 => {
+            if ioprio & !0x3d != 0 || off != 0 || fidx != 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        50 => {
+            if addr != 0 || bufidx != 0 || a3 != 0 || rwf != 0 {
+                EINVAL
+            } else if fidx & !0xe100_000f != 0 || fidx & 0xe == 0 {
+                EINVAL
+            } else if len > 3 || ((len == 1 || len == 2) && fd <= 0) {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        51 | 52 => {
+            if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+                EINVAL
+            } else if fd & !0x87 != 0 || fd & 3 != 2 || off < 0 {
+                EINVAL
+            } else if op == 51 && a3 == 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        53 => {
+            if fd != 0
+                || bufidx != 0
+                || fidx != 0
+                || off != 0
+                || rwf != 0
+                || a3 != 0
+                || len == 0
+                || len > 8
+            {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        54 => {
+            if off != 0
+                || addr != 0
+                || len != 0
+                || bufidx != 0
+                || fidx != 0
+                || a3 != 0
+                || rwf & !1 != 0
+            {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        59 => {
+            if off != 0 || rwf != 0 || bufidx != 0 || fidx != 0 || len == 0 || len > 16 {
+                EINVAL
+            } else {
+                0
+            }
+        }
         7 | 14 => ENOENT,
         8 => {
             if addr != 0 || bufidx != 0 || fidx != 0 || rwf & !7 != 0 {
@@ -153,14 +269,23 @@ pub fn uring_op_classify(
             }
         }
         26 => {
-            if ioprio != 0 || bufidx != 0 || (len as i32) < 0 || fidx >> 16 != 0 {
+            if ioprio & !5 != 0
+                || (ioprio & 4 == 0 && bufidx != 0)
+                || (len as i32) < 0
+                || fidx >> 16 != 0
+            {
                 EINVAL
             } else {
                 0
             }
         }
         27 => {
-            if ioprio != 0 || off != 0 || bufidx != 0 || fidx != 0 || (len as i32) < 0 {
+            if ioprio & !5 != 0
+                || off != 0
+                || (ioprio & 4 == 0 && bufidx != 0)
+                || fidx != 0
+                || (len as i32) < 0
+            {
                 EINVAL
             } else {
                 0

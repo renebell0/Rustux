@@ -1,7 +1,7 @@
 /* C reference for the Rustux io_uring sync-engine dispatch table.
  *
  * Mirrors kernel/src/user.rs: uring_run's per-op field validation and
- * the REGISTER_PROBE support bitmap (run-596, 44 ops in 0..=62).
+ * the REGISTER_PROBE support bitmap (run-644, 60 ops in 0..=62).
  * This is the PURE part only: it answers what the dispatcher would do
  * without the fd layer — 0 means "fields OK, the op would proceed to
  * the fd layer"; -EINVAL/-EFAULT mean the arm rejects the SQE; the
@@ -29,13 +29,14 @@
 #define UR_ETIME (-62)
 #define UR_ECANCELED (-125)
 
-/* Supported-op bitmap, index == opcode: 44 of 0..=62. Same table as
- * the kernel's REGISTER_PROBE arm (run-596). */
+/* Supported-op bitmap, index == opcode: 60 of 0..=62. Same table as
+ * the kernel's REGISTER_PROBE arm (run-644). */
 static const uint8_t UR_SUP[63] = {
-	1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1,
-	1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 1, 1, 1, 0, 0, 0, 0, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+	1, 1, 0, 1, 1, 1, 1,
 };
+#define UR_E2BIG (-7)
 
 /* 1 if the sync engine implements op, 0 otherwise. */
 int uring_op_supported(int op)
@@ -76,26 +77,86 @@ int uring_op_classify(int op, int fd, long long off, unsigned long long addr,
 	case 22: /* READ */
 	case 23: /* WRITE */
 		return 0;
+	case 46: /* URING_CMD — no cmd-capable file */
+	case 49: /* READ_MULTISHOT — needs buffer rings */
+	case 58: /* RECV_ZC — needs zcrx */
+		return UR_EINVAL;
 	case 4: /* READ_FIXED */
 	case 5: /* WRITE_FIXED */
+		return 0;
+	case 60: /* READV_FIXED */
+	case 61: /* WRITEV_FIXED */
+		if (len > 1024)
+			return UR_EINVAL;
+		return 0;
 	case 20: /* FILES_UPDATE */
+		if (rwf != 0 || fidx != 0 || len == 0)
+			return UR_EINVAL;
+		return 0;
 	case 31: /* PROVIDE_BUFFERS */
+		if (rwf != 0 || fidx != 0 || len == 0)
+			return UR_EINVAL;
+		if (fd <= 0 || fd > 32 || off < 0 || off > 65535)
+			return UR_E2BIG;
+		if (off + fd > 65536)
+			return UR_EINVAL;
+		return 0;
 	case 32: /* REMOVE_BUFFERS */
+		if (rwf != 0 || addr != 0 || len != 0 || off != 0 || fidx != 0)
+			return UR_EINVAL;
+		if (fd <= 0 || fd > 32)
+			return UR_EINVAL;
+		return 0;
 	case 40: /* MSG_RING */
-	case 46: /* URING_CMD */
+		if (bufidx != 0 || (rwf & ~3u) != 0 || addr > 1)
+			return UR_EINVAL;
+		if (addr == 0 && (a3 != 0 || (rwf & 1u) != 0 ||
+				  ((rwf & 2u) == 0 && fidx != 0)))
+			return UR_EINVAL;
+		if (addr == 1 && len != 0)
+			return UR_EINVAL;
+		return 0;
 	case 47: /* SEND_ZC */
+		if ((ioprio & ~0x3du) != 0)
+			return UR_EINVAL;
+		return 0;
 	case 48: /* SENDMSG_ZC */
-	case 49: /* READ_MULTISHOT */
+		if ((ioprio & ~0x3du) != 0 || off != 0 || fidx != 0)
+			return UR_EINVAL;
+		return 0;
 	case 50: /* WAITID */
+		if (addr != 0 || bufidx != 0 || a3 != 0 || rwf != 0)
+			return UR_EINVAL;
+		if ((fidx & ~0xe100000fu) != 0 || (fidx & 0xeu) == 0)
+			return UR_EINVAL;
+		if (len > 3 || ((len == 1 || len == 2) && fd <= 0))
+			return UR_EINVAL;
+		return 0;
 	case 51: /* FUTEX_WAIT */
 	case 52: /* FUTEX_WAKE */
+		if (len != 0 || rwf != 0 || bufidx != 0 || fidx != 0)
+			return UR_EINVAL;
+		if ((fd & ~0x87) != 0 || (fd & 3) != 2 || off < 0)
+			return UR_EINVAL;
+		if (op == 51 && a3 == 0)
+			return UR_EINVAL;
+		return 0;
 	case 53: /* FUTEX_WAITV */
+		if (fd != 0 || bufidx != 0 || fidx != 0 || off != 0 ||
+		    rwf != 0 || a3 != 0 || len == 0 || len > 8)
+			return UR_EINVAL;
+		return 0;
 	case 54: /* FIXED_FD_INSTALL */
-	case 58: /* (undefined in the engine's reference) */
-	case 59:
-	case 60:
-	case 61:
-		return UR_EINVAL;
+		if (off != 0 || addr != 0 || len != 0 || bufidx != 0 ||
+		    fidx != 0 || a3 != 0 || (rwf & ~1u) != 0)
+			return UR_EINVAL;
+		return 0;
+	case 59: /* EPOLL_WAIT */
+		if (off != 0 || rwf != 0 || bufidx != 0 || fidx != 0)
+			return UR_EINVAL;
+		if (len == 0 || len > 16)
+			return UR_EINVAL;
+		return 0;
 	case 7: /* POLL_REMOVE */
 	case 14: /* ASYNC_CANCEL */
 		return UR_ENOENT;
@@ -153,11 +214,13 @@ int uring_op_classify(int op, int fd, long long off, unsigned long long addr,
 			return UR_EINVAL;
 		return 0;
 	case 26: /* SEND */
-		if (ioprio != 0 || bufidx != 0 || (int)len < 0 || (fidx >> 16) != 0)
+		if ((ioprio & ~5u) != 0 || ((ioprio & 4u) == 0 && bufidx != 0) ||
+		    (int)len < 0 || (fidx >> 16) != 0)
 			return UR_EINVAL;
 		return 0;
 	case 27: /* RECV */
-		if (ioprio != 0 || off != 0 || bufidx != 0 || fidx != 0 ||
+		if ((ioprio & ~5u) != 0 || off != 0 ||
+		    ((ioprio & 4u) == 0 && bufidx != 0) || fidx != 0 ||
 		    (int)len < 0)
 			return UR_EINVAL;
 		return 0;

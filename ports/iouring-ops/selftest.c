@@ -18,12 +18,26 @@ int main(void)
 	int sup = 0;
 	for (int op = 0; op <= 62; op++)
 		sup += uring_op_supported(op);
-	check(sup == 44, "support bitmap: 44 ops");
+	check(sup == 60, "support bitmap: 60 ops");
 	check(uring_op_supported(62) == 1, "PIPE supported");
 	check(uring_op_supported(63) == 0, "63 unsupported");
 	check(uring_op_supported(-1) == 0, "-1 unsupported");
-	check(uring_op_supported(4) == 0, "READ_FIXED unsupported");
-	check(uring_op_supported(51) == 0, "FUTEX_WAIT unsupported");
+	check(uring_op_supported(4) == 1, "READ_FIXED supported");
+	check(uring_op_supported(51) == 1, "FUTEX_WAIT supported");
+	check(uring_op_supported(46) == 0, "URING_CMD unsupported");
+	check(uring_op_supported(49) == 0, "READ_MULTISHOT unsupported");
+	check(uring_op_supported(58) == 0, "RECV_ZC unsupported");
+	check(C(31, 2, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == 0, "PROVIDE valid");
+	check(C(31, 99, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == -7, "PROVIDE nbufs E2BIG");
+	check(C(40, 4, 0xd01, 0, 123, 0, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "MSG_DATA valid");
+	check(C(40, 4, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "MSG bad cmd");
+	check(C(47, 3, 0, 0x1000, 16, 0, 4, 0, 0, 0, 1, 0, 0, 0) == 0, "SEND_ZC fixed valid");
+	check(C(50, 99, 0x2000, 0, 1, 0, 0, 0, 4, 0, 1, 0, 0, 0) == 0, "WAITID valid");
+	check(C(50, 99, 0x2000, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "WAITID no class");
+	check(C(51, 2, 42, 0x1000, 0, 0, 0, 0, 0, 0xffffffffULL, 1, 0, 0, 0) == 0, "FUTEX_WAIT valid");
+	check(C(51, 2, 42, 0x1000, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "FUTEX_WAIT mask 0");
+	check(C(53, 0, 0, 0x1000, 9, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "WAITV nr 9 cap");
+	check(C(59, 3, 0, 0x1000, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "EPOLL_WAIT valid");
 
 	/* timeout family */
 	check(C(11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -62,

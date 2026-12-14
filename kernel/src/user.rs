@@ -46066,8 +46066,9 @@ fn ofd_release(oi: usize) {
         perf_release(i);
     }
     if let FdKind::Uring(i) = kind {
-        uring_wake_closed(i); // a GETEVENTS waiter answers -EBADF
-        unsafe { (*core::ptr::addr_of_mut!(URINGS))[i] = None };
+        // GETEVENTS waiter answers -EBADF; fixed files and held
+        // pend refs release with the ring (run-644).
+        uring_ring_teardown(i);
     }
     if let FdKind::Timerfd(i) = kind {
         timerfd_sweep_waiters(i);
@@ -47827,6 +47828,61 @@ fn futex_wake(pml4: u64, uaddr: u64, n: u64) -> u64 {
             t.state = TaskState::Runnable;
             woke += 1;
         }
+    }
+    // Parked io_uring FUTEX_WAIT/WAITV ops are waiters too
+    // (run-644): same (pml4, uaddr) key, completion res 0 for
+    // WAIT, the waiter index for WAITV. Collected first, posted
+    // after — posting can wake GETEVENTS sleepers and re-enter
+    // the retry machinery.
+    while woke < n {
+        let mut hits = [(0usize, 0u64, 0i64); MAX_URING_PEND];
+        let mut nh = 0usize;
+        for ui in 0..MAX_URINGS {
+            if woke + nh as u64 >= n || nh >= MAX_URING_PEND {
+                break;
+            }
+            let Some(u) = urings()[ui].as_mut() else {
+                continue;
+            };
+            if u.pml4 != pml4 {
+                continue;
+            }
+            for slot in u.pend.iter_mut() {
+                if woke + nh as u64 >= n || nh >= MAX_URING_PEND {
+                    break;
+                }
+                let Some(p) = slot else { continue };
+                let res = match p.op {
+                    51 => {
+                        let ua = unsafe {
+                            (p.sqe.as_ptr().add(16) as *const u64).read_unaligned()
+                        };
+                        if ua == uaddr {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    }
+                    53 => p.futexv[..p.futexv_n as usize]
+                        .iter()
+                        .position(|&(_, ua)| ua == uaddr)
+                        .map(|i| i as i64),
+                    _ => None,
+                };
+                if let Some(res) = res {
+                    hits[nh] = (ui, p.ud, res);
+                    nh += 1;
+                    *slot = None;
+                }
+            }
+        }
+        if nh == 0 {
+            break;
+        }
+        for (ui, ud, res) in hits.iter().take(nh) {
+            uring_post_cqe(*ui, *ud, *res);
+        }
+        woke += nh as u64;
     }
     woke
 }
@@ -73335,12 +73391,24 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
 /// GETEVENTS with min_complete blocks the task in WaitOn::Uring
 /// until enough CQEs land. Single-mapper model: rings belong to the
 /// mapping task's address space.
-/// Op set (run-596, merged run-562): 44 opcodes in 0..=62 — the
-/// sync-completable file/net/path/xattr/timeout family. Fixed-buffer/
-/// file ops (4, 5, 20, 31, 32, 54), MSG_RING (40), URING_CMD (46),
-/// zero-copy (47, 48), multishot (49), WAITID/FUTEX_* (50-53) and
-/// undefined 58-61 stay EINVAL: no async wait, no fixed tables, no
-/// buffer rings. TIMEOUT (11) never runs inline in uring_run —
+/// Op set (run-644, on run-596/run-562): 60 opcodes in 0..=62.
+/// The deferred family lands: fixed buffers (REGISTER_BUFFERS +
+/// READ_FIXED/WRITE_FIXED/READV_FIXED/WRITEV_FIXED, SEND/RECV/
+/// SEND_ZC fixed-buf), fixed files (REGISTER_FILES/FILES_UPDATE/
+/// FIXED_FD_INSTALL + IOSQE_FIXED_FILE + CLOSE file_slot),
+/// PROVIDE/REMOVE_BUFFERS with IOSQE_BUFFER_SELECT on READ/RECV,
+/// MSG_RING (DATA + SEND_FD), SEND_ZC/SENDMSG_ZC (result CQE with
+/// IORING_CQE_F_MORE + IORING_CQE_F_NOTIF notification CQE),
+/// WAITID, FUTEX_WAIT/WAKE/WAITV (parked in `pend`, woken by any
+/// futex_wake on the word) and EPOLL_WAIT (parked, retry scans).
+/// Still EINVAL, honestly: URING_CMD (46, no cmd-capable file),
+/// READ_MULTISHOT (49) and RECV_ZC (58) — both need buffer rings
+/// (REGISTER_PBUF_RING/zcrx), which do not exist; NOP128/
+/// URING_CMD128 (63/64) need SQE128 setup flags setup rejects.
+/// Fixed tables are fixed-size like everything here: 16 buffers,
+/// 16 files, 32 provided buffers per ring (Linux allows far more;
+/// past the cap register/provide answer EINVAL/EOVERFLOW).
+/// TIMEOUT (11) never runs inline in uring_run —
 /// uring_submit_one owns it (count rule, deadline, park).
 const MAX_URINGS: usize = 8;
 /// Max SQEs parked in flight on one ring — the io-wq stand-in.
@@ -73366,7 +73434,35 @@ struct UringPend {
     ext: bool,
     pipe_id: usize,
     deadline: u64,
+    /// CQE flags the completion carries (buffer-select bid etc).
+    cqe_flags: u32,
+    /// WAITID's resolved selector / EPOLL_WAIT's epoll index.
+    aux: i64,
+    /// FUTEX_WAITV's copied waiters (val, uaddr); nr capped at 8,
+    /// the fixed-table scale (Linux allows 128).
+    futexv: [(u64, u64); 8],
+    futexv_n: u8,
+    /// A consumed provided buffer (addr, len, bid, bgid) — returned
+    /// to the pool if the op is cancelled before it completes.
+    pbuf: Option<(u64, u32, u16, u16)>,
+    /// The pend holds its own OFD ref (fixed-file park: fd is the
+    /// -2 sentinel, no fd slot guards it). Released on completion,
+    /// cancel, drop and ring teardown — exactly once, by whoever
+    /// removes the pend.
+    held: bool,
 }
+
+/// One PROVIDE_BUFFERS entry awaiting IOSQE_BUFFER_SELECT.
+#[derive(Clone, Copy)]
+struct UringPbuf {
+    addr: u64,
+    len: u32,
+    bid: u16,
+    bgid: u16,
+}
+const MAX_URING_BUFS: usize = 16;
+const MAX_URING_FILES: usize = 16;
+const MAX_URING_PBUFS: usize = 32;
 struct Uring {
     pml4: u64,    // owning address space
     owner: u64,   // pid of the setup task (retry resolves its fdt)
@@ -73377,6 +73473,14 @@ struct Uring {
     efd: i32,     // REGISTER_EVENTFD's eventfd index, -1 none
     efd_gen: u64, // generation guard against dangling EVENTFDS slot reuse
     pend: [Option<UringPend>; MAX_URING_PEND],
+    /// Registered fixed buffers (addr, len); nbufs==0 = none.
+    bufs: [Option<(u64, u64)>; MAX_URING_BUFS],
+    nbufs: usize,
+    /// Registered fixed files: OFD indices, each holding a ref.
+    /// nfiles==0 = no table; a None slot is sparse/removed.
+    files: [Option<u16>; MAX_URING_FILES],
+    nfiles: usize,
+    pbufs: [Option<UringPbuf>; MAX_URING_PBUFS],
 }
 static mut URINGS: [Option<Uring>; MAX_URINGS] = [const { None }; MAX_URINGS];
 fn urings() -> &'static mut [Option<Uring>; MAX_URINGS] {
@@ -73437,6 +73541,11 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         efd: -1,
         efd_gen: 0,
         pend: [None; MAX_URING_PEND],
+        bufs: [None; MAX_URING_BUFS],
+        nbufs: 0,
+        files: [None; MAX_URING_FILES],
+        nfiles: 0,
+        pbufs: [None; MAX_URING_PBUFS],
     });
     let fd = anon_fd(FdKind::Uring(i), false);
     if (fd as i64) < 0 {
@@ -73490,12 +73599,300 @@ fn uring_timeout_check(t: &Task, addr: u64, count: u32) -> Option<i64> {
     }
 }
 
+/// Validate [addr, addr+len) lies inside registered buffer `idx`
+/// of ring `ui` — io_import_reg_buf's rule: unknown index EINVAL,
+/// a range escaping the registered window EFAULT. Overflow-safe:
+/// the subtraction form never wraps.
+fn uring_fixed_buf_ok(ui: usize, idx: u16, addr: u64, len: u64) -> Result<(), i64> {
+    let Some(u) = urings()[ui].as_ref() else {
+        return Err(-9); // EBADF — ring gone
+    };
+    if (idx as usize) >= u.nbufs {
+        return Err(-22); // EINVAL — no such registered buffer
+    }
+    match u.bufs[idx as usize] {
+        Some((base, blen)) => {
+            if addr >= base && addr - base <= blen && len <= blen - (addr - base) {
+                Ok(())
+            } else {
+                Err(-14) // EFAULT — escapes the registered window
+            }
+        }
+        None => Err(-22), // sparse slot
+    }
+}
+
+/// Validate every iovec of a READV_FIXED/WRITEV_FIXED (addr is the
+/// iovec array, len the count) against registered buffer `idx`.
+fn uring_fixed_vec_ok(ui: usize, idx: u16, addr: u64, len: u32) -> Result<(), i64> {
+    if len > 1024 {
+        return Err(-22); // IOV_MAX
+    }
+    if !range_ok(addr, len as u64 * 16) {
+        return Err(-14);
+    }
+    for i in 0..len as u64 {
+        // SAFETY: the iovec array window was validated readable.
+        let (base, n) = unsafe {
+            (
+                ((addr + i * 16) as *const u64).read_unaligned(),
+                ((addr + i * 16 + 8) as *const u64).read_unaligned(),
+            )
+        };
+        uring_fixed_buf_ok(ui, idx, base, n)?;
+    }
+    Ok(())
+}
+
+/// Take one provided buffer from group `bgid` (FIFO like Linux's
+/// legacy list). None = ENOBUFS territory.
+fn uring_pbuf_take(ui: usize, bgid: u16) -> Option<UringPbuf> {
+    let u = urings()[ui].as_mut()?;
+    let slot = u
+        .pbufs
+        .iter()
+        .position(|b| b.is_some_and(|x| x.bgid == bgid))?;
+    u.pbufs[slot].take()
+}
+
+/// Return a consumed provided buffer to the pool (cancel path).
+fn uring_pbuf_return(ui: usize, b: (u64, u32, u16, u16)) {
+    if let Some(u) = urings()[ui].as_mut() {
+        if let Some(slot) = u.pbufs.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(UringPbuf {
+                addr: b.0,
+                len: b.1,
+                bid: b.2,
+                bgid: b.3,
+            });
+        }
+    }
+}
+
+/// Install OFD `oi` (taking a fresh ref) into fixed slot `slot`
+/// of ring `ui`, releasing any previous occupant. The caller has
+/// already validated the slot range and the file kind.
+fn uring_fixed_install(ui: usize, slot: usize, oi: u16) {
+    let old = match urings()[ui].as_mut() {
+        Some(u) => {
+            let old = u.files[slot].replace(oi);
+            let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+            if let Some(o) = ofds.get_mut(oi as usize).and_then(|s| s.as_mut()) {
+                o.refs += 1;
+            }
+            old
+        }
+        None => None,
+    };
+    if let Some(old) = old {
+        ofd_release(old as usize);
+    }
+}
+
+/// Remove fixed slot `slot`, releasing its ref. False when the
+/// slot was already empty (io_fixed_fd_remove answers -EBADF).
+fn uring_fixed_remove(ui: usize, slot: usize) -> bool {
+    let old = urings()[ui]
+        .as_mut()
+        .and_then(|u| u.files.get_mut(slot).and_then(|s| s.take()));
+    match old {
+        Some(oi) => {
+            ofd_release(oi as usize);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Resolve a user fd to an OFD index for fixed-table install:
+/// -EBADF when the fd names nothing, -EBADF for an io_uring fd
+/// (io_install_fixed_file refuses ring files).
+fn uring_fd_to_oi(t: &mut Task, fd: i32) -> Result<u16, i64> {
+    if !(0..MAX_FDS as i32).contains(&fd) {
+        return Err(-9);
+    }
+    let Some(oi) = fdt(t).fds[fd as usize] else {
+        return Err(-9);
+    };
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
+        Some(o) if matches!(o.kind, FdKind::Uring(_)) => Err(-9),
+        Some(_) => Ok(oi),
+        None => Err(-9),
+    }
+}
+
+/// REGISTER_BUFFERS body: nr iovecs at `arg` (NULL arg = sparse
+/// empty slots, the BUFFERS2 sparse form). EBUSY when a table is
+/// already registered, EINVAL on a bad count, EFAULT on a bad
+/// iovec array or a window escaping user VA.
+fn uring_register_buffers(ui: usize, arg: u64, nr: u64) -> u64 {
+    const EBUSY_: u64 = (-16i64) as u64;
+    if nr == 0 || nr > MAX_URING_BUFS as u64 {
+        return EINVAL;
+    }
+    let mut table = [None; MAX_URING_BUFS];
+    if arg != 0 {
+        if !range_ok(arg, nr * 16) {
+            return EFAULT;
+        }
+        for i in 0..nr {
+            // SAFETY: the iovec array window was validated readable.
+            let (base, n) = unsafe {
+                (
+                    ((arg + i * 16) as *const u64).read_unaligned(),
+                    ((arg + i * 16 + 8) as *const u64).read_unaligned(),
+                )
+            };
+            if n > 0 && !range_ok(base, n) {
+                return EFAULT;
+            }
+            table[i as usize] = Some((base, n));
+        }
+    }
+    match urings()[ui].as_mut() {
+        Some(u) if u.nbufs == 0 => {
+            u.bufs = table;
+            u.nbufs = nr as usize;
+            0
+        }
+        Some(_) => EBUSY_,
+        None => EBADF,
+    }
+}
+
+/// REGISTER_FILES body: nr fds at `arg` (-1 = sparse empty slot;
+/// NULL arg = all sparse). Each live fd takes an OFD ref.
+fn uring_register_files(t: &mut Task, ui: usize, arg: u64, nr: u64) -> u64 {
+    const EBUSY_: u64 = (-16i64) as u64;
+    if nr == 0 || nr > MAX_URING_FILES as u64 {
+        return EINVAL;
+    }
+    if urings()[ui].as_ref().is_some_and(|u| u.nfiles != 0) {
+        return EBUSY_;
+    }
+    let mut table = [None; MAX_URING_FILES];
+    if arg != 0 {
+        if !range_ok(arg, nr * 4) {
+            return EFAULT;
+        }
+        for i in 0..nr {
+            // SAFETY: the fd array window was validated readable.
+            let fd = unsafe { ((arg + i * 4) as *const i32).read_unaligned() };
+            if fd == -1 {
+                continue;
+            }
+            match uring_fd_to_oi(t, fd) {
+                Ok(oi) => table[i as usize] = Some(oi),
+                Err(e) => return e as u64,
+            }
+        }
+    }
+    if let Some(u) = urings()[ui].as_mut() {
+        u.files = table;
+        u.nfiles = nr as usize;
+    }
+    for oi in table.iter().flatten() {
+        let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+        if let Some(o) = ofds.get_mut(*oi as usize).and_then(|s| s.as_mut()) {
+            o.refs += 1;
+        }
+    }
+    0
+}
+
+/// FILES_UPDATE body (register opcode 6 / op 20): write `nr` fds
+/// from `arg` into slots starting at `offset` (-1 per fd removes
+/// the slot; offset == IORING_FILE_INDEX_ALLOC (u32::MAX) allocs
+/// free slots and writes the chosen indices back). Answers the
+/// count updated, or -errno when nothing was done — Linux's
+/// partial-progress rule.
+fn uring_files_update(t: &mut Task, ui: usize, offset: u32, arg: u64, nr: u64) -> i64 {
+    if nr == 0 {
+        return -22;
+    }
+    let nfiles = match urings()[ui].as_ref() {
+        Some(u) if u.nfiles != 0 => u.nfiles,
+        _ => return -6, // ENXIO — no file table registered
+    };
+    if !range_ok(arg, nr.saturating_mul(4)) {
+        return -14;
+    }
+    let alloc = offset == u32::MAX;
+    if !alloc && offset as usize >= nfiles {
+        return -22;
+    }
+    let mut done = 0i64;
+    for i in 0..nr {
+        // SAFETY: the fd array window was validated readable.
+        let fd = unsafe { ((arg + i * 4) as *const i32).read_unaligned() };
+        let slot = if alloc {
+            match urings()[ui]
+                .as_ref()
+                .and_then(|u| u.files[..nfiles].iter().position(Option::is_none))
+            {
+                Some(s) => s,
+                None => break, // table full — partial progress
+            }
+        } else {
+            let s = offset as usize + i as usize;
+            if s >= nfiles {
+                break;
+            }
+            s
+        };
+        if fd == -1 {
+            if alloc {
+                break; // alloc form needs a real fd
+            }
+            uring_fixed_remove(ui, slot);
+            done += 1;
+            continue;
+        }
+        match uring_fd_to_oi(t, fd) {
+            Ok(oi) => {
+                uring_fixed_install(ui, slot, oi);
+                if alloc {
+                    // Write the chosen index back over the fd.
+                    if !range_ok_w(arg + i * 4, 4) {
+                        uring_fixed_remove(ui, slot);
+                        break;
+                    }
+                    // SAFETY: validated writable above.
+                    unsafe { ((arg + i * 4) as *mut i32).write_unaligned(slot as i32) };
+                }
+                done += 1;
+            }
+            Err(e) => {
+                if done == 0 {
+                    return e;
+                }
+                break;
+            }
+        }
+    }
+    if done == 0 {
+        -24 // EMFILE — alloc found no slot
+    } else {
+        done
+    }
+}
+
 /// Run one SQE through the fd layer — the synchronous model means a
 /// cqe lands immediately with the op's result. `ui` is the ring, for
 /// the cancel/remove ops that reach into its in-flight queue.
 /// TIMEOUT (11) has no arm here — uring_submit_one intercepts it
-/// before this runs (count rule, deadline, park).
-fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
+/// before this runs (count rule, deadline, park); FUTEX_WAIT/
+/// WAITV, WAITID and EPOLL_WAIT likewise park in submit_one and
+/// only reach here when they can complete at once.
+/// Returns (res, cqe_flags, notif) — notif is SEND_ZC's second
+/// CQE (user_data, res, flags), posted after the result CQE.
+fn uring_run(
+    t: &mut Task,
+    ctx: &mut UCtx,
+    ui: usize,
+    s: &[u8; 64],
+) -> UringDone {
     let (op, fd, ioprio, off, addr, len, rwf, ud, bufidx, fidx, a3) = unsafe {
         (
             s[0],
@@ -73511,12 +73908,59 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             (s.as_ptr().add(48) as *const u64).read_unaligned(),
         )
     };
-    let _ = ud;
     // Field aliases per io_uring_sqe: off@8 doubles as addr2, rwf@28
     // as the per-op flags word, fidx@44 as file_index/splice_fd_in/
     // optlen, bufidx@40 as buf_index/buf_group. Layouts verified
     // against upstream io_uring/{net,openclose,sync}.c *_prep.
-    match op {
+    let sqflags = s[1];
+    if sqflags & !0x7f != 0 {
+        return (-22, 0, None); // undefined IOSQE flag bit
+    }
+    if sqflags & 0x20 != 0 {
+        // IOSQE_BUFFER_SELECT: submit_one consumed a provided
+        // buffer for READ/RECV and cleared the flag; anything
+        // else reaching here does not support selection.
+        return (-95, 0, None); // EOPNOTSUPP, upstream's answer
+    }
+    let mut cqe_flags = 0u32;
+    let mut notif = None;
+    let mut fd = fd;
+    let mut temp_fd: Option<(i32, u16)> = None;
+    if sqflags & 1 != 0 {
+        // IOSQE_FIXED_FILE: fd names a fixed-table slot. Translate
+        // through a temporary fd slot holding the same OFD so the
+        // fd layer runs unchanged; the slot dies with the op.
+        match op {
+            54 => {} // FIXED_FD_INSTALL consumes the slot itself
+            19 => return (-9, 0, None), // CLOSE fixed: EBADF upstream
+            1 | 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 13 | 16 | 17 | 22 | 23 | 24 | 26 | 27 | 29
+            | 30 | 33 | 34 | 40 | 41 | 43 | 47 | 48 | 55 | 56 | 57 | 59 | 60 | 61 => {
+                let oi = urings()[ui].as_ref().and_then(|u| {
+                    if fd >= 0 && (fd as usize) < u.nfiles {
+                        u.files[fd as usize]
+                    } else {
+                        None
+                    }
+                });
+                let Some(oi) = oi else {
+                    return (-9, 0, None); // EBADF — empty/absent slot
+                };
+                let Some(slot) = fdt(t).fds.iter().position(Option::is_none) else {
+                    return (-24, 0, None); // EMFILE
+                };
+                fdt(t).fds[slot] = Some(oi);
+                cloexec_set(t, slot, true);
+                let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+                if let Some(o) = ofds.get_mut(oi as usize).and_then(|s| s.as_mut()) {
+                    o.refs += 1;
+                }
+                temp_fd = Some((slot as i32, oi));
+                fd = slot as i32;
+            }
+            _ => return (-22, 0, None),
+        }
+    }
+    let res = match op {
         0 => 0,                                                              // NOP
         1 => fd_preadv2(fd as u64, addr, len as u64, off, 0, false) as i64,  // READV
         2 => fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64, // WRITEV
@@ -73535,7 +73979,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                     for slot in u.pend.iter_mut() {
                         if let Some(p) = slot {
                             if p.op == 6 && p.ud == addr {
-                                target = Some(p.ud);
+                                target = Some(*p);
                                 *slot = None;
                                 break;
                             }
@@ -73543,8 +73987,9 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                     }
                 }
                 match target {
-                    Some(ud) => {
-                        uring_post_cqe(ui, ud, -125); // -ECANCELED
+                    Some(p) => {
+                        uring_post_cqe(ui, p.ud, -125); // -ECANCELED
+                        uring_pend_release(&p);
                         0
                     }
                     None => -2, // -ENOENT
@@ -73560,7 +74005,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             if rwf & !7 != 0 || off != 0 || len != 0 || bufidx != 0 || fidx != 0 || a3 != 0 {
                 EINVAL as i64
             } else {
-                let mut targets = [0u64; MAX_URING_PEND];
+                let mut targets = [None; MAX_URING_PEND];
                 let mut n = 0usize;
                 if let Some(u) = urings()[ui].as_mut() {
                     for slot in u.pend.iter_mut() {
@@ -73575,7 +74020,7 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                             p.ud == addr
                         };
                         if hit {
-                            targets[n] = p.ud;
+                            targets[n] = Some(*p);
                             n += 1;
                             *slot = None;
                             // Upstream cancels only the FIRST match
@@ -73587,8 +74032,12 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                         }
                     }
                 }
-                for t in targets.iter().take(n) {
-                    uring_post_cqe(ui, *t, -125); // -ECANCELED
+                for t in targets.iter().take(n).flatten() {
+                    uring_post_cqe(ui, t.ud, -125); // -ECANCELED
+                    if let Some(b) = t.pbuf {
+                        uring_pbuf_return(ui, b);
+                    }
+                    uring_pend_release(t);
                 }
                 if n > 0 {
                     0
@@ -73628,13 +74077,13 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             if rwf & !1 != 0 {
                 EINVAL as i64
             } else {
-                let mut targets = [0u64; MAX_URING_PEND];
+                let mut targets = [None; MAX_URING_PEND];
                 let mut n = 0usize;
                 if let Some(u) = urings()[ui].as_mut() {
                     for slot in u.pend.iter_mut() {
                         if let Some(p) = slot {
                             if p.op == 11 && p.ud == addr {
-                                targets[n] = p.ud;
+                                targets[n] = Some(*p);
                                 n += 1;
                                 *slot = None;
                                 if rwf & 1 == 0 {
@@ -73644,8 +74093,12 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                         }
                     }
                 }
-                for t in targets.iter().take(n) {
-                    uring_post_cqe(ui, *t, -125); // -ECANCELED
+                for t in targets.iter().take(n).flatten() {
+                    uring_post_cqe(ui, t.ud, -125); // -ECANCELED
+                    if let Some(b) = t.pbuf {
+                        uring_pbuf_return(ui, b);
+                    }
+                    uring_pend_release(t);
                 }
                 if n > 0 {
                     0
@@ -73691,9 +74144,26 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             }
         }
         19 => {
-            // CLOSE
-            if off != 0 || addr != 0 || len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+            // CLOSE — fidx=file_slot (slot+1) closes a fixed file
+            // instead; fd and file_slot together EINVAL upstream.
+            if off != 0 || addr != 0 || len != 0 || rwf != 0 || bufidx != 0 {
                 EINVAL as i64
+            } else if fidx != 0 {
+                if fd != 0 {
+                    EINVAL as i64
+                } else {
+                    let slot = (fidx - 1) as usize;
+                    let nfiles = urings()[ui].as_ref().map(|u| u.nfiles).unwrap_or(0);
+                    if nfiles == 0 {
+                        -6 // ENXIO — no file table
+                    } else if slot >= nfiles {
+                        EINVAL as i64
+                    } else if uring_fixed_remove(ui, slot) {
+                        0
+                    } else {
+                        -9 // EBADF — slot already empty
+                    }
+                }
             } else {
                 fd_close(fd as u64) as i64
             }
@@ -73750,8 +74220,27 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             // SEND
             // fidx@44 = addr_len u16@44 + __pad3 u16@46 — upstream
             // EINVALs a nonzero pad3 word.
-            if ioprio != 0 || bufidx != 0 || (len as i32) < 0 || fidx >> 16 != 0 {
+            if ioprio & !5 != 0
+                || (ioprio & 4 == 0 && bufidx != 0)
+                || (len as i32) < 0
+                || fidx >> 16 != 0
+            {
                 EINVAL as i64
+            } else if ioprio & 4 != 0 {
+                // IORING_RECVSEND_FIXED_BUF: bufidx names the
+                // registered window addr must lie in.
+                match uring_fixed_buf_ok(ui, bufidx, addr, len as u64) {
+                    Err(e) => e,
+                    Ok(()) => fd_sendto(
+                        ctx,
+                        fd as u64,
+                        addr,
+                        len as u64,
+                        rwf as u64 | MSG_NOSIGNAL,
+                        off as u64,
+                        (fidx & 0xffff) as u64,
+                    ) as i64,
+                }
             } else {
                 fd_sendto(
                     ctx,
@@ -73765,9 +74254,21 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
             }
         }
         27 => {
-            // RECV
-            if ioprio != 0 || off != 0 || bufidx != 0 || fidx != 0 || (len as i32) < 0 {
+            // RECV (ioprio: POLL_FIRST|FIXED_BUF; MULTISHOT/BUNDLE
+            // need buffer rings — EINVAL, not silently dropped)
+            if ioprio & !5 != 0
+                || off != 0
+                || (ioprio & 4 == 0 && bufidx != 0)
+                || fidx != 0
+                || (len as i32) < 0
+            {
                 EINVAL as i64
+            } else if ioprio & 4 != 0 {
+                match uring_fixed_buf_ok(ui, bufidx, addr, len as u64) {
+                    Err(e) => e,
+                    Ok(()) => fd_recvfrom(ctx, fd as u64, addr, len as u64, rwf as u64, 0, 0)
+                        as i64,
+                }
             } else {
                 fd_recvfrom(ctx, fd as u64, addr, len as u64, rwf as u64, 0, 0) as i64
             }
@@ -73950,8 +74451,412 @@ fn uring_run(t: &mut Task, ctx: &mut UCtx, ui: usize, s: &[u8; 64]) -> i64 {
                 fd_pipe(addr, rwf as u64) as i64
             }
         }
+        4 | 5 => {
+            // READ_FIXED / WRITE_FIXED — addr must lie inside
+            // registered buffer bufidx; off -1 streams.
+            match uring_fixed_buf_ok(ui, bufidx, addr, len as u64) {
+                Err(e) => e,
+                Ok(()) => {
+                    if op == 4 {
+                        if off == -1 {
+                            fd_read(ctx, fd as u64, addr, len as u64) as i64
+                        } else {
+                            fd_pread(fd as u64, addr, len as u64, off) as i64
+                        }
+                    } else if off == -1 {
+                        fd_write(ctx, fd as u64, addr, len as u64) as i64
+                    } else {
+                        fd_pwrite(fd as u64, addr, len as u64, off) as i64
+                    }
+                }
+            }
+        }
+        60 | 61 => {
+            // READV_FIXED / WRITEV_FIXED — every iovec inside the
+            // registered buffer bufidx.
+            match uring_fixed_vec_ok(ui, bufidx, addr, len) {
+                Err(e) => e,
+                Ok(()) => {
+                    if op == 60 {
+                        fd_preadv2(fd as u64, addr, len as u64, off, 0, false) as i64
+                    } else {
+                        fd_pwritev2(fd as u64, addr, len as u64, off, 0, false) as i64
+                    }
+                }
+            }
+        }
+        20 => {
+            // FILES_UPDATE — off=slot offset (or ALLOC), addr=fd
+            // array, len=count.
+            if rwf != 0 || fidx != 0 || len == 0 {
+                EINVAL as i64
+            } else {
+                uring_files_update(t, ui, off as u32, addr, len as u64)
+            }
+        }
+        31 => {
+            // PROVIDE_BUFFERS — fd=nbufs, addr/len = the contiguous
+            // run split into nbufs buffers, off=starting bid,
+            // bufidx=bgid. Partial adds complete 0 (upstream);
+            // a full pool with nothing added is -EOVERFLOW.
+            if rwf != 0 || fidx != 0 || len == 0 {
+                EINVAL as i64
+            } else if fd <= 0 || fd > MAX_URING_PBUFS as i32 || !(0..=0xffff).contains(&off) {
+                -7 // E2BIG — nbufs or bid past u16
+            } else if off + fd as i64 > 0x10000 {
+                EINVAL as i64 // bid run past the group space
+            } else if (len as u64).checked_mul(fd as u64).is_none()
+                || addr.checked_add(len as u64 * fd as u64).is_none()
+            {
+                -75 // EOVERFLOW
+            } else if !range_ok(addr, len as u64 * fd as u64) {
+                EFAULT as i64
+            } else {
+                let mut added = 0i32;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for i in 0..fd {
+                        let Some(slot) = u.pbufs.iter_mut().find(|s| s.is_none()) else {
+                            break;
+                        };
+                        *slot = Some(UringPbuf {
+                            addr: addr + len as u64 * i as u64,
+                            len,
+                            bid: (off as u16).wrapping_add(i as u16),
+                            bgid: bufidx,
+                        });
+                        added += 1;
+                    }
+                }
+                if added == 0 {
+                    -75 // EOVERFLOW — pool full
+                } else {
+                    0
+                }
+            }
+        }
+        32 => {
+            // REMOVE_BUFFERS — fd=nbufs to drop from group bufidx.
+            if rwf != 0
+                || addr != 0
+                || len != 0
+                || off != 0
+                || fidx != 0
+                || fd <= 0
+                || fd > MAX_URING_PBUFS as i32
+            {
+                EINVAL as i64
+            } else {
+                let mut removed = 0i32;
+                let mut any = false;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for slot in u.pbufs.iter_mut() {
+                        if slot.is_some_and(|b| b.bgid == bufidx) {
+                            any = true;
+                            if removed < fd {
+                                *slot = None;
+                                removed += 1;
+                            }
+                        }
+                    }
+                }
+                if !any {
+                    -2 // ENOENT — no such group
+                } else {
+                    0
+                }
+            }
+        }
+        40 => {
+            // MSG_RING — fd names the TARGET ring, addr the command,
+            // off the target CQE's user_data, len its res (DATA),
+            // rwf msg_ring_flags, fidx cqe flags (FLAGS_PASS) or
+            // dst slot+1 (SEND_FD), a3 src fixed slot (SEND_FD).
+            let pers = unsafe { (s.as_ptr().add(42) as *const u16).read_unaligned() };
+            if bufidx != 0 || pers != 0 || rwf & !3 != 0 {
+                EINVAL as i64
+            } else {
+                let target = if (0..MAX_FDS as i32).contains(&fd) {
+                    fdt(t).fds[fd as usize].and_then(|oi| {
+                        let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                        ofds.get(oi as usize)
+                            .and_then(|s| s.as_ref())
+                            .map(|o| match &o.kind {
+                                FdKind::Uring(i) => Some(*i),
+                                _ => None,
+                            })
+                    })
+                } else {
+                    None
+                };
+                match target {
+                    None => -9,        // EBADF — no such fd
+                    Some(None) => -77, // EBADFD — fd is not a ring
+                    Some(Some(tui)) => match addr {
+                        0 => {
+                            // IORING_MSG_DATA
+                            if a3 != 0 || rwf & 1 != 0 || (rwf & 2 == 0 && fidx != 0) {
+                                EINVAL as i64
+                            } else {
+                                let flags = if rwf & 2 != 0 { fidx } else { 0 };
+                                if flags & 0x8000 != 0 {
+                                    EINVAL as i64 // F_32 on a non-CQE32 ring
+                                } else if uring_post_cqe_flags(tui, off as u64, len as i64, flags)
+                                {
+                                    0
+                                } else {
+                                    -75 // EOVERFLOW — target CQ full/unmapped
+                                }
+                            }
+                        }
+                        1 => {
+                            // IORING_MSG_SEND_FD
+                            if len != 0 || tui == ui {
+                                EINVAL as i64
+                            } else {
+                                let src = urings()[ui].as_ref().and_then(|u| {
+                                    if (a3 as usize) < u.nfiles {
+                                        u.files[a3 as usize]
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match src {
+                                    None => -9, // EBADF — empty src slot
+                                    Some(oi) => {
+                                        let tnfiles =
+                                            urings()[tui].as_ref().map(|u| u.nfiles).unwrap_or(0);
+                                        if tnfiles == 0 {
+                                            -6 // ENXIO — target has no table
+                                        } else {
+                                            let slot = if fidx == u32::MAX {
+                                                urings()[tui].as_ref().and_then(|u| {
+                                                    u.files[..tnfiles]
+                                                        .iter()
+                                                        .position(Option::is_none)
+                                                })
+                                            } else if fidx >= 1 && ((fidx - 1) as usize) < tnfiles
+                                            {
+                                                Some((fidx - 1) as usize)
+                                            } else {
+                                                None
+                                            };
+                                            match slot {
+                                                None => {
+                                                    if fidx == u32::MAX {
+                                                        -24 // EMFILE — no free slot
+                                                    } else {
+                                                        EINVAL as i64
+                                                    }
+                                                }
+                                                Some(slot) => {
+                                                    uring_fixed_install(tui, slot, oi);
+                                                    if rwf & 1 != 0 || uring_post_cqe(
+                                                        tui,
+                                                        off as u64,
+                                                        slot as i64,
+                                                    ) {
+                                                        slot as i64 // CQE_SKIP or notified
+                                                    } else {
+                                                        // Installed but not
+                                                        // notified — upstream
+                                                        // answers EOVERFLOW.
+                                                        -75
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => EINVAL as i64,
+                    },
+                }
+            }
+        }
+        47 | 48 => {
+            // SEND_ZC / SENDMSG_ZC — like SEND/SENDMSG plus the
+            // notification CQE: result CQE carries F_MORE, then a
+            // F_NOTIF CQE (user_data = addr3 or the op's own).
+            // We copy, so REPORT_USAGE honestly reports COPIED.
+            let pad2 = s[56];
+            if pad2 != 0 || ioprio & !0x3d != 0 {
+                EINVAL as i64
+            } else {
+                let fixed_ok = if ioprio & 4 != 0 {
+                    if op == 47 && ioprio & 0x20 == 0 {
+                        uring_fixed_buf_ok(ui, bufidx, addr, len as u64)
+                    } else {
+                        // Vectorized/msghdr forms: validate each
+                        // iovec against the registered window.
+                        let (vec_addr, vec_len) = if op == 47 {
+                            (addr, len)
+                        } else if range_ok(addr, 56) {
+                            // SAFETY: msghdr window validated.
+                            unsafe {
+                                (
+                                    ((addr + 16) as *const u64).read_unaligned(),
+                                    ((addr + 24) as *const u64).read_unaligned() as u32,
+                                )
+                            }
+                        } else {
+                            (0, 0)
+                        };
+                        if vec_addr == 0 && vec_len != 0 {
+                            Err(-14)
+                        } else {
+                            uring_fixed_vec_ok(ui, bufidx, vec_addr, vec_len)
+                        }
+                    }
+                } else if bufidx != 0 {
+                    Err(-22)
+                } else {
+                    Ok(())
+                };
+                match fixed_ok {
+                    Err(e) => e,
+                    Ok(()) => {
+                        let r = if op == 48 {
+                            if off != 0 || fidx != 0 {
+                                EINVAL as i64
+                            } else {
+                                fd_sendmsg(ctx, fd as u64, addr, rwf as u64 | MSG_NOSIGNAL)
+                                    as i64
+                            }
+                        } else if ioprio & 0x20 != 0 {
+                            // IORING_SEND_VECTORIZED: addr=iovec
+                            // array, len=count; send in order.
+                            if !range_ok(addr, len as u64 * 16) || len > 1024 {
+                                EFAULT as i64
+                            } else {
+                                let mut total = 0i64;
+                                let mut err = 0i64;
+                                for i in 0..len as u64 {
+                                    // SAFETY: iovec array validated.
+                                    let (base, n) = unsafe {
+                                        (
+                                            ((addr + i * 16) as *const u64).read_unaligned(),
+                                            ((addr + i * 16 + 8) as *const u64).read_unaligned(),
+                                        )
+                                    };
+                                    let r = fd_sendto(
+                                        ctx,
+                                        fd as u64,
+                                        base,
+                                        n,
+                                        rwf as u64 | MSG_NOSIGNAL,
+                                        off as u64,
+                                        (fidx & 0xffff) as u64,
+                                    ) as i64;
+                                    if r < 0 {
+                                        err = r;
+                                        break;
+                                    }
+                                    total += r;
+                                    if (r as u64) < n {
+                                        break; // short send stops the walk
+                                    }
+                                }
+                                if total > 0 {
+                                    total
+                                } else {
+                                    err
+                                }
+                            }
+                        } else if (len as i32) < 0 || fidx >> 16 != 0 {
+                            EINVAL as i64
+                        } else {
+                            fd_sendto(
+                                ctx,
+                                fd as u64,
+                                addr,
+                                len as u64,
+                                rwf as u64 | MSG_NOSIGNAL,
+                                off as u64,
+                                (fidx & 0xffff) as u64,
+                            ) as i64
+                        };
+                        if r >= 0 {
+                            cqe_flags |= 2; // IORING_CQE_F_MORE
+                            let nud = if a3 != 0 { a3 } else { ud };
+                            let nres = if ioprio & 8 != 0 {
+                                (1u32 << 31) as i32 as i64 // ZC_COPIED
+                            } else {
+                                0
+                            };
+                            notif = Some((nud, nres, 8)); // F_NOTIF
+                        }
+                        r
+                    }
+                }
+            }
+        }
+        52 => {
+            // FUTEX_WAKE — fd=futex2 flags, addr=uaddr, off=nr,
+            // a3=mask. Wakes task waiters and parked FUTEX_WAIT/
+            // WAITV ops alike (futex_wake scans both).
+            if len != 0
+                || rwf != 0
+                || bufidx != 0
+                || fidx != 0
+                || !futex2_flags_ok(fd as u64)
+                || off < 0
+                || off > u32::MAX as i64
+                || a3 > u32::MAX as u64
+            {
+                EINVAL as i64
+            } else if a3 == 0 {
+                0 // mask 0 wakes nobody (FLAGS_STRICT)
+            } else {
+                futex_wake(t.pml4, addr, off as u64) as i64
+            }
+        }
+        54 => {
+            // FIXED_FD_INSTALL — fd=fixed slot (FIXED_FILE flag
+            // required), rwf=install flags; mints a real fd.
+            if sqflags & 1 == 0 {
+                -9 // EBADF — must be a fixed file
+            } else if off != 0 || addr != 0 || len != 0 || bufidx != 0 || fidx != 0 || a3 != 0
+                || rwf & !1 != 0
+            {
+                EINVAL as i64
+            } else {
+                let oi = urings()[ui].as_ref().and_then(|u| {
+                    if fd >= 0 && (fd as usize) < u.nfiles {
+                        u.files[fd as usize]
+                    } else {
+                        None
+                    }
+                });
+                match oi {
+                    None => -9,
+                    Some(oi) => match fdt(t).fds.iter().position(Option::is_none) {
+                        None => -24, // EMFILE
+                        Some(slot) => {
+                            fdt(t).fds[slot] = Some(oi);
+                            cloexec_set(t, slot, rwf & 1 == 0);
+                            let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+                            if let Some(o) = ofds.get_mut(oi as usize).and_then(|s| s.as_mut())
+                            {
+                                o.refs += 1;
+                            }
+                            slot as i64
+                        }
+                    },
+                }
+            }
+        }
         _ => EINVAL as i64, // unknown opcode completes EINVAL like Linux
+    };
+    if let Some((slot, oi)) = temp_fd {
+        // Retire the translation slot — unless the op replaced it
+        // (a minted fd landing in the same slot is the user's).
+        if fdt(t).fds[slot as usize] == Some(oi) {
+            fdt(t).fds[slot as usize] = None;
+            ofd_release(oi as usize);
+        }
     }
+    (res, cqe_flags, notif)
 }
 
 /// Wake every GETEVENTS waiter on ring `ui` whose owed minimum is
@@ -73996,6 +74901,13 @@ fn uring_wake_waiters(ui: usize) {
 /// false; every posted CQE signals the registered eventfd once and
 /// re-checks GETEVENTS waiters.
 fn uring_post_cqe(ui: usize, ud: u64, res: i64) -> bool {
+    uring_post_cqe_flags(ui, ud, res, 0)
+}
+
+/// uring_post_cqe with explicit cqe->flags (F_MORE/F_NOTIF/
+/// F_BUFFER|bid<<16 — run-644). The flags word rides the high
+/// half of the res qword slot.
+fn uring_post_cqe_flags(ui: usize, ud: u64, res: i64, flags: u32) -> bool {
     let (pml4, cq_va, entries, efd, efd_gen) = match urings()[ui].as_ref() {
         Some(u) if u.cq_va != 0 => (u.pml4, u.cq_va, u.entries, u.efd, u.efd_gen),
         _ => return false,
@@ -74024,7 +74936,7 @@ fn uring_post_cqe(ui: usize, ud: u64, res: i64) -> bool {
     }
     let cva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
     write_task_u64(pml4, cva, ud);
-    write_task_u64(pml4, cva + 8, (res as i32 as u32) as u64);
+    write_task_u64(pml4, cva + 8, (res as i32 as u32) as u64 | ((flags as u64) << 32));
     wr32(cq_va + 4, cq_tail.wrapping_add(1));
     if efd >= 0 {
         let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
@@ -74130,12 +75042,43 @@ fn uring_park(
     pipe_id: usize,
     deadline: u64,
 ) -> bool {
+    uring_park_ex(ui, sqe, ud, op, fd, oi, ext, pipe_id, deadline, 0, 0, [(0, 0); 8], 0, None, false)
+}
+
+/// uring_park with the run-644 extras (cqe flags, waitid/epoll
+/// aux, futexv waiters, consumed provided buffer, held OFD ref).
+/// A held ref is taken here and released by whoever removes the
+/// pend (uring_pend_release).
+#[allow(clippy::too_many_arguments)]
+fn uring_park_ex(
+    ui: usize,
+    sqe: &[u8; 64],
+    ud: u64,
+    op: u8,
+    fd: i32,
+    oi: u16,
+    ext: bool,
+    pipe_id: usize,
+    deadline: u64,
+    cqe_flags: u32,
+    aux: i64,
+    futexv: [(u64, u64); 8],
+    futexv_n: u8,
+    pbuf: Option<(u64, u32, u16, u16)>,
+    held: bool,
+) -> bool {
     let Some(u) = urings()[ui].as_mut() else {
         return false;
     };
     let Some(slot) = u.pend.iter().position(|s| s.is_none()) else {
         return false;
     };
+    if held {
+        let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+        if let Some(o) = ofds.get_mut(oi as usize).and_then(|s| s.as_mut()) {
+            o.refs += 1;
+        }
+    }
     u.pend[slot] = Some(UringPend {
         sqe: *sqe,
         ud,
@@ -74145,8 +75088,52 @@ fn uring_park(
         ext,
         pipe_id,
         deadline,
+        cqe_flags,
+        aux,
+        futexv,
+        futexv_n,
+        pbuf,
+        held,
     });
     true
+}
+
+/// Release a removed pend's held OFD ref (no-op when not held).
+fn uring_pend_release(p: &UringPend) {
+    if p.held {
+        ofd_release(p.oi as usize);
+    }
+}
+
+/// Ring teardown at last close: wake GETEVENTS waiters, release
+/// every fixed file and every held pend ref, drop the slot.
+/// Refs are collected first and released after the slot is gone —
+/// a release can wake pollers, which retry rings, and must never
+/// observe a half-torn ring.
+fn uring_ring_teardown(ui: usize) {
+    uring_wake_closed(ui);
+    let mut rel = [0u16; MAX_URING_FILES + MAX_URING_PEND];
+    let mut n = 0usize;
+    if let Some(u) = urings()[ui].as_mut() {
+        for f in u.files.iter_mut() {
+            if let Some(oi) = f.take() {
+                rel[n] = oi;
+                n += 1;
+            }
+        }
+        for p in u.pend.iter_mut() {
+            if let Some(p) = p.take() {
+                if p.held {
+                    rel[n] = p.oi;
+                    n += 1;
+                }
+            }
+        }
+    }
+    urings()[ui] = None;
+    for oi in rel.iter().take(n) {
+        ofd_release(*oi as usize);
+    }
 }
 
 /// Parse an IORING_OP_TIMEOUT SQE into an absolute tick deadline.
@@ -74311,7 +75298,9 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
     // SAFETY: single-threaded under the BKL; the pointer names a
     // live TASKS slot for the duration of this call.
     let owner_ref = unsafe { &*owner_ptr };
-    if p.op != 11 {
+    // No fd guard for TIMEOUT/WAITID/FUTEX (no fd), nor for a
+    // held fixed-file park (fd=-2; the pend's own OFD ref pins it).
+    if !matches!(p.op, 11 | 50 | 51 | 53) && !p.held {
         if !(0..MAX_FDS as i32).contains(&p.fd) {
             return UringRetry::Done(-9); // EBADF
         }
@@ -74332,7 +75321,11 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
         }
         6 => {
             let events = unsafe { (p.sqe.as_ptr().add(28) as *const u16).read_unaligned() };
-            let r = poll_revents(owner_ref, p.fd, events);
+            let r = if p.held {
+                ofd_revents(owner_ref.pending, p.oi, events, owner_ref.pid)
+            } else {
+                poll_revents(owner_ref, p.fd, events)
+            };
             if r != 0 {
                 UringRetry::Done(r as i64)
             } else {
@@ -74381,6 +75374,67 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
                 _ => UringRetry::Done(r),
             }
         }
+        50 => {
+            // WAITID — collect exactly like waitid(2); the exit
+            // path's wake_pollers (fd teardown) and the owner's
+            // next enter both drive this retry.
+            let (off, fidx) = unsafe {
+                (
+                    (p.sqe.as_ptr().add(8) as *const i64).read_unaligned(),
+                    (p.sqe.as_ptr().add(44) as *const u32).read_unaligned(),
+                )
+            };
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            match waitid_collect(tasks, owner_ref.tgid, p.aux, off as u64, pml4, fidx as u64, false)
+            {
+                Some(r) => UringRetry::Done(r as i64),
+                None => {
+                    // No event: ECHILD once no relevant child
+                    // remains (reaped elsewhere), else keep waiting.
+                    let mut gset = [0u64; MAX_TASKS];
+                    let ng = wait_group_set(tasks, owner_ref.tgid, &mut gset);
+                    let sel = p.aux;
+                    let any = tasks.iter().flatten().any(|t| {
+                        gset[..ng].contains(&t.ppid)
+                            && (sel == -1
+                                || (sel > 0 && t.pid == sel as u64)
+                                || (sel < -1 && t.pgid == (-sel) as u64))
+                    });
+                    if any {
+                        UringRetry::Keep
+                    } else {
+                        UringRetry::Done(-10) // ECHILD
+                    }
+                }
+            }
+        }
+        59 => {
+            // EPOLL_WAIT — scan writes the events into the owner's
+            // buffer through its pml4 (epoll_scan's discipline).
+            let (addr, len) = unsafe {
+                (
+                    (p.sqe.as_ptr().add(16) as *const u64).read_unaligned(),
+                    (p.sqe.as_ptr().add(24) as *const u32).read_unaligned(),
+                )
+            };
+            let alive = {
+                let eps = unsafe { &*core::ptr::addr_of!(EPOLLS) };
+                eps.get(p.aux as usize).is_some_and(|e| e.is_some())
+            };
+            if !alive {
+                return UringRetry::Done(-9); // EBADF — instance gone
+            }
+            let n = epoll_scan(owner_ref, p.aux as usize, addr, len as u64);
+            if n > 0 {
+                UringRetry::Done(n as i64)
+            } else {
+                UringRetry::Keep
+            }
+        }
+        // FUTEX_WAIT/WAITV complete only via futex_wake (or
+        // cancel) — a value change alone never completes them,
+        // exactly like a queued futex waiter.
+        51 | 53 => UringRetry::Keep,
         _ => UringRetry::Keep, // unreachable: only parkable ops park
     }
 }
@@ -74408,12 +75462,14 @@ fn uring_retry_pass() -> bool {
                     if let Some(u) = urings()[ui].as_mut() {
                         u.pend[slot] = None;
                     }
+                    uring_pend_release(&p);
                 }
                 UringRetry::Done(res) => {
                     if let Some(u) = urings()[ui].as_mut() {
                         u.pend[slot] = None;
                     }
-                    uring_post_cqe(ui, p.ud, res);
+                    uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags);
+                    uring_pend_release(&p);
                     progress = true;
                 }
             }
@@ -74497,12 +75553,14 @@ fn uring_retry_ring_pass(ui: usize) -> bool {
                 if let Some(u) = urings()[ui].as_mut() {
                     u.pend[slot] = None;
                 }
+                uring_pend_release(&p);
             }
             UringRetry::Done(res) => {
                 if let Some(u) = urings()[ui].as_mut() {
                     u.pend[slot] = None;
                 }
-                uring_post_cqe(ui, p.ud, res);
+                uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags);
+                uring_pend_release(&p);
                 progress = true;
             }
         }
@@ -74538,22 +75596,60 @@ fn uring_tick() {
     uring_guard_drop();
 }
 
-/// Drain one SQE: Some(res) when it completes synchronously, None
-/// when it parked (no CQE yet — the retry or the tick posts it).
-/// `t` is the submitting task, `ui` its ring.
+/// Drain one SQE: Some((res, cqe_flags, notif)) when it completes
+/// synchronously, None when it parked (no CQE yet — the retry or
+/// the tick posts it). `t` is the submitting task, `ui` its ring.
 /// `posted` is how many CQEs this enter drain already posted
 /// inline (TIMEOUT's count>0 rule, run-596).
-fn uring_submit_one(t: &mut Task, ctx: &mut UCtx, ui: usize, sqe: &[u8; 64], posted: u32) -> Option<i64> {
-    let (op, fd, off, len, rwf, ud) = unsafe {
+/// (res, cqe_flags, SEND_ZC notification (user_data, res, flags)).
+type UringDone = (i64, u32, Option<(u64, i64, u32)>);
+
+fn uring_submit_one(
+    t: &mut Task,
+    ctx: &mut UCtx,
+    ui: usize,
+    sqe_in: &[u8; 64],
+    posted: u32,
+) -> Option<UringDone> {
+    let mut sqe_owned = *sqe_in;
+    let sqe = &sqe_owned;
+    let (op, fd, off, addr, len, rwf, ud, bufidx, fidx, a3) = unsafe {
         (
             sqe[0],
             (sqe.as_ptr().add(4) as *const i32).read_unaligned(),
             (sqe.as_ptr().add(8) as *const i64).read_unaligned(),
+            (sqe.as_ptr().add(16) as *const u64).read_unaligned(),
             (sqe.as_ptr().add(24) as *const u32).read_unaligned(),
             (sqe.as_ptr().add(28) as *const u32).read_unaligned(),
             (sqe.as_ptr().add(32) as *const u64).read_unaligned(),
+            (sqe.as_ptr().add(40) as *const u16).read_unaligned(),
+            (sqe.as_ptr().add(44) as *const u32).read_unaligned(),
+            (sqe.as_ptr().add(48) as *const u64).read_unaligned(),
         )
     };
+    let sqflags = sqe[1];
+    // IOSQE_BUFFER_SELECT on READ/RECV: consume a provided buffer
+    // now (the park path needs the real addr/len), rewrite the
+    // SQE copy, and carry F_BUFFER|bid to the completion. An
+    // empty group completes -ENOBUFS like Linux.
+    let mut sel_flags = 0u32;
+    let mut sel_pbuf = None;
+    if sqflags & 0x20 != 0 && matches!(op, 22 | 27) {
+        match uring_pbuf_take(ui, bufidx) {
+            None => return Some((-105, 0, None)), // ENOBUFS
+            Some(b) => {
+                let n = if len == 0 { b.len } else { len.min(b.len) };
+                sqe_owned[1] &= !0x20;
+                sqe_owned[16..24].copy_from_slice(&b.addr.to_le_bytes());
+                sqe_owned[24..28].copy_from_slice(&n.to_le_bytes());
+                sqe_owned[40..42].copy_from_slice(&0u16.to_le_bytes());
+                sel_flags = 1 | ((b.bid as u32) << 16); // F_BUFFER
+                sel_pbuf = Some((b.addr, b.len, b.bid, b.bgid));
+            }
+        }
+    }
+    let sqe = &sqe_owned;
+    let len = unsafe { (sqe.as_ptr().add(24) as *const u32).read_unaligned() };
     // TIMEOUT never runs inline: zero/expired fires -ETIME at once,
     // anything else parks until the tick (or a cancel). With count>0
     // (sqe->len) it completes 0 at once once that many CQEs are
@@ -74565,53 +75661,364 @@ fn uring_submit_one(t: &mut Task, ctx: &mut UCtx, ui: usize, sqe: &[u8; 64], pos
     // -ETIME at its deadline instead of 0 on the count.
     if op == 11 {
         return match uring_timeout_deadline(t, sqe) {
-            Err(e) => Some(e),
+            Err(e) => Some((e, 0, None)),
             Ok(dl) => {
                 if len > 0 && posted >= len {
-                    Some(0)
+                    Some((0, 0, None))
                 } else {
                     let now =
                         crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
                     if dl <= now {
-                        Some(-62) // -ETIME
+                        Some((-62, 0, None)) // -ETIME
                     } else if uring_park(ui, sqe, ud, op, fd, 0, false, usize::MAX, dl) {
                         None
                     } else {
-                        Some(-11) // -EAGAIN: in-flight queue full
+                        Some((-11, 0, None)) // -EAGAIN: in-flight queue full
                     }
                 }
             }
         };
     }
+    if op == 51 {
+        // FUTEX_WAIT — fd=futex2 flags, addr=uaddr, off=val,
+        // a3=mask. Mismatch completes -EAGAIN at once; a match
+        // parks until futex_wake (any wake path) or cancel.
+        if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 || !futex2_flags_ok(fd as u64) {
+            return Some((-22, 0, None));
+        }
+        if a3 == 0 || off < 0 || off > u32::MAX as i64 || a3 > u32::MAX as u64 {
+            return Some((-22, 0, None));
+        }
+        if !range_ok(addr, 4) {
+            return Some((-14, 0, None));
+        }
+        // SAFETY: uaddr validated readable under cur cr3.
+        if unsafe { (addr as *const u32).read_unaligned() } != off as u32 {
+            return Some((-11, 0, None)); // EAGAIN
+        }
+        if uring_park(ui, sqe, ud, op, -1, 0, false, usize::MAX, u64::MAX) {
+            return None;
+        }
+        return Some((-11, 0, None));
+    }
+    if op == 53 {
+        // FUTEX_WAITV — addr=waiter array, len=nr (capped at 8,
+        // the pend's copy size; Linux allows 128).
+        if fd != 0 || bufidx != 0 || fidx != 0 || off != 0 || rwf != 0 || a3 != 0 {
+            return Some((-22, 0, None));
+        }
+        if len == 0 || len > 8 {
+            return Some((-22, 0, None));
+        }
+        if !range_ok(addr, len as u64 * 24) {
+            return Some((-14, 0, None));
+        }
+        let mut waiters = [(0u64, 0u64); 8];
+        for i in 0..len as u64 {
+            let e = addr + i * 24;
+            // SAFETY: the waiter array window was validated.
+            let (val, uaddr, wf, res) = unsafe {
+                (
+                    (e as *const u64).read_unaligned(),
+                    ((e + 8) as *const u64).read_unaligned(),
+                    ((e + 16) as *const u32).read_unaligned() as u64,
+                    ((e + 20) as *const u32).read_unaligned(),
+                )
+            };
+            if res != 0 || !futex2_flags_ok(wf) || val > u32::MAX as u64 {
+                return Some((-22, 0, None));
+            }
+            if !range_ok(uaddr, 4) {
+                return Some((-14, 0, None));
+            }
+            waiters[i as usize] = (val, uaddr);
+        }
+        for (val, uaddr) in waiters.iter().take(len as usize) {
+            // SAFETY: each uaddr validated readable above.
+            if unsafe { (*uaddr as *const u32).read_unaligned() } != *val as u32 {
+                return Some((-11, 0, None)); // EAGAIN
+            }
+        }
+        if uring_park_ex(
+            ui,
+            sqe,
+            ud,
+            op,
+            -1,
+            0,
+            false,
+            usize::MAX,
+            u64::MAX,
+            0,
+            0,
+            waiters,
+            len as u8,
+            None,
+            false,
+        ) {
+            return None;
+        }
+        return Some((-11, 0, None));
+    }
+    if op == 50 {
+        // WAITID — len=idtype, fd=upid, off=infop, fidx=options.
+        if addr != 0 || bufidx != 0 || a3 != 0 || rwf != 0 {
+            return Some((-22, 0, None));
+        }
+        let options = fidx as u64;
+        if options
+            & !(WNOHANG | WUNTRACED | WEXITED | WCONTINUED | WNOWAIT | 0x2000_0000 | 0x4000_0000
+                | 0x8000_0000)
+            != 0
+            || options & (WUNTRACED | WEXITED | WCONTINUED) == 0
+        {
+            return Some((-22, 0, None));
+        }
+        let sel: i64 = match len {
+            0 => -1,
+            1 if fd > 0 => fd as i64,
+            2 if fd > 0 => -(fd as i64),
+            3 => {
+                let Some(o) = ofd(t, fd as u64) else {
+                    return Some((-9, 0, None));
+                };
+                let FdKind::Pidfd(pid) = o.kind else {
+                    return Some((-22, 0, None));
+                };
+                pid as i64
+            }
+            _ => return Some((-22, 0, None)),
+        };
+        let infop = off as u64;
+        if infop != 0 && !range_ok_w(infop, 128) {
+            return Some((-14, 0, None));
+        }
+        let (tgid, pml4) = (t.tgid, t.pml4);
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        if let Some(r) = waitid_collect(tasks, tgid, sel, infop, pml4, options, false) {
+            return Some((r as i64, 0, None));
+        }
+        let mut gset = [0u64; MAX_TASKS];
+        let ng = wait_group_set(tasks, tgid, &mut gset);
+        let any = tasks.iter().flatten().any(|x| {
+            gset[..ng].contains(&x.ppid)
+                && (sel == -1
+                    || (sel > 0 && x.pid == sel as u64)
+                    || (sel < -1 && x.pgid == (-sel) as u64))
+        });
+        if !any {
+            return Some((-10, 0, None)); // ECHILD
+        }
+        if options & WNOHANG != 0 {
+            if infop != 0 {
+                write_task_bytes(pml4, infop, &[0u8; 128]);
+            }
+            return Some((0, 0, None));
+        }
+        if uring_park_ex(
+            ui,
+            sqe,
+            ud,
+            op,
+            -1,
+            0,
+            false,
+            usize::MAX,
+            u64::MAX,
+            0,
+            sel,
+            [(0, 0); 8],
+            0,
+            None,
+            false,
+        ) {
+            return None;
+        }
+        return Some((-11, 0, None));
+    }
+    if op == 59 {
+        // EPOLL_WAIT — fd=epfd (or fixed slot), addr=events,
+        // len=maxevents. Ready completes at once; else parks.
+        if off != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
+            return Some((-22, 0, None));
+        }
+        if len == 0 || len > MAX_EPOLL_FDS as u32 {
+            return Some((-22, 0, None));
+        }
+        if !range_ok_w(addr, len as u64 * 12) {
+            return Some((-14, 0, None));
+        }
+        let (oi, held, park_fd) = if sqflags & 1 != 0 {
+            let oi = urings()[ui].as_ref().and_then(|u| {
+                if fd >= 0 && (fd as usize) < u.nfiles {
+                    u.files[fd as usize]
+                } else {
+                    None
+                }
+            });
+            match oi {
+                Some(oi) => (oi, true, -2),
+                None => return Some((-9, 0, None)),
+            }
+        } else if (0..MAX_FDS as i32).contains(&fd) {
+            match fdt(t).fds[fd as usize] {
+                Some(oi) => (oi, false, fd),
+                None => return Some((-9, 0, None)),
+            }
+        } else {
+            return Some((-9, 0, None));
+        };
+        let ei = {
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
+                Some(o) => match &o.kind {
+                    FdKind::Epoll(i) => *i,
+                    _ => return Some((-22, 0, None)), // valid fd, not epoll
+                },
+                None => return Some((-9, 0, None)),
+            }
+        };
+        let n = epoll_scan(t, ei, addr, len as u64);
+        if n > 0 {
+            return Some((n as i64, 0, None));
+        }
+        let ext = ofd_revives_externally(oi);
+        if uring_park_ex(
+            ui,
+            sqe,
+            ud,
+            op,
+            park_fd,
+            oi,
+            ext,
+            usize::MAX,
+            u64::MAX,
+            0,
+            ei as i64,
+            [(0, 0); 8],
+            0,
+            None,
+            held,
+        ) {
+            return None;
+        }
+        return Some((-11, 0, None));
+    }
     // Parkable ops: probe first; a not-ready op parks instead of
     // parking the submitting task inside the fd layer.
     if op == 6 || op == 22 || op == 23 {
         let events = rwf as u16;
-        let parkable = if !(0..MAX_FDS as i32).contains(&fd) {
-            false
-        } else {
-            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
-            match fdt(t).fds[fd as usize]
-                .and_then(|oi| ofds.get(oi as usize).and_then(|s| s.as_ref()))
-            {
-                Some(o) => uring_parkable(op, off, &o.kind),
-                None => false,
-            }
-        };
-        if parkable && !uring_ready(t, op, fd, len as u64, events) {
-            match uring_park_info(t, fd) {
-                Some((oi, ext, pipe_id))
-                    if uring_park(ui, sqe, ud, op, fd, oi, ext, pipe_id, u64::MAX) =>
-                {
-                    return None;
+        if sqflags & 1 != 0 {
+            // Fixed-file park: the pend pins the OFD itself.
+            let oi = urings()[ui].as_ref().and_then(|u| {
+                if fd >= 0 && (fd as usize) < u.nfiles {
+                    u.files[fd as usize]
+                } else {
+                    None
                 }
-                Some(_) => return Some(-11), // -EAGAIN: in-flight queue full
-                None => {}                   // resolve failed — run synchronously below
+            });
+            if let Some(oi) = oi {
+                let (parkable, pipe_id) = {
+                    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                    match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
+                        Some(o) => (
+                            uring_parkable(op, off, &o.kind),
+                            match &o.kind {
+                                FdKind::Pipe { id, .. } => *id,
+                                _ => usize::MAX,
+                            },
+                        ),
+                        None => (false, usize::MAX),
+                    }
+                };
+                let wanted = match op {
+                    22 => POLLIN,
+                    23 => POLLOUT,
+                    _ => events,
+                };
+                let ready = len == 0 && op != 6
+                    || wanted == 0
+                    || ofd_revents(t.pending, oi, wanted, t.pid)
+                        & (wanted | POLLERR | POLLHUP | POLLNVAL)
+                        != 0;
+                if parkable && !ready {
+                    let ext = ofd_revives_externally(oi);
+                    if uring_park_ex(
+                        ui,
+                        sqe,
+                        ud,
+                        op,
+                        -2,
+                        oi,
+                        ext,
+                        pipe_id,
+                        u64::MAX,
+                        sel_flags,
+                        0,
+                        [(0, 0); 8],
+                        0,
+                        sel_pbuf,
+                        true,
+                    ) {
+                        return None;
+                    }
+                    if let Some(b) = sel_pbuf {
+                        uring_pbuf_return(ui, b);
+                    }
+                    return Some((-11, 0, None));
+                }
+            }
+        } else {
+            let parkable = if !(0..MAX_FDS as i32).contains(&fd) {
+                false
+            } else {
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                match fdt(t).fds[fd as usize]
+                    .and_then(|oi| ofds.get(oi as usize).and_then(|s| s.as_ref()))
+                {
+                    Some(o) => uring_parkable(op, off, &o.kind),
+                    None => false,
+                }
+            };
+            if parkable && !uring_ready(t, op, fd, len as u64, events) {
+                if let Some((oi, ext, pipe_id)) = uring_park_info(t, fd) {
+                        if uring_park_ex(
+                            ui,
+                            sqe,
+                            ud,
+                            op,
+                            fd,
+                            oi,
+                            ext,
+                            pipe_id,
+                            u64::MAX,
+                            sel_flags,
+                            0,
+                            [(0, 0); 8],
+                            0,
+                            sel_pbuf,
+                            false,
+                        ) {
+                            return None;
+                        }
+                        if let Some(b) = sel_pbuf {
+                            uring_pbuf_return(ui, b);
+                        }
+                        return Some((-11, 0, None));
+                } // resolve failed: fall through to sync run
             }
         }
     }
-    Some(uring_run(t, ctx, ui, sqe))
+    let (res, flags, notif) = uring_run(t, ctx, ui, sqe);
+    if res < 0 {
+        if let Some(b) = sel_pbuf {
+            uring_pbuf_return(ui, b); // error recycles the buffer
+        }
+        return Some((res, flags, notif));
+    }
+    Some((res, flags | sel_flags, notif))
 }
+
 
 /// io_uring_enter(fd, to_submit, min_complete, flags, sig, sz):
 /// drain up to to_submit SQEs — ready ops complete inline, ops
@@ -74691,9 +76098,12 @@ pub fn sys_io_uring_enter(
         read_task_bytes(upml4, sqes_va + idx as u64 * 64, &mut sqe);
         let ud = unsafe { (sqe.as_ptr().add(32) as *const u64).read_unaligned() };
         let Some(t_cur) = cur_mut() else { break };
-        if let Some(res) = uring_submit_one(t_cur, ctx, ui, &sqe, posted) {
-            if uring_post_cqe(ui, ud, res) {
+        if let Some((res, cflags, notif)) = uring_submit_one(t_cur, ctx, ui, &sqe, posted) {
+            if uring_post_cqe_flags(ui, ud, res, cflags) {
                 posted += 1;
+            }
+            if let Some((nud, nres, nflags)) = notif {
+                uring_post_cqe_flags(ui, nud, nres, nflags);
             }
         }
         // None = parked: the CQE lands on completion, never here.
@@ -74744,9 +76154,10 @@ pub fn sys_io_uring_enter(
     n as u64
 }
 
-/// io_uring_register(fd, opcode, arg, nr_args): fixed tables don't
-/// exist — buffers/files/personality ops are ENXIO. EVENTFD +
-/// UNREGISTER_EVENTFD + PROBE are real.
+/// io_uring_register(fd, opcode, arg, nr_args): fixed buffer/file
+/// tables (run-644: register/unregister/update, plain + rsrc2
+/// forms), EVENTFD + UNREGISTER_EVENTFD + PROBE are real;
+/// personality and the rest stay ENXIO/EINVAL.
 pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u64 {
     const EBADF_: u64 = (-9i64) as u64;
     const ENXIO_: u64 = (-6i64) as u64;
@@ -74756,6 +76167,191 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
         _ => return EBADF_,
     };
     match opcode {
+        0 => {
+            // REGISTER_BUFFERS: arg=iovec array, nr_args=count.
+            if arg == 0 {
+                EFAULT
+            } else {
+                uring_register_buffers(ui, arg, nr_args)
+            }
+        }
+        1 => {
+            // UNREGISTER_BUFFERS
+            if arg != 0 || nr_args != 0 {
+                EINVAL
+            } else if let Some(u) = urings()[ui].as_mut() {
+                if u.nbufs == 0 {
+                    ENXIO_
+                } else {
+                    u.bufs = [None; MAX_URING_BUFS];
+                    u.nbufs = 0;
+                    0
+                }
+            } else {
+                EBADF_
+            }
+        }
+        2 => {
+            // REGISTER_FILES: arg=fd array, nr_args=count.
+            if arg == 0 {
+                EFAULT
+            } else {
+                uring_register_files(t, ui, arg, nr_args)
+            }
+        }
+        3 => {
+            // UNREGISTER_FILES — release every slot's ref.
+            if arg != 0 || nr_args != 0 {
+                EINVAL
+            } else {
+                let mut rel = [0u16; MAX_URING_FILES];
+                let mut n = 0usize;
+                let had = match urings()[ui].as_mut() {
+                    Some(u) if u.nfiles != 0 => {
+                        for f in u.files.iter_mut() {
+                            if let Some(oi) = f.take() {
+                                rel[n] = oi;
+                                n += 1;
+                            }
+                        }
+                        u.nfiles = 0;
+                        true
+                    }
+                    _ => false,
+                };
+                if !had {
+                    ENXIO_
+                } else {
+                    for oi in rel.iter().take(n) {
+                        ofd_release(*oi as usize);
+                    }
+                    0
+                }
+            }
+        }
+        6 => {
+            // REGISTER_FILES_UPDATE: arg=io_uring_rsrc_update
+            // {offset,resv,data}, nr_args=count.
+            if nr_args == 0 {
+                EINVAL
+            } else if !range_ok(arg, 16) {
+                EFAULT
+            } else {
+                // SAFETY: update struct window validated readable.
+                let (offset, resv, data) = unsafe {
+                    (
+                        (arg as *const u32).read_unaligned(),
+                        ((arg + 4) as *const u32).read_unaligned(),
+                        ((arg + 8) as *const u64).read_unaligned(),
+                    )
+                };
+                if resv != 0 {
+                    EINVAL
+                } else {
+                    uring_files_update(t, ui, offset, data, nr_args) as u64
+                }
+            }
+        }
+        13 | 15 => {
+            // REGISTER_FILES2 / BUFFERS2: arg=io_uring_rsrc_register
+            // {nr,flags,resv2,data,tags}, nr_args=sizeof (32).
+            // SPARSE (flags&1) with data==0 mints empty slots;
+            // tags are unsupported (EINVAL, not silently dropped).
+            if nr_args != 32 {
+                EINVAL
+            } else if !range_ok(arg, 32) {
+                EFAULT
+            } else {
+                // SAFETY: register struct window validated readable.
+                let (nr, flags, resv2, data, tags) = unsafe {
+                    (
+                        (arg as *const u32).read_unaligned(),
+                        ((arg + 4) as *const u32).read_unaligned(),
+                        ((arg + 8) as *const u64).read_unaligned(),
+                        ((arg + 16) as *const u64).read_unaligned(),
+                        ((arg + 24) as *const u64).read_unaligned(),
+                    )
+                };
+                if nr == 0 || resv2 != 0 || flags & !1 != 0 || tags != 0 || (flags & 1 != 0 && data != 0)
+                {
+                    EINVAL
+                } else if opcode == 13 {
+                    uring_register_files(t, ui, data, nr as u64)
+                } else {
+                    uring_register_buffers(ui, data, nr as u64)
+                }
+            }
+        }
+        14 | 16 => {
+            // REGISTER_FILES_UPDATE2 / BUFFERS_UPDATE:
+            // arg=io_uring_rsrc_update2 {offset,flags,data,tags,
+            // nr,resv2}, nr_args=sizeof (32).
+            if nr_args != 32 {
+                EINVAL
+            } else if !range_ok(arg, 32) {
+                EFAULT
+            } else {
+                // SAFETY: update struct window validated readable.
+                let (offset, flags, data, tags, nr, resv2) = unsafe {
+                    (
+                        (arg as *const u32).read_unaligned(),
+                        ((arg + 4) as *const u32).read_unaligned(),
+                        ((arg + 8) as *const u64).read_unaligned(),
+                        ((arg + 16) as *const u64).read_unaligned(),
+                        ((arg + 24) as *const u32).read_unaligned(),
+                        ((arg + 28) as *const u32).read_unaligned(),
+                    )
+                };
+                if nr == 0 || resv2 != 0 || flags != 0 || tags != 0 {
+                    EINVAL
+                } else if opcode == 14 {
+                    uring_files_update(t, ui, offset, data, nr as u64) as u64
+                } else {
+                    // Buffers update: write nr iovecs into slots
+                    // from offset; data==0 clears them (sparse).
+                    let nbufs = urings()[ui].as_ref().map(|u| u.nbufs).unwrap_or(0);
+                    if nbufs == 0 {
+                        ENXIO_
+                    } else if offset as usize >= nbufs {
+                        EINVAL
+                    } else if data != 0 && !range_ok(data, nr as u64 * 16) {
+                        EFAULT
+                    } else {
+                        let mut done = 0u64;
+                        for i in 0..nr as u64 {
+                            let slot = offset as usize + i as usize;
+                            if slot >= nbufs {
+                                break;
+                            }
+                            let v = if data == 0 {
+                                None
+                            } else {
+                                // SAFETY: iovec array validated.
+                                let (base, n) = unsafe {
+                                    (
+                                        ((data + i * 16) as *const u64).read_unaligned(),
+                                        ((data + i * 16 + 8) as *const u64).read_unaligned(),
+                                    )
+                                };
+                                if n > 0 && !range_ok(base, n) {
+                                    break;
+                                }
+                                Some((base, n))
+                            };
+                            if let Some(u) = urings()[ui].as_mut() {
+                                u.bufs[slot] = v;
+                            }
+                            done += 1;
+                        }
+                        if done == 0 {
+                            EFAULT
+                        } else {
+                            done
+                        }
+                    }
+                }
+            }
+        }
         4 => {
             // REGISTER_EVENTFD: arg names a u32 fd in our space.
             if !range_ok(arg, 4) {
@@ -74817,11 +76413,13 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 (arg as *mut u8).write(62); // last_op=62 (PIPE)
                 (arg as *mut u8).add(1).write(ops_len as u8); // ops_len
             }
-            // Supported-op bitmap, index == opcode: 44 of 0..=62.
+            // Supported-op bitmap, index == opcode: 60 of 0..=62
+            // (run-644; only URING_CMD 46, READ_MULTISHOT 49 and
+            // RECV_ZC 58 stay unsupported — buffer rings).
             let sup: [u8; 63] = [
-                1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-                1, 1, 0, 0, 0, 0, 1,
+                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+                1, 1, 0, 1, 1, 1, 1,
             ];
             for (i, s) in sup.iter().enumerate().take(ops_len) {
                 let f: u16 = if *s != 0 { 1 } else { 0 };
@@ -74832,7 +76430,7 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             }
             0
         }
-        0 | 1 | 2 | 3 | 6 | 9 | 10 => ENXIO_, // fixed tables n/a
+        9 | 10 => ENXIO_, // personality n/a
         _ => EINVAL,
     }
 }

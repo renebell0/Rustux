@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sentinel check: the C reference (wrappers.c) must track the in-tree
-# kernel dispatcher (kernel/src/user.rs). ~/linux-ref does not exist
-# on this machine, so the kernel source itself is the reference —
+# kernel dispatcher (kernel/src/user.rs), itself checked against
+# ~/linux-ref v7.4-rc3 io_uring/*.c prep functions —
 # each sentinel below is a distinctive line of a uring_run arm or of
 # the REGISTER_PROBE arm that this port transliterates. If the kernel
 # moves, the port must move with it.
@@ -17,9 +17,9 @@ while IFS= read -r line; do
   fi
 done <<'SENTINELS'
 11 => {
-TIMEOUT — the synchronous engine has no async wait
+TIMEOUT never runs inline: zero/expired fires -ETIME at once,
 12 => {
-TIMEOUT_REMOVE — nothing ever parks
+TIMEOUT_REMOVE — addr@16 is the user_data of the
 15 => {
 LINK_TIMEOUT — the linked op already completed
 21 => {
@@ -49,7 +49,7 @@ LINKAT — fd=old_dfd, addr=oldpath, off=newpath,
 55 => {
 FTRUNCATE — fd, off=new length
 last_op=62 (PIPE)
-Supported-op bitmap, index == opcode: 44 of 0..=62.
+Supported-op bitmap, index == opcode: 60 of 0..=62
 crate::syscall::sys_statx(
 crate::syscall::sys_openat2((fd as u32) as u64, addr, off as u64, len as u64)
 fd_epoll_ctl(fd as u64, len as u64, off as u64, addr)
@@ -63,6 +63,15 @@ crate::syscall::sys_linkat(
 fd_ftruncate(fd as u64, off as u64)
 sys_fadvise64(fd as u64, off as u64, len as u64, rwf as u64)
 sys_madvise(addr, len as u64, rwf as u64)
+READ_FIXED / WRITE_FIXED — addr must lie inside
+PROVIDE_BUFFERS — fd=nbufs, addr/len = the contiguous
+MSG_RING — fd names the TARGET ring, addr the command,
+SEND_ZC / SENDMSG_ZC — like SEND/SENDMSG plus the
+FUTEX_WAKE — fd=futex2 flags, addr=uaddr, off=nr,
+FIXED_FD_INSTALL — fd=fixed slot (FIXED_FILE flag
+FUTEX_WAIT — fd=futex2 flags, addr=uaddr, off=val,
+WAITID — len=idtype, fd=upid, off=infop, fidx=options.
+EPOLL_WAIT — fd=epfd (or fixed slot), addr=events,
 SENTINELS
 if [ "$fail" = 0 ]; then
   echo "iouring-ops sentinels all present in kernel/src/user.rs"
