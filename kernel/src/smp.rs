@@ -160,6 +160,11 @@ pub(crate) fn bkl_unlock() {
         return;
     }
     if *d == 1 {
+        // RCU: drain due callbacks while still holding the BKL
+        // (kfree is BKL-serialized), then report this CPU's
+        // quiescent state as it leaves its kernel epoch.
+        crate::rcu::drain_try();
+        crate::rcu::qs();
         *d = 0;
         BKL.store(BKL_FREE, Ordering::Release);
         bkl_maybe_sti();
@@ -184,6 +189,8 @@ pub(crate) fn bkl_release_all() -> usize {
     let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
     let saved = *d;
     if saved > 0 {
+        crate::rcu::drain_try();
+        crate::rcu::qs();
         *d = 0;
         BKL.store(BKL_FREE, Ordering::Release);
         bkl_maybe_sti();
@@ -431,6 +438,10 @@ extern "C" fn tbl_probe(_arg: u64) -> u64 {
 /// then offers the tick to kthread preemption; owns its own EOI on
 /// every path (the preempt path sends it before suspending).
 pub fn ap_timer_tick() {
+    // RCU quiescent state: the scheduling-clock analog
+    // (rcu_sched_clock_irq). Reader-counter gating in klib::rcu
+    // covers a kthread/work reader active across the tick.
+    crate::rcu::qs();
     let c = current_cpu() as usize;
     if c <= MAX_APS {
         AP_TICKS[c].fetch_add(1, Ordering::Relaxed);
@@ -579,6 +590,7 @@ pub fn queue_work(f: extern "C" fn(u64) -> u64, arg: u64) -> bool {
 /// may itself queue_work (the lock is free by then). current_cpu()
 /// picks the ring: APs drain their own, the BSP drains ring 0.
 pub fn work_drain() {
+    crate::rcu::qs();
     let c = current_cpu() as usize;
     if c >= WORK_SLOTS {
         return;

@@ -60,6 +60,7 @@ mod pci;
 mod pio;
 mod rand;
 mod rtc;
+mod rcu;
 mod runq;
 mod sound;
 mod smp;
@@ -2290,6 +2291,12 @@ pub(crate) fn rustux_main(
     // Placed before the leak-window baseline like dev_init: the AP
     // stacks are kernel-lifetime allocations, never freed.
     smp::start(&mut con);
+    // RCU wiring proof (APs online, so the grace period is a real
+    // cross-CPU QS round): kfree_rcu must not return frames while
+    // a reader is held, and must after synchronize_rcu.
+    let rcu_ok = rcu::selftest();
+    kprintln!(con, "rustux: rcu: call_rcu/kfree_rcu grace-period selftest {rcu_ok}");
+    assert!(rcu_ok);
     let before = kalloc::free_frames() + virtio::balloon_held();
     let objs0 = user::leakprobe_objs();
     let mut queued = 0u32;
@@ -2475,6 +2482,13 @@ pub(crate) fn rustux_main(
     // Enters the scheduler; returns when the last task has exited.
     user::launch();
     user::reap_all();
+    // Deferred RCU frees (VFile grow) must land before the frame
+    // accounting, or a still-pending grace period reads as a leak.
+    crate::smp::bkl_lock();
+    let rcu_barrier_ok = rcu::barrier();
+    crate::smp::bkl_unlock();
+    let (rcu_q, rcu_f, rcu_l, rcu_p, rcu_g) = rcu::stats();
+    kdirect!(con, "rustux: rcu: queued={rcu_q} fired={rcu_f} leaked={rcu_l} pending={rcu_p} gp_rounds={rcu_g} barrier={rcu_barrier_ok}");
     let after = kalloc::free_frames() + virtio::balloon_held();
     // End-of-run summary goes direct (kdirect!), not through the
     // printk ring: the CI boot job greps these exact lines, and the

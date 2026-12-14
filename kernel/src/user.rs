@@ -7096,7 +7096,7 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
 }
 
 /// Grow a VFile's buffer to at least `need` bytes — zeroed fresh
-/// region, old bytes copied, old buffer kfree'd. ENOSPC past the cap.
+/// region, old bytes copied, old buffer freed via kfree_rcu after publish.
 fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     const ENOSPC_: u64 = (-28i64) as u64;
     if need <= v.cap {
@@ -7150,15 +7150,22 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
         return ENOSPC_;
     }
     // SAFETY: fresh buffer owns ncap bytes; copy stays inside both.
+    let old = v.data;
     unsafe {
         core::ptr::write_bytes(p, 0, ncap);
-        if !v.data.is_null() {
-            core::ptr::copy_nonoverlapping(v.data, p, v.len);
-            kalloc::kfree(v.data);
+        if !old.is_null() {
+            core::ptr::copy_nonoverlapping(old, p, v.len);
         }
     }
+    // Publish the new buffer first, then defer the old buffer's
+    // free past an RCU grace period (checklist.rst ordering):
+    // a reader that loaded the old pointer before the publish is
+    // covered by its read section / its CPU's quiescent state.
     v.data = p;
     v.cap = ncap;
+    if !old.is_null() {
+        crate::rcu::kfree_rcu(old);
+    }
     0
 }
 
@@ -68665,6 +68672,9 @@ static TICK_SVC_POSTED: [core::sync::atomic::AtomicBool; crate::smp::WORK_SLOTS]
 /// Post the service suite to this cpu's work ring: the next BKL
 /// release drains it, capping the stall at ~one syscall.
 pub fn tick_svc_defer() {
+    // Contended tick: this CPU is in user/idle context while
+    // another holds the BKL — an RCU quiescent state.
+    crate::rcu::qs();
     let c = cpu::cpu_slot();
     if !TICK_SVC_POSTED[c].swap(true, core::sync::atomic::Ordering::AcqRel)
         && !crate::smp::queue_work_to(c as u32, tick_svc_deferred, 0)
@@ -68865,6 +68875,7 @@ pub fn stall_task_dump(idle_ticks: u64) {
 }
 
 pub fn tick(img: &mut UCtx) -> *const UCtx {
+    crate::rcu::qs();
     // Heartbeat every 5s: a frozen boot screen still tells us which
     // IRQs fire and which task was current — distinguishes "CPU dead"
     // from "IRQ storm starves userspace" without a serial port.
