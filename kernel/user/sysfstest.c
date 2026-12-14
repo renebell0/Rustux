@@ -21,7 +21,7 @@
 static int fails;
 static void check(int ok, const char *what) {
     if (!ok) {
-        printf("FAIL: %s\n", what);
+        dprintf(2, "FAIL: %s\n", what);
         fails++;
     }
 }
@@ -547,7 +547,7 @@ int main(void) {
     check(mount("sysfs", "/sys", "sysfs", 0, 0) < 0 && errno == EBUSY,
           "remount over /sys EBUSY");
 
-    if (fails) printf("sysfstest: %d FAILURES\n", fails);
-    else printf("sysfstest: all pass\n");
+    if (fails) dprintf(2, "sysfstest: %d FAILURES\n", fails);
+    else dprintf(2, "sysfstest: all pass\n");
     return fails;
 }
