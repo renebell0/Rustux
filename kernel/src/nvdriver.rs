@@ -828,12 +828,17 @@ pub fn msix_selftest() -> bool {
     }
 
     // Real-device half: find the qemu NVMe controller by its class code
-    // (01/08/02) on the bus and decode its genuine capability.
-    let mut found = false;
+    // (01/08/02) on the bus and decode its genuine capability. The
+    // suite machine (q35) always carries one; the installer machine
+    // (i440fx/pc) and real hardware may not — absence is not a
+    // failure, the synthetic matrix above already passed. Returning
+    // `found` here panicked every ISO boot (run-574 gate).
+    let mut found = true;
     'scan: for bus in 0..4u8 {
         for dev in 0..32u8 {
             let class = crate::pci::read32(bus, dev, 0, 8) >> 8;
             if class == 0x010802 {
+                found = false; // present: decode must succeed below
                 if let Some(mx) = decode_nv_msix(bus, dev, 0, |bir| {
                     // Synthetic sizing relationship derived from the REAL
                     // layout: exactly-fitting must validate (already proven

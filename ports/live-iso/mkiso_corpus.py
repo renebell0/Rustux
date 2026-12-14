@@ -176,7 +176,8 @@ def build(case: str) -> bytes:
     struct.pack_into("<H", hdr, 2, 1)
     cat[64:96] = hdr
     uefi_lba = BIOS_SECTOR if case == "uefi-rba-wrong" else ESP_SECTOR
-    cat[96:128] = _entry(True, 0, 0, 0xEF, 4, uefi_lba)
+    uefi_count = 0 if case == "uefi-count0" else 4
+    cat[96:128] = _entry(True, 0, 0, 0xEF, uefi_count, uefi_lba)
     img[CATALOG_SECTOR * SECTOR:(CATALOG_SECTOR + 1) * SECTOR] = cat
 
     # --- payload extents ---
@@ -193,7 +194,7 @@ def build(case: str) -> bytes:
 
 CASES = ["valid", "bad-checksum", "not-bootable", "uefi-rba-wrong",
          "missing-esp", "mbr-only", "gpt-bad-crc", "biosboot-mismatch",
-         "truncated"]
+         "truncated", "uefi-count0"]
 
 
 def main() -> int:
