@@ -2959,6 +2959,13 @@ fn lo_drain() {
     while let Some((l, tag)) = lo_pop(fr) {
         let l = l as usize;
         if l >= 14 {
+            // NET-ns (slice 3): a frame queued while the
+            // namespace's loopback was up must not deliver after
+            // it went down (another cpu may have run RTM_NEWLINK
+            // between queue and drain) — drop before tap/stats.
+            if !crate::user::net_lo_up(tag) {
+                continue;
+            }
             crate::user::pkt_tap(&fr[..l], 1, false);
             DEV_STATS[1][0].fetch_add(1, Ordering::Relaxed);
             DEV_STATS[1][1].fetch_add(l as u64, Ordering::Relaxed);
@@ -3006,6 +3013,14 @@ pub fn tcp_tx(
         flags, &[], payload,
     );
     if n == 0 {
+        return false;
+    }
+    // NET-ns (slice 3): loopback segments transmit only while
+    // the sender namespace's loopback is UP — this is the shared
+    // funnel for tcp_send, retransmits, FIN/RST and the
+    // window-update ACKs, so a down lo stops all of them before
+    // any counter or queueing. The wire path is unaffected.
+    if (dst_ip == our_ip() || dst_ip[0] == 127) && !crate::user::net_lo_up(txns) {
         return false;
     }
     if wnd != 1460 {
@@ -3515,8 +3530,12 @@ pub fn udp_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], sport: u16, dport: u16, payload
     let n = crate::net::build_udp4(&mut f, dst_mac, m, our_ip(), dst_ip, sport, dport, payload);
     // Loopback: queue for the deferred drain exactly like tcp_tx,
     // tagged with the sender's netns so demux stays per-namespace.
+    // NET-ns (slice 3): only while that namespace's loopback is UP.
     let our = our_ip();
     if n != 0 && (dst_ip == our || dst_ip[0] == 127) {
+        if !crate::user::net_lo_up(txns) {
+            return false;
+        }
         unsafe {
             let q = &mut *core::ptr::addr_of_mut!(LO_Q);
             let len = *core::ptr::addr_of!(LO_N);
