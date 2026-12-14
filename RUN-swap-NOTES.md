@@ -169,3 +169,51 @@ Lectura:
    (timeout 5400), log a ~/workspace/rustux-team/swap-gate-*.log.
 4. Con el DIAG: fix probado (máx 2 gates) o diagnóstico cerrado.
 5. Solo si gate verde: commit, bundle, PR draft, reportar.
+
+## Gate DIAG corrido 2026-12-14 (base 49907c8e) — VEREDICTO: contaminación
+- Rebase 871cff6d -> sobre 49907c8e (266 commits de main): conflictos
+  Makefile (unión, swaptest tras shmtest) + HANDOVER (ambas mitades);
+  resto limpio. Fix semántico del rebase: PROC_GFILES 19->20 (main
+  añadió una entrada, swap añade "swaps") — el primer build lo cazó
+  (E0308). lstest.S piso 110 sin cambio: simulación getdents da 132
+  registros en el prefijo de 4096 B con y sin swaptest (índice raíz
+  110, empuja uno fuera; conteo saturado idéntico).
+- Gate 1 (slot 1, TCG, 2 QEMU en paralelo): build rc=0, klib 403/403,
+  clippy rc=0 (209 warnings preexistentes; 1 en swap.rs: name_matches
+  muerta — se usa en el fix). make run: swaptest exit(2), 2 FAILs;
+  suite wedged en la cola tras pipetest4 (t=412 s guest, log
+  congelado, flake de base conocido) — QEMU matado con la superficie
+  ya leída, lock liberado.
+- DIAG: (a) SwapTotal=256 SwapFree=256 nr_swapcached=0; (b) 256/192/16
+  pswpout=16; (c) 256/256/0 pswpin=pswpout=32, swapoff r=0; (d)
+  256/224/8 pswpin=40 pswpout=52, swapoff r=-1 errno=16 (EBUSY).
+  Contabilidad propia EXACTA en (a)-(c): no es fuga de `used` ni bug
+  de render. pswpout 52 = 44 propias (16+16+4+4+4) + 8 ajenas:
+  pmtvtest hace process_madvise PAGEOUT de 8 páginas (0x8000) mientras
+  el dispositivo está activo y sale sin tocarlas; los slots quedan
+  hasta que su zombie se cosecha. Los 8 FAILs originales eran la
+  misma contaminación cayendo en la primera ventana (layout/timing
+  distintos); sobre 49907c8e cae solo en la segunda: 2 FAILs.
+- Fix (chico, semántica Linux verificada en linux-ref v7.4-rc3
+  mm/swapfile.c try_to_unuse): swapoff NO debe EBUSY con páginas
+  fuera; las swappea de vuelta. swap_unuse_all camina cada mm una
+  vez (dedupe pml4, compat + ventana usuario), entrada viva ->
+  hoja presente con flags de la VMA, entrada Exited -> se suelta con
+  el slot, un shootdown al final; ENOMEM si no puede asignar.
+  swaptest: DIAG retirado (test limpio), check EBUSY -> unuse +
+  patrón intacto, SwapFree exacto con poll acotado (slots ajenos
+  drenan al cosecharse el dueño). Commit 18591e64.
+- Gate 2 (fix): pendiente de slot al escribir esto.
+- Gate 2 CORRIDO 2026-12-14 (slot 2, HEAD 18591e64, base 49907c8e):
+  build rc=0, klib 403/403, clippy rc=0 (208 warnings, todos
+  preexistentes fuera del diff), swaptest 0 FAILs exit(0) — incluido
+  "swapoff with pages out unuses them" + patrón intacto — y lstest
+  exit(0). Cola de suite wedged otra vez (bash Stopped tras
+  pipetest3/4 + surgeontest exit(2), task-dump idle t=438 s guest):
+  flake de base conocido, superficie leída, sin boot PASS ni línea
+  de frames. Residuales: familias base/timing (xat2test secret x3,
+  pidfdtest, sigtimedwait/signalfd, capstest/idmaptest Cap*, baltest
+  spread, pidns5test, iotest/pkttest wake), ninguno en swap.
+  Veredicto: LISTO PARA PR (bundle + borrador), con el wedge y la
+  falta de boot PASS declarados; el boot job de CI es la prueba
+  restante.

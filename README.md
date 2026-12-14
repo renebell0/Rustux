@@ -223,7 +223,7 @@ writes back yet; the JBD2 journal motor itself exists
 (`kernel/src/jbd2.rs`: transactions, commit, recovery, verified
 against Linux's own `e2fsck`/`debugfs`) but is not yet wired to the
 ext2 writer, the VFS or any syscall), mount/user namespaces, cgroups, capabilities,
-io_uring, USB, a GPU stack beyond the GOP framebuffer, and swap. Those
+io_uring, USB, and a GPU stack beyond the GOP framebuffer. Those
 are structural rungs, not syscalls — they are where the work goes next.
 
 ## A second personality: native Windows `.exe`, no Wine
