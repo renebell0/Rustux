@@ -6231,10 +6231,8 @@ fn cg_fill(node: u8, file: u8, s: &mut klib::seqbuf::SeqBuf) {
                 if !og.alive {
                     continue;
                 }
-                if i as u8 == node || cg_is_desc(i as u8, node) {
-                    if cg_has_pids(i as u8) {
-                        npids += 1;
-                    }
+                if (i as u8 == node || cg_is_desc(i as u8, node)) && cg_has_pids(i as u8) {
+                    npids += 1;
                 }
             }
             s.printf(
@@ -6523,7 +6521,7 @@ fn cg_mkdir(parent: u8, name: &[u8]) -> u64 {
     // An interface-file name would be shadowed by the file itself
     // and unreachable as a directory — fail closed (documented
     // divergence from upstream, which permits the collision).
-    if CGF_NAMES.iter().any(|n| *n == name) {
+    if CGF_NAMES.contains(&name) {
         return EEXIST;
     }
     if cg_child_named(parent, name).is_some() {
