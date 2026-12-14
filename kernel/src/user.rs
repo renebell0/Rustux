@@ -4226,6 +4226,14 @@ pub struct Task {
     dl_throttled: bool,
     dl_replenish_at: u64,
     dl_blocked_seen: bool,
+    /// Last dl_service stamp (ns) for elapsed-time accounting:
+    /// service charges a current DL task the interval since the
+    /// previous stamp. Tick-only charging is not enough — a tick
+    /// that loses the BKL neither charges nor preempts, so a
+    /// spinner could run uncharged through contended ticks
+    /// (gate-caught: dltest throttle/overrun). Service runs on
+    /// every pick and tick-service under the BKL, on any cpu.
+    dl_last_ns: u64,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -7585,6 +7593,7 @@ fn dl_clear_live(t: &mut Task) {
     t.dl_throttled = false;
     t.dl_replenish_at = 0;
     t.dl_blocked_seen = false;
+    t.dl_last_ns = 0;
 }
 
 /// CBS service, run from tick_services and at the head of
@@ -7598,12 +7607,52 @@ fn dl_clear_live(t: &mut Task) {
 /// exhaustion or at the next activation, not mid-instance).
 fn dl_service() {
     let now = dl_now_ns();
+    // SIGXCPU pends collected during the scan, delivered after
+    // it (pend_one re-walks the table; do not call it mid-scan).
+    let mut xcpu = [0u64; 8];
+    let mut nxcpu = 0usize;
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    for s in tasks.iter_mut() {
+    for (i, s) in tasks.iter_mut().enumerate() {
         let Some(t) = s.as_mut() else { continue };
         if !t.dl_admitted || t.state == TaskState::Exited {
             continue;
         }
+        // Elapsed accounting (update_curr_dl): a DL task current
+        // on some cpu since the last stamp is charged the whole
+        // interval, whatever frame it ran in. The stamp moves
+        // every service for every admitted task, so blocked,
+        // throttled or queued intervals are never charged.
+        let is_cur = unsafe { (*core::ptr::addr_of!(CUR_I)).contains(&i) };
+        if is_cur
+            && !t.dl_throttled
+            && t.state == TaskState::Runnable
+            && t.dl_abs_deadline != 0
+            && t.dl_last_ns != 0
+            && now > t.dl_last_ns
+        {
+            t.dl_runtime_left -= (now - t.dl_last_ns) as i64;
+            if t.dl_runtime_left <= 0 {
+                t.dl_throttled = true;
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    t.dl_abs_deadline,
+                    t.dl_deadline,
+                    t.dl_period,
+                );
+                if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                    let mut e = dl_ent_of(t);
+                    if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                        dl_ent_store(t, &e);
+                        t.dl_replenish_at = 0;
+                    }
+                } else if t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0
+                    && nxcpu < xcpu.len()
+                {
+                    xcpu[nxcpu] = t.pid;
+                    nxcpu += 1;
+                }
+            }
+        }
+        t.dl_last_ns = now;
         if t.state == TaskState::Blocked {
             t.dl_blocked_seen = true;
         }
@@ -7644,6 +7693,16 @@ fn dl_service() {
             dl_ent_store(t, &e);
         }
     }
+    if nxcpu > 0 {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for s in tasks.iter_mut() {
+            if let Some(t) = s.as_mut() {
+                if xcpu[..nxcpu].contains(&t.pid) && t.state != TaskState::Exited {
+                    let _ = pend_one(t, SIGXCPU_, SIGSRC_NONE);
+                }
+            }
+        }
+    }
 }
 
 /// EDF pick for this cpu: the eligible DL task with the earliest
@@ -7679,51 +7738,10 @@ fn dl_pick_edf(cpu: usize) -> Option<usize> {
     best
 }
 
-/// update_curr_dl at tick granularity: charge the current task
-/// one tick; on runtime exhaustion throttle it until
-/// dl_next_period and, with SCHED_FLAG_DL_OVERRUN, pend SIGXCPU
-/// (upstream dl_overrun). A replenishment instant already in
-/// the past replenishes immediately instead of throttling
-/// (upstream start_dl_timer failure path). Called from tick()
-/// and ap_tick() under the BKL, before signal delivery + pick,
-/// so the throttle and the signal land in the same tick.
-fn dl_charge_cur() {
-    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    if cur == usize::MAX {
-        return;
-    }
-    let now = dl_now_ns();
-    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
-    let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
-        return;
-    };
-    if !t.dl_admitted || t.dl_throttled || t.state != TaskState::Runnable {
-        return;
-    }
-    if t.dl_abs_deadline == 0 {
-        let mut e = dl_ent_of(t);
-        klib::dl_math::dl_replenish_new_period(&mut e, now);
-        dl_ent_store(t, &e);
-    }
-    t.dl_runtime_left -= DL_TICK_NS as i64;
-    if t.dl_runtime_left > 0 {
-        return;
-    }
-    t.dl_throttled = true;
-    t.dl_replenish_at =
-        klib::dl_math::dl_next_period(t.dl_abs_deadline, t.dl_deadline, t.dl_period);
-    if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
-        let mut e = dl_ent_of(t);
-        if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
-            dl_ent_store(t, &e);
-            t.dl_replenish_at = 0;
-        }
-        return;
-    }
-    if t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0 {
-        let _ = pend_one(t, SIGXCPU_, SIGSRC_NONE);
-    }
-}
+// update_curr_dl accounting lives in dl_service (elapsed-time
+// charge of the current task), not in the tick: a tick that
+// loses the BKL neither charges nor preempts, so tick-only
+// accounting let a DL spinner run uncharged under contention.
 /// A non-leader thread exited — its slot waits for the sweep; the
 /// exit path must not free the kstack/cr3 it still runs on.
 static mut DEAD_THREADS: bool = false;
@@ -13121,6 +13139,7 @@ fn load(img: &[u8]) -> Option<Task> {
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_last_ns: 0,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -32435,6 +32454,7 @@ pub fn nt_thread_create(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -68858,7 +68878,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
-    dl_charge_cur();
+    dl_service();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -69287,9 +69307,6 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     t.stime += 1;
                 }
             }
-            // Kernel time counts against a DL budget too
-            // (update_curr_dl charges syscall execution).
-            dl_charge_cur();
         }
         return img;
     }
@@ -69303,7 +69320,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
-    dl_charge_cur();
+    dl_service();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         // Nothing else runnable: if cur survived delivery it's the
@@ -69899,6 +69916,7 @@ pub fn fork(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -70410,6 +70428,7 @@ fn clone_vm(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_last_ns: 0,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).

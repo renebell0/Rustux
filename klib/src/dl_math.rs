@@ -208,9 +208,7 @@ pub fn dl_replenish_forward(e: &mut DlEnt, now: u64) -> i32 {
         // result; the loop count is unbounded for a tiny
         // dl_runtime against a tick-sized overrun).
         let need = ((-e.runtime) as u64) / e.dl_runtime + 1;
-        e.deadline = e
-            .deadline
-            .wrapping_add(need.wrapping_mul(e.dl_period));
+        e.deadline = e.deadline.wrapping_add(need.wrapping_mul(e.dl_period));
         e.runtime = e
             .runtime
             .wrapping_add(need.wrapping_mul(e.dl_runtime) as i64);
@@ -478,21 +476,49 @@ mod tests {
         let now = 1_000_000_000u64;
         // Constrained 10/20/100, deadline 10ms past, next period
         // 70ms ahead: throttled, positive runtime discarded.
-        let mut e = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now - 10 * MS);
+        let mut e = mk_ent(
+            10 * MS,
+            20 * MS,
+            100 * MS,
+            now,
+            (5 * MS) as i64,
+            now - 10 * MS,
+        );
         assert!(dl_constrained_throttle(&mut e, now));
         assert!(e.throttled);
         assert_eq!(e.runtime, 0);
         // Deadline still ahead: no throttle, state untouched.
-        let mut e2 = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now + 10 * MS);
+        let mut e2 = mk_ent(
+            10 * MS,
+            20 * MS,
+            100 * MS,
+            now,
+            (5 * MS) as i64,
+            now + 10 * MS,
+        );
         assert!(!dl_constrained_throttle(&mut e2, now));
         assert_eq!(e2.runtime, (5 * MS) as i64);
         // Past the next period too: no throttle (update_dl_entity
         // replenishes a fresh period instead).
-        let mut e3 = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now - 90 * MS);
+        let mut e3 = mk_ent(
+            10 * MS,
+            20 * MS,
+            100 * MS,
+            now,
+            (5 * MS) as i64,
+            now - 90 * MS,
+        );
         assert!(!dl_constrained_throttle(&mut e3, now));
         // Implicit deadline == period: next period == deadline, so
         // the window is empty and it never throttles here.
-        let mut e4 = mk_ent(10 * MS, 100 * MS, 100 * MS, now, (5 * MS) as i64, now - 10 * MS);
+        let mut e4 = mk_ent(
+            10 * MS,
+            100 * MS,
+            100 * MS,
+            now,
+            (5 * MS) as i64,
+            now - 10 * MS,
+        );
         assert!(!dl_constrained_throttle(&mut e4, now));
     }
 
