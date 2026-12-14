@@ -13461,6 +13461,137 @@ pub fn try_swap_fault(va: u64, _err: u64) -> bool {
     true
 }
 
+/// swapoff's try_to_unuse (mm/swapfile.c): bring every swapped page
+/// in the system back into RAM so the device can deactivate —
+/// Linux never EBUSYs swapoff for pages still out, it swaps them
+/// in (the old EBUSY here made swapoff fail on FOREIGN pages: any
+/// task that MADV_PAGEOUTs while the device is active — pmtvtest's
+/// 8 process_madvise pages, measured — blocked the owner's swapoff
+/// until its zombie was reaped). Walks every task's page tables
+/// once per mm (CLONE_VM siblings share a pml4); a live task's
+/// entry becomes a present leaf with its VMA protections, an
+/// Exited task's entry is dropped with its slot (the mm is dying,
+/// nobody faults it again — Linux frees it in exit_mm). Fork-shared
+/// slots survive until their last PTE is unusued, exactly like
+/// swap-in. False when a frame allocation fails mid-walk: the
+/// entries already unusued stay in, the device stays active, and
+/// the caller answers ENOMEM like Linux. Runs under the BKL; one
+/// shootdown at the end covers every AP's stale non-present entry.
+fn swap_unuse_all() -> bool {
+    fn unuse_leaf(t: &Task, va: u64, ent: u64) -> bool {
+        let e = rd64(ent);
+        if !crate::swap::is_swap_entry(e) {
+            return true;
+        }
+        let slot = crate::swap::entry_slot(e);
+        if t.state == TaskState::Exited {
+            wr64(ent, 0);
+            crate::swap::slot_free(slot);
+            return true;
+        }
+        let src = crate::swap::slot_frame(slot);
+        if src == 0 {
+            wr64(ent, 0);
+            return true;
+        }
+        let fl = match range_flags_at(t, va) {
+            Some(fl) if fl & RNG_RES == 0 => prot_leaf(fl as u64),
+            _ => PRESENT | USER,
+        };
+        let Some(f) = kalloc::alloc_frame() else {
+            return false;
+        };
+        // SAFETY: both frames are owned, physmap-reachable, 4 KiB.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                crate::mm::pmap(src) as *const u8,
+                crate::mm::pmap(f) as *mut u8,
+                PAGE as usize,
+            )
+        };
+        wr64(ent, f | fl | PRESENT);
+        crate::swap::slot_free(slot);
+        crate::swap::count_swapin();
+        true
+    }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut seen = [0u64; MAX_TASKS];
+    let mut nseen = 0usize;
+    let mut ok = true;
+    let mut touched = false;
+    for t in tasks.iter_mut().flatten() {
+        if t.pml4 == 0 || seen[..nseen].contains(&t.pml4) {
+            continue;
+        }
+        seen[nseen] = t.pml4;
+        nseen += 1;
+        // Compat private PDPT under slot 0 (same walk discipline as
+        // free_user_mappings: only USER-marked tables are ours).
+        if t.is_compat {
+            let e0 = rd64(t.pml4);
+            if e0 & USER != 0 {
+                let pdpt = e0 & PHYS_MASK;
+                for j in 0..512u64 {
+                    let de = rd64(pdpt + 8 * j);
+                    if de & USER == 0 {
+                        continue;
+                    }
+                    let pd = de & PHYS_MASK;
+                    for k in 0..512u64 {
+                        let te = rd64(pd + 8 * k);
+                        if te & (PRESENT | USER) != (PRESENT | USER) || te & (1 << 7) != 0 {
+                            continue;
+                        }
+                        let pt = te & PHYS_MASK;
+                        for l in 0..512u64 {
+                            let va = (j << 30) | (k << 21) | (l << 12);
+                            let ent = pt + 8 * l;
+                            if crate::swap::is_swap_entry(rd64(ent)) {
+                                touched = true;
+                                ok &= unuse_leaf(t, va, ent);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 128..256u64 {
+            let e = rd64(t.pml4 + 8 * i);
+            if e & PRESENT == 0 {
+                continue;
+            }
+            let pdpt = e & PHYS_MASK;
+            for j in 0..512u64 {
+                let de = rd64(pdpt + 8 * j);
+                if de & PRESENT == 0 {
+                    continue;
+                }
+                let pd = de & PHYS_MASK;
+                for k in 0..512u64 {
+                    let te = rd64(pd + 8 * k);
+                    if te & PRESENT == 0 || te & (1 << 7) != 0 {
+                        continue;
+                    }
+                    let pt = te & PHYS_MASK;
+                    for l in 0..512u64 {
+                        let va = (i << 39) | (j << 30) | (k << 21) | (l << 12);
+                        let ent = pt + 8 * l;
+                        if crate::swap::is_swap_entry(rd64(ent)) {
+                            touched = true;
+                            ok &= unuse_leaf(t, va, ent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if touched {
+        flush_tlb();
+        crate::smp::shootdown_all();
+    }
+    ok
+}
+
 /// Append a range entry; false when the table is full — callers
 /// pre-check capacity before mutating page tables so ops stay atomic.
 fn range_add(t: &mut Task, lo: u64, hi: u64, fl: u8) -> bool {
@@ -19050,10 +19181,11 @@ pub fn sys_swapon(path: u64, flags: u64) -> u64 {
 }
 
 /// swapoff(path): deactivate the swap device at `path`. EINVAL when
-/// no such device is active; EBUSY while any slot still holds a
-/// page — the caller swaps the pages back in (touch them), unmaps
-/// them, or discards them (MADV_DONTNEED) first, like Linux.
+/// no such device is active. Pages still out are swapped back in
+/// first (try_to_unuse, like Linux — never EBUSY for foreign pages);
+/// ENOMEM when unuse cannot allocate a frame, device stays active.
 pub fn sys_swapoff(path: u64) -> u64 {
+    const ENOMEM_: u64 = (-12i64) as u64;
     let mut name = [0u8; 257];
     let n = match user_path(path, &mut name) {
         Ok(n) => n,
@@ -19061,6 +19193,12 @@ pub fn sys_swapoff(path: u64) -> u64 {
     };
     if n == 0 {
         return ENOENT;
+    }
+    if !crate::swap::name_matches(&name[..n]) {
+        return EINVAL;
+    }
+    if !swap_unuse_all() {
+        return ENOMEM_;
     }
     match crate::swap::deactivate(&name[..n]) {
         Ok(()) => 0,

@@ -178,9 +178,9 @@ pub fn activate(name: &[u8], total_slots: u32, priority: i32) -> Result<(), u64>
 }
 
 /// Deactivate the device named `name`. EINVAL when no such device
-/// is active; EBUSY while any slot still holds a page (Linux's
-/// swapoff contract — the caller must swap the pages back in, or
-/// unmap/discard them, first).
+/// is active; EBUSY while any slot still holds a page — the caller
+/// (sys_swapoff) runs try_to_unuse first, so EBUSY here means an
+/// entry the unuse walk could not reach, never a normal state.
 pub fn deactivate(name: &[u8]) -> Result<(), u64> {
     const EINVAL: u64 = (-22i64) as u64;
     const EBUSY: u64 = (-16i64) as u64;
