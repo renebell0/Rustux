@@ -189,7 +189,10 @@ int main(void) {
         check(sys_setns(pfd, 0) == -1 && errno == EINVAL,
               "pidfd setns flags=0 EINVAL");
         errno = 0;
-        check(sys_setns(pfd, CLONE_NEWUTS | CLONE_NEWCGROUP) == -1
+        check(sys_setns(pfd, CLONE_NEWUTS | CLONE_NEWCGROUP) == 0,
+              "pidfd setns UTS|CGROUP ok (run-614)");
+        errno = 0;
+        check(sys_setns(pfd, CLONE_NEWUTS | 0x80) == -1
               && errno == EINVAL,
               "pidfd unimplemented kind bit EINVAL");
         errno = 0;
