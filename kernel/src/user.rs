@@ -21779,11 +21779,11 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 return EINVAL;
             }
             if req.modes_ptr != 0 && req.count_modes > 0 {
-                if !range_ok_w(req.modes_ptr, 72) {
+                if !range_ok_w(req.modes_ptr, 68) {
                     return EFAULT;
                 }
                 let mode = crate::kms::connector_mode();
-                // SAFETY: validated 72-byte user window.
+                // SAFETY: validated 68-byte user window (sizeof ModeInfo).
                 unsafe { core::ptr::write_unaligned(req.modes_ptr as *mut dm::ModeInfo, mode) };
             }
             if req.encoders_ptr != 0 && req.count_encoders > 0 {
@@ -38667,7 +38667,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // "%3u %s\n" rows per registered major, "Block
                 // devices:" likewise. The table mirrors exactly the
                 // driver families the /dev mint registers — majors
-                // with no implementation (vcs/drm/…) stay out.
+                // with no implementation (vcs/…) stay out. run-577
+                // registers 226 drm (the KMS card0 mint).
                 s.puts(
                     b"Character devices:\n\
                       \x20\x201 mem\n\
@@ -38679,6 +38680,7 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                       \x2029 fb\n\
                       128 ptm\n\
                       136 pts\n\
+                      226 drm\n\
                       229 hvc\n\
                       243 nvme\n\
                       \n\
