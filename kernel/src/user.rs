@@ -7648,14 +7648,15 @@ fn dl_service() {
                     // repeat every service gap (gate-caught:
                     // 5% DL task at 68% of an OTHER spinner).
                     // Park it for the debt instead: overrun
-                    // periods x period, capped, so long-run
+                    // periods x period (capped at 4, so a huge
+                    // service gap cannot starve it for seconds), so long-run
                     // bandwidth stays runtime/period. The forward
                     // replenishment at wake carries the negative
                     // runtime exactly as upstream does.
                     let debt = ((-t.dl_runtime_left) as u64)
                         .checked_div(t.dl_runtime)
                         .unwrap_or(0)
-                        .min(300);
+                        .min(4);
                     if debt == 0 {
                         let mut e = dl_ent_of(t);
                         if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
