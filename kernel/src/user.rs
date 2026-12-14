@@ -38561,7 +38561,11 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 s.puts(
                     b"IP address       HW type     Flags       HW address            Mask     Device\n",
                 );
-                if let Some(mac) = crate::e1000::gw_mac() {
+                // Per-netns (slice 3): the gateway neighbour lives
+                // on root's eth0 — a non-root namespace sees the
+                // header only, like dev/route hide eth0 there.
+                if net_cur() == 0 {
+                    if let Some(mac) = crate::e1000::gw_mac() {
                     let gw = crate::e1000::gw_ip();
                     if gw != [0; 4] {
                         let mut ipb = [0u8; 24];
@@ -38603,6 +38607,7 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                                 klib::fmt::Arg::S(b"eth0"),
                             ],
                         );
+                    }
                     }
                 }
             }
@@ -39083,7 +39088,10 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // IP_IN_OCTETS, OutOctets <- IP_OUT_OCTETS,
                 // InCsumErrors <- IP_CSUM_BAD. Everything else is
                 // unmodelled and stays honest 0, same discipline
-                // as the snmp arm.
+                // as the snmp arm. The live counters are
+                // device-level aggregates, not per-netns (upstream
+                // keeps them per-netns) — the same documented
+                // divergence as the snmp MIB aggregates.
                 use core::sync::atomic::Ordering::Relaxed;
                 let g = |a: &core::sync::atomic::AtomicU64| a.load(Relaxed);
                 netstat_sec(
