@@ -1,8 +1,12 @@
-# Ring 0 Surgeon — kernel self-recovery (concept, planned)
+# Ring 0 Surgeon — kernel self-recovery
 
-Status: **concept** — not yet scheduled as a rung. This doc is the
-design brief; it references external work we are adapting the *idea*
-from, not the code.
+Status: **Phase A complete as of run-607** (fault-context capture,
+CrashRecord v2, counters at `/proc/sys/kernel/surgeon`; triage/
+decode/KILL_TASK/SKIP/PATCH and the `/dev/surgeon` verdict channel
+landed in runs 88–90 and the cross-site fuzz harness after them).
+Phases B–D below remain the design brief for what is still pending;
+it references external work we are adapting the *idea* from, not
+the code.
 
 Inspired by **Ring -1 Kernel Surgeon**
 ([llm.asm/04-ring1-kernel-surgeon](https://github.com/alesha-pro/llm.asm/tree/main/04-ring1-kernel-surgeon),
