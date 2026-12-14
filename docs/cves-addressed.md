@@ -868,6 +868,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2025-38528 | run-642 follow-up | both still safe/N/A by construction (run-642 row): bounded Out writes, no 50-byte caller buffer, no RxRPC, no BPF bprintf path; invalid conversions now stop silently exactly like… |
+| CVE-2025-38528 | run-642 follow-up | both still safe/N/A by construction (run-642 row): bounded Out writes, no 50-byte caller buffer, no RxRPC, no BPF bprintf path; invalid conversions now stop silently exactly like… |
 | CVE-2025-38549 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-38550 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2025-38550 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -1124,6 +1126,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2026-31630 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
+| CVE-2026-31630 | run-642 follow-up | both still safe/N/A by construction (run-642 row): bounded Out writes, no 50-byte caller buffer, no RxRPC, no BPF bprintf path; invalid conversions now stop silently exactly like… |
+| CVE-2026-31630 | run-642 follow-up | both still safe/N/A by construction (run-642 row): bounded Out writes, no 50-byte caller buffer, no RxRPC, no BPF bprintf path; invalid conversions now stop silently exactly like… |
 | CVE-2026-31665 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-31665 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-31667 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
