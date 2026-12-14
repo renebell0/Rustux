@@ -4226,6 +4226,10 @@ pub struct Task {
     dl_throttled: bool,
     dl_replenish_at: u64,
     dl_blocked_seen: bool,
+    /// Parked by DL yield waiting for replenishment: service
+    /// wakes it when the replenishment fires (a Blocked task
+    /// is otherwise only woken by its wait channel).
+    dl_parked: bool,
     /// Last dl_service stamp (ns) for elapsed-time accounting:
     /// service charges a current DL task the interval since the
     /// previous stamp. Tick-only charging is not enough — a tick
@@ -7687,6 +7691,14 @@ fn dl_service() {
                 if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
                     dl_ent_store(t, &e);
                     t.dl_replenish_at = 0;
+                    if t.dl_parked && t.state == TaskState::Blocked {
+                        // Replenishment is the activation: wake
+                        // the yield-parked task, no CBS wakeup
+                        // rule on top of the fresh runtime.
+                        t.state = TaskState::Runnable;
+                        t.dl_parked = false;
+                        t.dl_blocked_seen = false;
+                    }
                 }
             }
             continue;
@@ -13164,6 +13176,7 @@ fn load(img: &[u8]) -> Option<Task> {
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_parked: false,
         dl_last_ns: 0,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
@@ -24169,6 +24182,9 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
     if dl_yielded {
         // Nothing else to run and we are throttled: park until
         // the replenishment (or another wake) makes a pick.
+        if let Some(t) = cur_mut() {
+            t.dl_parked = true;
+        }
         block_switch()
     }
     if klib::mig::must_park(mask, cpu::cpu_slot() as u32) {
@@ -32479,6 +32495,7 @@ pub fn nt_thread_create(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_parked: false,
         dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
@@ -69941,6 +69958,7 @@ pub fn fork(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_parked: false,
         dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
@@ -70453,6 +70471,7 @@ fn clone_vm(
         dl_throttled: false,
         dl_replenish_at: 0,
         dl_blocked_seen: false,
+        dl_parked: false,
         dl_last_ns: 0,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —

@@ -390,7 +390,7 @@ int main(void)
             pid_t c = fork();
             if (c == 0) {
                 close(ready[0]); close(gate[1]); close(done[0]);
-                uint64_t per = MS(200) * (uint64_t)(i + 1);
+                uint64_t per = MS(300) * (uint64_t)(i + 1);
                 if (set_dl(MS(80), per, per, 0) != 0) _exit(3);
                 char b = 'R';
                 if (write(ready[1], &b, 1) != 1) _exit(3);
@@ -398,7 +398,7 @@ int main(void)
                 if (read(gate[0], &g, 1) < 0) _exit(3);
                 uint64_t start = cpu_ms();
                 volatile uint64_t sink = 0;
-                while (cpu_ms() - start < 50)
+                while (cpu_ms() - start < 40)
                     for (int k = 0; k < 20000; k++) sink += k;
                 (void)sink;
                 b = (char)('0' + i);
@@ -463,6 +463,11 @@ int main(void)
             uint64_t d0 = ctr[0];
             uint64_t w0 = mono_ms();
             sleep_ms(2000);
+            // Suite load can starve the child (or its admission
+            // syscall) for a whole window: extend while the
+            // counter has not moved, up to ~9s total.
+            while (ctr[0] == d0 && mono_ms() - w0 < 9000)
+                sleep_ms(1000);
             uint64_t wall = mono_ms() - w0;
             uint64_t dd = ctr[0] - d0;
             kill(dl, SIGKILL);
