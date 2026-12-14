@@ -26,6 +26,7 @@ EXPECT = {
     "gpt-bad-crc": 1,
     "biosboot-mismatch": 1,
     "truncated": 1,
+    "uefi-count0": 0,  # xorriso writes 0 for ESPs over 32 MiB
 }
 
 

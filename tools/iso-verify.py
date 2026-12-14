@@ -218,7 +218,13 @@ def main() -> int:
                 results.append(("FAIL", f"platform 0x{plat:02x}: bootable "
                                 f"entry uses emulated media {media}"))
                 continue
-            if count == 0:
+            if count == 0 and plat != 0xEF:
+                # The sector-count field is u16 in 512-byte units, so
+                # an ESP over 32 MiB cannot be expressed; xorriso
+                # writes 0 for the UEFI entry and firmware sizes the
+                # ESP from its FAT BPB instead (verified: the real
+                # 192 MiB esp-iso.img boots in OVMF, run-574 gate).
+                # A zero count on the BIOS entry is still a defect.
                 results.append(("FAIL", f"platform 0x{plat:02x}: bootable "
                                 "entry with sector count 0"))
             if lba * SECTOR >= len(img):
