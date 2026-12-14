@@ -3246,8 +3246,10 @@ pub fn scattered_stage_selftest() -> bool {
 pub fn bigfw_transport_selftest() -> bool {
     use nv_rs_core::gpu::gsp_boot::PageRun;
     let mut ok = true;
+    // Suite-initrd fixture only, like gsp-test.bin: absent on the
+    // live/install initrd, where it must not panic the boot.
     let Some(blob) = firmware_load(b"nvidia/ga102/gsp-big.bin") else {
-        return false;
+        return true;
     };
     const SIZE: usize = 5 << 20;
     ok = ok && blob.len() == SIZE;
