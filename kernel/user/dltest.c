@@ -476,18 +476,22 @@ int main(void)
         if (c == 0) {
             close(pfd[0]);
             if (set_dl(MS(20), MS(50), MS(500), 0) != 0) _exit(3);
-            char b = 'R';
-            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            // Child-side timestamps: the parent can be starved
+            // by the suite and read both bytes late, which
+            // would fake a short delay (gate-caught: 10ms).
+            uint64_t t = mono_ms();
+            if (write(pfd[1], &t, sizeof t) != (ssize_t)sizeof t)
+                _exit(3);
             sleep_ms(200);
-            b = 'D';
-            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            t = mono_ms();
+            if (write(pfd[1], &t, sizeof t) != (ssize_t)sizeof t)
+                _exit(3);
             _exit(0);
         }
         close(pfd[1]);
-        char b = 0;
         uint64_t t0 = 0, t1 = 0;
-        if (read(pfd[0], &b, 1) == 1) t0 = mono_ms();
-        if (read(pfd[0], &b, 1) == 1) t1 = mono_ms();
+        if (read(pfd[0], &t0, sizeof t0) != (ssize_t)sizeof t0) t0 = 0;
+        if (read(pfd[0], &t1, sizeof t1) != (ssize_t)sizeof t1) t1 = 0;
         close(pfd[0]);
         while (waitpid(-1, NULL, 0) > 0) { }
         printf("dltest: constrained wakeup delay %llums\n",

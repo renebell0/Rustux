@@ -7639,12 +7639,36 @@ fn dl_service() {
                     t.dl_period,
                 );
                 if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
-                    let mut e = dl_ent_of(t);
-                    if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
-                        dl_ent_store(t, &e);
-                        t.dl_replenish_at = 0;
+                    // The replenishment instant already passed:
+                    // upstream's hrtimer would have throttled at
+                    // runtime expiry, so a large negative runtime
+                    // here means service granularity let the task
+                    // overrun whole periods. Forward replenishment
+                    // alone would unthrottle it immediately and
+                    // repeat every service gap (gate-caught:
+                    // 5% DL task at 68% of an OTHER spinner).
+                    // Park it for the debt instead: overrun
+                    // periods x period, capped, so long-run
+                    // bandwidth stays runtime/period. The forward
+                    // replenishment at wake carries the negative
+                    // runtime exactly as upstream does.
+                    let debt = ((-t.dl_runtime_left) as u64)
+                        .checked_div(t.dl_runtime)
+                        .unwrap_or(0)
+                        .min(300);
+                    if debt == 0 {
+                        let mut e = dl_ent_of(t);
+                        if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                            dl_ent_store(t, &e);
+                            t.dl_replenish_at = 0;
+                        }
+                    } else {
+                        t.dl_replenish_at =
+                            now.saturating_add(debt.saturating_mul(t.dl_period));
                     }
-                } else if t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0
+                }
+                if t.dl_throttled
+                    && t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0
                     && nxcpu < xcpu.len()
                 {
                     xcpu[nxcpu] = t.pid;
