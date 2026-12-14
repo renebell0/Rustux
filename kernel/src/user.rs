@@ -42680,6 +42680,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                         10 => i,
                         // input core — evdev event nodes.
                         13 => i,
+                        // /dev/dri/card0 — DRM/KMS modesetting
+                        // (run-577): only minor 0, and only while
+                        // the GOP scanout is bound; a crafted node
+                        // on another minor is ENXIO like a driver
+                        // with no such device.
+                        226 if v.rdev & 0xff == 0 && crate::kms::ready() => i,
+                        226 => return ENXIO,
                         _ => return ENODEV,
                     }
                 }
