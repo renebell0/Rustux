@@ -339,8 +339,12 @@ int main(void) {
         rq.size = sizeof(rq);
         rq.mnt_id = ~0ULL;     // LSMT_ROOT
         long n = syscall(458, &rq, kids, 8, 0);
-        check(n == 3 && kids[0] == 2 && kids[1] == 3 && kids[2] == 4,
+        // The suite runs tests concurrently in one mount ns, so
+        // other tests' mounts may also list under root: assert
+        // the three seeds lead, not an exact count.
+        check(n >= 3 && kids[0] == 2 && kids[1] == 3 && kids[2] == 4,
               "listmount root children = proc+dev+sys");
+        long base_n = n;
         rq.mnt_id = 0xdead;
         errno = 0;
         check(syscall(458, &rq, kids, 8, 0) < 0 && errno == ENOENT,
@@ -354,13 +358,14 @@ int main(void) {
         check(mount("s", "/t_sm", "tmpfs", 0, 0) == 0,
               "mount for listmount");
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 4 && kids[3] > 4,
+        check(n == base_n + 1 && kids[n - 1] > 4,
               "listmount sees new minted mount");
-        unsigned long long newid = kids[3];
+        unsigned long long newid = kids[n - 1];
         // paginate: last id resumes after it
         rq.param = kids[0];
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 3 && kids[0] == 3 && kids[1] == 4 && kids[2] == newid,
+        check(n == base_n && kids[0] == 3 && kids[1] == 4
+              && kids[n - 1] == newid,
               "listmount param pagination");
         rq.param = 0;
         // statmount the new mount
@@ -381,7 +386,7 @@ int main(void) {
         rq.size = sizeof(rq);
         rq.mnt_id = ~0ULL;
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 3, "listmount loses unmounted");
+        check(n == base_n, "listmount loses unmounted");
     }
 
     // ---- quotactl(179) — quota-less surface --------------------
