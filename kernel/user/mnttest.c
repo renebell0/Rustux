@@ -339,8 +339,8 @@ int main(void) {
         rq.size = sizeof(rq);
         rq.mnt_id = ~0ULL;     // LSMT_ROOT
         long n = syscall(458, &rq, kids, 8, 0);
-        check(n == 2 && kids[0] == 2 && kids[1] == 3,
-              "listmount root children = proc+dev");
+        check(n == 3 && kids[0] == 2 && kids[1] == 3 && kids[2] == 4,
+              "listmount root children = proc+dev+sys");
         rq.mnt_id = 0xdead;
         errno = 0;
         check(syscall(458, &rq, kids, 8, 0) < 0 && errno == ENOENT,
@@ -354,13 +354,13 @@ int main(void) {
         check(mount("s", "/t_sm", "tmpfs", 0, 0) == 0,
               "mount for listmount");
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 3 && kids[2] > 3,
+        check(n == 4 && kids[3] > 4,
               "listmount sees new minted mount");
-        unsigned long long newid = kids[2];
+        unsigned long long newid = kids[3];
         // paginate: last id resumes after it
         rq.param = kids[0];
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 2 && kids[0] == 3 && kids[1] == newid,
+        check(n == 3 && kids[0] == 3 && kids[1] == 4 && kids[2] == newid,
               "listmount param pagination");
         rq.param = 0;
         // statmount the new mount
@@ -381,7 +381,7 @@ int main(void) {
         rq.size = sizeof(rq);
         rq.mnt_id = ~0ULL;
         n = syscall(458, &rq, kids, 8, 0);
-        check(n == 2, "listmount loses unmounted");
+        check(n == 3, "listmount loses unmounted");
     }
 
     // ---- quotactl(179) — quota-less surface --------------------

@@ -143,6 +143,7 @@ static int has_fstype(const char *fst) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     char buf[1024];
     char name[64];
     unsigned long v;
