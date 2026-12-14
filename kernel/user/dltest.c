@@ -430,20 +430,29 @@ int main(void)
     }
 
     // ---- live class: throttle bounds CPU share ----
-    // A 10ms/200ms DL spinner (5% bandwidth) runs for a 2s
-    // wall window; its wait4 rusage CPU must be a small
-    // fraction of the window (throttle works) but nonzero
-    // (replenishment works). Rusage, not a counter race
-    // against an OTHER spinner: under suite load the OTHER
-    // spinner itself gets only a few percent of a cpu, so
-    // the counter ratio measures suite contention, not CBS
-    // (gate-caught ratios 2.48 / 0.68 / 0.70 / 0 across runs
-    // with the same kernel semantics).
+    // A 10ms/200ms DL spinner (5% bandwidth) increments a
+    // shared counter over a wall window; its rate must be
+    // under a quarter of a calibrated OTHER rate measured
+    // immediately before under the same suite load (the
+    // parent spins 300ms of monotonic time counting), and
+    // nonzero (replenishment works). A counter race against
+    // a concurrent OTHER spinner measured suite contention,
+    // not CBS (gate ratios 2.48/0.68/0.70/0, same kernel);
+    // wait4 rusage of a SIGKILLed spinner reads 0 here.
     {
         volatile uint64_t *ctr = mmap(NULL, 4096,
             PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         check(ctr != MAP_FAILED, "throttle counters mapped");
         if (ctr != MAP_FAILED) {
+            uint64_t ref = 0;
+            uint64_t r0 = mono_ms();
+            // mono_ms() is a syscall: check it every 100k
+            // increments or the calibration measures syscall
+            // rate, not increment rate (gate-caught).
+            while (mono_ms() - r0 < 300) {
+                for (int i = 0; i < 100000; i++) ref++;
+            }
+            uint64_t ref_ms = mono_ms() - r0;
             ctr[0] = 0;
             pid_t dl = fork();
             if (dl == 0) {
@@ -457,23 +466,17 @@ int main(void)
             uint64_t wall = mono_ms() - w0;
             uint64_t dd = ctr[0] - d0;
             kill(dl, SIGKILL);
-            struct rusage ru;
-            memset(&ru, 0, sizeof ru);
-            int st = 0;
-            pid_t w = wait4(dl, &st, 0, &ru);
             while (waitpid(-1, NULL, 0) > 0) { }
-            uint64_t cpu_ms =
-                (uint64_t)ru.ru_utime.tv_sec * 1000 +
-                (uint64_t)ru.ru_utime.tv_usec / 1000 +
-                (uint64_t)ru.ru_stime.tv_sec * 1000 +
-                (uint64_t)ru.ru_stime.tv_usec / 1000;
-            printf("dltest: throttle window dl=%llu cpu=%llums wall=%llums\n",
+            printf("dltest: throttle window dl=%llu wall=%llums ref=%llu/%llums\n",
                    (unsigned long long)dd,
-                   (unsigned long long)cpu_ms,
-                   (unsigned long long)wall);
+                   (unsigned long long)wall,
+                   (unsigned long long)ref,
+                   (unsigned long long)ref_ms);
             check(dd > 0, "throttled DL still replenishes");
-            check(w == dl && cpu_ms > 0 && cpu_ms * 4 < wall,
-                  "DL CPU share throttled under 25%");
+            // dd/wall < (ref/ref_ms)/4, cross-multiplied.
+            check(ref > 0 && wall > 0 &&
+                  dd * ref_ms * 4 < ref * wall,
+                  "DL rate throttled under quarter OTHER rate");
             munmap((void *)ctr, 4096);
         }
     }
