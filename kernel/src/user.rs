@@ -702,7 +702,7 @@ struct ProcMap {
     opener_ns: u8,
     opener_euid: u32,
     opener_egid: u32,
-    opener_cap_eff: bool,
+    opener_caps: u64,
 }
 const PROC_MAP_NONE: ProcMap = ProcMap {
     leaf: u8::MAX,
@@ -710,7 +710,7 @@ const PROC_MAP_NONE: ProcMap = ProcMap {
     opener_ns: 0,
     opener_euid: 0,
     opener_egid: 0,
-    opener_cap_eff: false,
+    opener_caps: 0,
 };
 
 /// The object an fd slot names — Linux's inode-level identity.
@@ -4337,18 +4337,6 @@ pub struct Task {
     /// Saved uid — fork copies, exec snapshots the effective uid.
     suid: u32,
     /// Capability sets in the collapsed model (run-608, U1): the
-    /// host oracle (R8/R16) shows capget and exercisable caps
-    /// follow the INHERITED creds, not the cred's full sets —
-    /// a nobody-parent's child reads eff=prm=0 even as euid 0 in
-    /// its ns, a root-parent's child reads full. /proc status
-    /// still shows FULL (the cred's sets), so these two bools are
-    /// what capget reports and capable() enforces. Fork/clone
-    /// copy them; a fresh userns child copies the creator's;
-    /// unshare/setns keep the caller's; setuid-family recomputes
-    /// cap_eff from cap_prm and the new euid-in-own-ns; exec
-    /// recomputes both from euid-in-own-ns (0 -> full, else empty).
-    cap_prm: bool,
-    cap_eff: bool,
     /// Effective gid — the gid family mirrors the uid triple
     /// (rgid/sgid below); spawn mints 0, the setgid family rewrites.
     egid: u32,
@@ -5647,33 +5635,6 @@ fn user_map_gid(slot: u8, id: u32) -> Option<u32> {
 /// Recompute the effective caps after a successful euid change
 /// (R20): effective = permitted AND euid-is-0-in-own-ns. Plus
 /// upstream cap_emulate_setxuid rule 1 (security/commoncap.c):
-/// set*uid from any of {r,e,s}uid == 0 to all three != 0 clears
-/// permitted AND effective — in the collapsed model the single
-/// prm bool is cleared when none of the new triple is
-/// 0-in-own-ns. Without this a root task that setuids to nobody
-/// keeps cap_prm and hands it to its CLONE_NEWUSER children,
-/// whose capget then reports a full permitted set (run-608 gate:
-/// body_nobodychild failed exactly its capget check). A
-/// nobody-parent's child (cap_prm false) stays capped-out even
-/// as euid 0 in its ns; a root-parent's child keeps full caps.
-fn caps_recompute_eff(t: &mut Task) {
-    let root = user_unmap_uid(t.userni, t.uid) == 0;
-    if !root
-        && user_unmap_uid(t.userni, t.ruid) != 0
-        && user_unmap_uid(t.userni, t.suid) != 0
-    {
-        t.cap_prm = false;
-    }
-    t.cap_eff = t.cap_prm && root;
-}
-
-/// Exec's cap recompute (R20, collapsed file-caps model): both
-/// sets follow euid-in-own-ns — 0 -> full, anything else empty.
-fn caps_exec_reset(t: &mut Task) {
-    let full = user_unmap_uid(t.userni, t.uid) == 0;
-    t.cap_prm = full;
-    t.cap_eff = full;
-}
 
 /// map_id_range_down for ONE extent: the whole [lower, lower+count)
 /// range must sit inside a single parent-map extent (upstream's
@@ -5718,7 +5679,7 @@ fn task_capable(t: &Task, target: u8) -> bool {
     let mut ns = target;
     loop {
         if ns == t.userni {
-            return t.cap_eff;
+            return capable_task(t, CAP_SYS_ADMIN);
         }
         let parent = unsafe { (*core::ptr::addr_of!(USERTABS))[ns as usize].parent };
         if parent == u8::MAX {
@@ -12925,8 +12886,6 @@ fn load(img: &[u8]) -> Option<Task> {
         uid: 0,
         ruid: 0,
         suid: 0,
-        cap_prm: true,
-        cap_eff: true,
         egid: 0,
         rgid: 0,
         sgid: 0,
@@ -29132,7 +29091,7 @@ pub fn sys_setgid(gid: u64) -> u64 {
     let Some(new) = user_map_gid(t.userni, gid as u32) else {
         return EINVAL_;
     };
-    if t.cap_eff {
+    if capable_task(t, CAP_SETGID) {
         // CAP_SETGID: root's setgid rewrites all three slots — but
         // only when the new gid is outside the caller's own triple
         // (upstream capable() is what lets root reach a foreign gid).
@@ -29232,7 +29191,7 @@ pub fn sys_setregid(rgid: u64, egid: u64) -> u64 {
     }) else {
         return EINVAL;
     };
-    if !t.cap_eff {
+    if !capable_task(t, CAP_SETGID) {
         if (!kr && nr != or && nr != oe && nr != os) || (!ke && ne != or && ne != oe && ne != os) {
             return EPERM_;
         }
@@ -29336,7 +29295,7 @@ pub fn sys_setresgid(rgid: u64, egid: u64, sgid: u64) -> u64 {
     // CAP_SETGID is cap_eff in the collapsed capability model —
     // unlike the uid matrix, an egid of 0 is NOT itself the
     // privilege.
-    if !t.cap_eff {
+    if !capable_task(t, CAP_SETGID) {
         for v in [nr, ne, ns] {
             if v != or && v != oe && v != os {
                 return EPERM_;
@@ -29405,7 +29364,7 @@ pub fn sys_setgroups(size: u64, list: u64) -> u64 {
         return EINVAL_; // the bounded NGROUPS_MAX
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if !t.cap_eff || !ll_cap_allow(t, CAP_SETGID) {
+    if !capable_task(t, CAP_SETGID) || !ll_cap_allow(t, CAP_SETGID) {
 
         return EPERM_; // CAP_SETGID — even the empty list
     }
@@ -29554,7 +29513,7 @@ pub fn sys_setgroups16(size: u64, list: u64) -> u64 {
         return EINVAL_;
     }
     let Some(t) = cur_mut() else { return EINVAL_ };
-    if !t.cap_eff || !ll_cap_allow(t, CAP_SETGID) {
+    if !capable_task(t, CAP_SETGID) || !ll_cap_allow(t, CAP_SETGID) {
 
         return EPERM_; // CAP_SETGID — even the empty list
     }
@@ -32271,8 +32230,6 @@ pub fn nt_thread_create(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
-        cap_prm: p.cap_prm,
-        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
@@ -39679,8 +39636,8 @@ fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
 /// (writer != opener) is covered by the second walk; its exact
 /// upstream matrix is needs_validation, but every probed cell
 /// matches this form.
-fn file_ns_capable(opener_ns: u8, opener_cap_eff: bool, writer_ns: u8, target_ns: u8) -> bool {
-    if !opener_cap_eff {
+fn file_ns_capable(opener_ns: u8, opener_caps: u64, writer_ns: u8, target_ns: u8, cap: u32) -> bool {
+    if opener_caps & (1u64 << cap) == 0 {
         return false;
     }
     let mut ns = target_ns;
@@ -39815,11 +39772,12 @@ fn user_map_parse(buf: &[u8], out: &mut [UserExtent; USER_MAX_EXTENTS]) -> (u64,
 fn new_idmap_permitted(
     m: &ProcMap,
     writer_ns: u8,
-    writer_cap_eff: bool,
+    writer_caps: u64,
     target_ns: u8,
     is_gid: bool,
     exts: &[UserExtent],
 ) -> bool {
+    let cap = if is_gid { CAP_SETGID } else { CAP_SETUID };
     let tabs = unsafe { &*core::ptr::addr_of!(USERTABS) };
     let parent = tabs[target_ns as usize].parent;
     if parent == u8::MAX {
@@ -39843,7 +39801,7 @@ fn new_idmap_permitted(
     let mut ns = parent;
     loop {
         if ns == writer_ns {
-            writer_ok = writer_cap_eff;
+            writer_ok = writer_caps & (1u64 << cap) != 0;
             break;
         }
         let p = tabs[ns as usize].parent;
@@ -39852,7 +39810,7 @@ fn new_idmap_permitted(
         }
         ns = p;
     }
-    writer_ok && file_ns_capable(m.opener_ns, m.opener_cap_eff, writer_ns, parent)
+    writer_ok && file_ns_capable(m.opener_ns, m.opener_caps, writer_ns, parent, cap)
 }
 
 /// /proc/<pid>/{uid_map,gid_map} write (R16 order): no-parent
@@ -39875,7 +39833,7 @@ fn proc_map_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64, is_gid: bo
     const EINVAL_: u64 = (-22i64) as u64;
     let Some(writer) = cur_mut() else { return EINVAL_ };
     let writer_ns = writer.userni;
-    let writer_cap_eff = writer.cap_eff;
+    let writer_caps = writer.cap_effective;
     // The target ns is frozen in the fd at open (R4): the target
     // task may have unshared since, but the file still names the
     // ns it was opened on. The slot is pinned for the fd's life.
@@ -39910,7 +39868,7 @@ fn proc_map_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64, is_gid: bo
     if n == 0 {
         return EINVAL_;
     }
-    if !new_idmap_permitted(m, writer_ns, writer_cap_eff, target_ns, is_gid, &exts[..n]) {
+    if !new_idmap_permitted(m, writer_ns, writer_caps, target_ns, is_gid, &exts[..n]) {
         return EPERM_;
     }
     // Translate each written lower (parent-ns coordinates) to a
@@ -40075,7 +40033,7 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
                         opener_ns: o.userni,
                         opener_euid: o.uid,
                         opener_egid: o.egid,
-                        opener_cap_eff: o.cap_eff,
+                        opener_caps: o.cap_effective,
                     }
                 }
                 None => PROC_MAP_NONE,
@@ -69312,8 +69270,6 @@ pub fn fork(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
-        cap_prm: p.cap_prm,
-        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
@@ -69823,8 +69779,6 @@ fn clone_vm(
         uid: p.uid,
         ruid: p.ruid,
         suid: p.suid,
-        cap_prm: p.cap_prm,
-        cap_eff: p.cap_eff,
         egid: p.egid,
         rgid: p.rgid,
         sgid: p.sgid,
