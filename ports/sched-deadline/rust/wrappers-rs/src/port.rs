@@ -128,6 +128,9 @@ pub fn dl_replenish_new_period(e: &mut DlEnt, now: u64) {
 
 /// dl_replenish_entity(): params read once; a zero in any of them
 /// bails out with no refill. Returns 0 on refill, 1 on bail-out.
+/// Kept for parity with the C reference; the harness timer op
+/// uses the forward form, as the live kernel does.
+#[allow(dead_code)]
 pub fn dl_replenish_entity(e: &mut DlEnt, now: u64) -> i32 {
     let runtime = e.dl_runtime;
     let deadline = e.dl_deadline;
