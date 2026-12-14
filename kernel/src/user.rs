@@ -5586,6 +5586,10 @@ fn user_root() -> u8 {
             n_gid: 1,
             setgroups_allowed: true,
         };
+    }
+    0
+}
+
 /// cgroup namespace table — CLONE_NEWCGROUP (run-614, rung C1). Same
 /// users-counted discipline as the other namespace tables; slot 0 is
 /// the pinned boot namespace. Unlike the other tables the payload is
