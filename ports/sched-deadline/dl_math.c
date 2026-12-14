@@ -204,6 +204,60 @@ static inline int dl_replenish_entity(struct dl_ent *e, u64 now)
 	return 0;
 }
 
+/*
+ * dl_check_constrained_dl(): a constrained task activated after
+ * its deadline but before the next period is throttled until
+ * that period, positive runtime discarded (replenishing here
+ * would run it at runtime/deadline, over its admitted
+ * runtime/period). Returns 1 when it throttles. The boosted /
+ * timer-start-failed escapes do not exist in this kernel.
+ */
+static inline int dl_constrained_throttle(struct dl_ent *e, u64 now)
+{
+	if (dl_time_before(e->deadline, now) &&
+	    dl_time_before(now, dl_next_period(e->deadline,
+					       e->dl_deadline,
+					       e->dl_period))) {
+		e->throttled = 1;
+		if (e->runtime > 0)
+			e->runtime = 0;
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * replenish_dl_entity() forward form (throttle-timer fire):
+ * move the deadline a period at a time, adding dl_runtime per
+ * period, until runtime is positive — a negative overrun is
+ * carried, not forgiven. Still lagging after that resets to a
+ * fresh period. Cleared params bail out. The period count is
+ * computed in one step instead of upstream's loop (identical
+ * result). Returns 0 on refill, 1 on bail-out.
+ */
+static inline int dl_replenish_forward(struct dl_ent *e, u64 now)
+{
+	u64 need;
+
+	if (e->dl_runtime == 0 || e->dl_deadline == 0 || e->dl_period == 0)
+		return 1;
+	if (e->deadline == 0) {
+		dl_replenish_new_period(e, now);
+		return 0;
+	}
+	if (e->runtime <= 0) {
+		need = (u64)(-e->runtime) / e->dl_runtime + 1;
+		e->deadline += need * e->dl_period;
+		e->runtime += (s64)(need * e->dl_runtime);
+	}
+	if (dl_time_before(e->deadline, now)) {
+		dl_replenish_new_period(e, now);
+		return 0;
+	}
+	e->throttled = 0;
+	return 0;
+}
+
 enum dl_wake_out {
 	DL_WAKE_KEEP = 0,	/* keep runtime + deadline */
 	DL_WAKE_REVISED,	/* revised CBS: runtime cut to density*laxity */

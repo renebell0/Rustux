@@ -194,6 +194,33 @@ static void group_cbs(void)
 	e.deadline = now; e.runtime = 0;
 	CHECK(dl_replenish_entity(&e, now) == 1);
 	CHECK(e.runtime == 0 && e.deadline == now);
+	/* constrained wakeup: past deadline, before next period */
+	e = mk_ent(MS(10), MS(20), MS(100), now, (s64)MS(5), now - MS(10));
+	CHECK(dl_constrained_throttle(&e, now) == 1);
+	CHECK(e.throttled == 1 && e.runtime == 0);
+	e = mk_ent(MS(10), MS(20), MS(100), now, (s64)MS(5), now + MS(10));
+	CHECK(dl_constrained_throttle(&e, now) == 0);
+	CHECK(e.runtime == (s64)MS(5));
+	e = mk_ent(MS(10), MS(20), MS(100), now, (s64)MS(5), now - MS(90));
+	CHECK(dl_constrained_throttle(&e, now) == 0);
+	/* forward replenish carries the overrun: -5ms -> 15ms */
+	e = mk_ent(MS(20), MS(100), MS(100), now, -(s64)MS(5), now);
+	e.throttled = 1;
+	CHECK(dl_replenish_forward(&e, now) == 0);
+	CHECK(e.deadline == now + MS(100));
+	CHECK(e.runtime == (s64)MS(15) && e.throttled == 0);
+	/* overrun over one runtime: three periods forward */
+	e = mk_ent(MS(20), MS(100), MS(100), now, -(s64)MS(45), now);
+	e.throttled = 1;
+	CHECK(dl_replenish_forward(&e, now) == 0);
+	CHECK(e.deadline == now + MS(300));
+	CHECK(e.runtime == (s64)MS(15));
+	/* lagged too much: fresh period from now */
+	e = mk_ent(MS(20), MS(100), MS(100), now, 0, now - MS(500));
+	e.throttled = 1;
+	CHECK(dl_replenish_forward(&e, now) == 0);
+	CHECK(e.deadline == now + MS(100));
+	CHECK(e.runtime == (s64)MS(20));
 	/* normal replenish: new deadline + full runtime */
 	e = mk_ent(MS(50), MS(100), MS(100), now, 0, now);
 	e.throttled = 1;

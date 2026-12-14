@@ -9,10 +9,10 @@
 //! `ports/sched-deadline` (record/diff/gate; see that port's
 //! README.md for the case counts).
 //!
-//! Out of scope by design: the EDF runqueue order, the live
-//! throttle timer, PI boosting and dl_server deferral. This module
-//! is the admission + CBS-wakeup math the scheduler syscalls need;
-//! a follow-up rung wires it into pick order.
+//! The live scheduler (sched-deadline-live rung) wires this math
+//! into the EDF pick, tick accounting, throttle and replenishment.
+//! Still out of scope: PI boosting (no PI futex/rtmutex exists in
+//! this kernel) and dl_server deferral / GRUB reclaim accounting.
 
 /// DL_SCALE (include/linux/sched/deadline.h): the 1 us floor is 2^10 ns.
 pub const DL_SCALE: u32 = 10;
@@ -160,6 +160,66 @@ pub fn dl_replenish_entity(e: &mut DlEnt, now: u64) -> i32 {
         return 1;
     }
     dl_replenish_new_period(e, now);
+    0
+}
+
+/// dl_check_constrained_dl(): a constrained task (deadline <
+/// period) activated after its absolute deadline but before the
+/// next period is throttled until that period begins, and any
+/// positive runtime left is discarded — replenishing it here
+/// would let it run at runtime/deadline, over its admitted
+/// runtime/period bandwidth. Returns true when it throttles.
+/// (The boosted / timer-start-failed escapes are the caller's:
+/// this kernel has no PI boost, and its replenishment service
+/// always runs, so neither escape exists here.)
+pub fn dl_constrained_throttle(e: &mut DlEnt, now: u64) -> bool {
+    if dl_time_before(e.deadline, now)
+        && dl_time_before(now, dl_next_period(e.deadline, e.dl_deadline, e.dl_period))
+    {
+        e.throttled = true;
+        if e.runtime > 0 {
+            e.runtime = 0;
+        }
+        return true;
+    }
+    false
+}
+
+/// replenish_dl_entity() forward form (the throttle-timer fire):
+/// keep moving the deadline one period at a time, adding one
+/// dl_runtime per period, until the runtime is positive again —
+/// a negative overrun is carried, not forgiven, so an entity
+/// cannot gain bandwidth by overrunning. If the deadline is
+/// still in the past after that (lagged too much), reset to a
+/// fresh period from now, like upstream. A zero in any static
+/// param bails out with no refill (the cleared-params fix).
+/// Returns 0 on refill, 1 on bail-out.
+pub fn dl_replenish_forward(e: &mut DlEnt, now: u64) -> i32 {
+    if e.dl_runtime == 0 || e.dl_deadline == 0 || e.dl_period == 0 {
+        return 1;
+    }
+    if e.deadline == 0 {
+        dl_replenish_new_period(e, now);
+        return 0;
+    }
+    if e.runtime <= 0 {
+        // Periods needed for runtime to become positive, computed
+        // in one step instead of upstream's loop (identical
+        // result; the loop count is unbounded for a tiny
+        // dl_runtime against a tick-sized overrun).
+        let need = ((-e.runtime) as u64) / e.dl_runtime + 1;
+        e.deadline = e
+            .deadline
+            .wrapping_add(need.wrapping_mul(e.dl_period));
+        e.runtime = e
+            .runtime
+            .wrapping_add(need.wrapping_mul(e.dl_runtime) as i64);
+    }
+    if dl_time_before(e.deadline, now) {
+        dl_replenish_new_period(e, now);
+        return 0;
+    }
+    e.throttled = false;
     0
 }
 
@@ -411,5 +471,66 @@ mod tests {
         e2.deadline = now;
         assert_eq!(dl_replenish_entity(&mut e2, now), 1);
         assert_eq!(e2.runtime, 0);
+    }
+
+    #[test]
+    fn constrained_wakeup_throttle() {
+        let now = 1_000_000_000u64;
+        // Constrained 10/20/100, deadline 10ms past, next period
+        // 70ms ahead: throttled, positive runtime discarded.
+        let mut e = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now - 10 * MS);
+        assert!(dl_constrained_throttle(&mut e, now));
+        assert!(e.throttled);
+        assert_eq!(e.runtime, 0);
+        // Deadline still ahead: no throttle, state untouched.
+        let mut e2 = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now + 10 * MS);
+        assert!(!dl_constrained_throttle(&mut e2, now));
+        assert_eq!(e2.runtime, (5 * MS) as i64);
+        // Past the next period too: no throttle (update_dl_entity
+        // replenishes a fresh period instead).
+        let mut e3 = mk_ent(10 * MS, 20 * MS, 100 * MS, now, (5 * MS) as i64, now - 90 * MS);
+        assert!(!dl_constrained_throttle(&mut e3, now));
+        // Implicit deadline == period: next period == deadline, so
+        // the window is empty and it never throttles here.
+        let mut e4 = mk_ent(10 * MS, 100 * MS, 100 * MS, now, (5 * MS) as i64, now - 10 * MS);
+        assert!(!dl_constrained_throttle(&mut e4, now));
+    }
+
+    #[test]
+    fn replenish_forward_carries_overrun() {
+        let now = 1_000_000_000u64;
+        // 20/100/100 throttled at runtime -5ms, deadline now:
+        // one period forward, runtime 15ms (overrun carried).
+        let mut e = mk_ent(20 * MS, 100 * MS, 100 * MS, now, -(5 * MS as i64), now);
+        e.throttled = true;
+        assert_eq!(dl_replenish_forward(&mut e, now), 0);
+        assert_eq!(e.deadline, now + 100 * MS);
+        assert_eq!(e.runtime, (15 * MS) as i64);
+        assert!(!e.throttled);
+        // Overrun larger than one runtime: 20/100/100 at -45ms
+        // needs three periods, landing at runtime 15ms.
+        let mut e2 = mk_ent(20 * MS, 100 * MS, 100 * MS, now, -(45 * MS as i64), now);
+        e2.throttled = true;
+        assert_eq!(dl_replenish_forward(&mut e2, now), 0);
+        assert_eq!(e2.deadline, now + 300 * MS);
+        assert_eq!(e2.runtime, (15 * MS) as i64);
+        // Lagged too much: deadline far past even after the
+        // forward step resets to a fresh period from now.
+        let mut e3 = mk_ent(20 * MS, 100 * MS, 100 * MS, now, 0, now - 500 * MS);
+        e3.throttled = true;
+        assert_eq!(dl_replenish_forward(&mut e3, now), 0);
+        assert_eq!(e3.deadline, now + 100 * MS);
+        assert_eq!(e3.runtime, (20 * MS) as i64);
+        // Cleared params bail out untouched.
+        let mut e4 = DlEnt {
+            dl_runtime: 0,
+            dl_deadline: 20 * MS,
+            dl_period: 100 * MS,
+            deadline: now,
+            throttled: true,
+            ..Default::default()
+        };
+        assert_eq!(dl_replenish_forward(&mut e4, now), 1);
+        assert!(e4.throttled);
     }
 }

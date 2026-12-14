@@ -1,8 +1,14 @@
-// dltest — SCHED_DEADLINE math at the syscall boundary (run-599):
-// sched_setattr/getattr round-trip, __checkparam_dl validation,
-// admission control (EBUSY), fork EAGAIN / reset-on-fork,
-// CAP_SYS_NICE EPERM, affinity-span EPERM, legacy setscheduler
-// rules. The task ends in SCHED_OTHER with no reservation held.
+// dltest — SCHED_DEADLINE at the syscall boundary (run-599) and
+// live in the scheduler (sched-deadline-live): sched_setattr/
+// getattr round-trip, __checkparam_dl validation, admission
+// control (EBUSY), fork EAGAIN / reset-on-fork, CAP_SYS_NICE
+// EPERM, affinity-span EPERM, legacy setscheduler rules, then
+// the live class: EDF completion order, throttle vs an OTHER
+// spinner, constrained-wakeup throttle, DL_OVERRUN SIGXCPU and
+// sched_yield-to-next-period. Synchronization is by pipes and
+// shared counters, never fixed sleeps alone: every timed window
+// is a ratio/set assertion with wide margins (TCG load varies).
+// The task ends in SCHED_OTHER with no reservation held.
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +17,10 @@
 #include <errno.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -99,8 +109,37 @@ static int ncpus(void)
     return __builtin_popcountl(mask);
 }
 
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static uint64_t cpu_ms(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000
+        + (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000;
+}
+
+static void sleep_ms(int ms)
+{
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+}
+
+static volatile sig_atomic_t xcpu_seen;
+static void on_xcpu(int sig) { (void)sig; xcpu_seen = 1; }
+
 int main(void)
 {
+    /* A DL task crossing a tick with a small runtime throttles;
+       with DL_OVERRUN that also pends SIGXCPU. The parent must
+       never die from a probe's overrun — the overrun child below
+       installs its own handler. */
+    signal(SIGXCPU, SIG_IGN);
     printf("dltest: SCHED_DEADLINE syscall checks\n");
     struct sched_attr sa;
     int ncpu = ncpus();
@@ -332,6 +371,172 @@ int main(void)
     } else {
         printf("dltest: affinity-span test skipped (1 cpu)\n");
     }
+
+
+    // ---- live class: EDF completion order ----
+    // ncpu+2 children, equal CPU need, implicit deadlines
+    // 200,400,...ms (runtime 80ms each). Released together from
+    // a gate pipe, the ncpu earliest-deadline children must be
+    // the first ncpu to finish: on every cpu the EDF pick runs
+    // an earliest-deadline task, so a latest-deadline child
+    // cannot complete before an earliest one has had its CPU.
+    {
+        int n = ncpu + 2;
+        if (n > 8) n = 8;
+        int ready[2], gate[2], done[2];
+        check(pipe(ready) == 0 && pipe(gate) == 0 && pipe(done) == 0,
+              "EDF pipes minted");
+        for (int i = 0; i < n; i++) {
+            pid_t c = fork();
+            if (c == 0) {
+                close(ready[0]); close(gate[1]); close(done[0]);
+                uint64_t per = MS(200) * (uint64_t)(i + 1);
+                if (set_dl(MS(80), per, per, 0) != 0) _exit(3);
+                char b = 'R';
+                if (write(ready[1], &b, 1) != 1) _exit(3);
+                char g;
+                if (read(gate[0], &g, 1) < 0) _exit(3);
+                uint64_t start = cpu_ms();
+                volatile uint64_t sink = 0;
+                while (cpu_ms() - start < 50)
+                    for (int k = 0; k < 20000; k++) sink += k;
+                (void)sink;
+                b = (char)('0' + i);
+                if (write(done[1], &b, 1) != 1) _exit(3);
+                _exit(0);
+            }
+        }
+        close(ready[1]); close(gate[0]); close(done[1]);
+        int got = 0;
+        char b;
+        while (got < n && read(ready[0], &b, 1) == 1) got++;
+        check(got == n, "EDF children admitted and ready");
+        close(gate[1]); /* release all at once */
+        int order[8], nord = 0;
+        while (nord < n && read(done[0], &b, 1) == 1)
+            order[nord++] = b - '0';
+        while (waitpid(-1, NULL, 0) > 0) { }
+        int first_ok = nord == n, last_ok = nord == n;
+        for (int i = 0; i < ncpu && i < nord; i++)
+            if (order[i] >= ncpu) first_ok = 0;
+        for (int i = ncpu; i < nord; i++)
+            if (order[i] < ncpu) last_ok = 0;
+        printf("dltest: EDF order:");
+        for (int i = 0; i < nord; i++) printf(" %d", order[i]);
+        printf(" (ncpu=%d)\n", ncpu);
+        check(first_ok, "EDF earliest deadlines finish first");
+        check(last_ok, "EDF latest deadlines finish last");
+        close(ready[0]); close(done[0]);
+    }
+
+    // ---- live class: throttle vs OTHER spinner ----
+    // A 10ms/200ms DL spinner (5% bandwidth) and an OTHER
+    // spinner increment shared counters; over a settled window
+    // the DL counter must advance (replenishment works) but at
+    // under a third of the OTHER rate (throttle works).
+    {
+        volatile uint64_t *ctr = mmap(NULL, 4096,
+            PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        check(ctr != MAP_FAILED, "throttle counters mapped");
+        if (ctr != MAP_FAILED) {
+            ctr[0] = 0; ctr[16] = 0;
+            pid_t dl = fork();
+            if (dl == 0) {
+                if (set_dl(MS(10), MS(200), MS(200), 0) != 0) _exit(3);
+                for (;;) ctr[0]++;
+            }
+            pid_t ot = fork();
+            if (ot == 0) {
+                for (;;) ctr[16]++;
+            }
+            sleep_ms(500);
+            uint64_t d0 = ctr[0], o0 = ctr[16];
+            sleep_ms(1500);
+            uint64_t dd = ctr[0] - d0, od = ctr[16] - o0;
+            kill(dl, SIGKILL);
+            kill(ot, SIGKILL);
+            while (waitpid(-1, NULL, 0) > 0) { }
+            printf("dltest: throttle window dl=%llu other=%llu\n",
+                   (unsigned long long)dd, (unsigned long long)od);
+            check(dd > 0, "throttled DL still replenishes");
+            check(od > 0 && dd * 3 < od, "DL throttled under OTHER rate");
+            munmap((void *)ctr, 4096);
+        }
+    }
+
+    // ---- live class: constrained wakeup throttle ----
+    // 20/50/500: the child sleeps 200ms, waking after its
+    // deadline but before the next period, so activation
+    // throttles it until ~500ms from admission. The done byte
+    // must arrive well after the 200ms sleep ends.
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "constrained pipe minted");
+        pid_t c = fork();
+        if (c == 0) {
+            close(pfd[0]);
+            if (set_dl(MS(20), MS(50), MS(500), 0) != 0) _exit(3);
+            char b = 'R';
+            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            sleep_ms(200);
+            b = 'D';
+            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            _exit(0);
+        }
+        close(pfd[1]);
+        char b = 0;
+        uint64_t t0 = 0, t1 = 0;
+        if (read(pfd[0], &b, 1) == 1) t0 = mono_ms();
+        if (read(pfd[0], &b, 1) == 1) t1 = mono_ms();
+        close(pfd[0]);
+        while (waitpid(-1, NULL, 0) > 0) { }
+        printf("dltest: constrained wakeup delay %llums\n",
+               (unsigned long long)(t1 - t0));
+        check(t0 != 0 && t1 - t0 >= 350,
+              "constrained wakeup throttled to period");
+    }
+
+    // ---- live class: DL_OVERRUN delivers SIGXCPU ----
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "overrun pipe minted");
+        pid_t c = fork();
+        if (c == 0) {
+            close(pfd[0]);
+            signal(SIGXCPU, on_xcpu);
+            if (set_dl(MS(20), MS(100), MS(100),
+                       SCHED_FLAG_DL_OVERRUN) != 0)
+                _exit(3);
+            uint64_t end = mono_ms() + 3000;
+            volatile uint64_t sink = 0;
+            while (!xcpu_seen && mono_ms() < end)
+                for (int k = 0; k < 20000; k++) sink += k;
+            (void)sink;
+            char b = xcpu_seen ? 'X' : 'N';
+            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            _exit(0);
+        }
+        close(pfd[1]);
+        char b = 0;
+        int ok = read(pfd[0], &b, 1) == 1 && b == 'X';
+        close(pfd[0]);
+        while (waitpid(-1, NULL, 0) > 0) { }
+        check(ok, "DL_OVERRUN SIGXCPU delivered");
+    }
+
+    // ---- live class: sched_yield goes to the next period ----
+    // 50/100/500: yield right after admission must not return
+    // until the next period (~400ms later), not immediately.
+    check(set_dl(MS(50), MS(100), MS(500), 0) == 0,
+          "DL set for yield test");
+    {
+        uint64_t t0 = mono_ms();
+        syscall(24); /* sched_yield */
+        uint64_t el = mono_ms() - t0;
+        printf("dltest: yield delay %llums\n", (unsigned long long)el);
+        check(el >= 200 && el < 5000, "sched_yield to next period");
+    }
+    check(set_other(), "leave DL after yield test");
 
     check(get_attr(&sa) == 0 && sa.policy == SCHED_OTHER,
           "final policy OTHER, ledger clean");

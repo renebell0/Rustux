@@ -98,12 +98,8 @@ pub fn dl_revised_wakeup(dl_density: u64, laxity: u64) -> u64 {
     dl_density.wrapping_mul(laxity) >> BW_SHIFT
 }
 
-/// dl_next_period(): the replenishment-timer instant.
-/// Ported for completeness (upstream's start_dl_timer calls it);
-/// the deterministic harness has no timer, so nothing in the
-/// non-test code calls it — the unit test in `cbs_cases` exercises
-/// it, and the kernel-side twin lives in klib::dl_math.
-#[allow(dead_code)]
+/// dl_next_period(): the replenishment-timer instant
+/// (start_dl_timer; the kernel-side twin lives in klib::dl_math).
 pub fn dl_next_period(abs_deadline: u64, dl_deadline: u64, dl_period: u64) -> u64 {
     abs_deadline
         .wrapping_sub(dl_deadline)
@@ -141,6 +137,49 @@ pub fn dl_replenish_entity(e: &mut DlEnt, now: u64) -> i32 {
     }
     let _ = period;
     dl_replenish_new_period(e, now);
+    0
+}
+
+/// dl_check_constrained_dl(): constrained task activated after
+/// its deadline but before the next period throttles until that
+/// period, positive runtime discarded. True when it throttles.
+pub fn dl_constrained_throttle(e: &mut DlEnt, now: u64) -> bool {
+    if dl_time_before(e.deadline, now)
+        && dl_time_before(now, dl_next_period(e.deadline, e.dl_deadline, e.dl_period))
+    {
+        e.throttled = 1;
+        if e.runtime > 0 {
+            e.runtime = 0;
+        }
+        return true;
+    }
+    false
+}
+
+/// replenish_dl_entity() forward form: deadline += period and
+/// runtime += dl_runtime until runtime is positive (overrun
+/// carried), fresh period if still lagging, cleared params bail.
+/// Returns 0 on refill, 1 on bail-out.
+pub fn dl_replenish_forward(e: &mut DlEnt, now: u64) -> i32 {
+    if e.dl_runtime == 0 || e.dl_deadline == 0 || e.dl_period == 0 {
+        return 1;
+    }
+    if e.deadline == 0 {
+        dl_replenish_new_period(e, now);
+        return 0;
+    }
+    if e.runtime <= 0 {
+        let need = ((-e.runtime) as u64) / e.dl_runtime + 1;
+        e.deadline = e.deadline.wrapping_add(need.wrapping_mul(e.dl_period));
+        e.runtime = e
+            .runtime
+            .wrapping_add(need.wrapping_mul(e.dl_runtime) as i64);
+    }
+    if dl_time_before(e.deadline, now) {
+        dl_replenish_new_period(e, now);
+        return 0;
+    }
+    e.throttled = 0;
     0
 }
 
@@ -378,6 +417,9 @@ impl World {
         if !self.present[slot] || self.ents[slot].throttled != 0 {
             return;
         }
+        if dl_constrained_throttle(&mut self.ents[slot], self.now) {
+            return;
+        }
         dl_update_entity(&mut self.ents[slot], self.now);
     }
 
@@ -385,7 +427,7 @@ impl World {
         if !self.present[slot] || self.ents[slot].throttled == 0 {
             return;
         }
-        dl_replenish_entity(&mut self.ents[slot], self.now);
+        dl_replenish_forward(&mut self.ents[slot], self.now);
     }
 
     pub fn op_pick(&mut self) {

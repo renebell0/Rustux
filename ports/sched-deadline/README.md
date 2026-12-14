@@ -46,9 +46,18 @@ v7.4-rc3; quotes and URLs in `UPSTREAM.md`):
   `__dl_overflow` and per-rq `this_bw` accounting were NOT adopted
   (unmerged; the base tag carries the classic form).
 
-Out of scope this rung (documented follow-ups): EDF pick order,
-live throttle timer/enforcement, PI boosting, dl_server deferral,
-`sched_yield`-to-next-period.
+Live since the sched-deadline-live rung: EDF pick order, tick
+accounting, throttle + forward replenishment (overrun carried),
+`dl_check_constrained_dl` wakeup throttle, `SCHED_FLAG_DL_OVERRUN`
+SIGXCPU, and `sched_yield`-to-next-period — wired in
+`kernel/src/user.rs` over `klib::dl_math`, proven by the live
+section of `kernel/user/dltest.c`. The harness ops now exercise
+the same rules: wake applies the constrained throttle before
+`update_dl_entity`, timer applies forward replenishment.
+Still out of scope (documented follow-ups): PI boosting (no PI
+futex/rtmutex in this kernel), dl_server deferral, GRUB reclaim
+accounting (RECLAIM accepted at the ABI, plain CBS accounting),
+wakeup-preempt IPI (a woken DL task preempts at the next tick).
 
 ## Layout
 
@@ -85,8 +94,9 @@ gcc -O2 -shared -fPIC -o /tmp/dl_orig.so dl_math.c wrappers.c
 
 ## Case counts
 
-- C selftest: **82/82 invariant groups pass** on host gcc
-  (2026-12-10).
+- C selftest: **96/96 checks pass** on host gcc (sched-deadline-
+  live; was 82/82 at run-599, +14 constrained-throttle / forward-
+  replenish checks).
 - Directed scenarios (harness digests from that run):
   - `admit_storm` e5b1dcc2dfe550fd
   - `cbs_walk` 51b04368a9ffeed7
@@ -120,4 +130,4 @@ not transcribed.
 | `dl_stored_period`, `dl_bw_of` | admitted params + `dl_bw` stored in `Task` |
 | `dl_overflow_check` + `dl_default_bw` | admission vs the `DL_TOTAL_BW` ledger (EBUSY) |
 | `dl_fork_check` (kernel-side) | fork/clone EAGAIN / reset-on-fork |
-| CBS replenish/wakeup/entity | `klib::dl_math` only for now — the live state is wired into the EDF pick by a follow-up rung |
+| CBS replenish/wakeup/entity + constrained throttle + forward replenish | live EDF pick / tick charge / throttle in `kernel/src/user.rs` (`dl_service`, `dl_pick_edf`, `dl_charge_cur`) |

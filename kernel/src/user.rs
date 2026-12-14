@@ -4202,16 +4202,30 @@ pub struct Task {
     /// parameters (period 0 stored as dl_deadline, the implicit
     /// case); dl_bw is the admitted bandwidth in 2^20 units and the
     /// task's share of the DL_TOTAL_BW ledger, released on exit.
-    /// The live CBS state (absolute deadline, runtime left) is NOT
-    /// stored: the pick order is still round-robin, so this rung
-    /// lands the math + admission + ABI state and a follow-up rung
-    /// wires the live state into the EDF pick.
+    /// Live CBS state (sched-deadline-live): dl_admitted marks a
+    /// task that passed admission (a fork/clone/NT child may carry
+    /// the policy + params with no reservation — it is NOT in the
+    /// EDF class until it re-admits itself). dl_abs_deadline is
+    /// the scheduling deadline and dl_runtime_left the remaining
+    /// runtime, both on the tick clock in ns (0 abs = not yet
+    /// activated; CBS assigns on first service). dl_throttled
+    /// excludes the task from every pick path until
+    /// dl_replenish_at (the dl_next_period instant).
+    /// dl_blocked_seen records that the task was observed Blocked,
+    /// so the CBS wakeup rules run once when it is Runnable again
+    /// (the ~70 wake sites set state directly; service is lazy).
     sched_policy: u32,
     sched_flags: u64,
     dl_runtime: u64,
     dl_deadline: u64,
     dl_period: u64,
     dl_bw: u64,
+    dl_admitted: bool,
+    dl_abs_deadline: u64,
+    dl_runtime_left: i64,
+    dl_throttled: bool,
+    dl_replenish_at: u64,
+    dl_blocked_seen: bool,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -7513,6 +7527,203 @@ static mut TASKS: [Option<Task>; MAX_TASKS] = [const { None }; MAX_TASKS];
 /// BKL like the other global ledgers; AtomicU64 so the exit path
 /// can release without taking the task table lock.
 static DL_TOTAL_BW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// SCHED_DEADLINE live class (sched-deadline-live): EDF pick +
+/// CBS throttle/replenishment over the run-599 admission state.
+/// The rq clock is the 100 Hz tick in ns — the same granularity
+/// every other deadline in this kernel uses, so a runtime below
+/// one tick is charged a whole tick (documented divergence from
+/// upstream's hrtimer precision; admission math is unaffected).
+/// Class order: an eligible (admitted, unthrottled) DL task
+/// affine to this cpu outranks every normal-class task — there
+/// are no RT FIFO/RR classes to sit between them (setscheduler
+/// FIFO/RR EINVAL, run-599), so DL > OTHER/BATCH/IDLE is the
+/// whole order. PI boosting is out of scope: no PI futex or
+/// rtmutex exists here (FUTEX_LOCK_PI is unimplemented), so no
+/// owner can inherit a DL entity. GRUB reclaim accounting and
+/// dl_server deferral are likewise follow-ups; RECLAIM is
+/// accepted at the ABI but accounting stays plain CBS.
+const DL_TICK_NS: u64 = 10_000_000;
+const SIGXCPU_: u64 = 24;
+
+fn dl_now_ns() -> u64 {
+    crate::apic::TICKS
+        .load(core::sync::atomic::Ordering::Relaxed)
+        .wrapping_mul(DL_TICK_NS)
+}
+
+fn dl_ent_of(t: &Task) -> klib::dl_math::DlEnt {
+    klib::dl_math::DlEnt {
+        dl_runtime: t.dl_runtime,
+        dl_deadline: t.dl_deadline,
+        dl_period: t.dl_period,
+        dl_bw: t.dl_bw,
+        dl_density: klib::dl_math::dl_density_of(t.dl_deadline, t.dl_runtime),
+        deadline: t.dl_abs_deadline,
+        runtime: t.dl_runtime_left,
+        throttled: t.dl_throttled,
+    }
+}
+
+fn dl_ent_store(t: &mut Task, e: &klib::dl_math::DlEnt) {
+    t.dl_abs_deadline = e.deadline;
+    t.dl_runtime_left = e.runtime;
+    t.dl_throttled = e.throttled;
+}
+
+/// True while the task is throttled out of every pick path.
+fn dl_is_throttled(t: &Task) -> bool {
+    t.dl_admitted && t.dl_throttled
+}
+
+/// Drop the live CBS state (leaving the class / dying). The
+/// static triple and the bandwidth ledger are the caller's.
+fn dl_clear_live(t: &mut Task) {
+    t.dl_admitted = false;
+    t.dl_abs_deadline = 0;
+    t.dl_runtime_left = 0;
+    t.dl_throttled = false;
+    t.dl_replenish_at = 0;
+    t.dl_blocked_seen = false;
+}
+
+/// CBS service, run from tick_services and at the head of
+/// pick_next (both under the BKL): fire due replenishments,
+/// activate fresh entities, and apply the wakeup rules
+/// (dl_check_constrained_dl, then update_dl_entity) once to a
+/// task observed Blocked and now Runnable again. A task that
+/// never blocked keeps its deadline/runtime across picks —
+/// running past the deadline with runtime left is a deadline
+/// miss, not a throttle (upstream throttles on runtime
+/// exhaustion or at the next activation, not mid-instance).
+fn dl_service() {
+    let now = dl_now_ns();
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if !t.dl_admitted || t.state == TaskState::Exited {
+            continue;
+        }
+        if t.state == TaskState::Blocked {
+            t.dl_blocked_seen = true;
+        }
+        if t.dl_throttled {
+            if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                let mut e = dl_ent_of(t);
+                if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                    dl_ent_store(t, &e);
+                    t.dl_replenish_at = 0;
+                }
+            }
+            continue;
+        }
+        if t.state != TaskState::Runnable {
+            continue;
+        }
+        if t.dl_abs_deadline == 0 {
+            // setup_new_dl_entity: first activation.
+            let mut e = dl_ent_of(t);
+            klib::dl_math::dl_replenish_new_period(&mut e, now);
+            dl_ent_store(t, &e);
+            t.dl_blocked_seen = false;
+            continue;
+        }
+        if t.dl_blocked_seen {
+            t.dl_blocked_seen = false;
+            let mut e = dl_ent_of(t);
+            if klib::dl_math::dl_constrained_throttle(&mut e, now) {
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    e.deadline,
+                    e.dl_deadline,
+                    e.dl_period,
+                );
+                dl_ent_store(t, &e);
+                continue;
+            }
+            klib::dl_math::dl_update_entity(&mut e, now);
+            dl_ent_store(t, &e);
+        }
+    }
+}
+
+/// EDF pick for this cpu: the eligible DL task with the earliest
+/// absolute scheduling deadline (dl_time_before, wraparound-safe;
+/// ties keep the lower slot). Global across homes — DL affinity
+/// is the full online mask by admission rule, and pick_held
+/// keeps a task running on another cpu out of the scan.
+fn dl_pick_edf(cpu: usize) -> Option<usize> {
+    let bit = 1u64 << cpu;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let mut best: Option<usize> = None;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if !t.dl_admitted
+            || t.dl_throttled
+            || t.state != TaskState::Runnable
+            || t.cpu_mask & bit == 0
+            || pick_held(i)
+        {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some(b) => {
+                let bt = tasks[b].as_ref().unwrap();
+                klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline)
+            }
+        };
+        if better {
+            best = Some(i);
+        }
+    }
+    best
+}
+
+/// update_curr_dl at tick granularity: charge the current task
+/// one tick; on runtime exhaustion throttle it until
+/// dl_next_period and, with SCHED_FLAG_DL_OVERRUN, pend SIGXCPU
+/// (upstream dl_overrun). A replenishment instant already in
+/// the past replenishes immediately instead of throttling
+/// (upstream start_dl_timer failure path). Called from tick()
+/// and ap_tick() under the BKL, before signal delivery + pick,
+/// so the throttle and the signal land in the same tick.
+fn dl_charge_cur() {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    if cur == usize::MAX {
+        return;
+    }
+    let now = dl_now_ns();
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    if !t.dl_admitted || t.dl_throttled || t.state != TaskState::Runnable {
+        return;
+    }
+    if t.dl_abs_deadline == 0 {
+        let mut e = dl_ent_of(t);
+        klib::dl_math::dl_replenish_new_period(&mut e, now);
+        dl_ent_store(t, &e);
+    }
+    t.dl_runtime_left -= DL_TICK_NS as i64;
+    if t.dl_runtime_left > 0 {
+        return;
+    }
+    t.dl_throttled = true;
+    t.dl_replenish_at =
+        klib::dl_math::dl_next_period(t.dl_abs_deadline, t.dl_deadline, t.dl_period);
+    if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+        let mut e = dl_ent_of(t);
+        if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+            dl_ent_store(t, &e);
+            t.dl_replenish_at = 0;
+        }
+        return;
+    }
+    if t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0 {
+        let _ = pend_one(t, SIGXCPU_, SIGSRC_NONE);
+    }
+}
 /// A non-leader thread exited — its slot waits for the sweep; the
 /// exit path must not free the kstack/cr3 it still runs on.
 static mut DEAD_THREADS: bool = false;
@@ -7727,6 +7938,11 @@ fn runq_reconcile(cpu: usize) {
         if t.state != TaskState::Runnable || t.on_runq || pick_held(i) {
             continue;
         }
+        // A throttled DL task stays off every ring until its
+        // replenishment; reconcile re-adds it once unthrottled.
+        if dl_is_throttled(t) {
+            continue;
+        }
         if t.home_cpu as usize >= crate::smp::WORK_SLOTS
             || t.cpu_mask & (1u64 << t.home_cpu) == 0
         {
@@ -7754,6 +7970,7 @@ fn runq_pop_valid(cpu: usize) -> Option<usize> {
             tasks.get(n).and_then(|s| s.as_ref()).is_some_and(|t| {
                 t.on_runq
                     && t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && t.home_cpu as usize == cpu
                     && t.cpu_mask & (1u64 << cpu) != 0
                     && !pick_held(n)
@@ -7821,7 +8038,7 @@ fn runq_steal(cpu: usize) -> Option<usize> {
             let Some(t) = tasks.get(n).and_then(|s| s.as_ref()) else {
                 continue;
             };
-            if !t.on_runq || t.state != TaskState::Runnable {
+            if !t.on_runq || t.state != TaskState::Runnable || dl_is_throttled(t) {
                 continue;
             }
             // A ring entry for a task homed elsewhere is stale (a
@@ -12898,6 +13115,12 @@ fn load(img: &[u8]) -> Option<Task> {
         dl_deadline: 0,
         dl_period: 0,
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -18022,6 +18245,7 @@ pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
     t.dl_deadline = 0;
     t.dl_period = 0;
     t.dl_bw = 0;
+    dl_clear_live(t);
     0
 }
 
@@ -23857,10 +24081,39 @@ pub fn sys_clock_getres(_clk: u64, res: u64, ts32: bool) -> u64 {
 pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
     ctx.rax = 0;
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    let mask = match cur_mut() {
+    let (mask, dl_yielded) = match cur_mut() {
         Some(t) => {
             t.ctx = *ctx;
-            t.cpu_mask
+            // yield_task_dl: a DL task yields to its next period
+            // — runtime discarded, throttled until dl_next_period
+            // (immediate replenishment if that instant passed).
+            let mut yielded = false;
+            if t.dl_admitted && !t.dl_throttled {
+                let now = dl_now_ns();
+                if t.dl_abs_deadline == 0 {
+                    let mut e = dl_ent_of(t);
+                    klib::dl_math::dl_replenish_new_period(&mut e, now);
+                    dl_ent_store(t, &e);
+                }
+                if t.dl_runtime_left > 0 {
+                    t.dl_runtime_left = 0;
+                }
+                t.dl_throttled = true;
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    t.dl_abs_deadline,
+                    t.dl_deadline,
+                    t.dl_period,
+                );
+                if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                    let mut e = dl_ent_of(t);
+                    if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                        dl_ent_store(t, &e);
+                        t.dl_replenish_at = 0;
+                    }
+                }
+                yielded = t.dl_throttled;
+            }
+            (t.cpu_mask, yielded)
         }
         None => return 0,
     };
@@ -23868,6 +24121,11 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
         if n != cur {
             switch_to(n)
         }
+    }
+    if dl_yielded {
+        // Nothing else to run and we are throttled: park until
+        // the replenishment (or another wake) makes a pick.
+        block_switch()
     }
     if klib::mig::must_park(mask, cpu::cpu_slot() as u32) {
         block_switch()
@@ -32171,6 +32429,12 @@ pub fn nt_thread_create(
         dl_deadline: p.dl_deadline,
         dl_period: p.dl_period,
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -52977,9 +53241,10 @@ pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
 /// ownership EPERM, affinity-span EPERM, admission EBUSY.
 /// A DL task that leaves the class releases its bandwidth; a
 /// task that stays in the class replaces its old bandwidth
-/// (dl_overflow's three branches). The live CBS state is not
-/// touched: new parameters take effect at the next period, like
-/// upstream keeping runtime/deadline across the change.
+/// (dl_overflow's three branches). Entering the class arms the
+/// live CBS state (first service assigns deadline + runtime);
+/// staying keeps the live deadline/runtime across the change,
+/// like upstream; leaving clears it.
 pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const E2BIG_: u64 = (-7i64) as u64;
@@ -53108,6 +53373,10 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
         t.dl_deadline = deadline;
         t.dl_period = period;
         t.dl_bw = new_bw;
+        if !staying {
+            dl_clear_live(t);
+            t.dl_admitted = true;
+        }
     } else {
         // Leaving DL (or staying normal-class) releases any held
         // bandwidth and clears the deadline triple.
@@ -53120,6 +53389,7 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
         t.dl_deadline = 0;
         t.dl_period = 0;
         t.dl_bw = 0;
+        dl_clear_live(t);
     }
     0
 }
@@ -67032,6 +67302,14 @@ fn pick_next() -> Option<usize> {
         }
     }
     let cpu = cpu::cpu_slot();
+    // SCHED_DEADLINE class first: CBS service (replenishments,
+    // activations, wakeup rules), then the EDF pick outranks
+    // every normal-class queue below. With no admitted DL task
+    // the scan finds nothing and the pick is unchanged.
+    dl_service();
+    if let Some(n) = dl_pick_edf(cpu) {
+        return Some(n);
+    }
     // Fast path: this cpu's own run queue (FIFO).
     if let Some(n) = runq_pop_valid(cpu) {
         return Some(n);
@@ -67074,6 +67352,7 @@ fn pick_next() -> Option<usize> {
             // stays legitimately re-pickable.
             if tasks[i].as_ref().is_some_and(|t| {
                 t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && t.cpu_mask & bit != 0
                     && (!home_only || t.home_cpu as usize == slot)
             }) && !pick_held(i)
@@ -67784,6 +68063,9 @@ fn exit_bookkeeping_body(n: usize) {
         DL_TOTAL_BW.fetch_sub(t.dl_bw, core::sync::atomic::Ordering::Relaxed);
         t.dl_bw = 0;
     }
+    // Live CBS state dies with the task (also covers an admitted
+    // task whose dl_bw rounded to 0).
+    dl_clear_live(t);
     let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid) = (
         t.pid,
         t.ppid,
@@ -68576,10 +68858,30 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
+    dl_charge_cur();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         match tasks[cur].as_ref() {
+            // A throttled DL cur must not resume as sole task.
+            Some(t) if dl_is_throttled(t) => loop {
+                if run_over(tasks) {
+                    crate::smp::resched_kick(0);
+                }
+                crate::smp::bkl_release_all();
+                unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+                crate::smp::work_drain();
+                crate::smp::bkl_lock();
+                if let Some(n) = pick_ready() {
+                    if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+                        .as_ref()
+                        .is_some_and(|t| t.kf_sp != 0)
+                    {
+                        resume_kf_irq(n);
+                    }
+                    return resume_ctx(n);
+                }
+            },
             // run-593: resume cur only when it is affine here. A
             // Runnable task stranded by a setaffinity (its mask no
             // longer names this cpu) must NOT resume on a
@@ -68640,6 +68942,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
 /// item) when the tick lost the lock — so a kernel-bound stretch
 /// can't freeze deadline service for its whole duration.
 fn tick_services() {
+    dl_service(); // DL replenishments / CBS wakeup rules
     poll_expire(); // timed poll waits age one tick
     uring_tick(); // parked io_uring TIMEOUTs fire
     timerfd_expire(); // armed timerfds fire + wake their readers
@@ -68984,6 +69287,9 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     t.stime += 1;
                 }
             }
+            // Kernel time counts against a DL budget too
+            // (update_curr_dl charges syscall execution).
+            dl_charge_cur();
         }
         return img;
     }
@@ -68997,6 +69303,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
+    dl_charge_cur();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         // Nothing else runnable: if cur survived delivery it's the
@@ -69014,6 +69321,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         match tasks[cur].as_ref() {
             Some(t)
                 if t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
             {
                 return &t.ctx
@@ -69585,6 +69893,12 @@ pub fn fork(
         // re-admits itself (the copy would double the reserved
         // bandwidth without passing admission control).
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -70090,6 +70404,12 @@ fn clone_vm(
         dl_deadline: if dl_reset { 0 } else { p.dl_deadline },
         dl_period: if dl_reset { 0 } else { p.dl_period },
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
