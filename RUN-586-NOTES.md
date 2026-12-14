@@ -223,3 +223,35 @@ rung, as recorded in HANDOVER run-586:
   and PR draft remain pending until the coordinator orders resumption.
   Cumulative lock-blocked time across the four resume agents: ~9 h
   22 min of acquire waits, 0 s of gate run.
+
+## Final resume — 2026-12-13/14 (gate attempts, re-rebase, delivery)
+
+- Found on disk: branch already rebased onto df659621 (HEAD b87014f7,
+  incl. Makefile `> $@` fix), slot1 held by nvme-conformance, no QEMU
+  alive, gate logs present: port 714/714, klib 403 passed, build OK,
+  clippy 92 kernel warnings (0 in nvme.rs), make run killed by runtime
+  drain at guest t=101.52 with nvmtest 39/40 — GET LOG PAGE errlog FAIL.
+- Root cause: test encoded NUMD backwards (cdw11=1023 = NUMDU, NUMD
+  0x03ff0000); fixed to cdw10 = LID | NUMDL<<16 per
+  struct nvme_get_log_page_command (linux/nvme.h, v7.4-rc3). Commit
+  55c0fb4d on the df659621 base.
+- make run attempts (RUN_TIMEOUT=2400, TCG, no /dev/kvm): 10 total.
+  nvmtest 40 checks 0 failures in runs 2,4,5,6,7. Boot PASS never
+  reached: tail wedge `-bash Stopped` (runs 2 t=254.62, 5 t=419.69,
+  8 t=392.78, 9 t=289.57, 10 t=530.01), mid-suite wedges (4 t=88.59,
+  7 t=81.74), runtime-restart kills (1,3,6). Dual-QEMU TCG on a
+  saturated host throughout; single-QEMU window attempted (run 9
+  mostly solo, still wedged; second slot held by cgroups-v2/
+  capabilities, solo acquire only landed after run 10 started).
+  Residuals every run: non-NVMe timing flakes only (xat2test 3,
+  idmaptest 4, pgtest, dpkgtest, pidns5test, surgeontest, iotest).
+- Main advanced df659621 -> 49907c8e (#43 capabilities + #48 net
+  merged; user.rs +1066/-274, Makefile `> $@` fix now upstream).
+  Re-rebased: ledger conflict resolved by regeneration (924 -> 927),
+  Makefile fix commit dropped as already upstream, no code conflicts.
+  Gate on new base: build RC0, klib 403 passed, clippy kernel 93
+  (0 in touched files), run 10 wedged at tail as above.
+- lstest floor: 110 on both bases, unchanged by this rung (no new
+  root record; 4096B getdents prefix saturated at 130, N=0, >= check).
+- Delivery: bundle + PR draft prepared; boot PASS pending CI /
+  a quieter host. Nothing pushed by this agent.
