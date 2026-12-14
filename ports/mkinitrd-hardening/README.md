@@ -83,12 +83,12 @@ Copy-up (`user::root_copy_up`):
 - `hosttest/` — crate host que incluye `kernel/src/cpio.rs` vía
   `#[path]` (el kernel es `#![no_std]` y no puede `cargo test`
   directo); `cargo test` corre los unit tests de `cpio.rs`.
-- `test_mkinitrd.py` — 16 unit tests del builder (stdlib).
+- `test_mkinitrd.py` — 17 unit tests del builder (stdlib).
 - `verify-all.sh` — el gate. Se corre CON el lock de build tomado.
 
 ## Resultados (run-571)
 
-- Builder: 16/16 tests; salida byte-idéntica a la versión anterior
+- Builder: 17/17 tests (incl. git-faithful modes, run-624); salida byte-idéntica a la versión anterior
   en fixtures y en 67 pares reales del Makefile (34,5 MB, con
   busybox/bash/libs/links/`mode:0600`).
 - Record/diff: 32/32 casos de acuerdo (12 válidos + 20 malformados),
@@ -97,14 +97,19 @@ Copy-up (`user::root_copy_up`):
   exactas OK y 4097 → `TooManyEntries`.
 - Unit tests `cpio.rs` en el harness host: 19 tests (11 previos +
   8 nuevos de `validate()`/CRC).
-- `cargo test -p klib`, clippy UEFI y la corrida del diff Rust:
-  PENDIENTES — lock de build en manos de xhci durante los ~7 min
-  del intento (`build-lock.sh acquire mkinitrd-hardening 3600`,
-  cancelado a los ~7 min para no acaparar el lock después).
-- `make run`: PENDIENTE — RAM 0,7–1,2 GB casi toda la sesión
-  (1,7 GB al final, umbral cumplido tarde, pero sin lock); QEMUs
-  ajenas (checkout principal + rung swap) siguen corriendo.
-  Delegado al CI del PR.
+- Rebase 2026-12-14 sobre origin/main 49907c8e + gate completo
+  (TCG, slot de build-lock): verify-all PASS (el harness host
+  nunca había corrido: path de include corto y falta de
+  `[workspace]`; el byte-identical comparaba contra un builder
+  en /tmp que no veía el gspfw real — corregidos), klib 403/403,
+  build rc=0 (initrd 150.596.460 B, validate ok 220 entradas),
+  clippy UEFI rc=0 con 0 warnings en lo tocado.
+- `make run` x2: ambos bootean con `cpio OK (220 entries)`,
+  fstest/lstest exit(0), statx mode 0644 ok, y terminan en el
+  wedge de cola de base (solo queda el `-bash` de login Stopped,
+  task-dump idle a los 468 s / 446 s de guest; clase aislada en
+  run-614). Sin boot PASS local; la prueba restante es el boot
+  job del PR.
 
 ## Límites conocidos
 
