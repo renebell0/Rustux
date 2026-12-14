@@ -40775,8 +40775,61 @@ fn sys_cpu_n(name: &[u8]) -> Option<u32> {
     }
 }
 
+/// The /sys-relative rest of a canonical path, mount-aware: the
+/// seeded "sys" mount and any later sysfs mount (mount("sysfs",
+/// "/t_sys", ...)) both serve the same tree, so a path under
+/// either resolves to the same rest ("" = the sysfs root).
+/// Longest mount point wins. None when no sysfs mount covers it.
+fn sys_rest_into(p: &[u8], out: &mut [u8; 128]) -> Option<usize> {
+    let mut best: Option<usize> = None; // mount-point length
+    let mut rest_off = 0usize;
+    if p == b"sys" {
+        return Some(0);
+    }
+    if let Some(r) = p.strip_prefix(b"sys/") {
+        if r.len() > out.len() {
+            return None;
+        }
+        out[..r.len()].copy_from_slice(r);
+        return Some(r.len());
+    }
+    let ns = mnt_cur();
+    for m in mounts().iter().flatten() {
+        if m.detached || m.ns != ns || &m.fstype[..m.fnlen as usize] != b"sysfs" {
+            continue;
+        }
+        let mp = &m.path[..m.n as usize];
+        if mp.is_empty() || mp == b"sys" {
+            continue;
+        }
+        let off = if p == mp {
+            p.len()
+        } else if p.len() > mp.len() && &p[..mp.len()] == mp && p[mp.len()] == b'/' {
+            mp.len() + 1
+        } else {
+            continue;
+        };
+        if best.is_none_or(|b| mp.len() > b) {
+            best = Some(mp.len());
+            rest_off = off;
+        }
+    }
+    best?;
+    let r = &p[rest_off..];
+    if r.len() > out.len() {
+        return None;
+    }
+    out[..r.len()].copy_from_slice(r);
+    Some(r.len())
+}
+
 fn sys_parse(p: &[u8]) -> Option<SysEnt> {
-    let rest = p.strip_prefix(b"sys/")?;
+    let mut restbuf = [0u8; 128];
+    let restlen = sys_rest_into(p, &mut restbuf)?;
+    if restlen == 0 {
+        return Some(SysEnt::Dir); // the sysfs root itself
+    }
+    let rest = &restbuf[..restlen];
     // Components after "sys/": at most 5
     // (class/net/<iface>/statistics/<leaf> and
     // bus/pci/devices/<bdf>/<leaf> are the deepest).
@@ -42836,6 +42889,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             proc_parse(path),
             Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
         )
+        // Opening a directory for writing is EISDIR even on a
+        // read-only mount (Linux may_open order) — let the sys
+        // arm below answer it instead of the mount veto.
+        && !matches!(sys_parse(path), Some(SysEnt::Dir))
     {
         return EROFS;
     }
@@ -43222,7 +43279,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     } else if flags & O_CREAT != 0 {
         // procfs/sysfs are fully synthetic — nothing may be created
         // under them even though their dirs read as directories.
-        if path.starts_with(b"proc/") || path.starts_with(b"sys/") {
+        if path.starts_with(b"proc/")
+            || path.starts_with(b"sys/")
+            || sys_rest_into(path, &mut [0u8; 128]).is_some()
+        {
             return EROFS;
         }
         // The parent must be a real directory; a file in a path
@@ -66816,6 +66876,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
     let mut partbuf = [[0u8; 12]; 16];
     let mut partlen = [0usize; 16];
     let mut cpubuf = [[0u8; 6]; 9];
+    let mut sysrestbuf = [0u8; 128];
     // /proc/asound name staging — "cardN"/"pcm<D><p|c>" render here
     // because names[] borrows must outlive the enumeration arm.
     let mut sndbuf = [[0u8; 8]; 24];
@@ -67128,15 +67189,17 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                 }
             }
         }
-    } else if dpath == b"sys" {
-        // /sys — the five top dirs.
-        for f in [b"kernel".as_slice(), b"block", b"class", b"devices", b"bus"] {
-            if n < names.len() {
-                names[n] = Some(f);
-                n += 1;
+    } else if let Some(restlen) = sys_rest_into(dpath, &mut sysrestbuf) {
+        let rest = &sysrestbuf[..restlen];
+        if rest.is_empty() {
+            // /sys root — the five top dirs.
+            for f in [b"kernel".as_slice(), b"block", b"class", b"devices", b"bus"] {
+                if n < names.len() {
+                    names[n] = Some(f);
+                    n += 1;
+                }
             }
-        }
-    } else if let Some(rest) = dpath.strip_prefix(b"sys/") {
+        } else {
         // /sys subtree — dynamic-name staging first, publish after
         // (the sndbuf pattern: names[] borrows must outlive the
         // fill loops). PCI names live in a static buffer: 64
@@ -67336,6 +67399,7 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
         } else if rest == b"bus/pci" && n < names.len() {
             names[n] = Some(b"devices");
             n += 1;
+        }
         }
     }
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {

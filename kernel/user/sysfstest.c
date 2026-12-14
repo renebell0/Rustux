@@ -120,7 +120,9 @@ static int has_mount(const char *src, const char *tgt, const char *fst,
         char s[64], t[64], fs[64], o[64];
         if (sscanf(line, "%63s %63s %63s %63s", s, t, fs, o) == 4
             && strcmp(s, src) == 0 && strcmp(t, tgt) == 0
-            && strcmp(fs, fst) == 0 && strcmp(o, opts) == 0)
+            && strcmp(fs, fst) == 0
+            && strncmp(o, opts, strlen(opts)) == 0
+            && (o[strlen(opts)] == 0 || o[strlen(opts)] == ','))
             found = 1;
     }
     fclose(f);
@@ -135,6 +137,7 @@ static int has_fstype(const char *fst) {
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "nodev\t", 6) == 0) p += 6;
         strip_nl(p);
         if (strcmp(p, fst) == 0) found = 1;
     }
