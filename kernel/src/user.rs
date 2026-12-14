@@ -6655,6 +6655,7 @@ fn nsfd_share(k: u8, i: u8) {
         NSK_USER => usertab_share(i),
         NSK_PID => pidtab_share(i),
         NSK_CGROUP => cgstab_share(i),
+        _ => {}
     }
 }
 
@@ -6671,6 +6672,7 @@ fn nsfd_release(k: u8, i: u8) {
         NSK_USER => usertab_release(i),
         NSK_PID => pidtab_release(i),
         NSK_CGROUP => cgstab_release(i),
+        _ => {}
     }
 }
 
@@ -6688,6 +6690,7 @@ fn task_ns_slot(t: &Task, k: u8) -> u8 {
         NSK_USER => t.userni,
         NSK_PID => t.pidcni,
         NSK_CGROUP => t.cgi,
+        _ => u8::MAX,
     }
 }
 
@@ -17586,7 +17589,7 @@ pub fn sys_syncfs(fd: u64) -> u64 {
 /// Raw fork(2) syscall entry: fork() returns the global pid for
 /// internal consumers; the user-visible report is parent-ns.
 pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
-    let g = fork(ctx, false, false, false, false, false, false, false, false);
+    let g = fork(ctx, false, false, false, false, false, false, false, false, false);
     if (g as i64) < 0 {
         return g;
     }
@@ -24246,7 +24249,7 @@ pub fn sys_clone(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, t
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
     let child = clone_vm(
         ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false, false, false,
-        false,
+        false, false,
     );
     if (child as i64) < 0 {
         return child;
@@ -26812,6 +26815,7 @@ fn ns_slot_live(k: u8, i: usize) -> bool {
         NSK_USER => unsafe { (*core::ptr::addr_of!(USERTABS))[i].users != 0 },
         NSK_PID => unsafe { (*core::ptr::addr_of!(PIDTABS))[i].users != 0 },
         NSK_CGROUP => unsafe { (*core::ptr::addr_of!(CGTABS))[i].users != 0 },
+        _ => false,
     }
 }
 
@@ -37767,7 +37771,7 @@ const PROC_TFILES: [&[u8]; 21] = [
     b"setgroups",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 19] = [
+const PROC_GFILES: [&[u8]; 20] = [
     b"uptime",
     b"meminfo",
     b"loadavg",
