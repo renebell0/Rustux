@@ -338,8 +338,10 @@ int main(void) {
     check(umount2("/tmpfs_t6", 0) == 0, "umount /tmpfs_t6");
     check(rmdir("/tmpfs_t6") == 0, "rmdir /tmpfs_t6");
 
-    // ---- sysfs registry gains ramfs at index 5 ----------------
-    check(sysfs3(3, 0, 0) == 6, "sysfs count is 6 with ramfs");
+    // ---- sysfs registry: ramfs at 5, cgroup2 at 6 (run-614) ---
+    check(sysfs3(3, 0, 0) == 7, "sysfs count is 7 with cgroup2");
+    check(sysfs3(1, (long)"cgroup2", 0) == 6,
+          "sysfs name->index cgroup2 is 6");
     check(sysfs3(1, (long)"ramfs", 0) == 5,
           "sysfs name->index ramfs is 5");
     {
