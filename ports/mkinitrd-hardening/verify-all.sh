@@ -32,7 +32,14 @@ python3 diff.py
 
 echo "== byte-identical vs pre-hardening builder =="
 OLD_REF="${MKINITRD_OLD_REF:-origin/main}"
-git -C ../.. show "$OLD_REF:tools/mkinitrd.py" > /tmp/mkinitrd-run571-old.py
+# Both builders mirror kernel/user/gspfw relative to their own path,
+# so run them from the same layout (tools/ + kernel symlink) or the
+# old copy in /tmp would see an empty gspfw and differ spuriously.
+rm -rf /tmp/mkinitrd-run571-layout
+mkdir -p /tmp/mkinitrd-run571-layout/tools
+git -C ../.. show "$OLD_REF:tools/mkinitrd.py" > /tmp/mkinitrd-run571-layout/tools/old.py
+cp ../../tools/mkinitrd.py /tmp/mkinitrd-run571-layout/tools/new.py
+ln -s "$(cd ../.. && pwd)/kernel" /tmp/mkinitrd-run571-layout/kernel
 mkdir -p /tmp/mkinitrd-run571-fx
 printf 'hello' > /tmp/mkinitrd-run571-fx/a.txt
 printf '\x7fELFxxxx' > /tmp/mkinitrd-run571-fx/b.elf
@@ -42,9 +49,9 @@ chmod 644 /tmp/mkinitrd-run571-fx/a.txt /tmp/mkinitrd-run571-fx/c.txt
 python3 -c "import gzip; gzip.open('/tmp/mkinitrd-run571-fx/d.gz','wb').write(b'Z'*100)"
 ARGS="/tmp/mkinitrd-run571-fx/a.txt a.txt /tmp/mkinitrd-run571-fx/b.elf b.elf mode:0600:/tmp/mkinitrd-run571-fx/c.txt c.txt /tmp/mkinitrd-run571-fx/d.gz d.bin link:../b.elf mylink link:/bin/busybox bin/sh"
 # shellcheck disable=SC2086
-python3 /tmp/mkinitrd-run571-old.py $ARGS > /tmp/mkinitrd-run571-old.cpio
+python3 /tmp/mkinitrd-run571-layout/tools/old.py $ARGS > /tmp/mkinitrd-run571-old.cpio
 # shellcheck disable=SC2086
-python3 ../../tools/mkinitrd.py $ARGS > /tmp/mkinitrd-run571-new.cpio
+python3 /tmp/mkinitrd-run571-layout/tools/new.py $ARGS > /tmp/mkinitrd-run571-new.cpio
 cmp /tmp/mkinitrd-run571-old.cpio /tmp/mkinitrd-run571-new.cpio
-rm -f /tmp/mkinitrd-run571-old.py
+rm -rf /tmp/mkinitrd-run571-layout
 echo "GATE PASSED: builder tests + record/diff 100% + byte-identical"
