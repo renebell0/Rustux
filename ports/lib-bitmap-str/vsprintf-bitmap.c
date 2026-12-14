@@ -12,14 +12,14 @@
  *   put_dec_trunc8() ................ 230-276 (incl. leading comment)
  *   put_dec_full8()/put_dec() LP64 .. 278-316
  *   number() ........................ 460-579
- *   move_right() .................... 595-610
+ *   move_right() .................... 595-611
  *   widen_string() .................. 621-640
  *   string_nocheck() ................ 641-660 (incl. leading comment)
  *   error_string() .................. 681-693
  *   check_pointer_msg()/check_pointer() 695-723 (incl. leading comment)
  *   default_dec_spec ................ 1025-1028
  *   bitmap_string() ................. 1224-1267
- *   bitmap_list_string() ............ 1268-1295
+ *   bitmap_list_string() ............ 1268-1296
  *
  * Adaptations (mechanical only, documented):
  * - noinline_for_stack is a code-size hint upstream (__noinline); defined
