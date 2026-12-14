@@ -10,7 +10,7 @@
 //! the host. The reference side of the diff lives in ref_parse.py,
 //! written from the newc format spec, not from cpio.rs.
 
-#[path = "../../../kernel/src/cpio.rs"]
+#[path = "../../../../kernel/src/cpio.rs"]
 pub mod cpio;
 
 use std::io::Read;
