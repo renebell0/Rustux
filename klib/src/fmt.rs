@@ -13,10 +13,8 @@
 //!   prefix (the old shim printed `0x<hex>`). Callers that log addresses
 //!   (e.g. `seq_buf` hexdump `DUMP_PREFIX_ADDRESS`) now print hashes,
 //!   exactly like the kernel.
-//! * `%s` of a NULL pointer (`Arg::Null`, added by the seq_buf rung on
-//!   main after this rung branched) prints `(null)`, like the kernel's
-//!   `check_pointer_msg`.
-
+//! * `%s` of a NULL pointer (`Arg::Null`) prints `(null)`, like the
+//!   kernel's `check_pointer_msg`.
 //!
 //! Compatibility limits (fail loud, never silent garbage):
 //!
@@ -29,12 +27,11 @@
 //! * A format that consumes more arguments than supplied panics
 //!   (the engine indexes the arg slice); the C would read garbage.
 //!   Callers must pass exactly the arguments the format consumes.
-
-//! `vbin_printf`/`bstr_printf` (CONFIG_BINARY_PRINTF, added on main by
-//! the seq_buf rung run-581 after this rung branched) are kept and now
-//! render through the real engine: `%p` hashes, negative `*` precision
-//! clamps to 0, and an unknown conversion stops the format — the
-//! kernel's semantics, not the interim mini-printer's.
+//!
+//! `vbin_printf`/`bstr_printf` (CONFIG_BINARY_PRINTF, seq_buf rung
+//! run-581) render through the real engine: `%p` hashes, negative `*`
+//! precision clamps to 0, and an unknown conversion stops the format
+//! — the kernel's semantics, not the interim mini-printer's.
 
 use crate::vsprintf::{self, Arg as VArg, Env, Out};
 
