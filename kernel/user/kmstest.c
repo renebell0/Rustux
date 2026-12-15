@@ -43,14 +43,49 @@ static int get_fb0_xy(int *w, int *h) {
     return 0;
 }
 
+
+// The boot suite spawns every test ELF concurrently, but card0 has
+// one DRM master: serialize the card0 tests (kmstest/vgputest, any
+// instance) with an O_EXCL lockfile so mastership is deterministic.
+#include <signal.h>
+static int drm_lock_fd = -1;
+static void drm_test_lock(void) {
+    for (;;) {
+        int lfd = open("/tmp/drm-card0-test.lock",
+                       O_CREAT | O_EXCL | O_WRONLY, 0644);
+        if (lfd >= 0) {
+            char buf[16];
+            int n = snprintf(buf, sizeof buf, "%d", (int)getpid());
+            if (write(lfd, buf, n) < 0) {}
+            drm_lock_fd = lfd;
+            return;
+        }
+        int rfd = open("/tmp/drm-card0-test.lock", O_RDONLY);
+        if (rfd >= 0) {
+            char buf[16] = {0};
+            ssize_t n = read(rfd, buf, sizeof buf - 1);
+            close(rfd);
+            int pid = n > 0 ? atoi(buf) : 0;
+            if (pid > 0 && kill(pid, 0) == -1 && errno == ESRCH)
+                unlink("/tmp/drm-card0-test.lock");
+        }
+        usleep(10000);
+    }
+}
+static void drm_test_unlock(void) {
+    if (drm_lock_fd >= 0) close(drm_lock_fd);
+    unlink("/tmp/drm-card0-test.lock");
+}
+
 int main(void) {
     int w = 0, h = 0;
     check(get_fb0_xy(&w, &h) == 0 && w > 0 && h > 0, "fb0 geometry readable");
     if (w <= 0 || h <= 0) return 1;
 
+    drm_test_lock();
     int fd = open("/dev/dri/card0", O_RDWR);
     check(fd >= 0, "open /dev/dri/card0");
-    if (fd < 0) return 1;
+    if (fd < 0) { drm_test_unlock(); return 1; }
 
     // ---- DRM_IOCTL_VERSION -----------------------------------------
     struct drm_version ver;
@@ -182,8 +217,8 @@ int main(void) {
     memset(&fb, 0, sizeof fb);
     fb.fb_id = 99;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == EINVAL,
-          "GETFB id 99 EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == ENOENT,
+          "GETFB id 99 ENOENT");
 
     struct drm_mode_fb_cmd add;
     memset(&add, 0, sizeof add);
@@ -280,8 +315,8 @@ int main(void) {
     // ---- RMFB ladder ---------------------------------------------------
     unsigned rmid = 99;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == EINVAL,
-          "RMFB 99 EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == ENOENT,
+          "RMFB 99 ENOENT");
     rmid = 1;
     errno = 0;
     check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == EBUSY,
@@ -302,8 +337,8 @@ int main(void) {
     memset(&fb, 0, sizeof fb);
     fb.fb_id = 1;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == EINVAL,
-          "GETFB retired fb EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == ENOENT,
+          "GETFB retired fb ENOENT");
     memset(&set, 0, sizeof set);
     set.crtc_id = 1; set.fb_id = 1;
     set.set_connectors_ptr = (unsigned long)sc;
@@ -351,5 +386,6 @@ int main(void) {
 
     close(fd);
     printf("kmstest: %d failures\n", fails);
+    drm_test_unlock();
     return fails;
 }

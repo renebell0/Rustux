@@ -8,8 +8,10 @@
 #include <sys/types.h>
 
 uint64_t wrap_vgpu_seq(int64_t seed, int64_t nops_i, int64_t seed2);
+uint64_t wrap_drm_auth_seq(int64_t seed, int64_t nops_i, int64_t seed2);
 
 /* The same functions under `rust_anything_` names, for shadow runs. */
 uint64_t rust_anything_wrap_vgpu_seq(int64_t seed, int64_t nops_i, int64_t seed2);
+uint64_t rust_anything_wrap_drm_auth_seq(int64_t seed, int64_t nops_i, int64_t seed2);
 
 #endif /* WRAPPERS_RS_H */

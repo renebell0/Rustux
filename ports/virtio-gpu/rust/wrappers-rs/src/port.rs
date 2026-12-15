@@ -136,3 +136,279 @@ pub fn wrap_vgpu_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
     }
     fnv
 }
+
+// ---- DRM master/auth + per-file handles (run-661) ----
+// Mirrors klib::drm_auth / the wrappers.c transcription.
+const EINVAL_: i32 = -22;
+const EACCES_: i32 = -13;
+const EBUSY_: i32 = -16;
+const MAXF: usize = 32;
+const MAXH: usize = 16;
+
+#[derive(Clone, Copy)]
+struct DFile {
+    live: bool,
+    render: bool,
+    is_master: bool,
+    was_master: bool,
+    auth: bool,
+    group: u32,
+    magic: u32,
+    magic_live: bool,
+    tgid: u64,
+    handles: [u8; MAXH],
+}
+const DF_EMPTY: DFile = DFile {
+    live: false,
+    render: false,
+    is_master: false,
+    was_master: false,
+    auth: false,
+    group: 0,
+    magic: 0,
+    magic_live: false,
+    tgid: 0,
+    handles: [0; MAXH],
+};
+
+struct Auth {
+    files: [DFile; MAXF],
+    cur_group: u32,
+    next_group: u32,
+}
+
+impl Auth {
+    fn is_cur(&self, i: usize) -> bool {
+        let f = &self.files[i];
+        f.live && f.is_master && f.group != 0 && f.group == self.cur_group
+    }
+    fn open(&mut self, render: bool, tgid: u64, cap: bool) -> i32 {
+        let Some(i) = self.files.iter().position(|f| !f.live) else {
+            return -12;
+        };
+        let mut f = DFile {
+            live: true,
+            render,
+            auth: cap,
+            tgid,
+            ..DF_EMPTY
+        };
+        if !render {
+            if self.cur_group == 0 {
+                f.group = self.next_group;
+                self.next_group += 1;
+                f.is_master = true;
+                f.was_master = true;
+                f.auth = true;
+                self.cur_group = f.group;
+            } else {
+                f.group = self.cur_group;
+            }
+        }
+        self.files[i] = f;
+        i as i32
+    }
+    fn close(&mut self, i: usize) -> i32 {
+        if !self.files[i].live {
+            return 0;
+        }
+        if self.is_cur(i) {
+            self.cur_group = 0;
+        }
+        let held: i32 = self.files[i].handles.iter().map(|&h| h as i32).sum();
+        self.files[i] = DF_EMPTY;
+        held
+    }
+    fn getmagic(&mut self, i: usize) -> i32 {
+        let f = self.files[i];
+        if !f.live || f.group == 0 {
+            return EINVAL_;
+        }
+        if f.magic != 0 {
+            return f.magic as i32;
+        }
+        let mut m = 1u32;
+        while self
+            .files
+            .iter()
+            .any(|x| x.live && x.group == f.group && x.magic == m)
+        {
+            m += 1;
+        }
+        self.files[i].magic = m;
+        self.files[i].magic_live = true;
+        m as i32
+    }
+    fn authmagic(&mut self, i: usize, magic: u32) -> i32 {
+        let g = self.files[i].group;
+        if g == 0 || magic == 0 {
+            return EINVAL_;
+        }
+        let Some(j) = self
+            .files
+            .iter()
+            .position(|x| x.live && x.group == g && x.magic == magic && x.magic_live)
+        else {
+            return EINVAL_;
+        };
+        self.files[j].auth = true;
+        self.files[j].magic_live = false;
+        0
+    }
+    fn check_perm(&self, i: usize, tgid: u64, cap: bool) -> i32 {
+        if self.files[i].was_master && self.files[i].tgid == tgid {
+            return 0;
+        }
+        if cap { 0 } else { EACCES_ }
+    }
+    fn setmaster(&mut self, i: usize, tgid: u64, cap: bool) -> i32 {
+        let e = self.check_perm(i, tgid, cap);
+        if e != 0 {
+            return e;
+        }
+        if self.is_cur(i) {
+            return 0;
+        }
+        if self.cur_group != 0 {
+            return EBUSY_;
+        }
+        if self.files[i].group == 0 {
+            return EINVAL_;
+        }
+        if !self.files[i].is_master {
+            self.files[i].group = self.next_group;
+            self.next_group += 1;
+            self.files[i].is_master = true;
+            self.files[i].auth = true;
+            self.files[i].magic = 0;
+            self.files[i].magic_live = false;
+        }
+        self.files[i].was_master = true;
+        self.cur_group = self.files[i].group;
+        0
+    }
+    fn dropmaster(&mut self, i: usize, tgid: u64, cap: bool) -> i32 {
+        let e = self.check_perm(i, tgid, cap);
+        if e != 0 {
+            return e;
+        }
+        if !self.is_cur(i) || self.cur_group == 0 {
+            return EINVAL_;
+        }
+        self.cur_group = 0;
+        0
+    }
+    fn hcreate(&mut self, i: usize, obj: u8) -> i32 {
+        let Some(j) = self.files[i].handles.iter().position(|&h| h == 0) else {
+            return -12;
+        };
+        self.files[i].handles[j] = obj + 1;
+        j as i32 + 1
+    }
+    fn hlookup(&self, i: usize, h: u32) -> i32 {
+        if h == 0 || h as usize > MAXH {
+            return -1;
+        }
+        match self.files[i].handles[(h - 1) as usize] {
+            0 => -1,
+            v => (v - 1) as i32,
+        }
+    }
+    fn hdelete(&mut self, i: usize, h: u32) -> i32 {
+        let o = self.hlookup(i, h);
+        if o < 0 {
+            return EINVAL_;
+        }
+        self.files[i].handles[(h - 1) as usize] = 0;
+        o
+    }
+}
+
+fn permit_(fl: u32, auth: bool, cur: bool, render: bool, cap: bool) -> i32 {
+    if fl & 4 != 0 && !cap {
+        return EACCES_;
+    }
+    if fl & 1 != 0 && !render && !auth {
+        return EACCES_;
+    }
+    if fl & 2 != 0 && !cur {
+        return EACCES_;
+    }
+    if fl & 32 == 0 && render {
+        return EACCES_;
+    }
+    0
+}
+
+pub fn wrap_drm_auth_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
+    let mut xs = (seed as u64)
+        .wrapping_mul(2654435761)
+        .wrapping_add(seed2 as u64)
+        .wrapping_add(1);
+    let mut fnv: u64 = 1469598103934665603;
+    let fold = |v: u64, fnv: &mut u64| {
+        for i in 0..8 {
+            *fnv ^= (v >> (i * 8)) & 0xff;
+            *fnv = fnv.wrapping_mul(1099511628211);
+        }
+    };
+    let mut nops = (nops_i & 0x3ff) as i32;
+    if nops < 1 {
+        nops = 1;
+    }
+    let mut a = Auth {
+        files: [DF_EMPTY; MAXF],
+        cur_group: 0,
+        next_group: 1,
+    };
+    let flagtab = [0u32, 1, 2, 4, 32, 34, 33];
+    for _ in 0..nops {
+        xs ^= xs << 13;
+        xs ^= xs >> 7;
+        xs ^= xs << 17;
+        let r = xs;
+        let op = (r % 10) as i32;
+        let idx = ((r >> 8) % 8) as usize;
+        let render = (r >> 16) & 1 != 0;
+        let tgid = 10 + ((r >> 20) % 4);
+        let cap = (r >> 24).is_multiple_of(3);
+        let magic = ((r >> 28) % 4) as u32;
+        let obj = ((r >> 32) % 16) as u8;
+        let handle = 1 + ((r >> 36) % 18) as u32;
+        let fl = flagtab[((r >> 40) % 7) as usize];
+        let res = if op == 0 {
+            a.open(render, tgid, cap)
+        } else if !a.files[idx].live {
+            -999
+        } else {
+            match op {
+                1 => a.close(idx),
+                2 => a.getmagic(idx),
+                3 => a.authmagic(idx, magic),
+                4 => a.setmaster(idx, tgid, cap),
+                5 => a.dropmaster(idx, tgid, cap),
+                6 => a.hcreate(idx, obj),
+                7 => a.hdelete(idx, handle),
+                8 => a.hlookup(idx, handle),
+                _ => permit_(
+                    fl,
+                    a.files[idx].auth,
+                    a.is_cur(idx),
+                    a.files[idx].render,
+                    cap,
+                ),
+            }
+        };
+        fold(res as i64 as u64, &mut fnv);
+        fold(a.cur_group as u64, &mut fnv);
+        fold(
+            if a.files[idx].live {
+                (a.is_cur(idx) as u64) * 2 + a.files[idx].auth as u64
+            } else {
+                9
+            },
+            &mut fnv,
+        );
+    }
+    fnv
+}
