@@ -1,10 +1,13 @@
-//! NVMe storage over PCI — polling, no MSI-X.
+//! NVMe storage over PCI — admin + one I/O queue pair, MSI-X on the
+//! I/O completion queue, multi-namespace, TRIM (DSM deallocate),
+//! flush, write-zeroes, controller reset/rescan and shutdown
+//! notification.
 //!
-//! QEMU's nvme device (vendor 1b36, device 0004) exposes a 64-bit
-//! MMIO BAR0. The driver runs the minimum spec dance: disable ->
-//! admin queue pair -> enable -> Identify Controller/Namespace ->
-//! create one I/O queue pair -> NVM Read commands through a
-//! command-id-tagged, phase-bit-polled completion ring.
+//! QEMU's nvme device (vendor 1b36, device 0010; older 0004) exposes
+//! a 64-bit MMIO BAR0. The driver runs the minimum spec dance:
+//! disable -> admin queue pair -> enable -> Identify
+//! Controller/Namespace -> create one I/O queue pair -> NVM commands
+//! through a command-id-tagged, phase-bit-polled completion ring.
 //!
 //! Device trust: the completion's `cid` field is device-written and
 //! only ever checked for equality against the slot we posted — never
@@ -44,6 +47,9 @@ const OP_FLUSH: u8 = 0x00;
 const OP_DSM: u8 = 0x09;
 const OP_READ: u8 = 0x02;
 const OP_WRITE: u8 = 0x01;
+/// Write Zeroes — opcode 0x08 (NVMe 1.2+): zeroes `nlb` blocks at
+/// `slba` with no data transfer; the NVMe analogue of BLKZEROOUT.
+const OP_WRITE_ZEROES: u8 = 0x08;
 
 const AQSIZE: u16 = 16;
 const IQSIZE: u16 = 32;
@@ -246,6 +252,13 @@ impl NvmeQ {
             if (dw3 >> 16) & 1 == self.phase as u32 {
                 let got_cid = (dw3 & 0xffff) as u16;
                 let sf = (dw3 >> 17) & 0x7ff; // SC+SCT, phase excluded
+                // DW0 is the command result (CQE dword 0) — e.g. the
+                // Get Features value. Linux writes it into the
+                // passthrough struct's `result` field; capture it
+                // next to the status so the ioctl layer can too.
+                let dw0 = unsafe {
+                    ((mm::pmap(self.cq) + self.head as u64 * 16) as *const u32).read_volatile()
+                };
                 // Consume the slot: advance head, wrap -> flip phase.
                 self.head += 1;
                 if self.head == self.size {
@@ -255,6 +268,7 @@ impl NvmeQ {
                 w32(dbl(qid, true, dstrd), self.head as u32);
                 if got_cid == cid {
                     LAST_SF.store(sf, Ordering::Relaxed);
+                    LAST_RESULT.store(dw0, Ordering::Relaxed);
                     return sf == 0;
                 }
                 // Stray completion (device can't inject these without
@@ -263,7 +277,24 @@ impl NvmeQ {
             core::hint::spin_loop();
         }
         LAST_SF.store(0xdead, Ordering::Relaxed); // timed out
+        LAST_RESULT.store(0, Ordering::Relaxed);
         false
+    }
+
+    /// Re-arm a queue pair after a controller reset: the controller
+    /// forgot every ring, so zero both pages (stale phase bits would
+    /// otherwise complete phantom commands) and restart the
+    /// bookkeeping. The physical pages are reused, never freed.
+    fn rearm(&mut self) {
+        // SAFETY: both pages are ours for the driver's lifetime.
+        unsafe {
+            core::ptr::write_bytes(mm::pmap(self.sq) as *mut u8, 0, 4096);
+            core::ptr::write_bytes(mm::pmap(self.cq) as *mut u8, 0, 4096);
+        }
+        self.tail = 0;
+        self.head = 0;
+        self.phase = 1;
+        self.cid = 0;
     }
 }
 
@@ -275,6 +306,105 @@ fn identify(q: &mut NvmeQ, qid: u16, dstrd: u32, nsid: u32, cns: u32) -> bool {
     e[24..32].copy_from_slice(&SCRATCH.load(Ordering::Relaxed).to_le_bytes());
     e[40..44].copy_from_slice(&cns.to_le_bytes());
     q.submit(qid, dstrd, &mut e)
+}
+
+/// Bind namespaces 1..=nn as disks 0..: Identify Namespace per id,
+/// keep only active 512-byte-LBAF ones, refresh NS_SECTORS/NSID and
+/// clear the slots past the new bound. Shared by probe and
+/// reset/rescan — a rescan that loses a namespace must not leave a
+/// stale capacity behind. Returns the bound count.
+fn bind_namespaces(dstrd: u32, nn: u32) -> u32 {
+    for slot in NS_SECTORS.iter() {
+        slot.store(0, Ordering::Relaxed);
+    }
+    for slot in NSID.iter() {
+        slot.store(0, Ordering::Relaxed);
+    }
+    // Per-namespace bounds: NSZE at +0 (u64 sectors); LBAF index at
+    // +26, LBAF table at +128 with the format size as 1<<ldsf.
+    let mut bound = 0u32;
+    for nsid in 1..=nn {
+        let Some(aq) = admin() else {
+            return bound;
+        };
+        if !identify(aq, 0, dstrd, nsid, 0) {
+            crate::log::printk(format_args!(
+                "rustux: nvme: identify ns{nsid} failed — skipped"
+            ));
+            continue;
+        }
+        let scratch = SCRATCH.load(Ordering::Relaxed);
+        let (nsze, lbads) = unsafe {
+            let p = mm::pmap(scratch) as *const u8;
+            let n = (p as *const u64).read_volatile();
+            let flbas = *p.add(26) & 0xf;
+            let ldsf = *p.add(128 + flbas as usize * 4 + 2);
+            (n, 1u32 << ldsf.min(15))
+        };
+        if nsze == 0 || lbads != 512 {
+            crate::log::printk(format_args!(
+                "rustux: nvme: ns{nsid} {nsze} sectors lbads={lbads} — only 512B bound, skipped"
+            ));
+            continue;
+        }
+        NS_SECTORS[bound as usize].store(nsze, Ordering::Relaxed);
+        NSID[bound as usize].store(nsid, Ordering::Relaxed);
+        bound += 1;
+        crate::log::printk(format_args!(
+            "rustux: nvme: ns{nsid} {nsze} sectors ({} MiB) -> disk{}",
+            nsze / 2048,
+            bound - 1
+        ));
+    }
+    bound
+}
+
+/// Create the single I/O queue pair through the admin queue: CQ
+/// first (its id feeds the SQ's cdw11). `msix_iv` is Some(1) when
+/// MSI-X is armed — the CQ's interrupt vector is fixed at create
+/// time (cdw11), so the table must be programmed before this call
+/// and the same binding reused on reset. Returns false when the
+/// controller refuses either creation.
+fn create_ioq(dstrd: u32, msix_iv: Option<u32>) -> bool {
+    // I/O queue pair: CQ first (its id feeds the SQ's cdw11). The
+    // queue's physical base travels in PRP1 — without it QEMU binds
+    // the ring at phys 0 and the datapath silently dies.
+    let Some(aq) = admin() else {
+        return false;
+    };
+    let Some(iq) = ioq() else {
+        return false;
+    };
+    let mut e = [0u8; 64];
+    e[0] = OP_CREATE_IO_CQ;
+    e[24..32].copy_from_slice(&iq.cq.to_le_bytes());
+    e[40..44].copy_from_slice(&(((IQSIZE as u32 - 1) << 16) | 1).to_le_bytes());
+    // cdw11 = iv<<16 | ien<<1 | pc — when MSI-X armed, bind the CQ
+    // to table entry 1; without it, interrupts stay off entirely.
+    let cq11 = match msix_iv {
+        Some(iv) => (iv << 16) | (1 << 1) | 1,
+        None => 1,
+    };
+    e[44..48].copy_from_slice(&cq11.to_le_bytes());
+    if !aq.submit(0, dstrd, &mut e) {
+        crate::log::printk(format_args!("rustux: nvme: create iocq failed"));
+        return false;
+    }
+    let mut e = [0u8; 64];
+    e[0] = OP_CREATE_IO_SQ;
+    e[24..32].copy_from_slice(&iq.sq.to_le_bytes());
+    e[40..44].copy_from_slice(&(((IQSIZE as u32 - 1) << 16) | 1).to_le_bytes());
+    // cdw11 = cqid<<16 | qprio — QEMU refuses qprio=0 (its prio
+    // range is 1-based: 1=urgent .. 4=low).
+    e[44..48].copy_from_slice(&((1u32 << 16) | 1).to_le_bytes());
+    if !aq.submit(0, dstrd, &mut e) {
+        crate::log::printk(format_args!(
+            "rustux: nvme: create iosq failed sf={:#x}",
+            LAST_SF.load(Ordering::Relaxed)
+        ));
+        return false;
+    }
+    true
 }
 
 /// Probe QEMU's NVMe function, bring up admin+I/O queues, identify
@@ -312,6 +442,17 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         return 0;
     }
     let cap = r64(CAP);
+    // CAP.MQES (bits 15:0) is the largest legal queue size - 1.
+    // Our admin (16) and I/O (32) entries must fit it — a device
+    // reporting MQES < 31 cannot take our I/O queue, and creating
+    // one anyway is a spec violation, not a size negotiation.
+    let mqes = (cap & 0xffff) as u32;
+    if (AQSIZE as u32 - 1) > mqes || (IQSIZE as u32 - 1) > mqes {
+        crate::log::printk(format_args!(
+            "rustux: nvme: MQES {mqes} too small for {AQSIZE}/{IQSIZE}"
+        ));
+        return 0;
+    }
     // Doorbell stride is device-reported — bound it before trusting
     // it in address math (the field is 5 bits; 0..15 is the sane end).
     let dstrd = ((cap >> 32) & 0xf).min(15) as u32;
@@ -335,6 +476,13 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         crate::log::printk(format_args!("rustux: nvme: !rdy(1) csts={:#x}", r32(CSTS)));
         return 0;
     }
+    // CSTS.CFS (bit 1) is a fatal controller error — the spec says
+    // the controller is unusable; continuing would submit commands
+    // into a dead device and spin to the timeout on every one.
+    if r32(CSTS) & 2 != 0 {
+        crate::log::printk(format_args!("rustux: nvme: fatal status csts={:#x}", r32(CSTS)));
+        return 0;
+    }
     let (Some(scratch), Some(data)) =
         (kalloc::alloc_frames(0), kalloc::alloc_frames(0))
     else {
@@ -355,38 +503,7 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         crate::log::printk(format_args!("rustux: nvme: no namespaces"));
         return 0;
     }
-    // Per-namespace bounds: NSZE at +0 (u64 sectors); LBAF index at
-    // +26, LBAF table at +128 with the format size as 1<<ldsf.
-    let mut bound = 0u32;
-    for nsid in 1..=nn {
-        if !identify(aq, 0, dstrd, nsid, 0) {
-            crate::log::printk(format_args!(
-                "rustux: nvme: identify ns{nsid} failed — skipped"
-            ));
-            continue;
-        }
-        let (nsze, lbads) = unsafe {
-            let p = mm::pmap(scratch) as *const u8;
-            let n = (p as *const u64).read_volatile();
-            let flbas = *p.add(26) & 0xf;
-            let ldsf = *p.add(128 + flbas as usize * 4 + 2);
-            (n, 1u32 << ldsf.min(15))
-        };
-        if nsze == 0 || lbads != 512 {
-            crate::log::printk(format_args!(
-                "rustux: nvme: ns{nsid} {nsze} sectors lbads={lbads} — only 512B bound, skipped"
-            ));
-            continue;
-        }
-        NS_SECTORS[bound as usize].store(nsze, Ordering::Relaxed);
-        NSID[bound as usize].store(nsid, Ordering::Relaxed);
-        bound += 1;
-        crate::log::printk(format_args!(
-            "rustux: nvme: ns{nsid} {nsze} sectors ({} MiB) -> disk{}",
-            nsze / 2048,
-            bound - 1
-        ));
-    }
+    let bound = bind_namespaces(dstrd, nn);
     if bound == 0 {
         return 0;
     }
@@ -412,38 +529,9 @@ pub fn init(is_mmio: impl Fn(u64, u64) -> bool) -> u32 {
         }
         pci::msix_enable(bus, dev, f, &cap);
         msix_io = Some(1);
+        MSIX_ARMED.store(1, Ordering::Relaxed);
     }
-    // I/O queue pair: CQ first (its id feeds the SQ's cdw11). The
-    // queue's physical base travels in PRP1 — without it QEMU binds
-    // the ring at phys 0 and the datapath silently dies.
-    let iq_phys = ioq().unwrap();
-    let mut e = [0u8; 64];
-    e[0] = OP_CREATE_IO_CQ;
-    e[24..32].copy_from_slice(&iq_phys.cq.to_le_bytes());
-    e[40..44].copy_from_slice(&(((IQSIZE as u32 - 1) << 16) | 1).to_le_bytes());
-    // cdw11 = iv<<16 | ien<<1 | pc — when MSI-X armed, bind the CQ
-    // to table entry 1; without it, interrupts stay off entirely.
-    let cq11 = match msix_io {
-        Some(iv) => (iv << 16) | (1 << 1) | 1,
-        None => 1,
-    };
-    e[44..48].copy_from_slice(&cq11.to_le_bytes());
-    if !aq.submit(0, dstrd, &mut e) {
-        crate::log::printk(format_args!("rustux: nvme: create iocq failed"));
-        return 0;
-    }
-    let mut e = [0u8; 64];
-    e[0] = OP_CREATE_IO_SQ;
-    e[24..32].copy_from_slice(&iq_phys.sq.to_le_bytes());
-    e[40..44].copy_from_slice(&(((IQSIZE as u32 - 1) << 16) | 1).to_le_bytes());
-    // cdw11 = cqid<<16 | qprio — QEMU refuses qprio=0 (its prio
-    // range is 1-based: 1=urgent .. 4=low).
-    e[44..48].copy_from_slice(&((1u32 << 16) | 1).to_le_bytes());
-    if !aq.submit(0, dstrd, &mut e) {
-        crate::log::printk(format_args!(
-            "rustux: nvme: create iosq failed sf={:#x}",
-            LAST_SF.load(Ordering::Relaxed)
-        ));
+    if !create_ioq(dstrd, msix_io) {
         return 0;
     }
     NDISKS.store(bound, Ordering::Release);
@@ -514,10 +602,135 @@ pub fn irq_selftest() -> bool {
     got
 }
 
+/// Controller reset (NVME_IOCTL_RESET / SUBSYS_RESET — one
+/// controller per subsystem here, so both spellings land here): the
+/// spec's disable -> enable cycle reusing the same queue memory.
+/// Re-programs the admin registers, re-creates the I/O pair with
+/// the probe-time MSI-X binding, and re-binds the namespaces.
+/// Returns false when any step refuses — the caller reports EIO
+/// and the old bindings stay visible (NDISKS is only stored on
+/// success).
+///
+/// Concurrency note: the driver has no queue lock (every submit
+/// path is single-threaded polling), so a reset racing another
+/// task's in-flight I/O can fail that I/O — Linux quiesces the
+/// queues first; here the ioctl is only a safe boundary when no
+/// other task is issuing NVMe I/O at the same time.
+pub fn reset() -> bool {
+    if NDISKS.load(Ordering::Relaxed) == 0 || admin().is_none() || ioq().is_none() {
+        return false;
+    }
+    let dstrd = DSTRD.load(Ordering::Relaxed);
+    w32(CC, 0);
+    if !wait_rdy(0) {
+        return false;
+    }
+    // SAFETY: rearm runs with no in-flight commands by the caller's
+    // contract (see the note above); the pages stay owned.
+    if let Some(aq) = admin() {
+        aq.rearm();
+    }
+    if let Some(iq) = ioq() {
+        iq.rearm();
+    }
+    let aq = admin().unwrap();
+    w32(AQA, ((AQSIZE as u32 - 1) << 16) | (AQSIZE as u32 - 1));
+    w64(ASQ, aq.sq);
+    w64(ACQ, aq.cq);
+    w32(CC, CC_EN | CC_IOSQES | CC_IOCQES);
+    if !wait_rdy(1) || r32(CSTS) & 2 != 0 {
+        return false;
+    }
+    let msix_iv = if MSIX_ARMED.load(Ordering::Relaxed) == 1 {
+        Some(1)
+    } else {
+        None
+    };
+    if !create_ioq(dstrd, msix_iv) {
+        return false;
+    }
+    // Re-identify the controller for the namespace count, then
+    // re-bind. A controller that lost its namespaces still counts
+    // as reset — the empty binding is the true state.
+    if !identify(admin().unwrap(), 0, dstrd, 0, 1) {
+        return false;
+    }
+    let scratch = SCRATCH.load(Ordering::Relaxed);
+    let nn = unsafe { ((mm::pmap(scratch) + 516) as *const u32).read_volatile() }.min(MAXNS);
+    let bound = bind_namespaces(dstrd, nn);
+    NDISKS.store(bound, Ordering::Release);
+    crate::log::printk(format_args!("rustux: nvme: reset ok, {bound} namespace(s)"));
+    true
+}
+
+/// Namespace rescan (NVME_IOCTL_RESCAN): re-identify the controller
+/// and re-bind the namespaces without touching the queues or the
+/// controller state. Returns the new bound count; on a failed
+/// controller Identify the old bindings are kept and the old count
+/// is returned.
+pub fn rescan() -> u32 {
+    if admin().is_none() {
+        return 0;
+    }
+    let dstrd = DSTRD.load(Ordering::Relaxed);
+    if !identify(admin().unwrap(), 0, dstrd, 0, 1) {
+        return NDISKS.load(Ordering::Relaxed);
+    }
+    let scratch = SCRATCH.load(Ordering::Relaxed);
+    let nn = unsafe { ((mm::pmap(scratch) + 516) as *const u32).read_volatile() }.min(MAXNS);
+    let bound = bind_namespaces(dstrd, nn);
+    NDISKS.store(bound, Ordering::Release);
+    bound
+}
+
+/// Bound disk index -> real namespace id (0 when unbound).
+pub fn nsid_of(i: usize) -> u32 {
+    if i >= NDISKS.load(Ordering::Acquire) as usize {
+        0
+    } else {
+        NSID[i].load(Ordering::Relaxed)
+    }
+}
+
+/// Shutdown notification (NVMe §7.6.2): set CC.SHN to normal
+/// shutdown (0b10) and wait for CSTS.SHST to report shutdown
+/// complete. Best-effort and bounded — a device that never reports
+/// completion still returns false after the spin bound instead of
+/// hanging the poweroff path. Returns true when the controller
+/// acknowledged, and true as well when there is no controller to
+/// shut down (nothing to notify).
+pub fn shutdown() -> bool {
+    if NDISKS.load(Ordering::Relaxed) == 0 || BAR.load(Ordering::Relaxed) == 0 {
+        return true;
+    }
+    // CC.SHN lives in bits 15:14; preserve EN + SQES/CQES.
+    w32(CC, CC_EN | CC_IOSQES | CC_IOCQES | (2 << 14));
+    for _ in 0..10_000_000 {
+        if (r32(CSTS) >> 2) & 3 == 2 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
 static DSTRD: AtomicU32 = AtomicU32::new(0);
 static DATA: AtomicU64 = AtomicU64::new(0);
 /// Last completion status field — diagnosis for a refused command.
 static LAST_SF: AtomicU32 = AtomicU32::new(0);
+/// Last completion's DW0 (CQE dword 0) — the command result Linux
+/// reports in the passthrough struct's `result` field.
+static LAST_RESULT: AtomicU32 = AtomicU32::new(0);
+/// MSI-X armed at probe time (1 = the I/O CQ is bound to table
+/// entry 1) — reset() must re-create the I/O CQ with the same
+/// binding, since the vector is fixed at create time (cdw11).
+static MSIX_ARMED: AtomicU32 = AtomicU32::new(0);
+
+/// DW0 of the last consumed completion (0 when the last submit
+/// timed out or no command has completed yet).
+pub fn last_result() -> u32 {
+    LAST_RESULT.load(Ordering::Relaxed)
+}
 
 fn admin() -> Option<&'static mut NvmeQ> {
     // SAFETY: written once at init; the kernel's driver call-sites
@@ -654,7 +867,9 @@ pub fn read_range(i: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
         e[4..8].copy_from_slice(&NSID[i].load(Ordering::Relaxed).to_le_bytes());
         e[24..32].copy_from_slice(&data.to_le_bytes());
         e[40..48].copy_from_slice(&(lba + done as u64).to_le_bytes());
-        e[48..50].copy_from_slice(&(n as u16 - 1).to_le_bytes());
+        // nlb-1 in 16 bits: n-1 is computed in usize first — `n as
+        // u16` would truncate 65536 to 0 before the subtract.
+        e[48..50].copy_from_slice(&((n - 1) as u16).to_le_bytes());
         if !q.submit(1, dstrd, &mut e) {
             return false;
         }
@@ -772,6 +987,44 @@ pub fn discard(i: usize, lba: u64, nsec: usize) -> bool {
         done += ranges * 1024;
     }
     IO_DISCARDS[i].fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Write Zeroes for `nsec` sectors at `lba` on namespace `i` —
+/// opcode 0x08, no data transfer: cdw10/11 carry the LBA, cdw12
+/// carries nlb-1 (16 bits, so at most 65536 blocks per command).
+/// The NVMe analogue of BLKZEROOUT; counted as a write in
+/// diskstats like Linux does for REQ_OP_WRITE_ZEROES.
+pub fn write_zeroes(i: usize, lba: u64, nsec: usize) -> bool {
+    let Some(end_lba) = lba.checked_add(nsec as u64) else {
+        return false;
+    };
+    if i >= NDISKS.load(Ordering::Acquire) as usize || nsec == 0 {
+        return false;
+    }
+    let sectors = NS_SECTORS[i].load(Ordering::Relaxed);
+    if end_lba > sectors {
+        return false;
+    }
+    let Some(q) = ioq() else { return false };
+    let dstrd = DSTRD.load(Ordering::Relaxed);
+    let mut done = 0usize;
+    while done < nsec {
+        let n = (nsec - done).min(65536);
+        let mut e = [0u8; 64];
+        e[0] = OP_WRITE_ZEROES;
+        e[4..8].copy_from_slice(&NSID[i].load(Ordering::Relaxed).to_le_bytes());
+        e[40..48].copy_from_slice(&(lba + done as u64).to_le_bytes());
+        // nlb-1 in 16 bits: n-1 is computed in usize first — `n as
+        // u16` would truncate 65536 to 0 before the subtract.
+        e[48..50].copy_from_slice(&((n - 1) as u16).to_le_bytes());
+        if !q.submit(1, dstrd, &mut e) {
+            return false;
+        }
+        done += n;
+    }
+    IO_WRITES[i].fetch_add(1, Ordering::Relaxed);
+    IO_WSEC[i].fetch_add(nsec as u64, Ordering::Relaxed);
     true
 }
 

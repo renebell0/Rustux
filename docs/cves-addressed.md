@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**924 unique CVEs recorded.**
+**927 unique CVEs recorded.**
 
 ## klib ports
 
@@ -615,6 +615,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-6238 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2023-6238 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2023-6238 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
+| CVE-2023-6238 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2023-6238 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2023-6535 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
 | CVE-2023-6536 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
@@ -1002,6 +1004,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139280 | run-578 | N/A to the ported mechanism — klib::rbtree has no BPF/netfilter consumer and no allocator; nodes live in caller-owned pools; the stale-linkage class is closed by construction in t… |
 | CVE-2026-139281 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-139281 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1049,6 +1054,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143288 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143299 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143341 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
@@ -1061,6 +1069,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143467 | run-615 | fixed in-tree — MmioBus (Real volatile u32 / Model static loopback) with probe (Magic 0x74726976, Version==2 only, legacy v1 refused), handshake (FEATURES_OK only if accepted ⊆ of… |
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1614,6 +1625,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98801 | run-393 | fixed in-tree — `SockO` option blob on all five sock structs with `sock_o_get`/`sock_o_mut` family dispatch; rewritten get/set tails matching Linux validation order (optlen<need E… |
 | CVE-2026-98814 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-98814 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
+| CVE-2026-98814 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-98838 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
 | CVE-2026-98839 | tty stdin: IRQ1->scancode ring->line discipline->read(0)/poll(0)/FIONREAD, WaitOn::Stdin,… | bounded queues throughout: 256B canonical edit buffer + 4KiB ready queue, drop-on-full = Linux input discard; feed runs from the timer tick (printk is irq_save-safe, kill marks pe… |
 | CVE-2026-98852 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
@@ -1714,6 +1726,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | nvme-passthrough rung (nvme-cli ABI): /dev/nvme0 controller char node (major 243, minted… |  |
 | CVE-2026-99596 | run-385 | fixed in-tree — forced `PSDT = 0` and zeroed `MPTR` + `PRP2` in `nvme::passthrough`, gated `BAR1` on `bar & 6 == 4` in `nvme` & `e1000`, added checked/saturating NVMe sector math,… |
+| CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-99603 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
