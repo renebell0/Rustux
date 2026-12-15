@@ -1,12 +1,22 @@
 # Ring 0 Surgeon — kernel self-recovery
 
-Status: **Phase A complete as of run-607** (fault-context capture,
-CrashRecord v2, counters at `/proc/sys/kernel/surgeon`; triage/
-decode/KILL_TASK/SKIP/PATCH and the `/dev/surgeon` verdict channel
-landed in runs 88–90 and the cross-site fuzz harness after them).
-Phases B–D below remain the design brief for what is still pending;
-it references external work we are adapting the *idea* from, not
-the code.
+Status: **Phases A–C complete; Phase D deterministic cut complete
+as of run-647.** Phase A (run-607): fault-context capture,
+CrashRecord v2, counters at `/proc/sys/kernel/surgeon`. Phases B
+and C landed earlier than this doc's schedule (runs 88–90 plus the
+cross-site fuzz harness): the x86-64 length decoder
+(`klib/src/x86dec.rs`), SKIP/PATCH on whitelisted stores, and the
+`/dev/surgeon` verdict channel with byte-exact policy rules.
+Run-647 closed the remaining deterministic gaps: honest poll/epoll
+readiness on the channel (POLLIN iff a record is unread, deferred
+wake from the exception path), the explicit KILL deny verdict
+(action 0, overrides even an armed one-shot mode), and the real
+dumb policy daemon `/sbin/surgeond` (poll + CrashRecord v2 +
+`--action`/`--policy`/`--once`). What remains of Phase D is only
+the model/serial host-agent answering verdicts — deliberately not
+faked: it needs a host channel design and patch-byte validation
+before any model output touches `.text`. This doc references
+external work we are adapting the *idea* from, not the code.
 
 Inspired by **Ring -1 Kernel Surgeon**
 ([llm.asm/04-ring1-kernel-surgeon](https://github.com/alesha-pro/llm.asm/tree/main/04-ring1-kernel-surgeon),
@@ -142,10 +152,25 @@ needed at all.
 - **B — true self-surgery:** the x86-64 length decoder + `SKIP`/
   `PATCH` on whitelisted sites; fault-injection suite proves resume
   continuity (uptime and sibling tasks unchanged).
+  Status: **complete** (runs 88–90; `klib::x86dec`, whitelist =
+  plain non-frame-relative store, General class, no LOCK;
+  cross-site fuzz over real `.text` stores after them).
 - **C — verdict channel:** `/dev/surgeon` chardev + the CrashRecord
   protocol; dumb policy daemon first.
+  Status: **complete** (runs 88–90 channel + byte-exact rules;
+  run-647 poll/epoll readiness + KILL deny verdict + `surgeond`).
+  The kernel never blocks a faulting task on userspace: first fault
+  at a site kills, the daemon installs a rule, the next fault at
+  the same site is skipped/patched — or explicitly killed, if the
+  daemon's verdict is deny.
 - **D — the fun part:** a quantized model or serial host-agent
   daemon answering verdicts — the llm.asm end-state, Rustux-shaped.
+  Status: **deterministic cut complete (run-647)** — `surgeond`
+  is the dumb policy daemon the channel was designed for. The
+  model/serial variant remains open follow-up: same protocol, but
+  patch bytes from a model stay forbidden until validation
+  (length == decoded insn length, NOP/`xor`-idiom class only,
+  single site at the faulting rip) is implemented and gated.
 
 Each phase is a normal rung: compiled-proof test, `make run` gate,
 scoped audit + cve.now sweep (the CVE class here is kernel
