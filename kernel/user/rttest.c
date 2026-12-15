@@ -282,27 +282,32 @@ int main(void)
           "equal RR rotates on quantum", 1 },
     };
     for (int c = 0; c < 3; c++) {
+        /* One gate pipe per child: a single pipe with two
+           blocked readers wakes only one of them per write
+           (gate2: the RR peer never woke, count 8192), which
+           measures pipe wakeups, not RR rotation. */
+        int ga[2], gb[2];
         memset((void *)sh, 0, sizeof *sh);
-        check(pipe(gate) == 0, "gate pipe (pair)");
+        check(pipe(ga) == 0 && pipe(gb) == 0, "gate pipes (pair)");
         pid_t a = fork();
         if (a == 0) {
-            close(gate[1]);
+            close(ga[1]); close(gb[0]); close(gb[1]);
             spinner_child(0, cases[c].pol_a, cases[c].pri_a,
-                          cases[c].ms, gate[0], -1);
+                          cases[c].ms, ga[0], -1);
         }
         pid_t b = fork();
         if (b == 0) {
-            close(gate[1]);
+            close(gb[1]); close(ga[0]); close(ga[1]);
             spinner_child(1, cases[c].pol_b, cases[c].pri_b,
-                          cases[c].ms, gate[0], -1);
+                          cases[c].ms, gb[0], -1);
         }
-        close(gate[0]);
+        close(ga[0]); close(gb[0]);
         for (int i = 0; i < 50; i++)
             syscall(SYS_sched_yield);
         sh->deadline = mono_ms() + cases[c].ms;
-        if (write(gate[1], "gg", 2) != 2)
+        if (write(ga[1], "g", 1) != 1 || write(gb[1], "g", 1) != 1)
             check(0, "gate release write (pair)");
-        close(gate[1]);
+        close(ga[1]); close(gb[1]);
         int oka = wait_ok(a), okb = wait_ok(b);
         unsigned long hi = sh->cnt[0] > sh->cnt[1] ? sh->cnt[0] : sh->cnt[1];
         unsigned long lo = sh->cnt[0] > sh->cnt[1] ? sh->cnt[1] : sh->cnt[0];
