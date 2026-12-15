@@ -115,12 +115,14 @@ int main(void) {
     raise(SIGUSR1);
     check(on_alt == 0, "disabled stack ignored");
 
-    // --- get_robust_list: empty-list answer + gates.
+    // --- get_robust_list: registered head + gates (run-658:
+    // glibc registers its robust head at startup; *len is
+    // sizeof(struct robust_list_head) = 24 either way).
     void *head = (void *)0x1;
     size_t hlen = 99;
     check(syscall(SYS_get_robust_list, 0, &head, &hlen) == 0
-              && head == 0 && hlen == 0,
-          "robust list reports empty");
+              && hlen == 24,
+          "robust list reports head+len24");
     errno = 0;
     check(syscall(SYS_get_robust_list, 999999, &head, &hlen) == -1
               && errno == ESRCH,

@@ -32,7 +32,7 @@ uint64_t wrap_pi_seq(int64_t seed, int64_t nops_i, int64_t seed2) {
     if (xs == 0) xs = 1;
     fnv = 1469598103934665603ULL;
     for (i = 0; i < nops; i++) {
-        uint64_t op = xnext() % 3;
+        uint64_t op = xnext() % 4;
         if (op == 0) {
             /* Random graph: up to 40 edges over pids 1..12,
              * sometimes a long chain over pids 100..145. */
@@ -69,7 +69,7 @@ uint64_t wrap_pi_seq(int64_t seed, int64_t nops_i, int64_t seed2) {
                      | (uint32_t)(xnext() % 16);
             fold_u64(pi_word_decide(word, self, &nw));
             fold_u64(nw);
-        } else {
+        } else if (op == 2) {
             uint64_t own = xnext();
             uint64_t donor = xnext();
             if (xnext() % 3) own %= 1000000;
@@ -77,6 +77,20 @@ uint64_t wrap_pi_seq(int64_t seed, int64_t nops_i, int64_t seed2) {
             if (xnext() % 5 == 0) donor = 0;
             fold_u64(pi_boost_deadline(own, (int)(xnext() % 2),
                                        donor));
+        } else {
+            uint32_t word = (uint32_t)xnext();
+            uint32_t dying = (uint32_t)(xnext() % 16);
+            uint32_t nw;
+            if (xnext() % 2)
+                word = (word & ~FUTEX_TID_MASK)
+                     | (uint32_t)(xnext() % 16);
+            {
+                int pi = (int)(xnext() % 2);
+                int pending = (int)(xnext() % 2);
+                fold_u64(robust_death_decide(word, dying, pi,
+                                             pending, &nw));
+            }
+            fold_u64(nw);
         }
     }
     return fnv;
@@ -120,6 +134,14 @@ uint64_t wrap_pi_directed(int64_t seed, int64_t nops_i,
     fold_u64(pi_boost_deadline(100, 1, 150));
     fold_u64(pi_boost_deadline(100, 0, 0));
     fold_u64(pi_boost_deadline(~0ULL - 10, 1, 5));
+    for (j = 0; j < sizeof(words) / sizeof(words[0]); j++) {
+        fold_u64(robust_death_decide(words[j], 7, 0, 0, &nw));
+        fold_u64(nw);
+        fold_u64(robust_death_decide(words[j], 7, 1, 1, &nw));
+        fold_u64(nw);
+        fold_u64(robust_death_decide(words[j], 0, 0, 1, &nw));
+        fold_u64(nw);
+    }
     fold_u64(xnext());
     return fnv;
 }

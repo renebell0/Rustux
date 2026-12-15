@@ -4472,6 +4472,14 @@ pub struct Task {
     /// CLONE_CHILD_CLEARTID address in this task's address space —
     /// zeroed at exit with a futex wake on it (pthread_join's wait).
     clear_ctid: u64,
+    /// Registered robust-futex list head VA (run-658;
+    /// set_robust_list, 0 = none). Per-task like Linux:
+    /// children start empty (glibc re-registers per thread),
+    /// exec drops it with the old mm, exit walks it
+    /// (exit_robust_list) before the mm is reaped.
+    robust_list: u64,
+    /// The registered head is the 12-byte compat shape.
+    robust_compat: bool,
     /// Process-group id (pid of the group's leader). Fork/clone
     /// inherit; setpgid moves a task within its own session.
     pgid: u64,
@@ -13324,6 +13332,8 @@ fn load(img: &[u8]) -> Option<Task> {
         fs_base: 0,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         // Boot session: every spawned task is its own group leader
         // inside session 1 — the console's owning session.
         pgid: 0,
@@ -17565,28 +17575,47 @@ pub fn sys_pkey(_a1: u64, _a2: u64, _a3: u64, _a4: u64) -> u64 {
     EINVAL
 }
 
-/// get_robust_list(pid, head_ptr, len_ptr): peer read of the
-/// robust-futex list — the kernel records nothing (see
-/// sys_set_robust_list), so the honest answer is an empty list at
-/// NULL/0. pid==0 is self like Linux.
+/// get_robust_list(pid, head_ptr, len_ptr): report the
+/// registered robust-futex list head (run-658). pid==0 is
+/// self; a peer is resolved in the caller's pid namespace
+/// (missing = -ESRCH, upstream futex_get_robust_list_common).
+/// *len is the head size for the caller's ABI (24 native,
+/// 12 compat) even when no list is registered and *head is
+/// NULL — upstream put_user(sizeof(*head)) unconditionally.
+/// ptrace_may_access (-EPERM for a foreign peer) is not
+/// modeled separately: pid-ns visibility is the gate here,
+/// the same collapse other peer reads in this file use.
 pub fn sys_get_robust_list(pid: u64, head: u64, len: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
+    let Some(gpid) = vpid_resolve(pid) else {
+        return ESRCH_;
+    };
+    let (rhead, _rcompat) = if gpid == 0 {
+        match cur_mut() {
+            Some(t) => (t.robust_list, t.robust_compat),
+            None => (0, false),
+        }
+    } else {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        match tasks.iter().flatten().find(|t| t.pid == gpid) {
+            Some(t) => (t.robust_list, t.robust_compat),
+            None => return ESRCH_,
+        }
+    };
     // head is void** and len is size_t* — 4B each on i386.
     let w = if compat { 4 } else { 8 };
     if !range_ok_w(head, w) || !range_ok_w(len, w) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
+    let hlen: u64 = if compat { 12 } else { 24 };
     // SAFETY: both pointers validated writable above.
     unsafe {
         if compat {
-            (head as *mut u32).write_unaligned(0);
-            (len as *mut u32).write_unaligned(0);
+            (len as *mut u32).write_unaligned(hlen as u32);
+            (head as *mut u32).write_unaligned(rhead as u32);
         } else {
-            (head as *mut u64).write_unaligned(0);
-            (len as *mut u64).write_unaligned(0);
+            (len as *mut u64).write_unaligned(hlen);
+            (head as *mut u64).write_unaligned(rhead);
         }
     }
     0
@@ -24599,11 +24628,18 @@ pub fn sys_set_tid_address() -> u64 {
         .unwrap_or(t.pid)
 }
 
-/// set_robust_list(head, len): record nothing — robust futex wake on
-/// death needs futexes first. Linux EINVALs a wrong struct size.
-pub fn sys_set_robust_list(_head: u64, len: u64) -> u64 {
+/// set_robust_list(head, len): register the per-thread
+/// robust-futex list head (run-658; upstream
+/// sys_set_robust_list stores the pointer unchecked — the
+/// walk at exit validates every fetch). Wrong struct size
+/// is -EINVAL. head == NULL unregisters.
+pub fn sys_set_robust_list(head: u64, len: u64) -> u64 {
     if len != 24 {
         return EINVAL;
+    }
+    if let Some(t) = cur_mut() {
+        t.robust_list = head;
+        t.robust_compat = false;
     }
     0
 }
@@ -24624,9 +24660,13 @@ pub fn sys_ugetrlimit(rlim: u64) -> u64 {
 
 /// set_robust_list compat variant: struct robust_list_head is 12
 /// bytes on i386 (three u32 pointers), 24 on x86_64.
-pub fn sys_set_robust_list32(_head: u64, len: u64) -> u64 {
+pub fn sys_set_robust_list32(head: u64, len: u64) -> u64 {
     if len != 12 {
         return EINVAL;
+    }
+    if let Some(t) = cur_mut() {
+        t.robust_list = head;
+        t.robust_compat = true;
     }
     0
 }
@@ -32713,6 +32753,8 @@ pub fn nt_thread_create(
         fs_base: p.fs_base,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false,
@@ -48353,12 +48395,19 @@ fn futex_pi_lock(
         }
         deadline = abstime_deadline(if realtime { 0 } else { 1 }, sec, nsec);
     }
+    // Retry loop (run-658): on SMP the owner can unlock on
+    // another CPU between our WAITERS store and blocking;
+    // the handoff scan only sees Blocked waiters, so a
+    // word that changed under us must re-decide instead
+    // of sleeping on a futex nobody will wake (upstream
+    // futex_lock_pi's -EAGAIN retry, kept in-kernel).
+    loop {
     // SAFETY: uaddr is a validated user word under cur cr3.
     let word = unsafe { (uaddr as *const u32).read_unaligned() };
     let (code, new_word) =
         klib::pi_chain::pi_word_decide(word, self_pid as u32 & klib::pi_chain::FUTEX_TID_MASK);
     match code {
-        klib::pi_chain::PI_WORD_SELF => EDEADLK_,
+        klib::pi_chain::PI_WORD_SELF => return EDEADLK_,
         klib::pi_chain::PI_WORD_ACQUIRE => {
             // Waiters may still be queued if userspace took the
             // TID->0 fastpath under them: re-attach them to us
@@ -48383,7 +48432,7 @@ fn futex_pi_lock(
             };
             // SAFETY: validated user word under cur cr3.
             unsafe { (uaddr as *mut u32).write_unaligned(v) };
-            0
+            return 0;
         }
         _ => {
             // Contended: validate the owner before queueing —
@@ -48422,6 +48471,14 @@ fn futex_pi_lock(
             {
                 return ETIMEDOUT_;
             }
+            // Re-read before sleeping: an unlock/handoff on
+            // another CPU since the WAITERS store changed
+            // the owner — re-decide rather than block on a
+            // word whose wake already passed.
+            // SAFETY: validated user word under cur cr3.
+            if unsafe { (uaddr as *const u32).read_unaligned() } != new_word {
+                continue;
+            }
             let Some(t) = cur_mut() else { return EAGAIN_ };
             if deliverable(t) {
                 return (-4i64) as u64; // -EINTR before sleep
@@ -48432,8 +48489,9 @@ fn futex_pi_lock(
             t.wait_deadline = deadline;
             t.ctx = *ctx;
             t.state = TaskState::Blocked;
-            block_switch()
+            block_switch();
         }
+    }
     }
 }
 
@@ -48519,7 +48577,7 @@ fn futex_pi_unlock(uaddr: u64, op: u64, uaddr2: u64, compat: bool) -> u64 {
     // FUTEX_ROBUST_UNLOCK: clear the robust-list pending-op
     // pointer (uaddr2) after the unlock, upstream order; a
     // bad pop pointer is -EFAULT with the unlock already done.
-    // The robust list itself is not recorded here (residual).
+    // The robust list itself is walked at exit (run-658).
     if op & 512 != 0 && uaddr2 != 0 {
         let len = if compat { 4 } else { 8 };
         if !range_ok_w(uaddr2, len) {
@@ -48535,6 +48593,221 @@ fn futex_pi_unlock(uaddr: u64, op: u64, uaddr2: u64, compat: bool) -> u64 {
         }
     }
     0
+}
+
+/// Robust-futex death handling (run-658), distilled from
+/// Linux v7.4-rc3 kernel/futex/core.c exit_robust_list /
+/// handle_futex_death + exit_pi_state_list: walk the dying
+/// task's registered list through its own page tables
+/// (every fetch validated, any fault silently stops the
+/// walk — the list is untrusted userspace), mark held
+/// words OWNER_DIED, wake one plain waiter per held
+/// non-PI futex with WAITERS, and hand PI futexes to the
+/// top waiter preserving OWNER_DIED (pi.c wake_futex_pi:
+/// newtid |= FUTEX_OWNER_DIED when the pi_state owner is
+/// gone). The pending-op entry gets the lost-wakeup guard
+/// in klib::pi_chain::robust_death_decide. Cross-mm robust
+/// futexes share the (pml4, va) keying residual of every
+/// futex here: waiters in another mm are not woken.
+fn robust_pi_handoff(pml4: u64, uaddr: u64, dying_pid: u64) {
+    // Top waiter selection mirrors futex_pi_unlock (DL
+    // donor earliest deadline first, else lowest slot).
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut top: Option<usize> = None;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if t.state != TaskState::Blocked
+            || t.pml4 != pml4
+            || t.wait_on != WaitOn::FutexPi(uaddr)
+            || t.pid == dying_pid
+        {
+            continue;
+        }
+        let better = match top {
+            None => true,
+            Some(b) => {
+                let bt = tasks[b].as_ref().unwrap();
+                let t_dl = t.dl_admitted && !t.dl_throttled && t.dl_abs_deadline != 0;
+                let b_dl = bt.dl_admitted && !bt.dl_throttled && bt.dl_abs_deadline != 0;
+                t_dl && (!b_dl
+                    || klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline))
+            }
+        };
+        if better {
+            top = Some(i);
+        }
+    }
+    let Some(b) = top else { return };
+    let new_owner = tasks[b].as_ref().unwrap().pid;
+    let v = klib::pi_chain::FUTEX_WAITERS
+        | klib::pi_chain::FUTEX_OWNER_DIED
+        | (new_owner as u32 & klib::pi_chain::FUTEX_TID_MASK);
+    // The word lives in the shared mm; a failed write
+    // leaves OWNER_DIED|WAITERS for the next LOCK_PI
+    // takeover instead of waking a waiter into a word
+    // that does not name it.
+    if !write_task_bytes(pml4, uaddr, &v.to_ne_bytes()) {
+        return;
+    }
+    for (i, s) in tasks.iter_mut().enumerate() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked
+            || t.pml4 != pml4
+            || t.wait_on != WaitOn::FutexPi(uaddr)
+        {
+            continue;
+        }
+        if i == b {
+            t.ctx.rax = 0;
+            t.wait_on = WaitOn::None;
+            t.wait_ptr = 0;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        } else {
+            t.wait_ptr = new_owner;
+        }
+    }
+}
+
+/// One robust entry; false stops the walk (upstream
+/// handle_futex_death returning nonzero on a fault).
+fn robust_handle_death(
+    pml4: u64,
+    entry: u64,
+    futex_offset: i64,
+    dying_pid: u64,
+    pi: bool,
+    pending: bool,
+) -> bool {
+    let uaddr = entry.wrapping_add(futex_offset as u64);
+    let Some(word) = read_task_u32(pml4, uaddr) else {
+        return false;
+    };
+    let (code, new_word) = klib::pi_chain::robust_death_decide(
+        word,
+        dying_pid as u32 & klib::pi_chain::FUTEX_TID_MASK,
+        pi,
+        pending,
+    );
+    match code {
+        klib::pi_chain::ROBUST_MARK => {
+            if !write_task_bytes(pml4, uaddr, &new_word.to_ne_bytes()) {
+                return false;
+            }
+            if pi {
+                robust_pi_handoff(pml4, uaddr, dying_pid);
+            } else if word & klib::pi_chain::FUTEX_WAITERS != 0 {
+                futex_wake(pml4, uaddr, 1);
+            }
+            true
+        }
+        klib::pi_chain::ROBUST_WAKE_ONLY => {
+            futex_wake(pml4, uaddr, 1);
+            true
+        }
+        _ => true,
+    }
+}
+
+fn exit_robust_list(dying_pid: u64, pml4: u64, head: u64, compat: bool) {
+    if head == 0 {
+        return;
+    }
+    // Fetch a list pointer; bit 0 is the PI modifier
+    // (fetch_robust_entry). None = fault, stop silently.
+    let fetch = |va: u64| -> Option<(u64, bool)> {
+        let raw = if compat {
+            read_task_u32(pml4, va)? as u64
+        } else {
+            read_task_u64(pml4, va)?
+        };
+        Some((raw & !1, raw & 1 != 0))
+    };
+    let (mut entry, mut cur_pi) = match fetch(head) {
+        Some(v) => v,
+        None => return,
+    };
+    let futex_offset: i64 = if compat {
+        match read_task_u32(pml4, head + 4) {
+            Some(v) => v as i32 as i64,
+            None => return,
+        }
+    } else {
+        match read_task_u64(pml4, head + 8) {
+            Some(v) => v as i64,
+            None => return,
+        }
+    };
+    let (pending, pend_pi) = match fetch(head + if compat { 8 } else { 16 }) {
+        Some(v) => v,
+        None => return,
+    };
+    let mut limit = klib::pi_chain::ROBUST_LIST_LIMIT;
+    while entry != head {
+        let next = fetch(entry);
+        if entry != pending
+            && !robust_handle_death(pml4, entry, futex_offset, dying_pid, cur_pi, false)
+        {
+            return;
+        }
+        let Some((next_entry, next_pi)) = next else {
+            return;
+        };
+        entry = next_entry;
+        cur_pi = next_pi;
+        limit -= 1;
+        if limit == 0 {
+            break;
+        }
+    }
+    if pending != 0 {
+        robust_handle_death(pml4, pending, futex_offset, dying_pid, pend_pi, true);
+    }
+}
+
+/// exit_pi_state_list equivalent: PI waiters attached to
+/// the dying owner whose futex had no robust entry (or a
+/// corrupted list) still get handed off instead of
+/// blocking forever on a dead TID. Robust PI entries
+/// already handed off re-attached their waiters to the
+/// new owner, so they no longer match dying_pid here.
+fn exit_pi_state(dying_pid: u64, pml4: u64) {
+    let mut uaddrs = [0u64; 16];
+    let mut n = 0usize;
+    {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        for t in tasks.iter().flatten() {
+            if t.state == TaskState::Blocked
+                && t.pml4 == pml4
+                && t.wait_ptr == dying_pid
+                && t.pid != dying_pid
+            {
+                if let WaitOn::FutexPi(u) = t.wait_on {
+                    if !uaddrs[..n].contains(&u) && n < uaddrs.len() {
+                        uaddrs[n] = u;
+                        n += 1;
+                    }
+                }
+            }
+        }
+    }
+    for &uaddr in &uaddrs[..n] {
+        // Mark OWNER_DIED first when the word still names
+        // the dying owner (exit_robust_list's half), then
+        // hand off preserving it.
+        if let Some(word) = read_task_u32(pml4, uaddr) {
+            let (code, new_word) = klib::pi_chain::robust_death_decide(
+                word,
+                dying_pid as u32 & klib::pi_chain::FUTEX_TID_MASK,
+                true,
+                false,
+            );
+            if code == klib::pi_chain::ROBUST_MARK {
+                write_task_bytes(pml4, uaddr, &new_word.to_ne_bytes());
+            }
+        }
+        robust_pi_handoff(pml4, uaddr, dying_pid);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -67371,6 +67644,8 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     cpu::load_gs(0);
     load_ldt_of(t);
     t.rseq_va = 0; // exec implicitly unregisters rseq
+    t.robust_list = 0; // robust head dies with the old mm (glibc re-registers)
+    t.robust_compat = false;
                    // A pending SA_RESTART replay dies with the old image — the nr
                    // it held belongs to an address space that no longer exists.
     t.restart_nr = [u64::MAX; RESTART_DEPTH];
@@ -68481,6 +68756,22 @@ fn exit_bookkeeping_body(n: usize) {
     // Live CBS state dies with the task (also covers an admitted
     // task whose dl_bw rounded to 0).
     dl_clear_live(t);
+    // Robust futexes + PI state (run-658): walk the dying
+    // task's robust list and hand off PI waiters BEFORE
+    // fds/mm teardown and before waiters can observe a
+    // dead owner TID (Linux futex_cleanup in mm_release).
+    // The walk borrows TASKS itself (futex_wake), so drop
+    // this borrow across it like sem_undo_all below.
+    let (rpid, rpml4, rhead, rcompat) = (t.pid, t.pml4, t.robust_list, t.robust_compat);
+    t.robust_list = 0;
+    t.robust_compat = false;
+    let _ = tasks;
+    exit_robust_list(rpid, rpml4, rhead, rcompat);
+    exit_pi_state(rpid, rpml4);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
+        return;
+    };
     let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid) = (
         t.pid,
         t.ppid,
@@ -70404,6 +70695,8 @@ pub fn fork(
         fs_base: p.fs_base,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false, // fork resets the child-exec'd flag
@@ -70927,6 +71220,8 @@ fn clone_vm(
         },
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false,

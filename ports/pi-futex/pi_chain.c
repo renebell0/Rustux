@@ -65,3 +65,18 @@ uint64_t pi_boost_deadline(uint64_t own_abs, int own_admitted,
         return donor_abs;
     return own;
 }
+
+uint64_t robust_death_decide(uint32_t word, uint32_t dying_tid,
+                             int pi, int pending,
+                             uint32_t *new_word)
+{
+    uint32_t owner = word & FUTEX_TID_MASK;
+    if (owner != dying_tid) {
+        *new_word = word;
+        if (pending && !pi && (owner == 0 || !(word & FUTEX_WAITERS)))
+            return ROBUST_WAKE_ONLY;
+        return ROBUST_NONE;
+    }
+    *new_word = (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+    return ROBUST_MARK;
+}

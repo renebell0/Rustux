@@ -34,6 +34,38 @@ pub const PI_DEADLOCK: u64 = 1;
 pub const PI_CYCLE: u64 = 2;
 pub const PI_TOO_DEEP: u64 = 3;
 
+/// Robust-death codes for `robust_death_decide` (run-658).
+pub const ROBUST_NONE: u64 = 0;
+pub const ROBUST_MARK: u64 = 1;
+pub const ROBUST_WAKE_ONLY: u64 = 2;
+
+/// ROBUST_LIST_LIMIT (uapi futex.h): circular-list bound.
+pub const ROBUST_LIST_LIMIT: u32 = 2048;
+
+/// Decide one robust-list entry at owner death
+/// (`handle_futex_death`, kernel/futex/core.c): the dying
+/// thread truly holding the word gets it marked
+/// `(word & FUTEX_WAITERS) | FUTEX_OWNER_DIED` (ROBUST_MARK;
+/// the caller wakes one plain waiter when WAITERS was set
+/// and the entry is non-PI, or hands off to the top PI
+/// waiter preserving OWNER_DIED when PI). A word owned by
+/// someone else is untouched, except the pending-op
+/// lost-wakeup guard: pending + non-PI + (owner 0 or no
+/// WAITERS) wakes one waiter without marking
+/// (ROBUST_WAKE_ONLY). Returns (code, new_word).
+pub fn robust_death_decide(word: u32, dying_tid: u32, pi: bool, pending: bool) -> (u64, u32) {
+    let owner = word & FUTEX_TID_MASK;
+    if owner != dying_tid {
+        if pending && !pi && (owner == 0 || word & FUTEX_WAITERS == 0) {
+            (ROBUST_WAKE_ONLY, word)
+        } else {
+            (ROBUST_NONE, word)
+        }
+    } else {
+        (ROBUST_MARK, (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED)
+    }
+}
+
 /// Word-decision codes for `pi_word_decide`.
 pub const PI_WORD_ACQUIRE: u64 = 0;
 pub const PI_WORD_SELF: u64 = 1;
@@ -172,6 +204,34 @@ mod tests {
         }
         assert_eq!(pi_chain_walk(&long, 100, 1).0, PI_TOO_DEEP);
         assert_eq!(pi_chain_walk(&long[..31], 100, 1), (PI_OK, 131, 31));
+    }
+
+    #[test]
+    fn robust_death() {
+        // Owner death marks OWNER_DIED, keeps WAITERS.
+        assert_eq!(
+            robust_death_decide(FUTEX_WAITERS | 7, 7, false, false),
+            (ROBUST_MARK, FUTEX_WAITERS | FUTEX_OWNER_DIED)
+        );
+        assert_eq!(
+            robust_death_decide(7, 7, true, false),
+            (ROBUST_MARK, FUTEX_OWNER_DIED)
+        );
+        // Someone else's lock: untouched.
+        assert_eq!(robust_death_decide(9, 7, false, false), (ROBUST_NONE, 9));
+        assert_eq!(
+            robust_death_decide(FUTEX_WAITERS | 9, 7, false, true),
+            (ROBUST_NONE, FUTEX_WAITERS | 9),
+            "pending guard needs owner 0 or no WAITERS"
+        );
+        // Pending-op lost-wakeup guard (non-PI only).
+        assert_eq!(robust_death_decide(0, 7, false, true), (ROBUST_WAKE_ONLY, 0));
+        assert_eq!(robust_death_decide(9, 7, false, true), (ROBUST_WAKE_ONLY, 9));
+        assert_eq!(robust_death_decide(0, 7, true, true), (ROBUST_NONE, 0));
+        assert_eq!(
+            robust_death_decide(FUTEX_OWNER_DIED, 7, false, true),
+            (ROBUST_WAKE_ONLY, FUTEX_OWNER_DIED)
+        );
     }
 
     #[test]

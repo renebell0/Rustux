@@ -30,6 +30,15 @@ int main(void) {
     check(pi_boost_deadline(100, 1, 150) == 100, "own earlier");
     check(pi_boost_deadline(100, 0, 50) == 50, "non-DL owner boosted");
     check(pi_boost_deadline(100, 1, 0) == 100, "no donor");
+    check(robust_death_decide(FUTEX_WAITERS | 7, 7, 0, 0, &nw)
+          == ROBUST_MARK && nw == (FUTEX_WAITERS | FUTEX_OWNER_DIED),
+          "robust mark keeps waiters");
+    check(robust_death_decide(9, 7, 0, 0, &nw) == ROBUST_NONE && nw == 9,
+          "robust foreign untouched");
+    check(robust_death_decide(0, 7, 0, 1, &nw) == ROBUST_WAKE_ONLY,
+          "robust pending wake-only");
+    check(robust_death_decide(0, 7, 1, 1, &nw) == ROBUST_NONE,
+          "robust pending PI no wake-only");
     printf("pi_chain selftest: %d failure(s)\n", fails);
     return fails;
 }

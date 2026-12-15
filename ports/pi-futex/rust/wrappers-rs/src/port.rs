@@ -12,6 +12,9 @@ pub const PI_TOO_DEEP: u64 = 3;
 pub const PI_WORD_ACQUIRE: u64 = 0;
 pub const PI_WORD_SELF: u64 = 1;
 pub const PI_WORD_CONTENDED: u64 = 2;
+pub const ROBUST_NONE: u64 = 0;
+pub const ROBUST_MARK: u64 = 1;
+pub const ROBUST_WAKE_ONLY: u64 = 2;
 
 pub fn pi_word_decide(word: u32, self_tid: u32) -> (u64, u32) {
     let tid = word & FUTEX_TID_MASK;
@@ -21,6 +24,19 @@ pub fn pi_word_decide(word: u32, self_tid: u32) -> (u64, u32) {
         (PI_WORD_ACQUIRE, (word & FUTEX_OWNER_DIED) | self_tid)
     } else {
         (PI_WORD_CONTENDED, word | FUTEX_WAITERS)
+    }
+}
+
+pub fn robust_death_decide(word: u32, dying_tid: u32, pi: bool, pending: bool) -> (u64, u32) {
+    let owner = word & FUTEX_TID_MASK;
+    if owner != dying_tid {
+        if pending && !pi && (owner == 0 || word & FUTEX_WAITERS == 0) {
+            (ROBUST_WAKE_ONLY, word)
+        } else {
+            (ROBUST_NONE, word)
+        }
+    } else {
+        (ROBUST_MARK, (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED)
     }
 }
 
@@ -101,7 +117,7 @@ pub fn wrap_pi_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
         h.xs = 1;
     }
     for _ in 0..nops {
-        let op = h.xnext() % 3;
+        let op = h.xnext() % 4;
         if op == 0 {
             let mut edges = [(0u64, 0u64); 45];
             let (n, start, self_pid);
@@ -133,7 +149,7 @@ pub fn wrap_pi_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
             let (code, nw) = pi_word_decide(word, self_tid);
             h.fold_u64(code);
             h.fold_u64(nw as u64);
-        } else {
+        } else if op == 2 {
             let mut own = h.xnext();
             let mut donor = h.xnext();
             if !h.xnext().is_multiple_of(3) {
@@ -147,6 +163,17 @@ pub fn wrap_pi_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
             }
             let admitted = !h.xnext().is_multiple_of(2);
             h.fold_u64(pi_boost_deadline(own, admitted, donor));
+        } else {
+            let mut word = h.xnext() as u32;
+            let dying = (h.xnext() % 16) as u32;
+            if !h.xnext().is_multiple_of(2) {
+                word = (word & !FUTEX_TID_MASK) | (h.xnext() % 16) as u32;
+            }
+            let pi = !h.xnext().is_multiple_of(2);
+            let pending = !h.xnext().is_multiple_of(2);
+            let (code, nw) = robust_death_decide(word, dying, pi, pending);
+            h.fold_u64(code);
+            h.fold_u64(nw as u64);
         }
     }
     h.fnv
@@ -198,6 +225,17 @@ pub fn wrap_pi_directed(seed: i64, _nops_i: i64, seed2: i64) -> u64 {
     h.fold_u64(pi_boost_deadline(100, true, 150));
     h.fold_u64(pi_boost_deadline(100, false, 0));
     h.fold_u64(pi_boost_deadline(u64::MAX - 10, true, 5));
+    for &w in &words {
+        let (code, nw) = robust_death_decide(w, 7, false, false);
+        h.fold_u64(code);
+        h.fold_u64(nw as u64);
+        let (code, nw) = robust_death_decide(w, 7, true, true);
+        h.fold_u64(code);
+        h.fold_u64(nw as u64);
+        let (code, nw) = robust_death_decide(w, 0, false, true);
+        h.fold_u64(code);
+        h.fold_u64(nw as u64);
+    }
     let x = h.xnext();
     h.fold_u64(x);
     h.fnv
