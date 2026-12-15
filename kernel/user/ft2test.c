@@ -87,6 +87,50 @@ static void wait_child_blocked(pid_t pid) {
     }
 }
 
+
+/* PI futex section (run-653) thread: pi_mode selects the
+   scenario; piw/piw2 are the shared PI words. */
+static volatile unsigned int piw, piw2;
+static volatile int pi_armed, pi_done, pi_ret_ok, pi_mode;
+static volatile long pi_tid_seen;
+int pi_thread(void *arg) {
+    volatile unsigned int *w = arg;
+    long tid = syscall(186 /* gettid */);
+    pi_armed = 1;
+    if (pi_mode == 1) {          /* block, wake as owner */
+        long r = syscall(SYS_futex, (void *)w, 6, 0, 0, 0, 0);
+        pi_tid_seen = (long)(*w & 0x3fffffffu);
+        pi_ret_ok = (r == 0 && pi_tid_seen == tid);
+        syscall(SYS_futex, (void *)w, 7, 0, 0, 0, 0);
+    } else if (pi_mode == 2) {   /* trylock contended */
+        errno = 0;
+        long r = syscall(SYS_futex, (void *)w, 8, 0, 0, 0, 0);
+        pi_ret_ok = (r < 0 && errno == EWOULDBLOCK);
+    } else if (pi_mode == 3) {   /* LOCK_PI2 mono abstime */
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_nsec += 200000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        errno = 0;
+        long r = syscall(SYS_futex, (void *)w, 13, 0, &ts, 0, 0);
+        pi_ret_ok = (r < 0 && errno == ETIMEDOUT);
+    } else if (pi_mode == 4) {   /* LOCK_PI past realtime */
+        struct timespec ts = { 1, 0 };
+        errno = 0;
+        long r = syscall(SYS_futex, (void *)w, 6, 0, &ts, 0, 0);
+        pi_ret_ok = (r < 0 && errno == ETIMEDOUT);
+    } else if (pi_mode == 5) {   /* own piw2, block on piw */
+        long r = syscall(SYS_futex, (void *)&piw2, 6, 0, 0, 0, 0);
+        pi_ret_ok = (r == 0);
+        r = syscall(SYS_futex, (void *)w, 6, 0, 0, 0, 0);
+        pi_ret_ok = pi_ret_ok && (r == 0);
+        syscall(SYS_futex, (void *)w, 7, 0, 0, 0, 0);
+        syscall(SYS_futex, (void *)&piw2, 7, 0, 0, 0, 0);
+    }
+    pi_done = 1;
+    _exit(0);
+}
+
 int main(void) {
     printf("ft2test: futex2 ops + membarrier checks\n");
     wa = 0; wb = 0;
@@ -328,6 +372,116 @@ int main(void) {
         check(waitpid(fk, &fst, 0) == fk && WIFEXITED(fst) &&
               WEXITSTATUS(fst) == 0,
               "futex_wait EINTR without SA_RESTART");
+    }
+
+    // ---- PI futex (run-653): LOCK_PI/UNLOCK_PI/TRYLOCK_PI ----
+    {
+        #define F_LOCK_PI    6
+        #define F_UNLOCK_PI  7
+        #define F_TRYLOCK_PI 8
+        #define F_LOCK_PI2   13
+        #define F_PRIVATE    128
+        #define F_WAITERS    0x80000000u
+        #define F_OWNER_DIED 0x40000000u
+        #define F_TID_MASK   0x3fffffffu
+        long mytid = syscall(186 /* gettid */);
+        piw = 0; piw2 = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI | F_PRIVATE,
+                      0, 0, 0, 0) == 0
+              && (piw & F_TID_MASK) == (unsigned)mytid,
+              "LOCK_PI acquire free, word=tid");
+        errno = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == EDEADLK, "LOCK_PI self EDEADLK");
+        errno = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_TRYLOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == EDEADLK, "TRYLOCK_PI self EDEADLK");
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI | F_PRIVATE,
+                      0, 0, 0, 0) == 0 && piw == 0,
+              "UNLOCK_PI clears word");
+        errno = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == EPERM, "UNLOCK_PI non-owner EPERM");
+        piw = F_OWNER_DIED;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI2, 0, 0, 0, 0)
+              == 0 && piw == (F_OWNER_DIED | (unsigned)mytid),
+              "LOCK_PI2 owner-died takeover");
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI, 0, 0, 0, 0)
+              == 0 && piw == 0, "UNLOCK_PI after takeover");
+        piw = 999999u; // bogus owner TID
+        errno = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == ESRCH, "LOCK_PI bogus owner ESRCH");
+        piw = 0;
+        errno = 0;
+        check(syscall(SYS_futex, (void *)1, F_LOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == EFAULT, "LOCK_PI bad uaddr EFAULT");
+
+        // Contended handoff: main owns, thread blocks in
+        // LOCK_PI, main unlocks, thread wakes as owner.
+        // (Nested functions via file-scope helpers below are
+        // not available; use the pi_* globals + clone args
+        // encoded in pi_mode.)
+        pi_mode = 1; pi_armed = 0; pi_done = 0; pi_ret_ok = 0;
+        pi_tid_seen = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI, 0, 0, 0, 0)
+              == 0, "LOCK_PI main owns for handoff");
+        long pt = clone(pi_thread, st1 + sizeof(st1),
+                        CLONE_VM | CLONE_SIGHAND | CLONE_THREAD,
+                        (void *)&piw, 0, 0, 0);
+        check(pt > 0, "clone PI waiter");
+        wait_armed(&pi_armed);
+        check((piw & F_WAITERS) != 0, "contended word gains WAITERS");
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI, 0, 0, 0, 0)
+              == 0, "UNLOCK_PI handoff");
+        for (int i = 0; i < 100 && !pi_done; i++) usleep(20000);
+        check(pi_done && pi_ret_ok && pi_tid_seen == pt && piw == 0,
+              "waiter woke as owner, unlocked to 0");
+
+        // Trylock contended -> EWOULDBLOCK; timed LOCK_PI2
+        // -> ETIMEDOUT; LOCK_PI past realtime -> ETIMEDOUT.
+        pi_mode = 2; pi_armed = 0; pi_done = 0; pi_ret_ok = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI, 0, 0, 0, 0)
+              == 0, "LOCK_PI main owns for trylock");
+        pt = clone(pi_thread, st1 + sizeof(st1),
+                   CLONE_VM | CLONE_SIGHAND | CLONE_THREAD,
+                   (void *)&piw, 0, 0, 0);
+        for (int i = 0; i < 100 && !pi_done; i++) usleep(20000);
+        check(pi_done && pi_ret_ok, "TRYLOCK_PI contended EWOULDBLOCK");
+        pi_mode = 3; pi_armed = 0; pi_done = 0; pi_ret_ok = 0;
+        pt = clone(pi_thread, st1 + sizeof(st1),
+                   CLONE_VM | CLONE_SIGHAND | CLONE_THREAD,
+                   (void *)&piw, 0, 0, 0);
+        for (int i = 0; i < 200 && !pi_done; i++) usleep(20000);
+        check(pi_done && pi_ret_ok, "LOCK_PI2 abstime ETIMEDOUT");
+        pi_mode = 4; pi_armed = 0; pi_done = 0; pi_ret_ok = 0;
+        pt = clone(pi_thread, st1 + sizeof(st1),
+                   CLONE_VM | CLONE_SIGHAND | CLONE_THREAD,
+                   (void *)&piw, 0, 0, 0);
+        for (int i = 0; i < 100 && !pi_done; i++) usleep(20000);
+        check(pi_done && pi_ret_ok, "LOCK_PI past realtime ETIMEDOUT");
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI, 0, 0, 0, 0)
+              == 0 && piw == 0, "UNLOCK_PI after timeouts");
+
+        // Deadlock chain: main owns piw; thread owns piw2 and
+        // blocks on piw; main locking piw2 must EDEADLK, not
+        // hang. Then main unlocks piw and the thread finishes.
+        pi_mode = 5; pi_armed = 0; pi_done = 0; pi_ret_ok = 0;
+        check(syscall(SYS_futex, (void *)&piw, F_LOCK_PI, 0, 0, 0, 0)
+              == 0, "LOCK_PI main owns chain head");
+        pt = clone(pi_thread, st1 + sizeof(st1),
+                   CLONE_VM | CLONE_SIGHAND | CLONE_THREAD,
+                   (void *)&piw, 0, 0, 0);
+        wait_armed(&pi_armed);
+        errno = 0;
+        check(syscall(SYS_futex, (void *)&piw2, F_LOCK_PI, 0, 0, 0, 0)
+              < 0 && errno == EDEADLK, "chain LOCK_PI EDEADLK");
+        check(syscall(SYS_futex, (void *)&piw, F_UNLOCK_PI, 0, 0, 0, 0)
+              == 0, "UNLOCK_PI releases chain");
+        for (int i = 0; i < 100 && !pi_done; i++) usleep(20000);
+        check(pi_done && pi_ret_ok && piw == 0 && piw2 == 0,
+              "chain waiter completed, words clear");
+        (void)pt;
     }
 
     // ---- membarrier(324) ----

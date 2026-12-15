@@ -21,6 +21,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sched.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -133,6 +134,62 @@ static void sleep_ms(int ms)
 static volatile sig_atomic_t xcpu_seen;
 static void on_xcpu(int sig) { (void)sig; xcpu_seen = 1; }
 
+/* PI boosting section (run-653) threads. Owner + spinners pin
+   to cpu0; the donor keeps the full mask (DL admission rule),
+   admits 50/100/100, then blocks in LOCK_PI on pi_word. */
+volatile unsigned int pi_word;
+volatile uint64_t pi_owner_ctr, pi_spin_ctr;
+volatile int pi_locked, pi_release, pi_stop;
+volatile int pi_donor_done, pi_donor_ok;
+volatile int pi_owner_done, pi_spin_done;
+static void pi_pin_cpu0(void) {
+    unsigned long m = 1;
+    syscall(SYS_sched_setaffinity, 0, sizeof m, &m);
+}
+int pi_owner_fn(void *x) {
+    (void)x;
+    pi_pin_cpu0();
+    if (syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0) != 0)
+        _exit(1);
+    pi_locked = 1;
+    while (!pi_release) {
+        pi_owner_ctr++;
+        if ((pi_owner_ctr & 0xffff) == 0)
+            syscall(24); /* sched_yield: never monopolize cpu0 */
+    }
+    syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
+    pi_owner_done = 1;
+    _exit(0);
+}
+int pi_spinner_fn(void *x) {
+    (void)x;
+    pi_pin_cpu0();
+    while (!pi_stop) {
+        pi_spin_ctr++;
+        if ((pi_spin_ctr & 0xffff) == 0)
+            syscall(24); /* sched_yield */
+    }
+    __sync_fetch_and_add(&pi_spin_done, 1);
+    _exit(0);
+}
+int pi_donor_fn(void *x) {
+    (void)x;
+    struct sched_attr sa;
+    mk_attr(&sa, SCHED_DEADLINE, 0, MS(100), MS(500), MS(500));
+    if (set_attr(&sa) != 0) {
+        pi_donor_done = 1;
+        _exit(1);
+    }
+    long r = syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0);
+    pi_donor_ok = (r == 0
+        && (pi_word & 0x3fffffffu) == (unsigned)syscall(186));
+    if (r == 0)
+        syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
+    set_other();
+    pi_donor_done = 1;
+    _exit(0);
+}
+
 int main(void)
 {
     /* A DL task crossing a tick with a small runtime throttles;
@@ -193,6 +250,72 @@ int main(void)
         check(set_dl(bad[i].rt, bad[i].dl, bad[i].per, 0) < 0
               && errno == EINVAL, bad[i].msg);
     }
+
+    // ---- PI boosting (run-653): a DL donor blocked on a PI
+    // futex lends its deadline to the OTHER owner, which then
+    // outranks OTHER spinners pinned to the same cpu. Share
+    // assertion with wide margins: owner+2 spinners on cpu0,
+    // owner share ~1/3 unboosted, dominant once boosted.
+    // Threads (shared mm) because the PI key is (mm, va).
+    {
+        extern int pi_owner_fn(void *), pi_spinner_fn(void *);
+        extern int pi_donor_fn(void *);
+        extern volatile unsigned int pi_word;
+        extern volatile uint64_t pi_owner_ctr, pi_spin_ctr;
+        extern volatile int pi_locked, pi_release, pi_stop;
+        extern volatile int pi_donor_done, pi_donor_ok;
+        extern volatile int pi_owner_done, pi_spin_done;
+        static char ostk[16384] __attribute__((aligned(16)));
+        static char sstk1[16384] __attribute__((aligned(16)));
+        static char sstk2[16384] __attribute__((aligned(16)));
+        static char dstk[16384] __attribute__((aligned(16)));
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        pi_word = 0; pi_owner_ctr = 0; pi_spin_ctr = 0;
+        pi_locked = 0; pi_release = 0; pi_stop = 0;
+        pi_donor_done = 0; pi_donor_ok = 0;
+        pi_owner_done = 0; pi_spin_done = 0;
+        long ot = clone(pi_owner_fn, ostk + sizeof(ostk),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        long s1 = clone(pi_spinner_fn, sstk1 + sizeof(sstk1),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        long s2 = clone(pi_spinner_fn, sstk2 + sizeof(sstk2),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        check(ot > 0 && s1 > 0 && s2 > 0, "PI boost threads cloned");
+        for (int i = 0; i < 200 && !pi_locked; i++) sleep_ms(10);
+        check(pi_locked, "PI owner holds the futex");
+        sleep_ms(200);
+        uint64_t o0 = pi_owner_ctr, p0 = pi_spin_ctr;
+        sleep_ms(600);
+        uint64_t o1 = pi_owner_ctr, p1 = pi_spin_ctr;
+        double share1 = (o1 > o0 && (o1 - o0) + (p1 - p0) > 0)
+            ? (double)(o1 - o0) / (double)((o1 - o0) + (p1 - p0))
+            : 0;
+        long dt = clone(pi_donor_fn, dstk + sizeof(dstk),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        check(dt > 0, "PI donor thread cloned");
+        sleep_ms(400); /* donor admits + blocks on the futex */
+        uint64_t o2 = pi_owner_ctr, p2 = pi_spin_ctr;
+        sleep_ms(600);
+        uint64_t o3 = pi_owner_ctr, p3 = pi_spin_ctr;
+        double share2 = (o3 > o2 && (o3 - o2) + (p3 - p2) > 0)
+            ? (double)(o3 - o2) / (double)((o3 - o2) + (p3 - p2))
+            : 0;
+        printf("dltest: PI boost owner share %.2f -> %.2f\n",
+               share1, share2);
+        check(share2 > 0.55 && share2 > share1 + 0.2,
+              "DL donor boosts PI owner over OTHER");
+        pi_stop = 1;    /* spinners out before handoff */
+        pi_release = 1;
+        for (int i = 0; i < 300 && !pi_donor_done; i++) sleep_ms(10);
+        check(pi_donor_done && pi_donor_ok && pi_word == 0,
+              "donor acquired at handoff, word clear");
+        for (int i = 0; i < 500
+             && !(pi_owner_done && pi_spin_done >= 2); i++)
+            sleep_ms(10);
+        check(pi_owner_done && pi_spin_done >= 2,
+              "PI threads exited before return");
+    }
+
     check(get_attr(&sa) == 0 && sa.policy == SCHED_OTHER,
           "policy still OTHER after rejects");
     // DL flags outside the mask EINVAL; priority must be 0.

@@ -551,6 +551,14 @@ enum WaitOn {
     /// matches the sleeper's pml4 so same-VA waits in different
     /// address spaces stay distinct.
     Futex(u64),
+    /// futex(FUTEX_LOCK_PI) blocked on the PI futex word at this
+    /// VA (run-653); `wait_ptr` records the owner pid the waiter
+    /// attached to (rewritten at unlock handoff), so the
+    /// wait-for graph and the DL boost chain need no pi_state
+    /// table and never re-read the untrusted user word. Plain
+    /// FUTEX_WAKE does not wake these — only FUTEX_UNLOCK_PI
+    /// handoff, timeout, or a signal (Linux's separate queues).
+    FutexPi(u64),
     /// futex_waitv(): multi-wait — `wait_ptr` is the sleeper's own
     /// futex_waitv array (24B entries, uaddr at +8), `wait_len`
     /// the count. futex_wake scans it under the sleeper's pml4
@@ -1938,6 +1946,7 @@ fn wait_stop_resumable(w: &WaitOn) -> bool {
             | WaitOn::Poll
             | WaitOn::Pselect
             | WaitOn::Futex(_)
+            | WaitOn::FutexPi(_)
             | WaitOn::MsgRcv(_)
             | WaitOn::MsgSnd(_)
     )
@@ -3475,7 +3484,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             // foreign same-nr apply (untimed futex shares nr 202
             // with the timed kind) must not consume its deadline.
             match t.wait_on {
-                WaitOn::Timer | WaitOn::Futex(_) => {
+                WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexPi(_) => {
                     t.restart_at = t.wait_deadline;
                     t.restart_rt = t.wait_rt;
                     t.restart_knr = t.ctx.rax;
@@ -7550,9 +7559,8 @@ static DL_TOTAL_BW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 /// affine to this cpu outranks every normal-class task — there
 /// are no RT FIFO/RR classes to sit between them (setscheduler
 /// FIFO/RR EINVAL, run-599), so DL > OTHER/BATCH/IDLE is the
-/// whole order. PI boosting is out of scope: no PI futex or
-/// rtmutex exists here (FUTEX_LOCK_PI is unimplemented), so no
-/// owner can inherit a DL entity. GRUB reclaim accounting and
+/// whole order. PI boosting landed in run-653 (PI futex +
+/// donor-deadline lending in dl_pick_edf). GRUB reclaim accounting and
 /// dl_server deferral are likewise follow-ups; RECLAIM is
 /// accepted at the ABI but accounting stays plain CBS.
 const DL_TICK_NS: u64 = 10_000_000;
@@ -7747,29 +7755,100 @@ fn dl_service() {
 /// ties keep the lower slot). Global across homes — DL affinity
 /// is the full online mask by admission rule, and pick_held
 /// keeps a task running on another cpu out of the scan.
+///
+/// PI boosting (run-653): a DL task blocked on a PI futex lends
+/// its scheduling deadline to the terminal owner of its wait-for
+/// chain (rt_mutex_setprio's pi_se lending, distilled): the
+/// owner — DL or not, even throttled on its own entity — is
+/// EDF-eligible with the donor's deadline while the donor
+/// blocks, and deboosts the instant the donor leaves the wait
+/// (unlock handoff, timeout, signal), because the boost is
+/// recomputed from the live wait graph at every pick and no
+/// boost state is stored. The donor's runtime is not charged
+/// for the owner's execution (upstream charges pi_se; here the
+/// owner's own entity is charged if it has one) — bounded by
+/// the critical section, documented residual. With no DL PI
+/// waiter the scan is exactly the pre-PI one.
 fn dl_pick_edf(cpu: usize) -> Option<usize> {
     let bit = 1u64 << cpu;
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    // Donor scan first: admitted, unthrottled DL tasks blocked
+    // on a PI futex. Their chains' terminal owners collect the
+    // earliest donor deadline per owner pid.
+    let mut boosted = [(0u64, 0u64); 16]; // (owner pid, donor abs deadline)
+    let mut nboosted = 0usize;
+    let any_donor = tasks.iter().flatten().any(|t| {
+        t.state == TaskState::Blocked
+            && matches!(t.wait_on, WaitOn::FutexPi(_))
+            && t.dl_admitted
+            && !t.dl_throttled
+            && t.dl_abs_deadline != 0
+    });
+    if any_donor {
+        let mut edges = [(0u64, 0u64); MAX_TASKS];
+        let mut nedges = 0usize;
+        for s in tasks.iter() {
+            if let Some(t) = s.as_ref() {
+                if t.state == TaskState::Blocked && matches!(t.wait_on, WaitOn::FutexPi(_)) {
+                    edges[nedges] = (t.pid, t.wait_ptr);
+                    nedges += 1;
+                }
+            }
+        }
+        for s in tasks.iter() {
+            let Some(t) = s.as_ref() else { continue };
+            if t.state != TaskState::Blocked
+                || !matches!(t.wait_on, WaitOn::FutexPi(_))
+                || !t.dl_admitted
+                || t.dl_throttled
+                || t.dl_abs_deadline == 0
+            {
+                continue;
+            }
+            let (verdict, terminal, _) =
+                klib::pi_chain::pi_chain_walk(&edges[..nedges], t.wait_ptr, t.pid);
+            if verdict != klib::pi_chain::PI_OK || terminal == 0 {
+                continue;
+            }
+            let room = nboosted < boosted.len();
+            match boosted[..nboosted].iter_mut().find(|b| b.0 == terminal) {
+                Some(b) => {
+                    b.1 = klib::pi_chain::pi_boost_deadline(b.1, true, t.dl_abs_deadline)
+                }
+                None if room => {
+                    boosted[nboosted] = (terminal, t.dl_abs_deadline);
+                    nboosted += 1;
+                }
+                None => {}
+            }
+        }
+    }
     let mut best: Option<usize> = None;
+    let mut best_abs = 0u64;
     for (i, s) in tasks.iter().enumerate() {
         let Some(t) = s.as_ref() else { continue };
-        if !t.dl_admitted
-            || t.dl_throttled
-            || t.state != TaskState::Runnable
-            || t.cpu_mask & bit == 0
-            || pick_held(i)
-        {
+        if t.state != TaskState::Runnable || t.cpu_mask & bit == 0 || pick_held(i) {
             continue;
         }
-        let better = match best {
-            None => true,
-            Some(b) => {
-                let bt = tasks[b].as_ref().unwrap();
-                klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline)
-            }
+        let donor_abs = boosted[..nboosted]
+            .iter()
+            .find(|b| b.0 == t.pid)
+            .map_or(0, |b| b.1);
+        // Own entity counts only unthrottled; a boost makes the
+        // owner eligible even throttled/non-DL (donor's entity).
+        let own_abs = if t.dl_admitted && !t.dl_throttled {
+            t.dl_abs_deadline
+        } else {
+            0
         };
+        let eff = klib::pi_chain::pi_boost_deadline(own_abs, own_abs != 0, donor_abs);
+        if eff == 0 {
+            continue;
+        }
+        let better = best.is_none() || klib::dl_math::dl_time_before(eff, best_abs);
         if better {
             best = Some(i);
+            best_abs = eff;
         }
     }
     best
@@ -48159,8 +48238,10 @@ fn futex_wake(pml4: u64, uaddr: u64, n: u64) -> u64 {
 
 /// futex(uaddr, op, val, timeout, uaddr2, val3): the WAIT/WAKE pair
 /// every userspace lock builds on — pthread mutexes, conds, join's
-/// ctid wait. PRIVATE/CLOCK flags are hints we collapse (single
-/// key space, one clock); everything else is honest ENOSYS.
+/// ctid wait — plus the PI ops (LOCK_PI/LOCK_PI2/TRYLOCK_PI/
+/// UNLOCK_PI, run-653; see futex_pi_lock). PRIVATE is a hint we
+/// collapse (single key space); REQUEUE/WAKE_OP and the
+/// requeue-PI pair remain honest ENOSYS.
 pub fn sys_futex(
     ctx: &mut UCtx,
     uaddr: u64,
@@ -48187,6 +48268,270 @@ pub fn sys_futex32(
     futex_impl(ctx, uaddr, op, val, timeout, uaddr2, val3, true)
 }
 
+/// PI futex (run-653): FUTEX_LOCK_PI / LOCK_PI2 / TRYLOCK_PI /
+/// UNLOCK_PI over the (pml4, va) key space every futex here
+/// uses — a private futex by construction, so an owner in a
+/// different mm is -EPERM (attach_to_pi_owner's private check)
+/// and cross-mm shared PI futexes are the documented residual,
+/// same as plain WAIT/WAKE keying. No pi_state table: the word
+/// carries owner TID + WAITERS/OWNER_DIED bits exactly as
+/// upstream, blocked waiters record the owner pid in wait_ptr,
+/// and klib::pi_chain walks that graph for deadlock detection
+/// and DL boosting. Errno surface distilled from pi.c:
+/// self-owned -EDEADLK, dead/bogus owner TID -ESRCH, foreign-mm
+/// owner -EPERM, unlock by non-owner -EPERM, trylock contended
+/// -EWOULDBLOCK, timeout -ETIMEDOUT, signal -EINTR.
+fn pi_edges() -> ([(u64, u64); MAX_TASKS], usize) {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let mut edges = [(0u64, 0u64); MAX_TASKS];
+    let mut n = 0usize;
+    for s in tasks.iter() {
+        if let Some(t) = s.as_ref() {
+            if t.state == TaskState::Blocked && matches!(t.wait_on, WaitOn::FutexPi(_)) {
+                edges[n] = (t.pid, t.wait_ptr);
+                n += 1;
+            }
+        }
+    }
+    (edges, n)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn futex_pi_lock(
+    ctx: &mut UCtx,
+    uaddr: u64,
+    op: u64,
+    timeout: u64,
+    compat: bool,
+    trylock: bool,
+) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    const EAGAIN_: u64 = (-11i64) as u64;
+    const EDEADLK_: u64 = (-35i64) as u64;
+    const ETIMEDOUT_: u64 = (-110i64) as u64;
+    if !range_ok_w(uaddr, 4) {
+        return EFAULT;
+    }
+    let Some(cur) = cur_mut() else { return EAGAIN_ };
+    let (self_pid, pml4) = (cur.pid, cur.pml4);
+    // A stopped+continued timed PI lock resumes the stashed
+    // expiry like futex_wait_restart, never re-reading the
+    // user timespec.
+    let replay_dl = restart_deadline(cur, ctx);
+    // Timeout: LOCK_PI is absolute CLOCK_REALTIME;
+    // LOCK_PI2 is absolute MONOTONIC unless
+    // FUTEX_CLOCK_REALTIME (syscalls.c futex_init_timeout).
+    let mut deadline = replay_dl.unwrap_or(0);
+    let realtime = op & 0x7f == 6 || op & 0x100 != 0;
+    if timeout != 0 && deadline == 0 {
+        let ts_len = if compat { 8 } else { 16 };
+        if !range_ok(timeout, ts_len) {
+            return EFAULT;
+        }
+        // SAFETY: validated user timespec under cur cr3.
+        let (sec, nsec) = unsafe {
+            if compat {
+                (
+                    (timeout as *const i32).read_unaligned() as i64,
+                    (timeout as *const i32).add(1).read_unaligned() as i64,
+                )
+            } else {
+                (
+                    (timeout as *const i64).read_unaligned(),
+                    (timeout as *const i64).add(1).read_unaligned(),
+                )
+            }
+        };
+        if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+            return EINVAL;
+        }
+        deadline = abstime_deadline(if realtime { 0 } else { 1 }, sec, nsec);
+    }
+    // SAFETY: uaddr is a validated user word under cur cr3.
+    let word = unsafe { (uaddr as *const u32).read_unaligned() };
+    let (code, new_word) =
+        klib::pi_chain::pi_word_decide(word, self_pid as u32 & klib::pi_chain::FUTEX_TID_MASK);
+    match code {
+        klib::pi_chain::PI_WORD_SELF => EDEADLK_,
+        klib::pi_chain::PI_WORD_ACQUIRE => {
+            // Waiters may still be queued if userspace took the
+            // TID->0 fastpath under them: re-attach them to us
+            // and keep WAITERS set so our unlock hands off.
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            let mut waiters = false;
+            for s in tasks.iter_mut() {
+                if let Some(t) = s.as_mut() {
+                    if t.state == TaskState::Blocked
+                        && t.pml4 == pml4
+                        && t.wait_on == WaitOn::FutexPi(uaddr)
+                    {
+                        t.wait_ptr = self_pid;
+                        waiters = true;
+                    }
+                }
+            }
+            let v = if waiters {
+                new_word | klib::pi_chain::FUTEX_WAITERS
+            } else {
+                new_word
+            };
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(v) };
+            0
+        }
+        _ => {
+            // Contended: validate the owner before queueing —
+            // the TID is untrusted user input (the classic
+            // futex CVE surface). Dead/bogus TID is -ESRCH
+            // (handle_exit_race with the word unchanged);
+            // a live owner in another mm is -EPERM.
+            let owner_tid = (word & klib::pi_chain::FUTEX_TID_MASK) as u64;
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let owner = tasks.iter().flatten().find(|t| t.pid == owner_tid);
+            match owner {
+                None => return ESRCH_,
+                Some(o) if o.state == TaskState::Exited => return ESRCH_,
+                Some(o) if o.pml4 != pml4 => return EPERM_,
+                _ => {}
+            }
+            // Deadlock: the owner's chain must not wait,
+            // transitively, on us; a foreign cycle or an
+            // over-deep chain is refused the same way rather
+            // than blocking forever (bounded chainwalk).
+            let (edges, n) = pi_edges();
+            let (verdict, _, _) =
+                klib::pi_chain::pi_chain_walk(&edges[..n], owner_tid, self_pid);
+            if verdict != klib::pi_chain::PI_OK {
+                return EDEADLK_;
+            }
+            // Set WAITERS before blocking/trying so the owner's
+            // unlock is forced into the kernel handoff.
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(new_word) };
+            if trylock {
+                return EAGAIN_; // -EWOULDBLOCK
+            }
+            if deadline != 0
+                && deadline <= crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed)
+            {
+                return ETIMEDOUT_;
+            }
+            let Some(t) = cur_mut() else { return EAGAIN_ };
+            if deliverable(t) {
+                return (-4i64) as u64; // -EINTR before sleep
+            }
+            t.wait_on = WaitOn::FutexPi(uaddr);
+            t.wait_ptr = owner_tid;
+            t.wait_rt = deadline != 0 && realtime;
+            t.wait_deadline = deadline;
+            t.ctx = *ctx;
+            t.state = TaskState::Blocked;
+            block_switch()
+        }
+    }
+}
+
+fn futex_pi_unlock(uaddr: u64, op: u64, uaddr2: u64, compat: bool) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const EAGAIN_: u64 = (-11i64) as u64;
+    if !range_ok_w(uaddr, 4) {
+        return EFAULT;
+    }
+    let Some(cur) = cur_mut() else { return EAGAIN_ };
+    let (self_pid, pml4) = (cur.pid, cur.pml4);
+    // SAFETY: uaddr is a validated user word under cur cr3.
+    let word = unsafe { (uaddr as *const u32).read_unaligned() };
+    // Only the owner may unlock (__futex_unlock_pi).
+    if (word & klib::pi_chain::FUTEX_TID_MASK) as u64 != self_pid {
+        return EPERM_;
+    }
+    // Top waiter: a DL donor with the earliest absolute
+    // deadline first (rtmutex waiter-tree priority order),
+    // otherwise the lowest slot (FIFO approximation — waiters
+    // carry no sequence number here).
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut top: Option<usize> = None;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if t.state != TaskState::Blocked || t.pml4 != pml4 || t.wait_on != WaitOn::FutexPi(uaddr) {
+            continue;
+        }
+        let better = match top {
+            None => true,
+            Some(b) => {
+                let bt = tasks[b].as_ref().unwrap();
+                let t_dl = t.dl_admitted && !t.dl_throttled && t.dl_abs_deadline != 0;
+                let b_dl = bt.dl_admitted && !bt.dl_throttled && bt.dl_abs_deadline != 0;
+                t_dl && (!b_dl
+                    || klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline))
+            }
+        };
+        if better {
+            top = Some(i);
+        }
+    }
+    match top {
+        None => {
+            // No kernel waiters: clear the word outright,
+            // WAITERS/OWNER_DIED included (we are the owner).
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(0) };
+        }
+        Some(b) => {
+            // Handoff (wake_futex_pi): the top waiter becomes
+            // owner in the word before it wakes, WAITERS stays
+            // set while PI state exists, OWNER_DIED clears,
+            // and the remaining waiters re-attach to the new
+            // owner so their boost chain stays exact. The
+            // donor deboosts us by leaving the wait graph.
+            let new_owner = tasks[b].as_ref().unwrap().pid;
+            let v = klib::pi_chain::FUTEX_WAITERS
+                | (new_owner as u32 & klib::pi_chain::FUTEX_TID_MASK);
+            // SAFETY: validated user word under cur cr3; the
+            // waiters share this mm by the keying rule.
+            unsafe { (uaddr as *mut u32).write_unaligned(v) };
+            for (i, s) in tasks.iter_mut().enumerate() {
+                let Some(t) = s.as_mut() else { continue };
+                if t.state != TaskState::Blocked
+                    || t.pml4 != pml4
+                    || t.wait_on != WaitOn::FutexPi(uaddr)
+                {
+                    continue;
+                }
+                if i == b {
+                    t.ctx.rax = 0;
+                    t.wait_on = WaitOn::None;
+                    t.wait_ptr = 0;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                } else {
+                    t.wait_ptr = new_owner;
+                }
+            }
+        }
+    }
+    // FUTEX_ROBUST_UNLOCK: clear the robust-list pending-op
+    // pointer (uaddr2) after the unlock, upstream order; a
+    // bad pop pointer is -EFAULT with the unlock already done.
+    // The robust list itself is not recorded here (residual).
+    if op & 512 != 0 && uaddr2 != 0 {
+        let len = if compat { 4 } else { 8 };
+        if !range_ok_w(uaddr2, len) {
+            return EFAULT;
+        }
+        // SAFETY: validated user pointer under cur cr3.
+        unsafe {
+            if compat {
+                (uaddr2 as *mut u32).write_unaligned(0);
+            } else {
+                (uaddr2 as *mut u64).write_unaligned(0);
+            }
+        }
+    }
+    0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn futex_impl(
     ctx: &mut UCtx,
@@ -48194,7 +48539,7 @@ fn futex_impl(
     op: u64,
     val: u64,
     timeout: u64,
-    _uaddr2: u64,
+    uaddr2: u64,
     _val3: u64,
     compat: bool,
 ) -> u64 {
@@ -48295,6 +48640,9 @@ fn futex_impl(
             let pml4 = t.pml4;
             futex_wake(pml4, uaddr, val)
         }
+        6 | 13 => futex_pi_lock(ctx, uaddr, op, timeout, compat, false),
+        8 => futex_pi_lock(ctx, uaddr, op, 0, compat, true),
+        7 => futex_pi_unlock(uaddr, op, uaddr2, compat),
         _ => ENOSYS_,
     }
 }
@@ -48630,7 +48978,7 @@ fn poll_expire() {
                 WaitOn::SigTimed => {
                     t.ctx.rax = (-11i64) as u64;
                 }
-                WaitOn::Futex(_) | WaitOn::FutexV => {
+                WaitOn::Futex(_) | WaitOn::FutexPi(_) | WaitOn::FutexV => {
                     t.ctx.rax = (-110i64) as u64 // ETIMEDOUT
                 }
                 // semtimedop's bound: the staged sembuf array is
@@ -52732,7 +53080,7 @@ fn slide_realtime_deadlines(delta: i64) {
                     t.wait_deadline = slide(t.wait_deadline);
                 }
             }
-            WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexV
+            WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexPi(_) | WaitOn::FutexV
                 if t.wait_rt && t.wait_deadline != 0 =>
             {
                 t.wait_deadline = slide(t.wait_deadline);
