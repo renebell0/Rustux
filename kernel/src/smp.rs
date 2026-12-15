@@ -136,6 +136,23 @@ pub(crate) fn bkl_lock() {
 
 /// IRQ-context acquire: single CAS, never spins. False = contended;
 /// the caller defers its scheduler work (see sched_tick_frame).
+/// Tick-context acquire with a bounded spin (run-654): a single
+/// CAS loses to AP syscall spinners for hundreds of ms under
+/// suite load, so the BSP tick never preempted an RR spinner and
+/// equal-priority rotation never happened (rt_pick ran twice in
+/// 900 ms). The holder is always another cpu in process context
+/// and releases without needing this cpu, so a bounded retry is
+/// deadlock-free; on expiry the caller defers as before.
+pub(crate) fn bkl_try_lock_spin() -> bool {
+    for _ in 0..200_000 {
+        if bkl_try_lock() {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
 pub(crate) fn bkl_try_lock() -> bool {
     let c = cpu::cpu_slot();
     // SAFETY: only cpu c ever touches its own slot.
