@@ -28154,6 +28154,15 @@ pub fn sys_syslog(ctx: &mut UCtx, typ: u64, buf: u64, len: u64) -> u64 {
 /// CMOS-anchored wall clock; everything else rides the 100 Hz
 /// monotonic tick (no per-process/thread cputime domains yet).
 pub fn sys_clock_gettime(clk: u64, ts: u64) -> u64 {
+    // Upstream clockid_to_kclock (kernel/time/posix-timers.c)
+    // returns NULL for an unknown clockid and the syscall answers
+    // EINVAL; the fixed clockids are 0..=11 (REALTIME..TAI).
+    // Dynamic (fd-encoded, negative) clockids are not minted by
+    // any Rustux fd family, so they EINVAL too. Caught by the
+    // run-649 LTP clock-monotonic case (host golden EINVAL).
+    if clk > 11 {
+        return EINVAL;
+    }
     if !range_ok_w(ts, 16) {
         return EFAULT;
     }
@@ -28176,6 +28185,9 @@ pub fn sys_clock_gettime(clk: u64, ts: u64) -> u64 {
 /// clock_gettime for i386: struct timespec32 is two i32 fields — the
 /// 32-bit ABI's timespec, distinct from the x86_64 two-i64 layout.
 pub fn sys_clock_gettime32(clk: u64, ts: u64) -> u64 {
+    if clk > 11 {
+        return EINVAL; // unknown clockid, like sys_clock_gettime
+    }
     if !range_ok_w(ts, 8) {
         return EFAULT;
     }
