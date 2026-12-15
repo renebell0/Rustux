@@ -13,8 +13,8 @@
 //!   prefix (the old shim printed `0x<hex>`). Callers that log addresses
 //!   (e.g. `seq_buf` hexdump `DUMP_PREFIX_ADDRESS`) now print hashes,
 //!   exactly like the kernel.
-//! * `%s` of a NULL pointer prints `(null)`; the `Arg` enum cannot express
-//!   NULL, so it is unreachable from here.
+//! * `%s` of a NULL pointer (`Arg::Null`) prints `(null)`, like the
+//!   kernel's `check_pointer_msg`.
 //!
 //! Compatibility limits (fail loud, never silent garbage):
 //!
@@ -27,6 +27,11 @@
 //! * A format that consumes more arguments than supplied panics
 //!   (the engine indexes the arg slice); the C would read garbage.
 //!   Callers must pass exactly the arguments the format consumes.
+//!
+//! `vbin_printf`/`bstr_printf` (CONFIG_BINARY_PRINTF, seq_buf rung
+//! run-581) render through the real engine: `%p` hashes, negative `*`
+//! precision clamps to 0, and an unknown conversion stops the format
+//! — the kernel's semantics, not the interim mini-printer's.
 
 use crate::vsprintf::{self, Arg as VArg, Env, Out};
 
@@ -45,6 +50,9 @@ pub enum Arg<'a> {
     S(&'a [u8]),
     /// `%p` pointer argument (hashed by the engine, 16 hex digits).
     P(u64),
+    /// NULL pointer argument: `%s` renders "(null)" (upstream's
+    /// `check_pointer_msg` in lib/vsprintf.c).
+    Null,
 }
 
 /// Max arguments per `vsnprintf` call; more panics (see module docs).
@@ -74,6 +82,19 @@ pub fn vsnprintf(dst: &mut [u8], fmt: &[u8], args: &[Arg]) -> i64 {
             Arg::U(v) => VArg::U(v),
             Arg::C(v) => VArg::C(v),
             Arg::P(v) => VArg::P(v),
+            Arg::Null => {
+                // check_pointer_msg: NULL %s prints "(null)".
+                let s: &[u8] = b"(null)";
+                let mut len = 0usize;
+                while len < s.len() && pool + len < vsprintf::SPSZ - 1 {
+                    env.strpool[pool + len] = s[len];
+                    len += 1;
+                }
+                env.strpool[pool + len] = 0;
+                let off = pool;
+                pool += len + 1;
+                VArg::S(off)
+            }
             Arg::S(s) => {
                 let mut len = 0usize;
                 while len < s.len() && s[len] != 0 && pool + len < vsprintf::SPSZ - 1 {
@@ -90,26 +111,6 @@ pub fn vsnprintf(dst: &mut [u8], fmt: &[u8], args: &[Arg]) -> i64 {
     let mut out = Out::new(dst, dst.len());
     vsprintf::vsnprintf(&mut out, fmt, &vargs[..args.len()], &env) as i64
 }
-
-fn arg_i(args: &[Arg], i: &mut usize) -> i64 {
-    let v = match args.get(*i) {
-        Some(Arg::I(v)) | Some(Arg::C(v)) => *v,
-        Some(Arg::U(v)) => *v as i64,
-        _ => 0,
-    };
-    *i += 1;
-    v
-}
-
-fn peek(s: &[u8], p: usize) -> u8 {
-    s.get(p).copied().unwrap_or(0)
-}
-
-/// Kernel clamps from lib/vsprintf.c (`set_field_width`/`set_precision`).
-
-// ---- binary-format machinery (carried from the seq_buf-validated
-// implementation; decodes vbin_printf binary args and renders each
-// conversion through the real engine via vsnprintf above) ----
 
 struct FmtBuf<'a> {
     buf: &'a mut [u8],
@@ -128,19 +129,27 @@ impl<'a> FmtBuf<'a> {
             self.putc(c);
         }
     }
-    fn emitstr(&mut self, s: &[u8], prec: i64) {
-        let mut i = 0usize;
-        while i < s.len() && s[i] != 0 && (prec < 0 || (i as i64) < prec) {
-            let c = s[i];
-            self.putc(c);
-            i += 1;
-        }
-    }
 }
 
-const FIELD_WIDTH_MAX_BIN: i64 = (1 << 23) - 1;
-const PRECISION_MAX_BIN: i64 = (1 << 15) - 1;
+fn arg_i(args: &[Arg], i: &mut usize) -> i64 {
+    let v = match args.get(*i) {
+        Some(Arg::I(v)) | Some(Arg::C(v)) => *v,
+        Some(Arg::U(v)) => *v as i64,
+        _ => 0,
+    };
+    *i += 1;
+    v
+}
 
+fn peek(s: &[u8], p: usize) -> u8 {
+    s.get(p).copied().unwrap_or(0)
+}
+
+/// Kernel clamps from lib/vsprintf.c (`set_field_width`/`set_precision`).
+const FIELD_WIDTH_MAX: i64 = (1 << 23) - 1;
+const PRECISION_MAX: i64 = (1 << 15) - 1;
+
+/// NUL-terminated length of `b` (bounded by the slice end).
 fn cstrlen(b: &[u8]) -> usize {
     let mut n = 0usize;
     while n < b.len() && b[n] != 0 {
@@ -197,8 +206,8 @@ struct BinSpec {
     vkind: BinVKind,
 }
 
-/// Parse one spec at fmt[at] == b'%', mirroring the mini-printer's
-/// parse (flags, width, precision, length, conversion) exactly.
+/// Parse one spec at fmt[at] == b'%' (flags, width, precision,
+/// length, conversion).
 fn bin_parse_spec(fmt: &[u8], at: usize) -> BinSpec {
     let mut p = at;
     let mut length = 0; // 0=int, 1=l, 2=ll, 3=z, 4=t
@@ -327,10 +336,12 @@ fn bin_emit_u64(one: &mut [u8], o: &mut usize, cap: usize, mut v: u64) {
     }
 }
 
-/// Rebuild a spec for the mini-printer, substituting consumed `*`
-/// values. Effective values follow the mini-printer's `*` rules:
-/// negative width means left-justify with the absolute width;
-/// negative precision means "omitted". A zero width is omitted (it
+/// Rebuild a spec for vsnprintf, substituting consumed `*` values.
+/// Effective values follow the kernel's `*` rules (lib/vsprintf.c
+/// format_decode): negative width means left-justify with the
+/// absolute width; negative precision clamps to 0 (`set_precision`
+/// clamps to [0, PRECISION_MAX] — the interim mini-printer kept it
+/// as "omitted", glibc semantics). A zero width is omitted (it
 /// is the default); a zero precision is written as ".0" (it differs
 /// from omitted). Returns the length written (excluding the NUL).
 /// Copy fmt[from..to] into `one` at `o` (bounded by `cap`).
@@ -365,13 +376,12 @@ fn bin_rebuild(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64, one: &mut [u8]) 
         bin_copy(one, &mut o, cap, fmt, sp.f_end, sp.w_end); // numeric width
     }
     if sp.prec_star {
-        if prec >= 0 {
-            if o < cap {
-                one[o] = b'.';
-                o += 1;
-            }
-            bin_emit_u64(one, &mut o, cap, prec as u64);
+        // set_precision clamps negative precision to 0: always ".N".
+        if o < cap {
+            one[o] = b'.';
+            o += 1;
         }
+        bin_emit_u64(one, &mut o, cap, prec.max(0) as u64);
     } else {
         bin_copy(one, &mut o, cap, fmt, sp.w_end, sp.p_end); // ".digits" or nothing
     }
@@ -442,12 +452,12 @@ fn bin_get_8(cur: &mut usize, binary: &[u32]) -> u64 {
 }
 
 /// Effective (left-justify, width, precision) for a spec, mirroring
-/// how this file's mini-printer parses the rebuilt spec: a '-' flag
+/// how the kernel engine parses the rebuilt spec: a '-' flag
 /// or a negative `*` width left-justifies; numeric width/precision
 /// come from the spec text; `*` values replace them (negative width
-/// means left + absolute; negative precision means "omitted").
-/// Width is clamped to FIELD_WIDTH_MAX_BIN and precision to
-/// PRECISION_MAX_BIN, exactly like vsnprintf above.
+/// means left + absolute; negative precision clamps to 0).
+/// Width is clamped to FIELD_WIDTH_MAX and precision to
+/// PRECISION_MAX, exactly like vsnprintf above.
 fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, i64) {
     let mut left = false;
     if fmt[sp.start + 1..sp.f_end].contains(&b'-') {
@@ -466,9 +476,9 @@ fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, 
             w = w.saturating_mul(10).saturating_add((d - b'0') as i64);
         }
     }
-    w = w.min(FIELD_WIDTH_MAX_BIN);
+    w = w.min(FIELD_WIDTH_MAX);
     let pr: i64 = if sp.prec_star {
-        prec
+        prec.max(0)
     } else if sp.p_end > sp.w_end {
         let mut p = 0i64;
         for &d in &fmt[sp.w_end + 1..sp.p_end] {
@@ -478,7 +488,7 @@ fn bin_eff_spec(fmt: &[u8], sp: &BinSpec, width: i64, prec: i64) -> (bool, i64, 
     } else {
         -1
     };
-    (left, w, pr.min(PRECISION_MAX_BIN))
+    (left, w, pr.min(PRECISION_MAX))
 }
 
 /// `vbin_printf` (lib/vsprintf.c): parse `fmt` and place the args'
@@ -543,6 +553,7 @@ pub fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
                 // check_pointer_msg: NULL -> "(null)".
                 let s: &[u8] = match args.get(ai) {
                     Some(Arg::S(s)) => s,
+                    Some(Arg::Null) => b"(null)",
                     _ => &[],
                 };
                 ai += 1;
@@ -572,8 +583,8 @@ pub fn vbin_printf(bin: &mut [u32], fmt: &[u8], args: &[Arg]) -> usize {
 
 /// `bstr_printf` (lib/vsprintf.c): format a string from binary
 /// arguments. Walks `fmt`; literals are copied, each spec pulls its
-/// args from the binary stream per get_arg and renders through the
-/// mini-printer (one rebuilt spec at a time), except %s, which is
+/// args from the binary stream per get_arg and renders through
+/// vsnprintf (one rebuilt spec at a time), except %s, which is
 /// rendered inline byte-at-a-time from the binary stream (the string
 /// has no contiguous slice in a &[u32] view). Returns the would-be
 /// length, like vsnprintf. `dst.len() > i32::MAX` is -EINVAL, like
@@ -594,7 +605,7 @@ pub fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
         let sp = bin_parse_spec(fmt, p);
         p = sp.end;
         // `*` args are consumed during the parse, before the
-        // conversion is known — same as the mini-printer.
+        // conversion is known.
         let mut width: i64 = 0;
         let mut prec: i64 = -1;
         if sp.width_star {
@@ -607,20 +618,22 @@ pub fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
             break; // trailing '%': stars consumed, nothing more
         }
         if sp.vkind == BinVKind::None {
-            // %% prints one '%'; unknown conversions echo "%<conv>"
-            // — the mini-printer's rule.
-            out.putc(b'%');
-            if sp.conv != b'%' {
-                out.putc(sp.conv);
+            // %% prints one '%'; an unknown conversion is
+            // FORMAT_STATE_INVALID upstream: bstr_printf stops there
+            // (goto out), printing nothing for the spec. The interim
+            // mini-printer echoed "%<conv>" instead.
+            if sp.conv == b'%' {
+                out.putc(b'%');
+                continue;
             }
-            continue;
+            break;
         }
         if sp.vkind == BinVKind::Str {
             // Inline %s: the string starts at `cur` in the binary
             // stream; the cursor advances past the full
             // NUL-terminated string. The effective (left, width,
             // prec) come from the whole spec — flags, numeric fields
-            // and `*` values — exactly like the mini-printer parses
+            // and `*` values — exactly like the engine parses
             // the rebuilt spec (the C side renders %s through
             // vsnprintf, so a "%10s" or "%-s" must pad here too).
             let soff = cur;
@@ -631,7 +644,7 @@ pub fn bstr_printf(dst: &mut [u8], fmt: &[u8], binary: &[u32]) -> i64 {
             while (eprec < 0 || (slen as i64) < eprec) && slen < full {
                 slen += 1;
             }
-            // padding + bytes, exactly like the mini-printer's %s arm
+            // padding + bytes, like the engine's %s arm
             if !lj {
                 out.emitn(b' ', ew - slen as i64);
             }

@@ -10,7 +10,8 @@
 //! `seq_buf_pop` sign-extends — that is upstream behaviour, not a bug).
 //!
 //! `seq_buf_printf`/`vprintf` run on [`crate::fmt::vsnprintf`], the
-//! interim mini-printer — real kernel printf lands with `lib/vsprintf.c`.
+//! real kernel printf engine (`lib/vsprintf.c` port in
+//! [`crate::vsprintf`]).
 //! `seq_buf_print_seq` writes into a [`SeqFile`] sink (the buffer
 //! triple `seq_write` observes); `seq_buf_path` escapes a resolved
 //! absolute path (`d_path`'s VFS walk itself is another unit's job —

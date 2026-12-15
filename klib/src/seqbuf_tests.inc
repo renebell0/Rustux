@@ -1,5 +1,5 @@
 use super::*;
-use crate::fmt::Arg;
+use crate::fmt::{bstr_printf, vbin_printf, Arg};
 
 #[test]
 fn init_and_empty() {
@@ -391,4 +391,239 @@ fn hex_dump_prefix_address() {
     // 0x prefix -- not the raw address the interim shim printed.
     // 000000007835ba40 is the C-verified %p hash of 0x1000.
     assert_eq!(s.as_slice(), b"000000007835ba40: ab ab ab ab\n");
+}
+
+#[test]
+fn print_seq_ok_and_exact_fill() {
+    let mut backing = [0u8; 64];
+    let mut mbuf = [0u8; 8];
+    let mut m = SeqFile::new(&mut mbuf);
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.puts(b"hello\0"), 0);
+    assert_eq!(s.print_seq(&mut m), 0);
+    assert_eq!(m.count(), 5);
+    assert_eq!(m.as_slice(), b"hello");
+    // exact fill overflows: 5 + 3 == 8 is NOT < 8
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.puts(b"xyz\0"), 0);
+    assert_eq!(s.print_seq(&mut m), -1);
+    assert_eq!(m.count(), 8); // count == size after overflow
+}
+
+#[test]
+fn print_seq_empty_source() {
+    let mut backing = [0u8; 64];
+    let mut mbuf = [0u8; 8];
+    let mut m = SeqFile::new(&mut mbuf);
+    let mut s = SeqBuf::new(&mut backing);
+    // drive the sink to full via an overflowing print_seq
+    // (3 + 5 == 8): write() alone can never reach count == size
+    // under the strict `<` rule
+    assert_eq!(m.write(b"123"), 0);
+    assert_eq!(s.puts(b"hello\0"), 0);
+    assert_eq!(s.print_seq(&mut m), -1);
+    assert_eq!(m.count(), 8);
+    // empty source into a full sink also overflows: 8 + 0 is NOT < 8
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.print_seq(&mut m), -1);
+    // fresh sink, empty source: 0 + 0 < 8
+    let mut mbuf2 = [0u8; 8];
+    let mut m2 = SeqFile::new(&mut mbuf2);
+    assert_eq!(s.print_seq(&mut m2), 0);
+    assert_eq!(m2.count(), 0);
+}
+
+#[test]
+fn seq_write_strict_less() {
+    let mut mbuf = [0u8; 8];
+    let mut m = SeqFile::new(&mut mbuf);
+    assert_eq!(m.write(b"1234567"), 0);
+    assert_eq!(m.count(), 7);
+    // one more byte would fill exactly: 7 + 1 == 8, not < 8
+    assert_eq!(m.write(b"8"), -1);
+    assert_eq!(m.count(), 8);
+}
+
+#[test]
+fn path_escape_space_backslash_and_empty() {
+    let mut backing = [0u8; 64];
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.path(b"/a b/c\0", b" \0"), 9);
+    assert_eq!(s.as_slice(), b"/a\\040b/c");
+    assert_eq!(s.len(), 9);
+    // no escapes: verbatim
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.path(b"/a b/c\0", b"\0"), 6);
+    assert_eq!(s.as_slice(), b"/a b/c");
+    // backslash escapes itself when in the set
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.path(b"/a\\b\0", b"\\\0"), 7);
+    assert_eq!(s.as_slice(), b"/a\\134b");
+    // empty path: 0 bytes, no overflow
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.path(b"\0", b"\0"), 0);
+    assert!(!s.has_overflowed());
+}
+
+#[test]
+fn path_too_long_and_prefix() {
+    let mut backing = [0u8; 64];
+    // too long for the tail: -1 + overflow
+    let mut s = SeqBuf::with_size(&mut backing, 4);
+    assert_eq!(s.path(b"/abcdef\0", b"\0"), -1);
+    assert!(s.has_overflowed());
+    // path appends after existing content
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(s.puts(b"pre:\0"), 0);
+    assert_eq!(s.path(b"/a b\0", b" \0"), 7);
+    assert_eq!(s.as_slice(), b"pre:/a\\040b");
+}
+
+#[test]
+fn mangle_path_escape_room() {
+    // escape fits exactly: "/a b" in an 8-byte tail -> "/a\040b" (7)
+    let mut tail = [0u8; 8];
+    let p = d_path_model(&mut tail, b"/a b\0").unwrap();
+    assert_eq!(seq_mangle_path(&mut tail, 0, p, b" \0"), Some(7));
+    assert_eq!(&tail[..7], b"/a\\040b");
+    // escape runs out of room: "/a " in a 6-byte tail -> None
+    let mut tail = [0u8; 6];
+    let p = d_path_model(&mut tail, b"/a \0").unwrap();
+    assert_eq!(seq_mangle_path(&mut tail, 0, p, b" \0"), None);
+}
+
+#[test]
+fn bprintf_roundtrip_words_and_render() {
+    let mut backing = [0u8; 64];
+    let mut bin = [0u32; 16];
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(&mut bin, b"x=%d y=%s", &[Arg::I(42), Arg::S(b"hi\0")]);
+    assert_eq!(w, 2);
+    assert_eq!(s.bprintf(b"x=%d y=%s", &bin), 0);
+    assert_eq!(s.as_slice(), b"x=42 y=hi");
+    assert_eq!(s.len(), 9);
+    // 8-byte arg: 2 words; negative renders signed
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(&mut bin, b"%lld", &[Arg::I(-1)]);
+    assert_eq!(w, 2);
+    assert_eq!(s.bprintf(b"%lld", &bin), 0);
+    assert_eq!(s.as_slice(), b"-1");
+    // short/char args pack at their own size: 2 + 1 bytes = 3 -> 1 word
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(
+        &mut bin,
+        b"%hd|%hhd",
+        &[Arg::I(0x12345), Arg::I(0x1ff)],
+    );
+    assert_eq!(w, 1);
+    assert_eq!(s.bprintf(b"%hd|%hhd", &bin), 0);
+    assert_eq!(s.as_slice(), b"9029|-1");
+}
+
+#[test]
+fn bprintf_star_prec_ptr_null() {
+    let mut backing = [0u8; 64];
+    let mut bin = [0u32; 16];
+    // `*` width from the stream, negative left-justifies
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(&mut bin, b"%*d", &[Arg::I(-5), Arg::I(42)]);
+    assert_eq!(w, 2);
+    assert_eq!(s.bprintf(b"%*d", &bin), 0);
+    assert_eq!(s.as_slice(), b"42   ");
+    // `*` precision -1 clamps to 0 (kernel set_precision; the interim
+    // mini-printer kept it as "omitted", glibc semantics); 2 truncates
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.*s", &[Arg::I(-1), Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%.*s", &bin), 0);
+    assert_eq!(s.as_slice(), b"");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.*s", &[Arg::I(2), Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%.*s", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab");
+    // %p renders the SipHash of the pointer (16 hex digits, no 0x);
+    // NULL hashes to all-zeroes, like the kernel
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(&mut bin, b"p=%p", &[Arg::P(0)]);
+    assert_eq!(w, 2);
+    assert_eq!(s.bprintf(b"p=%p", &bin), 0);
+    assert_eq!(s.as_slice(), b"p=0000000000000000");
+    // NULL %s records as "(null)"
+    let mut s = SeqBuf::new(&mut backing);
+    let w = vbin_printf(&mut bin, b"s=%s", &[Arg::Null]);
+    assert_eq!(w, 2);
+    assert_eq!(s.bprintf(b"s=%s", &bin), 0);
+    assert_eq!(s.as_slice(), b"s=(null)");
+}
+
+#[test]
+fn bprintf_edge_and_overflow() {
+    let mut backing = [0u8; 64];
+    let mut bin = [0u32; 16];
+    // trailing '%' and unknown conversions save no arg
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(vbin_printf(&mut bin, b"ab%", &[]), 0);
+    assert_eq!(s.bprintf(b"ab%", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab");
+    let mut s = SeqBuf::new(&mut backing);
+    assert_eq!(vbin_printf(&mut bin, b"%q", &[]), 0);
+    assert_eq!(s.bprintf(b"%q", &bin), 0);
+    // unknown conversion is FORMAT_STATE_INVALID upstream: bstr_printf
+    // stops there and prints nothing for the spec (the interim
+    // mini-printer echoed "%q")
+    assert_eq!(s.as_slice(), b"");
+    // encoder overflow: would-be count, buffer untouched
+    let mut small = [0u32; 1];
+    assert_eq!(
+        vbin_printf(&mut small, b"x=%d y=%u", &[Arg::I(1), Arg::U(2)]),
+        2
+    );
+    // bprintf overflow behaves like printf
+    let mut s = SeqBuf::with_size(&mut backing, 4);
+    vbin_printf(&mut bin, b"x=%d", &[Arg::I(42)]);
+    assert_eq!(s.bprintf(b"x=%d", &bin), -1);
+    assert!(s.has_overflowed());
+    assert_eq!(&backing[..4], b"x=4\0");
+    // bstr_printf would-be length counts past the end
+    let mut dst = [0u8; 4];
+    let n = bstr_printf(&mut dst, b"x=%d", &bin);
+    assert_eq!(n, 4);
+    assert_eq!(&dst, b"x=4\0");
+}
+
+#[test]
+fn fmt_null_string_renders_null() {
+    let mut dst = [0u8; 16];
+    let n = crate::fmt::vsnprintf(&mut dst, b"s=%s", &[Arg::Null]);
+    assert_eq!(n, 8);
+    assert_eq!(&dst[..9], b"s=(null)\0");
+}
+
+#[test]
+fn bprintf_str_width_prec_flags() {
+    // %s renders through the rebuilt spec: numeric width, '-' flag
+    // and numeric precision all apply (the C side renders %s via
+    // vsnprintf, not inline).
+    let mut backing = [0u8; 64];
+    let mut bin = [0u32; 16];
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%10s", &[Arg::S(b"ab\0")]);
+    assert_eq!(s.bprintf(b"%10s", &bin), 0);
+    assert_eq!(s.as_slice(), b"        ab");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%-10s", &[Arg::S(b"ab\0")]);
+    assert_eq!(s.bprintf(b"%-10s", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab        ");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.2s", &[Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%.2s", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab");
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%-10.2s|", &[Arg::S(b"abcd\0")]);
+    assert_eq!(s.bprintf(b"%-10.2s|", &bin), 0);
+    assert_eq!(s.as_slice(), b"ab        |");
+    // the do_bprintf case-11 shape: "%-10.5s" with a longer string
+    let mut s = SeqBuf::new(&mut backing);
+    vbin_printf(&mut bin, b"%.8x:%-10.5s|", &[Arg::U(0xab), Arg::S(b"hello world\0")]);
+    assert_eq!(s.bprintf(b"%.8x:%-10.5s|", &bin), 0);
+    assert_eq!(s.as_slice(), b"000000ab:hello     |");
 }
