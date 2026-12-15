@@ -124,12 +124,6 @@ pub fn ready() -> bool {
     state().ready
 }
 
-/// True while the scanout framebuffer object exists (false after
-/// rmfb retires it, until addfb re-mints it).
-pub fn fb_live() -> bool {
-    state().fb_live
-}
-
 /// DRM_IOCTL_GET_CAP — only the caps this rung can answer honestly.
 /// DUMB_BUFFER is 0 (no GEM yet), DUMB_PREFERRED_DEPTH is 32 (the
 /// scanout is XRGB/XBGR8888), ADDFB2_MODIFIERS is 0 (no modifiers).

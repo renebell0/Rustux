@@ -26,35 +26,21 @@ static int fails;
 
 // The boot suite spawns every test ELF concurrently, but card0 has
 // one DRM master: serialize the card0 tests (kmstest/vgputest, any
-// instance) with an O_EXCL lockfile so mastership is deterministic.
-#include <signal.h>
+// instance) with a blocking flock so mastership is deterministic.
+// (An O_EXCL lockfile with a pid-steal check did not exclude in
+// practice: the two tests interleaved and vgputest lost the master
+// race — run-661 gate makerun1.)
+#include <sys/file.h>
 static int drm_lock_fd = -1;
 static void drm_test_lock(void) {
-    for (;;) {
-        int lfd = open("/tmp/drm-card0-test.lock",
-                       O_CREAT | O_EXCL | O_WRONLY, 0644);
-        if (lfd >= 0) {
-            char buf[16];
-            int n = snprintf(buf, sizeof buf, "%d", (int)getpid());
-            if (write(lfd, buf, n) < 0) {}
-            drm_lock_fd = lfd;
-            return;
-        }
-        int rfd = open("/tmp/drm-card0-test.lock", O_RDONLY);
-        if (rfd >= 0) {
-            char buf[16] = {0};
-            ssize_t n = read(rfd, buf, sizeof buf - 1);
-            close(rfd);
-            int pid = n > 0 ? atoi(buf) : 0;
-            if (pid > 0 && kill(pid, 0) == -1 && errno == ESRCH)
-                unlink("/tmp/drm-card0-test.lock");
-        }
-        usleep(10000);
-    }
+    drm_lock_fd = open("/tmp/drm-card0-test.lock",
+                       O_CREAT | O_RDWR, 0644);
+    if (drm_lock_fd >= 0)
+        while (flock(drm_lock_fd, LOCK_EX) == -1 && errno == EINTR) {}
 }
 static void drm_test_unlock(void) {
     if (drm_lock_fd >= 0) close(drm_lock_fd);
-    unlink("/tmp/drm-card0-test.lock");
+    drm_lock_fd = -1;
 }
 
 int main(void) {
