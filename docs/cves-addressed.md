@@ -1774,6 +1774,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99800 | run-596 | fixed in-tree — 16 new uring_run arms with Linux field validation (host io_uring.h 6.8 + in-tree 6.9+ numbers); TIMEOUT -ETIME / TIMEOUT_REMOVE -ENOENT / LINK_TIMEOUT -ECANCELED s… |
 | CVE-2026-99843 | run-613 | fixed in-tree — real capability model (K1): five sets + securebits/keep-caps, capget/capset with versioned header, exec recalculation recorded on host (root exec keeps P masked by… |
 | CVE-2026-99843 | run-613 | fixed in-tree — real capability model (K1): five sets + securebits/keep-caps, capget/capset with versioned header, exec recalculation recorded on host (root exec keeps P masked by… |
+| CVE-2026-99843 | run-613 follow-up | fixed in-tree — upstream security/commoncap.c root_uid = make_kuid(old->user_ns, 0); fs/proc/array.c render_cap_t seq_put_hex_ll width 16 (linux-ref v7.4-rc3) |
+| CVE-2026-99843 | run-613 follow-up | fixed in-tree — upstream security/commoncap.c root_uid = make_kuid(old->user_ns, 0); fs/proc/array.c render_cap_t seq_put_hex_ll width 16 (linux-ref v7.4-rc3) |
 | CVE-2026-99844 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99844 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99850 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
