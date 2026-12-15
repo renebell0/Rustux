@@ -18,6 +18,36 @@ fn recovery_needed(has_journal: bool, incompat: u32, journal_start: u32, norecov
     has_journal && !norecovery && (incompat & 0x4 != 0 || journal_start != 0)
 }
 
+// run-652 decisions, mirroring wrappers.c.
+fn orphan_action(
+    ino: u32,
+    first_ino: u32,
+    inodes: u32,
+    mode: u32,
+    links: u32,
+    beyond_eof: bool,
+    eligible: bool,
+) -> u64 {
+    if ino < first_ino || ino > inodes {
+        return 0;
+    }
+    if mode == 0 {
+        return 3;
+    }
+    if links > 0 {
+        return if beyond_eof { 2 } else { 3 };
+    }
+    if eligible { 1 } else { 2 }
+}
+
+fn gpt_entry_ok(first: u64, last: u64, fu: u64, lu: u64, total_sectors: u64) -> bool {
+    last >= first && first >= fu && last <= lu && last < total_sectors
+}
+
+fn part_overlap(s: u64, c: u64, first: u64, count: u64) -> bool {
+    c != 0 && first < s + c && s < first + count
+}
+
 const CORPUS: [&[u8]; 16] = [
     b"",
     b"data=ordered",
@@ -67,6 +97,26 @@ pub fn wrap_jbd2_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
         fold((norec + 1) as u64, &mut fnv);
         fold(
             recovery_needed(has_j, incompat, start, norec == 1) as u64,
+            &mut fnv,
+        );
+        let ino = ((r >> 40) % 2100) as u32;
+        fold(
+            orphan_action(
+                ino,
+                11,
+                2048,
+                if (r >> 12) & 3 != 0 { 0x81a4 } else { 0 },
+                ((r >> 20) & 3) as u32,
+                (r >> 28) & 1 != 0,
+                (r >> 30) & 1 != 0,
+            ),
+            &mut fnv,
+        );
+        let first = (r >> 8) % 5000;
+        let last = first + ((r >> 24) % 2000) - 500;
+        fold(gpt_entry_ok(first, last, 34, 8000, 8192) as u64, &mut fnv);
+        fold(
+            part_overlap((r >> 16) % 4000, (r >> 32) % 2000, first, (r >> 48) % 2000) as u64,
             &mut fnv,
         );
     }

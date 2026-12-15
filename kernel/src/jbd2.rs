@@ -739,6 +739,11 @@ pub struct RecoveryInfo {
     /// El recovery falló a mitad (checksum o I/O): no montar RW.
     /// Puede haber replay parcial en home; `needs_recovery` sigue.
     pub failed: bool,
+    /// Orphan inodes deleted by mount-time orphan cleanup
+    /// (run-652, filled by ext2::mount_recover, not the motor).
+    pub orphans_deleted: u32,
+    /// Orphans left on the list (truncate pending or ineligible).
+    pub orphans_kept: u32,
 }
 
 /// Comparación de tids con wrap (`tid_gt` de Linux).

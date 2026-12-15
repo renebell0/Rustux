@@ -1108,6 +1108,7 @@ pub fn mount_recover<D: BlockIoMut>(
     dev: &mut D,
     base: u64,
     size: u64,
+    sec: u64,
 ) -> Option<(Mount, crate::jbd2::RecoveryInfo)> {
     let m = mount(&*dev, base, size)?;
     let mut info = crate::jbd2::RecoveryInfo::default();
@@ -1127,10 +1128,880 @@ pub fn mount_recover<D: BlockIoMut>(
     // Journal/adapter borrows end here; dev is reused below.
     let _ = j;
     let _ = io;
+    // Orphan cleanup after replay, before RECOVER clears (Linux
+    // super.c order). Kept orphans do not block the mount.
+    let orph = orphan_cleanup(dev, base, size, &m.sb, sec);
+    info.orphans_deleted = orph.deleted + orph.truncates_cleaned;
+    info.orphans_kept = orph.kept;
     if !set_recover_flag(dev, base, size, &m.sb, false) {
         return None;
     }
     Some((m, info))
+}
+
+// ---- Orphan-list recovery (run-652) ----
+//
+// Linux contract (fs/ext4/orphan.c + super.c, v7.4-rc3): an inode
+// unlinked while open, or mid-truncate, is chained on the on-disk
+// orphan list — head in superblock s_last_orphan (@232), next in
+// each inode's i_dtime (@20, NEXT_ORPHAN). needs_recovery is true
+// when the list is non-empty. After journal replay, mount walks
+// the list: nlink == 0 inodes are deleted (blocks + inode freed),
+// nlink > 0 inodes are truncated to i_size. A list entry iget()
+// cannot resolve clears the list and mount continues.
+//
+// This implementation deletes nlink == 0 orphans fully (data +
+// indirect/extent-tree blocks, bitmaps, free counts, used_dirs,
+// metadata_csum fixes for inode/bitmaps/group-desc/superblock)
+// and unlinks nlink > 0 orphans whose truncate already completed
+// (no allocated block at/past EOF). A truncate still owing blocks
+// past EOF, an xattr-block/EA-inode orphan, inline-data/encrypted
+// inode, gdt_csum-only or csum_seed filesystem: the inode stays on
+// the list (declared follow-ups) and mount proceeds — the same
+// leak-until-e2fsck state as before this rung, never worse.
+// Orphan-file (ORPHAN_PRESENT) entries are not walked; the list
+// still is. Writes go directly home after replay, like
+// set_recover_flag; every step is idempotent (already-free block
+// or inode bit is not double-counted, a zeroed inode is simply
+// unlinked), so a crash mid-cleanup re-runs safely next mount.
+
+const ROCOMPAT_GDT_CSUM: u32 = 0x0010;
+const ROCOMPAT_METADATA_CSUM: u32 = 0x0400;
+const ROCOMPAT_SPARSE_SUPER: u32 = 0x0001;
+const EXT4_HUGE_FILE_FL: u32 = 0x0004_0000;
+/// s_last_orphan offset in the superblock.
+const SB_LAST_ORPHAN: usize = 232;
+
+/// What orphan cleanup did on one mount.
+#[derive(Default, Clone, Copy)]
+pub struct OrphanInfo {
+    pub deleted: u32,
+    pub kept: u32,
+    /// nlink > 0 orphans whose truncate was already complete.
+    pub truncates_cleaned: u32,
+    /// Corrupt list (cycle / unresolvable entry) or I/O failure.
+    pub failed: bool,
+}
+
+fn sb_block_read<D: BlockIoMut>(
+    dev: &D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+) -> Option<[u8; MAX_BLOCK]> {
+    let bs = sb.block_size() as usize;
+    let part_off = super_block_nr(sb) * bs as u64;
+    if part_off + bs as u64 > size {
+        return None;
+    }
+    let mut block = [0u8; MAX_BLOCK];
+    dev.read(base.checked_add(part_off)?, &mut block[..bs])
+        .then_some(block)
+}
+
+fn sb_block_write<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    block: &mut [u8; MAX_BLOCK],
+) -> bool {
+    let bs = sb.block_size() as usize;
+    let part_off = super_block_nr(sb) * bs as u64;
+    if part_off + bs as u64 > size {
+        return false;
+    }
+    fix_super_csum(sb, &mut block[..bs]);
+    match base.checked_add(part_off) {
+        Some(off) => dev.write(off, &block[..bs]),
+        None => false,
+    }
+}
+
+/// metadata_csum seed: crc32c(~0, s_uuid) (super.c). None when the
+/// fs uses csum_seed (seed stored on disk; orphan delete declines)
+/// or has no metadata_csum (seed unused, Some(0) via caller flag).
+fn csum_seed<D: BlockIoMut>(dev: &D, base: u64, size: u64, sb: &Super) -> Option<u32> {
+    if sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0 {
+        return Some(0);
+    }
+    if sb.incompat & INCOMPAT_CSUM_SEED != 0 {
+        return None;
+    }
+    let block = sb_block_read(dev, base, size, sb)?;
+    let off = (1024 % sb.block_size() as usize) + 104; // s_uuid
+    Some(klib::crc::crc32c(!0, &block[off..off + 16]))
+}
+
+fn desc_offset(sb: &Super, g: u32) -> Option<u64> {
+    (sb.gdt_block() as u64)
+        .checked_mul(sb.block_size() as u64)?
+        .checked_add((g as u64).checked_mul(sb.desc_size as u64)?)
+}
+
+fn desc_read<D: BlockIoMut>(
+    dev: &D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    g: u32,
+) -> Option<[u8; 64]> {
+    let off = desc_offset(sb, g)?;
+    if off + sb.desc_size as u64 > size {
+        return None;
+    }
+    let mut d = [0u8; 64];
+    dev.read(base.checked_add(off)?, &mut d[..sb.desc_size as usize])
+        .then_some(d)
+}
+
+fn fix_desc_csum(sb: &Super, seed: u32, g: u32, desc: &mut [u8]) {
+    if sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0 {
+        return;
+    }
+    // ext4_group_desc_csum: crc32c(seed, group_le32 || desc with
+    // bg_checksum (@30) zeroed), low 16 bits stored.
+    let n = sb.desc_size as usize;
+    let mut c = klib::crc::crc32c(seed, &g.to_le_bytes());
+    c = klib::crc::crc32c(c, &desc[..30]);
+    c = klib::crc::crc32c(c, &[0u8; 2]);
+    if n > 32 {
+        c = klib::crc::crc32c(c, &desc[32..n]);
+    }
+    desc[30..32].copy_from_slice(&((c & 0xffff) as u16).to_le_bytes());
+}
+
+fn desc_write<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    seed: u32,
+    g: u32,
+    desc: &mut [u8; 64],
+) -> bool {
+    fix_desc_csum(sb, seed, g, desc);
+    let Some(off) = desc_offset(sb, g) else { return false };
+    if off + sb.desc_size as u64 > size {
+        return false;
+    }
+    match base.checked_add(off) {
+        Some(o) => dev.write(o, &desc[..sb.desc_size as usize]),
+        None => false,
+    }
+}
+
+/// Add `delta` to a lo/hi count pair in a group descriptor. The hi
+/// half only exists when desc_size reaches past it (Linux
+/// EXT4_BG_*_HI_END checks).
+fn desc_count_add(desc: &mut [u8; 64], desc_size: u16, lo_off: usize, delta: i64) {
+    let hi_off = lo_off + 32;
+    let cur = rd16(desc, lo_off).unwrap_or(0) as u32
+        | if (desc_size as usize) >= hi_off + 2 {
+            (rd16(desc, hi_off).unwrap_or(0) as u32) << 16
+        } else {
+            0
+        };
+    let new = (cur as i64 + delta).clamp(0, u32::MAX as i64) as u32;
+    desc[lo_off..lo_off + 2].copy_from_slice(&((new & 0xffff) as u16).to_le_bytes());
+    if (desc_size as usize) >= hi_off + 2 {
+        desc[hi_off..hi_off + 2].copy_from_slice(&((new >> 16) as u16).to_le_bytes());
+    }
+}
+
+/// Bitmap checksum into the descriptor (bitmap.c): crc32c(seed,
+/// bitmap[..per_group/8]), lo @24/26, hi @56/58 when desc reaches.
+fn desc_bitmap_csum(
+    sb: &Super,
+    seed: u32,
+    desc: &mut [u8; 64],
+    bitmap: &[u8],
+    per_group: u32,
+    lo_off: usize,
+) {
+    if sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0 {
+        return;
+    }
+    let sz = (per_group / 8) as usize;
+    let c = klib::crc::crc32c(seed, &bitmap[..sz.min(bitmap.len())]);
+    desc[lo_off..lo_off + 2].copy_from_slice(&((c & 0xffff) as u16).to_le_bytes());
+    let hi_off = lo_off + 32;
+    if (sb.desc_size as usize) >= hi_off + 2 {
+        desc[hi_off..hi_off + 2].copy_from_slice(&((c >> 16) as u16).to_le_bytes());
+    }
+}
+
+fn inode_raw<D: BlockIoMut>(
+    dev: &D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    ino: u32,
+) -> Option<([u8; MAX_BLOCK], u64)> {
+    let part = PartIo { dev, base, size };
+    let g = (ino - 1) / sb.inodes_per_group;
+    let idx = (ino - 1) % sb.inodes_per_group;
+    let grp = group(&part, sb, g)?;
+    let off = grp
+        .inode_table
+        .checked_mul(sb.block_size() as u64)?
+        .checked_add((idx as u64).checked_mul(sb.inode_size as u64)?)?;
+    if off + sb.inode_size as u64 > size {
+        return None;
+    }
+    let mut raw = [0u8; MAX_BLOCK];
+    dev.read(base.checked_add(off)?, &mut raw[..sb.inode_size as usize])
+        .then_some((raw, off))
+}
+
+fn fix_inode_csum(sb: &Super, seed: u32, creator_os: u32, ino: u32, raw: &mut [u8]) {
+    if sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0 || creator_os != 0 {
+        return;
+    }
+    // inode.c ext4_inode_csum: seed' = crc32c(seed, ino || generation);
+    // csum over raw with i_checksum_lo (@124) and i_checksum_hi
+    // (@130, when i_extra_isize covers it) treated as zero.
+    let gen = rd32(raw, 100).unwrap_or(0);
+    let mut c = klib::crc::crc32c(seed, &ino.to_le_bytes());
+    c = klib::crc::crc32c(c, &gen.to_le_bytes());
+    c = klib::crc::crc32c(c, &raw[..124]);
+    c = klib::crc::crc32c(c, &[0u8; 2]);
+    c = klib::crc::crc32c(c, &raw[126..128]);
+    let isz = sb.inode_size as usize;
+    if isz > 128 {
+        let extra = rd16(raw, 128).unwrap_or(0) as usize;
+        // EXT4_FITS_IN_INODE(i_checksum_hi): 130+2 <= 128+extra_isize.
+        if extra >= 4 && isz >= 132 {
+            c = klib::crc::crc32c(c, &raw[128..130]);
+            c = klib::crc::crc32c(c, &[0u8; 2]);
+            c = klib::crc::crc32c(c, &raw[132..isz]);
+            raw[130..132].copy_from_slice(&((c >> 16) as u16).to_le_bytes());
+        } else {
+            c = klib::crc::crc32c(c, &raw[128..isz]);
+        }
+    }
+    raw[124..126].copy_from_slice(&((c & 0xffff) as u16).to_le_bytes());
+}
+
+/// Walk every allocated block of an inode: data blocks carry their
+/// logical index, indirect/extent-tree node blocks carry None.
+/// Returns the block count, None on a corrupt map. Bounded by
+/// sb.blocks callbacks.
+fn orphan_walk_blocks(
+    io: &dyn BlockIo,
+    sb: &Super,
+    node: &Inode,
+    f: &mut dyn FnMut(Option<u64>, u64) -> bool,
+) -> Option<u64> {
+    let mut count = 0u64;
+    let mut emit = |logical: Option<u64>, phys: u64, f: &mut dyn FnMut(Option<u64>, u64) -> bool| -> Option<()> {
+        if phys == 0 || phys >= sb.blocks as u64 {
+            return None;
+        }
+        count += 1;
+        if count > sb.blocks as u64 || !f(logical, phys) {
+            return None;
+        }
+        Some(())
+    };
+    if node.flags & EXT4_EXTENTS_FL != 0 {
+        fn ext_collect(
+            io: &dyn BlockIo,
+            sb: &Super,
+            node: &[u8],
+            expected: Option<u32>,
+            count: &mut u64,
+            f: &mut dyn FnMut(Option<u64>, u64) -> bool,
+        ) -> Option<()> {
+            if node.len() < 12 || rd16(node, 0)? != EXTENT_MAGIC {
+                return None;
+            }
+            let entries = rd16(node, 2)? as usize;
+            let eh_max = rd16(node, 4)? as usize;
+            let depth = rd16(node, 6)? as u32;
+            let cap = (node.len() - 12) / 12;
+            if depth > MAX_EXT_DEPTH || eh_max > cap || entries > eh_max
+                || (depth > 0 && entries == 0)
+            {
+                return None;
+            }
+            if let Some(exp) = expected {
+                if depth != exp {
+                    return None;
+                }
+            }
+            for i in 0..entries {
+                let e = 12 + i * 12;
+                if depth == 0 {
+                    let blk = rd32(node, e)? as u64;
+                    let raw_len = rd16(node, e + 4)? as u32;
+                    let len = if raw_len > 32768 { raw_len - 32768 } else { raw_len } as u64;
+                    let start = rd32(node, e + 8)? as u64
+                        | (rd16(node, e + 6)? as u64) << 32;
+                    for k in 0..len {
+                        let phys = start.checked_add(k)?;
+                        if phys == 0 || phys >= sb.blocks as u64 {
+                            return None;
+                        }
+                        *count += 1;
+                        if *count > sb.blocks as u64 || !f(Some(blk + k), phys) {
+                            return None;
+                        }
+                    }
+                } else {
+                    let leaf = rd32(node, e + 4)? as u64
+                        | (rd16(node, e + 8)? as u64) << 32;
+                    if leaf == 0 || leaf >= sb.blocks as u64 {
+                        return None;
+                    }
+                    *count += 1;
+                    if *count > sb.blocks as u64 || !f(None, leaf) {
+                        return None;
+                    }
+                    let bs = sb.block_size() as usize;
+                    let mut buf = [0u8; MAX_BLOCK];
+                    io.read(leaf.checked_mul(bs as u64)?, &mut buf[..bs])
+                        .then_some(())?;
+                    ext_collect(io, sb, &buf[..bs], Some(depth - 1), count, f)?;
+                }
+            }
+            Some(())
+        }
+        ext_collect(io, sb, &node.iblock, None, &mut count, f)?;
+        return Some(count);
+    }
+    // Classic block map: direct + indirect trees. Indirect blocks
+    // themselves are allocated blocks and must be freed too.
+    let bs = sb.block_size() as usize;
+    let per = (bs / 4) as u64;
+    let ptr = |i: usize| rd32(&node.iblock, i * 4).unwrap_or(0) as u64;
+    for i in 0..12u64 {
+        let p = ptr(i as usize);
+        if p != 0 {
+            emit(Some(i), p, f)?;
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn ind_collect(
+        io: &dyn BlockIo,
+        sb: &Super,
+        phys: u64,
+        level: u32,
+        logical_base: u64,
+        per: u64,
+        count: &mut u64,
+        f: &mut dyn FnMut(Option<u64>, u64) -> bool,
+    ) -> Option<()> {
+        // The indirect block itself.
+        if phys == 0 || phys >= sb.blocks as u64 {
+            return None;
+        }
+        *count += 1;
+        if *count > sb.blocks as u64 || !f(None, phys) {
+            return None;
+        }
+        let bs = sb.block_size() as usize;
+        let mut buf = [0u8; MAX_BLOCK];
+        io.read(phys.checked_mul(bs as u64)?, &mut buf[..bs])
+            .then_some(())?;
+        let span = per.pow(level - 1);
+        for i in 0..per {
+            let p = rd32(&buf, (i * 4) as usize)? as u64;
+            if p == 0 {
+                continue;
+            }
+            if level == 1 {
+                if p >= sb.blocks as u64 {
+                    return None;
+                }
+                *count += 1;
+                if *count > sb.blocks as u64 || !f(Some(logical_base + i), p) {
+                    return None;
+                }
+            } else {
+                ind_collect(io, sb, p, level - 1, logical_base + i * span, per, count, f)?;
+            }
+        }
+        Some(())
+    }
+    if ptr(12) != 0 {
+        ind_collect(io, sb, ptr(12), 1, 12, per, &mut count, f)?;
+    }
+    if ptr(13) != 0 {
+        ind_collect(io, sb, ptr(13), 2, 12 + per, per, &mut count, f)?;
+    }
+    if ptr(14) != 0 {
+        ind_collect(io, sb, ptr(14), 3, 12 + per + per * per, per, &mut count, f)?;
+    }
+    Some(count)
+}
+
+fn is_backup_group(sb: &Super, g: u32) -> bool {
+    if sb.ro_compat & ROCOMPAT_SPARSE_SUPER == 0 {
+        return true; // backup sb+gdt in every group
+    }
+    if g == 0 || g == 1 {
+        return true;
+    }
+    // Powers of 3, 5, 7.
+    for base in [3u32, 5, 7] {
+        let mut p = base;
+        while p < g {
+            match p.checked_mul(base) {
+                Some(n) => p = n,
+                None => break,
+            }
+        }
+        if p == g {
+            return true;
+        }
+    }
+    false
+}
+
+/// Metadata blocks an orphan's map must never point at: superblock,
+/// GDT, per-group bitmaps/inode table, backup sb+GDT heads.
+fn is_metadata_block(io: &dyn BlockIo, sb: &Super, phys: u64) -> bool {
+    let bs = sb.block_size() as u64;
+    let gdt_blocks = ((sb.groups() as u64) * sb.desc_size as u64).div_ceil(bs);
+    if phys < sb.gdt_block() as u64 + gdt_blocks {
+        return true;
+    }
+    if phys < sb.first_data_block as u64 {
+        return true;
+    }
+    let g = ((phys - sb.first_data_block as u64) / sb.blocks_per_group as u64) as u32;
+    let Some(grp) = group(io, sb, g) else { return true };
+    if phys == grp.block_bitmap || phys == grp.inode_bitmap {
+        return true;
+    }
+    let itable_blocks =
+        (sb.inodes_per_group as u64 * sb.inode_size as u64).div_ceil(bs);
+    if phys >= grp.inode_table && phys < grp.inode_table + itable_blocks {
+        return true;
+    }
+    if is_backup_group(sb, g) {
+        let gs = sb.first_data_block as u64 + g as u64 * sb.blocks_per_group as u64;
+        let sb_blk = if bs == 1024 { gs + 1 } else { gs };
+        if phys >= gs && phys < sb_blk + 1 + gdt_blocks {
+            return true;
+        }
+    }
+    false
+}
+
+/// Free one fs block: clear its bitmap bit and bump group+sb free
+/// counts with checksum fixes. Already-clear bit is success
+/// (crash-mid-cleanup re-run must not double-count).
+fn orphan_free_block<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    seed: u32,
+    phys: u64,
+) -> bool {
+    let bs = sb.block_size() as usize;
+    let rel = phys - sb.first_data_block as u64;
+    let g = (rel / sb.blocks_per_group as u64) as u32;
+    let bit = (rel % sb.blocks_per_group as u64) as usize;
+    let Some(mut desc) = desc_read(dev, base, size, sb, g) else { return false };
+    let bb = {
+        let part = PartIo { dev: &*dev, base, size };
+        match group(&part, sb, g) {
+            Some(grp) => grp.block_bitmap,
+            None => return false,
+        }
+    };
+    let mut bitmap = [0u8; MAX_BLOCK];
+    let Some(off) = bb.checked_mul(bs as u64).and_then(|o| base.checked_add(o)) else {
+        return false;
+    };
+    if bb * bs as u64 + bs as u64 > size || !dev.read(off, &mut bitmap[..bs]) {
+        return false;
+    }
+    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+        return true; // already free
+    }
+    bitmap[bit / 8] &= !(1 << (bit % 8));
+    if !dev.write(off, &bitmap[..bs]) {
+        return false;
+    }
+    desc_count_add(&mut desc, sb.desc_size, 12, 1); // bg_free_blocks_count
+    desc_bitmap_csum(sb, seed, &mut desc, &bitmap[..bs], sb.blocks_per_group, 24);
+    if !desc_write(dev, base, size, sb, seed, g, &mut desc) {
+        return false;
+    }
+    // s_free_blocks_count lo @12, hi @344 (64bit only).
+    let Some(mut block) = sb_block_read(dev, base, size, sb) else { return false };
+    let soff = 1024 % bs;
+    let lo = rd32(&block, soff + 12).unwrap_or(0) as u64;
+    let hi = if sb.incompat & INCOMPAT_64BIT != 0 {
+        (rd32(&block, soff + 344).unwrap_or(0) as u64) << 32
+    } else {
+        0
+    };
+    let new = lo | hi;
+    let new = new.saturating_add(1);
+    block[soff + 12..soff + 16].copy_from_slice(&((new & 0xffff_ffff) as u32).to_le_bytes());
+    if sb.incompat & INCOMPAT_64BIT != 0 {
+        block[soff + 344..soff + 348]
+            .copy_from_slice(&(((new >> 32) & 0xffff_ffff) as u32).to_le_bytes());
+    }
+    sb_block_write(dev, base, size, sb, &mut block)
+}
+
+/// Free the inode slot: inode bitmap bit, group+sb free-inode
+/// counts, used_dirs for directories. Already-clear bit is
+/// success without recounting.
+fn orphan_free_inode<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    seed: u32,
+    ino: u32,
+    is_dir: bool,
+) -> bool {
+    let bs = sb.block_size() as usize;
+    let g = (ino - 1) / sb.inodes_per_group;
+    let bit = ((ino - 1) % sb.inodes_per_group) as usize;
+    let Some(mut desc) = desc_read(dev, base, size, sb, g) else { return false };
+    let ib = {
+        let part = PartIo { dev: &*dev, base, size };
+        match group(&part, sb, g) {
+            Some(grp) => grp.inode_bitmap,
+            None => return false,
+        }
+    };
+    let mut bitmap = [0u8; MAX_BLOCK];
+    let Some(off) = ib.checked_mul(bs as u64).and_then(|o| base.checked_add(o)) else {
+        return false;
+    };
+    if ib * bs as u64 + bs as u64 > size || !dev.read(off, &mut bitmap[..bs]) {
+        return false;
+    }
+    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+        return true; // already free
+    }
+    bitmap[bit / 8] &= !(1 << (bit % 8));
+    if !dev.write(off, &bitmap[..bs]) {
+        return false;
+    }
+    desc_count_add(&mut desc, sb.desc_size, 14, 1); // bg_free_inodes_count
+    if is_dir {
+        desc_count_add(&mut desc, sb.desc_size, 16, -1); // bg_used_dirs_count
+    }
+    desc_bitmap_csum(sb, seed, &mut desc, &bitmap[..bs], sb.inodes_per_group, 26);
+    if !desc_write(dev, base, size, sb, seed, g, &mut desc) {
+        return false;
+    }
+    let Some(mut block) = sb_block_read(dev, base, size, sb) else { return false };
+    let soff = (1024 % bs) + 16; // s_free_inodes_count
+    let cur = rd32(&block, soff).unwrap_or(0);
+    block[soff..soff + 4].copy_from_slice(&cur.saturating_add(1).to_le_bytes());
+    sb_block_write(dev, base, size, sb, &mut block)
+}
+
+/// Delete one nlink == 0 orphan whose eligibility was checked.
+/// Validates the whole block map (count vs i_blocks, no metadata
+/// or journal blocks) before freeing anything.
+#[allow(clippy::too_many_arguments)]
+fn orphan_delete<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    seed: u32,
+    creator_os: u32,
+    ino: u32,
+    raw: &[u8; MAX_BLOCK],
+    sec: u64,
+) -> bool {
+    let node = {
+        let part = PartIo { dev: &*dev, base, size };
+        match inode(&part, sb, ino) {
+            Some(n) => n,
+            None => return false,
+        }
+    };
+    // i_blocks: 512-byte units, or fs blocks under HUGE_FILE.
+    let i_blocks = rd32(raw, 28).unwrap_or(0) as u64
+        | (rd16(raw, 116).unwrap_or(0) as u64) << 32;
+    let expected = if node.flags & EXT4_HUGE_FILE_FL != 0 {
+        i_blocks
+    } else {
+        i_blocks * 512 / sb.block_size() as u64
+    };
+    if expected > sb.blocks as u64 {
+        return false;
+    }
+    // Journal blocks must never be freed through an orphan map.
+    let (jnode, jgeom) = {
+        let part = PartIo { dev: &*dev, base, size };
+        match journal_inode(&part, sb) {
+            Some(x) => x,
+            None => return false,
+        }
+    };
+    let is_journal = |dev: &D, phys: u64| -> bool {
+        let part = PartIo { dev, base, size };
+        (0..jgeom.blocks).any(|l| block_map(&part, sb, &jnode, l) == Some(phys))
+    };
+    // Pass 1: validate + count, mutate nothing.
+    let mut valid = true;
+    let counted = {
+        let part = PartIo { dev: &*dev, base, size };
+        orphan_walk_blocks(&part, sb, &node, &mut |_, phys| {
+            if is_metadata_block(&part, sb, phys) || is_journal(dev, phys) {
+                valid = false;
+                return false;
+            }
+            true
+        })
+    };
+    if !valid || counted != Some(expected) {
+        return false;
+    }
+    // Pass 2: free. Partial progress is idempotent on re-run.
+    let mut freed_ok = true;
+    let mut to_free = [0u64; 256];
+    let mut n_free: usize;
+    // Free in chunks so the walk borrow ends before dev writes.
+    let mut logical_skip = 0u64;
+    loop {
+        n_free = 0;
+        let mut seen = 0u64;
+        {
+            let part = PartIo { dev: &*dev, base, size };
+            let r = orphan_walk_blocks(&part, sb, &node, &mut |_, phys| {
+                seen += 1;
+                if seen <= logical_skip {
+                    return true;
+                }
+                if n_free < to_free.len() {
+                    to_free[n_free] = phys;
+                    n_free += 1;
+                }
+                true
+            });
+            if r != Some(expected) {
+                return false;
+            }
+        }
+        if n_free == 0 {
+            break;
+        }
+        for &phys in &to_free[..n_free] {
+            if !orphan_free_block(dev, base, size, sb, seed, phys) {
+                freed_ok = false;
+            }
+            logical_skip += 1;
+        }
+        if !freed_ok {
+            return false;
+        }
+    }
+    if !orphan_free_inode(dev, base, size, sb, seed, ino, node.is_dir()) {
+        return false;
+    }
+    // Zero the inode (mode/size/links/blocks/map), stamp dtime,
+    // fix its checksum. Generation and extra fields stay, like
+    // ext4_clear_inode.
+    let Some((mut raw2, off)) = inode_raw(dev, base, size, sb, ino) else {
+        return false;
+    };
+    raw2[0..2].copy_from_slice(&0u16.to_le_bytes()); // i_mode
+    raw2[4..8].copy_from_slice(&0u32.to_le_bytes()); // i_size_lo
+    raw2[20..24].copy_from_slice(&(sec as u32).to_le_bytes()); // i_dtime
+    raw2[26..28].copy_from_slice(&0u16.to_le_bytes()); // i_links_count
+    raw2[28..32].copy_from_slice(&0u32.to_le_bytes()); // i_blocks_lo
+    raw2[40..100].fill(0); // i_block
+    raw2[104..108].copy_from_slice(&0u32.to_le_bytes()); // i_file_acl_lo
+    raw2[108..112].copy_from_slice(&0u32.to_le_bytes()); // i_size_high
+    raw2[116..118].copy_from_slice(&0u16.to_le_bytes()); // i_blocks_high
+    raw2[118..120].copy_from_slice(&0u16.to_le_bytes()); // i_file_acl_high
+    fix_inode_csum(sb, seed, creator_os, ino, &mut raw2);
+    match base.checked_add(off) {
+        Some(o) => dev.write(o, &raw2[..sb.inode_size as usize]),
+        None => false,
+    }
+}
+
+/// Point the list predecessor (or the superblock head) at `next`.
+#[allow(clippy::too_many_arguments)]
+fn orphan_unlink<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    seed: u32,
+    creator_os: u32,
+    prev: Option<u32>,
+    next: u32,
+) -> bool {
+    match prev {
+        None => {
+            let Some(mut block) = sb_block_read(dev, base, size, sb) else {
+                return false;
+            };
+            let off = (1024 % sb.block_size() as usize) + SB_LAST_ORPHAN;
+            block[off..off + 4].copy_from_slice(&next.to_le_bytes());
+            sb_block_write(dev, base, size, sb, &mut block)
+        }
+        Some(p) => {
+            let Some((mut raw, off)) = inode_raw(dev, base, size, sb, p) else {
+                return false;
+            };
+            raw[20..24].copy_from_slice(&next.to_le_bytes()); // i_dtime = next
+            fix_inode_csum(sb, seed, creator_os, p, &mut raw);
+            match base.checked_add(off) {
+                Some(o) => dev.write(o, &raw[..sb.inode_size as usize]),
+                None => false,
+            }
+        }
+    }
+}
+
+/// Walk and clean the orphan list. Called by `mount_recover`
+/// after journal replay (Linux order: replay, orphan cleanup,
+/// clear RECOVER). No journal or empty list: no-op.
+pub fn orphan_cleanup<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    sb: &Super,
+    sec: u64,
+) -> OrphanInfo {
+    let mut info = OrphanInfo::default();
+    if !sb.has_journal() {
+        return info;
+    }
+    let Some(block) = sb_block_read(dev, base, size, sb) else {
+        info.failed = true;
+        return info;
+    };
+    let soff = 1024 % sb.block_size() as usize;
+    let head = rd32(&block, soff + SB_LAST_ORPHAN).unwrap_or(0);
+    if head == 0 {
+        return info;
+    }
+    let creator_os = rd32(&block, soff + 72).unwrap_or(0);
+    // Filesystems whose checksums we cannot maintain keep their
+    // orphans untouched (counted, declared): gdt_csum crc16 and
+    // csum_seed. metadata_csum crc32c is maintained above.
+    let seed = match csum_seed(dev, base, size, sb) {
+        Some(s)
+            if !(sb.ro_compat & ROCOMPAT_GDT_CSUM != 0
+                && sb.ro_compat & ROCOMPAT_METADATA_CSUM == 0) =>
+        {
+            s
+        }
+        _ => {
+            // Count the chain (bounded) so `kept` stays truthful.
+            let mut cur = head;
+            while cur != 0 && info.kept <= sb.inodes {
+                info.kept += 1;
+                if cur < sb.first_ino || cur > sb.inodes {
+                    break;
+                }
+                match inode_raw(dev, base, size, sb, cur) {
+                    Some((raw, _)) => cur = rd32(&raw, 20).unwrap_or(0),
+                    None => break,
+                }
+            }
+            return info;
+        }
+    };
+    let mut prev_kept: Option<u32> = None;
+    let mut cur = head;
+    let mut steps = 0u32;
+    while cur != 0 {
+        steps += 1;
+        if steps > sb.inodes {
+            info.failed = true; // cycle: stop, partial progress stands
+            break;
+        }
+        if cur < sb.first_ino || cur > sb.inodes {
+            // Linux: iget fails -> clear the list, mount continues.
+            orphan_unlink(dev, base, size, sb, seed, creator_os, prev_kept, 0);
+            info.failed = true;
+            break;
+        }
+        let Some((raw, _)) = inode_raw(dev, base, size, sb, cur) else {
+            info.failed = true;
+            break;
+        };
+        let next = rd32(&raw, 20).unwrap_or(0); // i_dtime = NEXT_ORPHAN
+        let mode = rd16(&raw, 0).unwrap_or(0);
+        let links = rd16(&raw, 26).unwrap_or(0);
+        if mode == 0 {
+            // Already deleted (crash mid-cleanup): just unlink.
+            if !orphan_unlink(dev, base, size, sb, seed, creator_os, prev_kept, next) {
+                info.failed = true;
+                break;
+            }
+            info.deleted += 1;
+            cur = next;
+            continue;
+        }
+        if links > 0 {
+            // Truncate orphan: unlink only when no allocated data
+            // block sits at/past EOF (truncate already complete);
+            // owing blocks stay listed for the writer rung.
+            let node = {
+                let part = PartIo { dev: &*dev, base, size };
+                inode(&part, sb, cur)
+            };
+            let beyond = node.and_then(|n| {
+                let eof_blocks = n.size.div_ceil(sb.block_size() as u64);
+                let part = PartIo { dev: &*dev, base, size };
+                let mut b = false;
+                orphan_walk_blocks(&part, sb, &n, &mut |logical, _| {
+                    if logical.is_some_and(|l| l >= eof_blocks) {
+                        b = true;
+                    }
+                    true
+                })
+                .map(|_| b)
+            });
+            if beyond == Some(false) {
+                if !orphan_unlink(dev, base, size, sb, seed, creator_os, prev_kept, next) {
+                    info.failed = true;
+                    break;
+                }
+                info.truncates_cleaned += 1;
+            } else {
+                prev_kept = Some(cur);
+                info.kept += 1;
+            }
+            cur = next;
+            continue;
+        }
+        // nlink == 0: delete when eligible. Xattr block / EA inode,
+        // inline data and encryption need machinery this rung does
+        // not have; those orphans stay listed.
+        let flags = rd32(&raw, 32).unwrap_or(0);
+        let file_acl = rd32(&raw, 104).unwrap_or(0) as u64
+            | (rd16(&raw, 118).unwrap_or(0) as u64) << 32;
+        let eligible = file_acl == 0
+            && flags & EXT4_INLINE_DATA_FL == 0
+            && flags & EXT4_ENCRYPT_FL == 0;
+        if eligible
+            && orphan_delete(dev, base, size, sb, seed, creator_os, cur, &raw, sec)
+        {
+            if !orphan_unlink(dev, base, size, sb, seed, creator_os, prev_kept, next) {
+                info.failed = true;
+                break;
+            }
+            info.deleted += 1;
+        } else {
+            prev_kept = Some(cur);
+            info.kept += 1;
+        }
+        cur = next;
+    }
+    info
 }
 
 /// Commit one metadata block through the journal WITHOUT writing it
@@ -1210,41 +2081,261 @@ pub fn journaled_update<D: BlockIoMut>(
     data: &[u8],
     sec: u64,
 ) -> bool {
-    if mount_recover(dev, base, size).is_none() {
+    if mount_recover(dev, base, size, sec).is_none() {
         return false;
     }
     journal_commit_block(dev, base, size, phys, data, sec)
         && journal_checkpoint_block(dev, base, size, phys, data)
 }
 
-/// Locate an ext filesystem on a whole device: whole-device first,
-/// then MBR partitions (type 0x83 or any non-empty). GPT device
-/// mounts are a follow-up; the boot scan already walks GPT.
-pub fn find_ext<D: BlockIoMut>(dev: &mut D) -> Option<(u64, u64, Mount)> {
-    let total = dev.len();
-    if let Some(m) = mount(&*dev, 0, total) {
-        return Some((0, total, m));
+/// True iff `[first, first + count)` (`count > 0`) overlaps any live
+/// `(s, c, _)` slot already recorded in `parts`.
+pub fn part_overlaps(parts: &[(u64, u64, u64)], first: u64, count: u64) -> bool {
+    let Some(end) = first.checked_add(count) else {
+        return true;
+    };
+    for &(s, c, _) in parts {
+        if c == 0 {
+            continue;
+        }
+        let Some(se) = s.checked_add(c) else {
+            return true;
+        };
+        if first < se && s < end {
+            return true;
+        }
     }
+    false
+}
+
+/// Outcome of a GPT partition-table walk. On any failure `parts` is
+/// left zeroed: a malformed table yields no partitions rather than
+/// wrong ones (Linux `is_gpt_valid` discipline, UEFI 2.10 §5.3.2).
+pub enum GptScan {
+    /// Registered partitions (entry index = slot, sparse preserved)
+    /// and the table entry count.
+    Ok(u32, u64),
+    /// LBA 1 unreadable.
+    ReadFail,
+    /// Header signature is not "EFI PART" (first 4 bytes carried).
+    BadSig([u8; 4]),
+    /// Header CRC mismatch: (computed, stored).
+    HdrCrc(u32, u32),
+    /// Header fields out of bounds (MyLBA, entry size/count, usable
+    /// range, entry-array placement).
+    BadHeader,
+    /// Entry `n` (1-based) overlaps an earlier registered entry;
+    /// the whole table is rejected.
+    Overlap(u64),
+    /// Entry-array CRC mismatch or unreadable array.
+    EntryCrc,
+}
+
+/// GPT partition walk for one disk whose protective MBR carries
+/// 0xEE: validate the header (signature, size, header CRC), bound
+/// the entry array inside the disk, verify the entry-array CRC,
+/// then fill `parts` by GPT entry index — part number = index+1,
+/// so a sparse table keeps Linux's pN numbering. Entries past
+/// `parts.len()` are validated (CRC/overlap vs registered) but not
+/// registered; the boot scan passes 15 (the /dev minor nibble cap),
+/// device mount passes 64. Shared by the boot scan (run-652 moved
+/// it here from main.rs) and `find_ext`/`find_partition`.
+pub fn gpt_partitions(
+    io: &dyn BlockIo,
+    total: u64,
+    parts: &mut [(u64, u64, u64)],
+) -> GptScan {
+    parts.fill((0, 0, 0));
+    let mut hdr = [0u8; 512];
+    if !io.read(512, &mut hdr) {
+        return GptScan::ReadFail;
+    }
+    if &hdr[..8] != b"EFI PART" {
+        return GptScan::BadSig([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    }
+    let rd32h = |o: usize| u32::from_le_bytes(hdr[o..o + 4].try_into().unwrap());
+    let rd64h = |o: usize| u64::from_le_bytes(hdr[o..o + 8].try_into().unwrap());
+    let hsz = rd32h(12) as usize;
+    if !(92..=512).contains(&hsz) {
+        return GptScan::BadHeader;
+    }
+    let want_crc = rd32h(16);
+    let mut h = [0u8; 512];
+    h[..hsz].copy_from_slice(&hdr[..hsz]);
+    h[16..20].copy_from_slice(&[0; 4]);
+    if !klib::crc::crc32_le(!0, &h[..hsz]) != want_crc {
+        return GptScan::HdrCrc(!klib::crc::crc32_le(!0, &h[..hsz]), want_crc);
+    }
+    let my_lba = rd64h(24);
+    let elba = rd64h(72);
+    let nent = rd32h(80) as u64;
+    let esz = rd32h(84) as u64;
+    let first_usable = rd64h(40);
+    let last_usable = rd64h(48);
+    // UEFI 2.10 §5.3.2 / Linux `is_gpt_valid`: `MyLBA` at LBA 1 must be 1,
+    // `SizeOfPartitionEntry` must be `128 * 2^n` (`128..=1024`), `first_usable`
+    // and `elba` must stay clear of LBA 0..1 (protective MBR + primary GPT
+    // header), and the entry array `[elba, elba_end_lba)` must not overlap
+    // `[first_usable, last_usable]`.
+    let Some(ebytes) = nent.checked_mul(esz) else {
+        return GptScan::BadHeader;
+    };
+    let elba_sectors = ebytes.div_ceil(512);
+    let Some(elba_end) = elba.checked_add(elba_sectors) else {
+        return GptScan::BadHeader;
+    };
+    if my_lba != 1
+        || !(128..=1024).contains(&esz)
+        || !esz.is_power_of_two()
+        || nent == 0
+        || nent > 4096
+        || ebytes > (1 << 19)
+        || elba < 2
+        || elba.checked_mul(512).and_then(|o| o.checked_add(ebytes)).is_none_or(|t| t > total)
+        || first_usable < 2
+        || last_usable < first_usable
+        || last_usable.checked_add(1).is_none_or(|l| l > total / 512)
+        || (elba <= last_usable && first_usable < elba_end)
+    {
+        return GptScan::BadHeader;
+    }
+    // Stream the array in 1024B (2-sector) chunks: because `esz` is a
+    // power of two in `128..=1024`, every entry sits wholly inside one
+    // 1024B chunk without straddling a boundary.
+    let escrc = rd32h(88);
+    let mut crc = !0u32;
+    let mut off = 0u64;
+    let mut chunk = [0u8; 1024];
+    let mut registered = 0u32;
+    let mut io_ok = true;
+    while off < ebytes {
+        let take = (ebytes - off).min(1024) as usize;
+        let read_len = take.div_ceil(512) * 512;
+        if !io.read(elba * 512 + off, &mut chunk[..read_len]) {
+            io_ok = false;
+            break;
+        }
+        crc = klib::crc::crc32_le(crc, &chunk[..take]);
+        let mut i = off / esz;
+        while i < nent && i * esz + esz <= off + take as u64 {
+            let ein = (i * esz - off) as usize;
+            let e = &chunk[ein..ein + esz as usize];
+            if !e[..16].iter().all(|b| *b == 0) {
+                let first =
+                    u64::from_le_bytes(e[32..40].try_into().unwrap());
+                let last =
+                    u64::from_le_bytes(e[40..48].try_into().unwrap());
+                if last >= first
+                    && first >= first_usable
+                    && last <= last_usable
+                    && !last
+                        .checked_add(1)
+                        .is_none_or(|l| l > total / 512)
+                {
+                    let count = last - first + 1;
+                    if part_overlaps(parts, first, count) {
+                        parts.fill((0, 0, 0));
+                        return GptScan::Overlap(i + 1);
+                    }
+                    let pidx = i + 1;
+                    if pidx <= parts.len() as u64 {
+                        parts[(pidx - 1) as usize] = (
+                            first,
+                            count,
+                            u32::from_le_bytes(e[0..4].try_into().unwrap())
+                                as u64,
+                        );
+                        registered += 1;
+                    }
+                }
+            }
+            i += 1;
+        }
+        off += take as u64;
+    }
+    if !io_ok || !crc != escrc {
+        parts.fill((0, 0, 0));
+        return GptScan::EntryCrc;
+    }
+    GptScan::Ok(registered, nent)
+}
+
+/// Partition table of a whole device as `(start_lba, sectors, tag)`
+/// by partition number-1: GPT when a protective 0xEE entry is
+/// present (the boot scan's rule; hybrid MBR entries are ignored,
+/// like Linux), else the 4 MBR primaries. `None` when the device
+/// has no readable table. Extended/logical MBR partitions are not
+/// walked (declared follow-up, same as the boot scan).
+fn partition_table<D: BlockIoMut>(
+    dev: &D,
+    parts: &mut [(u64, u64, u64)],
+) -> Option<()> {
+    let total = dev.len();
     let mut mbr = [0u8; 512];
     if !dev.read(0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xaa {
         return None;
     }
-    for i in 0..4 {
-        let e = 446 + i * 16;
+    if (0..4usize).any(|s| mbr[446 + s * 16 + 4] == 0xee) {
+        return match gpt_partitions(dev, total, parts) {
+            GptScan::Ok(..) => Some(()),
+            _ => None,
+        };
+    }
+    parts.fill((0, 0, 0));
+    for slot in 0..4usize.min(parts.len()) {
+        let e = 446 + slot * 16;
         let lba = rd32(&mbr, e + 8)? as u64;
         let secs = rd32(&mbr, e + 12)? as u64;
         if lba == 0 || secs == 0 || mbr[e + 4] == 0 {
             continue;
         }
-        let (base, size) = (lba * 512, secs * 512);
-        if base + size > total {
+        let end = lba.checked_add(secs).and_then(|s| s.checked_mul(512));
+        if end.is_none_or(|eb| eb > total) || part_overlaps(parts, lba, secs) {
             continue;
         }
+        parts[slot] = (lba, secs, mbr[e + 4] as u64);
+    }
+    Some(())
+}
+
+/// Locate an ext filesystem on a whole device: whole-device first,
+/// then partitions in table order (GPT via the validated walk
+/// above, else MBR primaries). This is the `mount /dev/vda`
+/// convenience scan; `mount /dev/vdaN` resolves exactly partition
+/// N through [`find_partition`], like Linux.
+pub fn find_ext<D: BlockIoMut>(dev: &mut D) -> Option<(u64, u64, Mount)> {
+    let total = dev.len();
+    if let Some(m) = mount(&*dev, 0, total) {
+        return Some((0, total, m));
+    }
+    let mut parts = [(0u64, 0u64, 0u64); 64];
+    partition_table(&*dev, &mut parts)?;
+    for &(lba, secs, _) in parts.iter() {
+        if secs == 0 {
+            continue;
+        }
+        let (base, size) = (lba * 512, secs * 512);
         if let Some(m) = mount(&*dev, base, size) {
             return Some((base, size, m));
         }
     }
     None
+}
+
+/// Byte range of partition `n` (1-based, Linux pN numbering) on a
+/// whole device, GPT or MBR. `None` when the table has no such
+/// partition (the mount layer maps that to ENODEV).
+pub fn find_partition<D: BlockIoMut>(dev: &D, n: u32) -> Option<(u64, u64)> {
+    if n == 0 || n > 64 {
+        return None;
+    }
+    let mut parts = [(0u64, 0u64, 0u64); 64];
+    partition_table(dev, &mut parts)?;
+    let (lba, secs, _) = parts[(n - 1) as usize];
+    if secs == 0 {
+        return None;
+    }
+    Some((lba * 512, secs * 512))
 }
 
 /// Parse ext mount options (run-644): `data=ordered|journal|

@@ -1,4 +1,5 @@
-// jbdtest — run-644 JBD2 wiring: mount ext4 with journal recovery,
+// jbdtest — run-644 JBD2 wiring + run-652 follow-ups (partition
+// source, orphan-head cleanup): mount ext4 with journal recovery,
 // deferred journaled superblock transaction, crash simulation via
 // forced umount (no checkpoint), remount replays, sync checkpoints.
 // Raw superblock reads through /dev/vda prove on-disk state.
@@ -21,6 +22,7 @@ static void check(int ok, const char *what) {
 static long part_base; // byte offset of partition 1 on /dev/vda
 static int blkfd;
 
+static unsigned last_orphan;
 static int sb_read(unsigned short *count, unsigned *incompat) {
     unsigned char sb[1024];
     if (pread(blkfd, sb, sizeof sb, part_base + 1024) != (ssize_t)sizeof sb)
@@ -28,6 +30,7 @@ static int sb_read(unsigned short *count, unsigned *incompat) {
     if (sb[56] != 0x53 || sb[57] != 0xef) return 0; // magic 0xef53
     *count = sb[52] | (sb[53] << 8);               // s_mnt_count
     memcpy(incompat, sb + 96, 4);                  // s_feature_incompat
+    memcpy(&last_orphan, sb + 232, 4);             // s_last_orphan
     return 1;
 }
 
@@ -64,6 +67,33 @@ int main(void) {
     unsigned short n1; unsigned inc;
     check(sb_read(&n1, &inc), "read superblock");
     check((inc & 0x4) == 0, "RECOVER clear after clean umount");
+    check(last_orphan == 0, "orphan list empty after mount");
+
+    // Partition source (run-652): exactly partition 1, GPT/MBR
+    // resolved; absent partition and p0 are ENODEV.
+    errno = 0;
+    check(mount("/dev/vda9", "/jbdmnt", "ext4", 0, NULL) < 0
+          && errno == ENODEV, "mount absent partition ENODEV");
+    errno = 0;
+    check(mount("/dev/vda0", "/jbdmnt", "ext4", 0, NULL) < 0
+          && errno == ENODEV, "mount partition 0 ENODEV");
+    check(mount("/dev/vda1", "/jbdmnt", "ext4", 0, "data=ordered") == 0,
+          "mount /dev/vda1 partition source");
+    check(umount("/jbdmnt") == 0, "umount partition source");
+
+    // Orphan recovery (run-652): a corrupt s_last_orphan head is
+    // cleared by mount-time cleanup, like Linux iget failure.
+    // (Raw write breaks the sb checksum; cleanup rewrites the
+    // superblock block with the checksum fixed.)
+    unsigned bad = 99999;
+    check(pwrite(blkfd, &bad, 4, part_base + 1024 + 232) == 4,
+          "craft corrupt orphan head");
+    check(mount("/dev/vda", "/jbdmnt", "ext4", 0, NULL) == 0,
+          "mount with corrupt orphan head");
+    check(sb_read(&n1, &inc) && last_orphan == 0,
+          "orphan head cleared by recovery");
+    check(umount("/jbdmnt") == 0, "umount after orphan cleanup");
+    check(sb_read(&n1, &inc), "refresh mount count baseline");
 
     // RW mount commits the mount-count transaction to the journal
     // but defers home+checkpoint: RECOVER set, home count stale.

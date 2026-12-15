@@ -1,4 +1,4 @@
-/* C reference for the run-644 pure decision surface, from
+/* C reference for the run-644/652 pure decision surface, from
  * linux-ref v7.4-rc3 fs/ext4/super.c (ext4_load_journal /
  * needs_recovery) + Documentation/filesystems/ext4/journal.rst:
  * parse data=/norecovery options; replay iff journal present,
@@ -35,6 +35,33 @@ static int recovery_needed(int has_journal, uint32_t incompat,
 {
     return has_journal && !norecovery &&
            ((incompat & 0x4u) || journal_start != 0);
+}
+
+/* run-652 decisions. Orphan action (fs/ext4/orphan.c):
+ * 0 clear list (iget fails), 1 delete, 2 keep listed, 3 unlink
+ * (already deleted, or truncate already complete). */
+static int orphan_action(uint32_t ino, uint32_t first_ino, uint32_t inodes,
+                         uint32_t mode, uint32_t links, int beyond_eof,
+                         int eligible)
+{
+    if (ino < first_ino || ino > inodes) return 0;
+    if (mode == 0) return 3;
+    if (links > 0) return beyond_eof ? 2 : 3;
+    return eligible ? 1 : 2;
+}
+
+/* GPT entry acceptance (UEFI 2.10 / is_gpt_valid bounds as the
+ * kernel collector applies them) + overlap vs a registered slot. */
+static int gpt_entry_ok(uint64_t first, uint64_t last, uint64_t fu,
+                        uint64_t lu, uint64_t total_sectors)
+{
+    return last >= first && first >= fu && last <= lu &&
+           last < total_sectors;
+}
+static int part_overlap(uint64_t s, uint64_t c, uint64_t first, uint64_t count)
+{
+    if (c == 0) return 0;
+    return first < s + c && s < first + count;
 }
 
 static const char *corpus[] = {
@@ -76,6 +103,14 @@ uint64_t wrap_jbd2_seq(int64_t seed, int64_t nops_i, int64_t seed2)
         fold((uint64_t)ok);
         fold((uint64_t)(norec + 1));
         fold((uint64_t)recovery_needed(has_j, incompat, start, norec == 1));
+        uint32_t ino = (uint32_t)(r >> 40) % 2100;
+        fold((uint64_t)orphan_action(ino, 11, 2048,
+             ((r >> 12) & 3) ? 0x81a4 : 0, (uint32_t)((r >> 20) & 3),
+             (r >> 28) & 1, (r >> 30) & 1));
+        uint64_t first = (r >> 8) % 5000, last = first + ((r >> 24) % 2000) - 500;
+        fold((uint64_t)gpt_entry_ok(first, last, 34, 8000, 8192));
+        fold((uint64_t)part_overlap((r >> 16) % 4000, (r >> 32) % 2000,
+                                    first, (r >> 48) % 2000));
     }
     return fnv;
 }

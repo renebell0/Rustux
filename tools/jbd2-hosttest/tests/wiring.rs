@@ -45,7 +45,7 @@ fn crash_after_commit_replays_on_mount() {
         // Remount: recovery replays exactly the committed txn.
         {
             let mut io = MemIoMut { data: &mut data };
-            let (m, info) = mount_recover(&mut io, 0, size).expect("mount_recover");
+            let (m, info) = mount_recover(&mut io, 0, size, 1_700_000_000).expect("mount_recover");
             assert_eq!(info.replayed_txns, 1, "{name} replayed");
             assert!(!info.failed && !info.torn);
             assert_eq!(m.sb.incompat & 0x4, 0x4, "pre-recovery sb had RECOVER");
@@ -56,7 +56,7 @@ fn crash_after_commit_replays_on_mount() {
         // Second mount: clean, nothing to replay, count stable.
         {
             let mut io = MemIoMut { data: &mut data };
-            let (_, info) = mount_recover(&mut io, 0, size).unwrap();
+            let (_, info) = mount_recover(&mut io, 0, size, 1_700_000_000).unwrap();
             assert_eq!(info.replayed_txns, 0);
         }
         let (sb4, _, home) = sb_block(&data);

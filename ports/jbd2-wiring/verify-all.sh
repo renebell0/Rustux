@@ -1,5 +1,5 @@
 #!/bin/bash
-# tmpfs/ramfs port re-verification: host selftest + original.so
+# jbd2-wiring port re-verification: host selftest + original.so
 # build + rust-anything record/diff/gate. Mirrors
 # ports/lib-buddy/verify-all.sh. Run from anywhere; the port dir
 # is resolved from this script's location.
@@ -13,7 +13,7 @@ import os
 c['root']=os.getcwd()
 json.dump(c,open('rust/wrappers-rs/rust-anything.json','w'),indent=2)
 " 2>/dev/null || true
-gcc -O2 -I. -o /tmp/tmpfs_selftest_bin selftest.c && /tmp/tmpfs_selftest_bin | tail -1
+gcc -O2 -I. -o /tmp/jbd2_selftest_bin selftest.c && /tmp/jbd2_selftest_bin | tail -1
 mkdir -p rust/wrappers-rs/.rust-anything
 gcc -O2 -fPIC -shared -I. -o rust/wrappers-rs/.rust-anything/original.so wrappers.c
 (cd rust/wrappers-rs && rust-anything build . 2>&1 | tail -1 && rust-anything record . 2>&1 | tail -1 && rust-anything diff . 2>&1 | tail -2 && rust-anything gate . 2>&1 | tail -2)
