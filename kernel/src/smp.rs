@@ -144,7 +144,7 @@ pub(crate) fn bkl_lock() {
 /// and releases without needing this cpu, so a bounded retry is
 /// deadlock-free; on expiry the caller defers as before.
 pub(crate) fn bkl_try_lock_spin() -> bool {
-    for _ in 0..200_000 {
+    for _ in 0..3_000 {
         if bkl_try_lock() {
             return true;
         }
