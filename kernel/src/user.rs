@@ -67996,6 +67996,34 @@ fn exit_bookkeeping_body(n: usize) {
             t.ppid = 0;
         }
     }
+    // kill_orphaned_pgrp prep — capture the process groups this
+    // death may orphan BEFORE reparenting re-keys the children's
+    // ppids: the deceased's own group plus each direct child's.
+    // exit_notify's kill_orphaned_pgrp: when the dying task was the
+    // last same-session link outside a group that has a stopped
+    // member, that group can never be job-control-continued again
+    // (no live shell's `fg` ever reaches it), so Linux fires
+    // SIGHUP+SIGCONT into it. Without it a deliberately self-stopped
+    // test child outliving its parent lingers forever — holding the
+    // console foreground it SIGTTIN-stops login bash with nobody
+    // left to continue it: the qemu-never-exits boot hang.
+    let mut sweep = [(0u64, 0u64); MAX_TASKS + 1];
+    let mut nsweep = 0usize;
+    {
+        let csid = tasks
+            .get(n)
+            .and_then(|x| x.as_ref())
+            .map(|x| x.sid)
+            .unwrap_or(0);
+        sweep[0] = (cpgid, csid);
+        nsweep = 1;
+        for s in tasks.iter().flatten() {
+            if s.ppid == cpid && s.pgid != 0 && nsweep <= MAX_TASKS {
+                sweep[nsweep] = (s.pgid, s.sid);
+                nsweep += 1;
+            }
+        }
+    }
     // Orphan n's children — reparent to the nearest child-
     // subreaper ancestor (PR_SET_CHILD_SUBREAPER) so it can wait4
     // them and gets their SIGCHLD; none marked = the init-ward
@@ -68011,6 +68039,23 @@ fn exit_bookkeeping_body(n: usize) {
             cppid
         },
     );
+    // kill_orphaned_pgrp fire — reparenting is done, so the orphan
+    // evaluation sees the final linkage. has_stopped_jobs gates it:
+    // only a group with a stopped member is uncontinuable.
+    for i in 0..nsweep {
+        let (pg, sd) = sweep[i];
+        if pg == 0 {
+            continue;
+        }
+        let stopped = tasks
+            .iter()
+            .flatten()
+            .any(|x| x.pgid == pg && x.state == TaskState::Stopped);
+        if stopped && pgrp_orphaned(pg, sd) {
+            kill_pgrp(pg, 1); // SIGHUP
+            kill_pgrp(pg, SIGCONT as u64);
+        }
+    }
     // exit_ptrace: a dying tracer's tracees detach to their real
     // parents at death, not at the tracer's reap — a deferred
     // release would race pick_next's dead-ppid zombie sweep.
@@ -68127,7 +68172,17 @@ fn task_exit_inner() -> ! {
 /// (a serviced deadline, an OFD wake, or a SIGCONT can revive them).
 fn run_over(tasks: &[Option<Task>]) -> bool {
     tasks.iter().flatten().all(|t| {
+        // A Stopped task is terminal by the same scripted-run contract
+        // as a stdin block below: only a SIGCONT from a live task can
+        // revive it, and when every other task has exited or sits in a
+        // terminal wait no continuer exists. This is what lets a boot
+        // login shell end the run — real bash job-control-stops itself
+        // with SIGTTIN when it can't claim the console foreground
+        // (upstream initialize_job_control), which no boot actor will
+        // ever answer; treating the stop as terminal is what keeps the
+        // suite from hanging on correct shell behavior.
         t.state == TaskState::Exited
+            || t.state == TaskState::Stopped
             || (t.state == TaskState::Blocked
                 && match t.wait_on {
                     WaitOn::Stdin => true,
