@@ -47075,6 +47075,31 @@ fn wakeq_drain() {
     }
 }
 
+/// tick() drain for the surgeon verdict channel: publish() only
+/// sets a flag in the exception path; here we unlatch epoll entries
+/// on /dev/surgeon (ET waiters must re-arm on each new record) and
+/// rescan poll/pselect/epoll waiters, like wakeq_drain does for
+/// pkt/nl/tun.
+fn surgeon_channel_drain() {
+    if !crate::surgeon::take_channel_wake() {
+        return;
+    }
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    let eps = unsafe { &mut *core::ptr::addr_of_mut!(EPOLLS) };
+    for inst in eps.iter_mut().flatten() {
+        for e in inst.ents.iter_mut().flatten() {
+            if let Some(o) = ofds.get(e.ofd as usize).and_then(|s| s.as_ref()) {
+                if let FdKind::Dev(i) = o.kind {
+                    if vfile(i).is_some_and(|v| v.rdev == 0xafa) {
+                        e.latched = false;
+                    }
+                }
+            }
+        }
+    }
+    wake_pollers();
+}
+
 /// After a pipe's fill level changes, settle both wait directions.
 /// A woken reader frees space (writers may fit); a woken writer adds
 /// data (more readers may be fed). Every wake clears wait_on, so
@@ -47283,6 +47308,17 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
                         crate::sound::pcm_poll(cn, dev, (k - 1) as usize)
                     }
                     _ => POLLOUT,
+                }
+            } else if vfile(*i).is_some_and(|v| v.rdev == 0xafa) {
+                // /dev/surgeon (run-647): POLLIN iff a CrashRecord
+                // is unread — Linux devkmsg_poll's shape — and
+                // POLLOUT always, policy writes never block. Before
+                // this arm the channel fell into the generic
+                // always-ready case and poll() lied to the daemon.
+                if crate::surgeon::channel_pending() {
+                    POLLIN | POLLOUT
+                } else {
+                    POLLOUT
                 }
             } else {
                 // null/zero/full/random never block either way.
@@ -68673,6 +68709,7 @@ fn tick_services() {
     kmsg_expire(); // blocked syslog(READ) waiters: new-record wakes
     crate::e1000::rx_drain(); // feed socket queues from the live ring
     wakeq_drain(); // deferred pkt/nl/tun readiness wakes + SIGIO
+    surgeon_channel_drain(); // deferred /dev/surgeon poll/epoll wake
     tcp_retx(); // SYN retransmit on the initial-RTO schedule
     stdin_pump(); // feed the tty input queue from the scancode ring
     perf_tick(); // perf_event sampling: period crossings -> ring records

@@ -1,0 +1,620 @@
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -100, 1, -2147483648, 9223372036854775807, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 42, -2147483648, -100, 2147483647, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 42, 1, 0, 2, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 255, -1, 2, 7, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -2147483648, -1, 255, 1, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, -2147483648, -1, 255, 255, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 100, 1, 1, 2, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 9223372036854775807, -1, 1, 42, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 2, 0, 1, -2147483648, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -2147483648, 2147483647, 1, 255, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -1, 42, 0, 0, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 100, 9223372036854775807, 255, -100, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2, -1, 9223372036854775807, 0, 42], "ok": 1}
+{"fn": "surgeon_decide", "args": [-100, 2, -2147483648, 0, 2, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 1, -2147483648, 0, -100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 255, 2147483647, 0, -2147483648, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 2, 2147483647, 42, 2, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -1, -100, 255, 2, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 9223372036854775807, -100, 42, -100, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 100, 1, -2147483648, 0, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 7, 255, 0, 1, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 9223372036854775807, 1, 0, 2, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 42, -1, 2, -100, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 7, -2147483648, -2147483648, 2, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 7, 100, 2, 9223372036854775807, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 100, 0, -2147483648, 42, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, -1, 7, 255, -1, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, -100, -100, 100, -1, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 9223372036854775807, 1, 7, -1, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, -2147483648, 1, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 100, 2, 2147483647, -1, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -1, 255, 9223372036854775807, -2147483648, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 1, 9223372036854775807, -100, 7, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -100, 7, 7, 9223372036854775807, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 9223372036854775807, 2, 255, 255, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 1, 2, 2147483647, 100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -1, 100, -1, -100, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -100, 255, 2147483647, -2147483648, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, -1, -2147483648, 1, 255, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 7, -1, -100, 2147483647, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -100, -2147483648, -100, 1, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 100, 42, -1, 255, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 255, 7, -100, 255, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 2, 2, 2, -100, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -2147483648, 1, 42, -2147483648, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, -1, 7, 7, -2147483648, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 42, 0, 9223372036854775807, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -2147483648, 255, -1, 9223372036854775807, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 100, 7, -2147483648, -100, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 2, 7, 255, 1, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 7, -1, 2147483647, 2, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 0, 100, 100, -100, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 0, -100, 2147483647, 2, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 1, 9223372036854775807, 255, 9223372036854775807, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 100, 42, 7, 255, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 2, 9223372036854775807, 255, 7, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 7, 7, 7, 2, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 2147483647, 0, 7, 9223372036854775807, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 255, 0, 2, -1, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 100, 255, 100, 7, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 100, 9223372036854775807, -100, 2147483647, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 7, 9223372036854775807, 255, 9223372036854775807, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 0, 0, 0, -1, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 1, 100, 100, 42, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 1, 42, 100, -2147483648, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 2, 1, -100, -100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 1, 9223372036854775807, 0, 2, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 2, 42, 2, 2147483647, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, -100, -1, -100, 42, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 100, 100, 2, -2147483648, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 255, -100, 255, 1, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 7, -2147483648, 7, -100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 100, 1, 1, 0, 42], "ok": 2}
+{"fn": "surgeon_decide", "args": [7, 1, -1, 100, 255, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 9223372036854775807, 2147483647, 255, 42, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -1, 100, -100, -2147483648, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 42, -2147483648, 1, 2147483647, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 42, 9223372036854775807, 100, -2147483648, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 0, 2, 9223372036854775807, 1, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 9223372036854775807, 2147483647, 255, -100, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 7, 0, -2147483648, 2147483647, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, -2147483648, 42, 2, 42, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 42, -2147483648, -1, -1, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -1, 255, 42, 2, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 0, 100, 255, 1, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 42, -1, 42, 1, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 0, 2147483647, 1, 9223372036854775807, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 42, 255, 9223372036854775807, 9223372036854775807, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -1, -1, 100, -2147483648, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -2147483648, 2147483647, 2147483647, 2, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 2147483647, 1, 0, 255, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -1, 0, 255, 0, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -1, 255, 100, 2147483647, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -100, 0, 42, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 7, 255, -1, 100, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 100, 0, 100, 1, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 100, 0, -100, -1, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 1, 100, 2, -2147483648, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 7, 0, 255, 42, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 2147483647, 0, 7, 9223372036854775807, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -2147483648, -100, 42, -100, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 255, -2147483648, 100, -100, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2147483647, -1, -1, 42, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -1, 2147483647, 2147483647, 9223372036854775807, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 255, -1, 2147483647, -1, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 0, 2147483647, 255, 42, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 1, -100, 9223372036854775807, 1, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, -1, 1, 255, -2147483648, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 42, 255, 42, 0, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 0, 1, -2147483648, 2, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 100, 0, -1, 100, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -1, -100, 255, 100, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, -1, 1, 100, -100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 100, 42, -2147483648, -100, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, -100, -100, 0, 255, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 42, -2147483648, 9223372036854775807, 7, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 0, 100, 9223372036854775807, 7, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, -1, -2147483648, 7, -100, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 0, 2, 7, -100, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, -100, 100, 0, -100, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 42, -100, 7, 7, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 0, 1, 2, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, -1, -2147483648, 255, -100, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 9223372036854775807, 255, -1, 1, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 2, 2, -2147483648, -100, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 7, 7, 7, -1, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, -100, 2, 100, 2147483647, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, -1, 9223372036854775807, -100, 255, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, -1, 2, -1, 42, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -1, -1, -100, 1, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 2147483647, 100, 0, -1, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 0, -1, -2147483648, 42, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 9223372036854775807, -100, 255, 100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 2, 255, -2147483648, 1, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 0, 255, 255, -2147483648, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 255, 42, -2147483648, -2147483648, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -2147483648, 1, 2147483647, 9223372036854775807, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 9223372036854775807, 42, 9223372036854775807, 9223372036854775807, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 7, 7, 0, 2, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 9223372036854775807, 100, -2147483648, 255, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 9223372036854775807, -2147483648, 255, 9223372036854775807, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 255, -100, 2147483647, 42, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 100, 100, -2147483648, -2147483648, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2147483647, 1, 9223372036854775807, 2, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 42, 100, 2147483647, 2, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, -1, 9223372036854775807, 255, 9223372036854775807, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 2, 2, 7, -100, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 2, 255, 9223372036854775807, 7, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 42, 255, 2147483647, 2147483647, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, -100, 255, -2147483648, 100, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 2147483647, -2147483648, 0, 2, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, -1, -1, 100, 42, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -2147483648, 2, 7, 2147483647, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 42, 2, -1, 7, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, -1, 9223372036854775807, 7, 0, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 1, 42, 9223372036854775807, -1, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 100, 255, 100, -2147483648, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 0, -1, 2147483647, -2147483648, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 100, 9223372036854775807, 7, 42, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2, 42, 255, 255, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 9223372036854775807, 7, 7, 42, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 255, 2147483647, 1, 100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 42, -100, 100, -100, 42], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 0, 1, -2147483648, 0, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [42, 42, 2147483647, -2147483648, -2147483648, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, 0, 7, 42, -1, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -100, -100, 7, 1, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 255, 2, 42, -2147483648, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -1, 0, 2, -2147483648, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, 100, 7, 2, 2, -100], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 255, 1, -2147483648, -2147483648, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 2147483647, -100, 1, 255, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -100, 7, -100, 42, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 0, 0, 255, -100, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, -2147483648, -1, 0, 2, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-100, 0, 255, 255, -1, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2, 1, -1, -2147483648, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, -100, -100, -2147483648, 100, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 100, 1, 2147483647, 100, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 2, 0, 100, 255, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 42, 2, -1, 7, 7], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -2147483648, 0, -2147483648, 2, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 9223372036854775807, -2147483648, -100, 9223372036854775807, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, -2147483648, 0, -1, 42, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [255, 42, 0, -100, -100, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -100, 42, 255, 1, 2147483647], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 9223372036854775807, 1, -2147483648, -2147483648, 2], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -100, 42, 2, -100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 2, 0, 100, -2147483648, 255], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -2147483648, 9223372036854775807, -2147483648, 9223372036854775807, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, -1, -100, -100, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 9223372036854775807, 7, 9223372036854775807, 255, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [1, -100, 9223372036854775807, -1, 7, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, 1, -2147483648, 2147483647, 9223372036854775807, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, 0, -1, -100, 100, 100], "ok": 0}
+{"fn": "surgeon_decide", "args": [2, -1, 9223372036854775807, 100, 2, 1], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483648, -100, 0, 42, 7, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [7, -1, -100, 2147483647, 100, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483647, 9223372036854775807, 1, 2147483647, -2147483648, -2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [-7, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-1, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [0, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [2147483648, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-2147483649, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [9007199254740993, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [9223372036854775807, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [-9223372036854775808, 7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -7, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -1, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 0, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 2147483648, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -2147483649, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 9007199254740993, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 9223372036854775807, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, -9223372036854775808, -1, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -7, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 0, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 2147483648, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -2147483649, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 9007199254740993, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, 9223372036854775807, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -9223372036854775808, 0, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, -7, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, -1, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 2147483648, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, -2147483649, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 9007199254740993, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 9223372036854775807, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, -9223372036854775808, 100, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, -7, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, -1, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 0, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 2147483648, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, -2147483649, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 9007199254740993, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 9223372036854775807, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, -9223372036854775808, 9223372036854775807], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, -7], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, -1], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, 0], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, 2147483648], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, -2147483649], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, 9007199254740993], "ok": 0}
+{"fn": "surgeon_decide", "args": [100, 7, -1, 0, 100, -9223372036854775808], "ok": 0}
+{"fn": "surgeon_poll_revents", "args": [255, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 100], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [-1, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 0], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [0, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 1], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [42, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, -1], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [-1, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 255], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [1, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, -100], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [100, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 9223372036854775807], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [100, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 2], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 7], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [7, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, -2147483648], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [2, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 42], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [-100, 9223372036854775807], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-1, 2], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, -100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483648, 255], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [7, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [1, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [0, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 0], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, 7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, 2147483647], "ok": 4}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 100], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483647, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [100, 1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-100, -1], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9223372036854775807, 2147483647], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [42, -2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-7, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [2147483648, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-2147483649, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [9007199254740993, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [-9223372036854775808, 42], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -7], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 2147483648], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -2147483649], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, 9007199254740993], "ok": 5}
+{"fn": "surgeon_poll_revents", "args": [255, -9223372036854775808], "ok": 5}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 7, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 0, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 42, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 0, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 2147483647, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, -1, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 9223372036854775807, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 1, 0], "ok": 1}
+{"fn": "surgeond_verdict", "args": [-2147483648, 100, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 2, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 0, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, -100, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 42, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 255, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 255, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 7, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, -100, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2, 2], "ok": 1}
+{"fn": "surgeond_verdict", "args": [-1, 2, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 0, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 9223372036854775807, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, -100, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 7, 7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 0, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 2147483647, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2, -2147483648], "ok": 2}
+{"fn": "surgeond_verdict", "args": [1, 1, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 9223372036854775807, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 7, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 2147483647, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 9223372036854775807, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 2147483647, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 7, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, -100, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 0, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, -1, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, -2147483648, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, -1, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 0, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 100, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 0, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, -1, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 0, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 7, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 0, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 2, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, -100, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 2, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, -2147483648, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 2147483647, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 2, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 0, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, -1, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 9223372036854775807, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 1, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 100, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, -2147483648, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 2147483647, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 255, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 255, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 1, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 0, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -1, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, -1, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 2, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 1, -2147483648], "ok": 2}
+{"fn": "surgeond_verdict", "args": [-100, 0, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, -100, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 7, 100], "ok": 0}
+{"fn": "surgeond_verdict", "args": [100, 255, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 2, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 7, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 1, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 2, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 1, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 255, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 1, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 42, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 7, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 7, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 7, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 42, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 1, 7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, -100, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 7, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 1, 0], "ok": 0}
+{"fn": "surgeond_verdict", "args": [255, 0, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 9223372036854775807, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 2, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 255, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 255, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, -1, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 42, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 1, 7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 100, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 1, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 1, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 1, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 255, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, -1, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 100, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, -2147483648, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 9223372036854775807, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, -100, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -100, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 2147483647, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2147483647, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 2147483647, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 0, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 7, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, -2147483648, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, -1, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 9223372036854775807, 7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -2147483648, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 9223372036854775807, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 1, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, -2147483648, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 2147483647, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 100, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 2, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 0, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 0, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 2147483647, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, -2147483648, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 9223372036854775807, 7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 0, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 2, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 1, -100], "ok": 1}
+{"fn": "surgeond_verdict", "args": [2147483647, -2147483648, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 255, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2147483647, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, -1, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 255, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 1, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 2, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, -1, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 9223372036854775807, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 2, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 7, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 255, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 42, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 0, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 100, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, -1, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, -100, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, 2, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 42, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 100, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, -2147483648, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, -1, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, -100, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, -100, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 0, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 255, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 100, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 42, 2147483647], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 2, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, -100, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 42, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 0, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 255, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 255, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 42, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, -1, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -1, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, -100, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 0, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2147483647, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, 9223372036854775807], "ok": 3}
+{"fn": "surgeond_verdict", "args": [1, 255, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-100, 1, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 42, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, -1, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2147483647, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [255, -1, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [7, 7, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 1, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2, 2, 100], "ok": 2}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, -100, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, -100, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, 0, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [100, -1, -1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, 0, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 9223372036854775807, -100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 7, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 2, -2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 100, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 255, 1], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 2147483647, 255], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483647, -1, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 7, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [42, 2, 42], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 42, 2], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-7, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-1, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [0, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [2147483648, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483649, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9007199254740993, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [9223372036854775807, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-9223372036854775808, 42, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -7, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 0, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 2147483648, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -2147483649, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 9007199254740993, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 9223372036854775807, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, -9223372036854775808, 100], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, -7], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, 0], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, 2147483648], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, -2147483649], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, 9007199254740993], "ok": 3}
+{"fn": "surgeond_verdict", "args": [-2147483648, 42, -9223372036854775808], "ok": 3}

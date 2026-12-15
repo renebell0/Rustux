@@ -1,0 +1,131 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "/home/hatch/workspace/rustux-team/surgeon-phases-bd/ports/surgeon-verdict",
+  "unit": "verdict.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "surgeon-verdict-rs",
+  "exports": [
+    {
+      "name": "surgeon_decide",
+      "file": "verdict.c",
+      "line": 1,
+      "params": [
+        {
+          "name": "mode",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "policy_plus1",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "has_rep",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "class_general",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "has_lock",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "store_safe",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "unsigned long",
+      "prototype": "unsigned long surgeon_decide(unsigned long mode, unsigned long policy_plus1, unsigned long has_rep, unsigned long class_general, unsigned long has_lock, unsigned long store_safe)"
+    },
+    {
+      "name": "surgeon_poll_revents",
+      "file": "verdict.c",
+      "line": 1,
+      "params": [
+        {
+          "name": "head",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "tail",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "unsigned long",
+      "prototype": "unsigned long surgeon_poll_revents(unsigned long head, unsigned long tail)"
+    },
+    {
+      "name": "surgeond_verdict",
+      "file": "verdict.c",
+      "line": 1,
+      "params": [
+        {
+          "name": "action",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "insn_len",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "flags",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "unsigned long",
+      "prototype": "unsigned long surgeond_verdict(unsigned long action, unsigned long insn_len, unsigned long flags)"
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}

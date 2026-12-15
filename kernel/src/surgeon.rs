@@ -271,18 +271,21 @@ pub fn is_store_skip_safe(bytes: &[u8; 15], len: usize) -> bool {
 /// armed mode every fault is KILL_TASK, the documented safe default.
 pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
     let mode = take_mode();
-    // Verdict source: an armed one-shot test mode wins; otherwise the
-    // daemon-installed policy rule for this exact rip. Either way the
+    // Verdict source: an explicit daemon KILL rule is a deny verdict
+    // and wins over everything, including an armed one-shot test
+    // mode — the daemon's standing decision outranks a test hook
+    // (run-647, decision table in ports/surgeon-verdict). Otherwise
+    // an armed mode wins over a SKIP/PATCH rule. Either way the
     // whitelist below applies unchanged — a verdict can never unlock
     // an action the instruction class forbids.
     let Some(r) = rep else {
         return Action::KillTask;
     };
-    let verdict = if mode != 0 {
-        Some(mode as u8)
-    } else {
-        policy_action(rip, r)
-    };
+    let policy = policy_action(rip, r);
+    if policy == Some(0) {
+        return Action::KillTask;
+    }
+    let verdict = if mode != 0 { Some(mode as u8) } else { policy };
     let Some(v) = verdict else {
         return Action::KillTask;
     };
@@ -641,6 +644,35 @@ static mut REC_TAIL: usize = 0; // next read slot
 static mut REC_SEQ: u64 = 0;
 static mut REC_DROPPED: u64 = 0;
 
+/// Deferred poll/epoll wake for the verdict channel (run-647):
+/// publish() runs in the exception path and must not touch the task
+/// table, so it only sets this flag; tick_services drains it via
+/// take_channel_wake() and wakes pollers — the same deferred shape
+/// as user.rs's wakeq for pkt/nl/tun arrivals, and Linux's
+/// devkmsg_poll + wake_up(&log_wait) split.
+static CHANNEL_WAKE: AtomicUsize = AtomicUsize::new(0);
+
+/// True while the ring holds an unread CrashRecord — the POLLIN
+/// condition for /dev/surgeon (devkmsg_poll: EPOLLIN iff a record
+/// is unread). Monotonic head/tail, so head != tail is exact even
+/// across wraparound.
+pub fn channel_pending() -> bool {
+    let f = crate::pio::irq_save();
+    // SAFETY: irq_save/irq_restore pair around two plain reads of
+    // the ring counters; same shape as publish/channel_read.
+    unsafe {
+        let pending =
+            *core::ptr::addr_of!(REC_HEAD) != *core::ptr::addr_of!(REC_TAIL);
+        crate::pio::irq_restore(f);
+        pending
+    }
+}
+
+/// Drain the deferred wake flag. True once per publish burst.
+pub fn take_channel_wake() -> bool {
+    CHANNEL_WAKE.swap(0, Ordering::AcqRel) != 0
+}
+
 /// Publish one crash record. Called in the exception path, so this is
 /// fixed-size memory movement only — no allocation, no locking, no
 /// blocking. Overwrites the oldest record when the ring is full and
@@ -705,6 +737,7 @@ pub fn publish(
             r[128 + i * 8..128 + (i + 1) * 8].copy_from_slice(&g.to_le_bytes());
         }
         *core::ptr::addr_of_mut!(REC_HEAD) = head.wrapping_add(1);
+        CHANNEL_WAKE.store(1, Ordering::Release);
         crate::pio::irq_restore(f);
     }
 }
@@ -747,7 +780,7 @@ const POLICY_SLOTS: usize = 16;
 #[derive(Clone, Copy)]
 struct Policy {
     rip: u64,
-    action: u8, // 1 skip, 2 patch
+    action: u8, // 0 kill (deny), 1 skip, 2 patch
     hits: u64,
     /// Expected instruction bytes at rip — a rule fires only when the
     /// faulting instruction decodes to exactly these bytes. Without
@@ -768,7 +801,7 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
 
 /// Verdict-channel write protocol: fixed 32-byte commands (v2).
 ///   [0]  op: 1 = add/replace rule, 2 = clear all, 3 = remove one
-///   [1]  action (for add: 1 skip, 2 patch)
+///   [1]  action (for add: 0 kill, 1 skip, 2 patch)
 ///   [2]  insn_len (for add: decoded length of the expected
 ///        instruction at rip, 1..=15 — the rule fires only when the
 ///        faulting instruction decodes to exactly these bytes)
@@ -795,7 +828,7 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
         let rip = u64::from_le_bytes(cmd[8..16].try_into().unwrap());
         match op {
             1 => {
-                if action != 1 && action != 2 {
+                if action > 2 {
                     return (-22i64) as u64;
                 }
                 if insn_len == 0 || insn_len > 15 {

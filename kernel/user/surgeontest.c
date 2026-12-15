@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <poll.h>
 
 static int fails;
 static void checkw(long w, const char *what) {
@@ -397,6 +398,75 @@ int main(void) {
             clr[0] = 2;
             if (write(cfd, clr, sizeof clr) != 32) check(0, "daemon: post-scrub clear");
             close(cfd);
+        }
+    }
+
+    // Phase D deterministic cut (run-647): poll readiness, the
+    // explicit KILL deny verdict, and the real surgeond binary.
+    {
+        int pfd = open("/dev/surgeon", O_RDWR);
+        check(pfd >= 0, "poll: channel opens");
+        if (pfd >= 0) {
+            uint8_t rec[256];
+            while (read(pfd, rec, sizeof rec) == 256) {}
+            struct pollfd q = {.fd = pfd, .events = POLLIN | POLLOUT};
+            check(poll(&q, 1, 0) >= 0 && !(q.revents & POLLIN) &&
+                  (q.revents & POLLOUT),
+                  "poll: empty ring is POLLOUT only, no POLLIN lie");
+            check(child_dies_sigkill(0, 0), "poll: victim publishes");
+            q.revents = 0;
+            check(poll(&q, 1, 5000) > 0 && (q.revents & POLLIN),
+                  "poll: unread record reports POLLIN");
+            // Recover rip+bytes of the store site for the KILL rule.
+            long krip = 0;
+            uint8_t krec[256] = {0};
+            while (read(pfd, rec, sizeof rec) == 256) {
+                if (rec[60] == 0xc7) {
+                    memcpy(&krip, rec + 32, 8);
+                    memcpy(krec, rec, 256);
+                }
+            }
+            check(krip != 0, "kill-rule: site recovered");
+            if (krip) {
+                uint8_t cmd[32] = {0};
+                cmd[0] = 1; cmd[1] = 0; cmd[2] = krec[57]; // KILL rule
+                memcpy(cmd + 8, &krip, 8);
+                memcpy(cmd + 16, krec + 60, krec[57] <= 15 ? krec[57] : 15);
+                checkw(write(pfd, cmd, sizeof cmd), "kill-rule write");
+                check(child_dies_sigkill(1, 0),
+                      "kill-rule: deny verdict overrides armed SKIP");
+                memset(cmd, 0, sizeof cmd);
+                cmd[0] = 2;
+                checkw(write(pfd, cmd, sizeof cmd), "kill-rule clear");
+                check(inject(1) == 0x5396,
+                      "kill-rule: cleared deny lets armed SKIP resume");
+            }
+            // Real daemon binary: /sbin/surgeond --once 1. Drain,
+            // start it, kill a victim, it must install the SKIP
+            // rule and exit 0; then the parent faults unarmed and
+            // the daemon's verdict saves it.
+            while (read(pfd, rec, sizeof rec) == 256) {}
+            pid_t sd = xfork();
+            if (sd == 0) {
+                char *args[] = {"surgeond", "--once", "1",
+                                "--action", "skip", 0};
+                execv("/sbin/surgeond", args);
+                _exit(45);
+            }
+            check(sd > 0, "surgeond: forked");
+            usleep(200000); // let it reach poll()
+            check(child_dies_sigkill(0, 0), "surgeond: victim dies first");
+            int sst = 0;
+            waitpid(sd, &sst, 0);
+            check(WIFEXITED(sst) && WEXITSTATUS(sst) == 0,
+                  "surgeond: handled one record, exit 0");
+            errno = 0;
+            r = inject(0);
+            check(r == 0x5396, "surgeond: daemon verdict saved the parent");
+            uint8_t clr[32] = {0};
+            clr[0] = 2;
+            checkw(write(pfd, clr, sizeof clr), "surgeond: scrub rules");
+            close(pfd);
         }
     }
 
