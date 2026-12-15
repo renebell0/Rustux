@@ -437,6 +437,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-48631 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2022-48631 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2022-48631 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2022-48631 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2022-48631 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2022-48633 | ports-mutex | distilled single-threaded interleaving documented: blocking instantaneous, harness delivers wake iterations; stripped ww/spin/proxy layers explicit; 447/447 corpus, gate passed, s… |
 | CVE-2022-48651 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2022-48721 | ports-waitqueue | scan termination/priority-ordering/poll-exclusive semantics faithful to master; harness spec excludes the re-add-while-linked misuse class explicitly |
@@ -1135,6 +1137,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-31449 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-31449 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-31449 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2026-31449 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2026-31449 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2026-31484 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2026-31495 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-31507 | run-423 | fixed in-tree — `Pipe.cap` pow2-page capacity over contiguous `alloc_frames` blocks, `PIPE_BUF`=4096 kept as the atomic-write threshold across all ~31 ring-math sites, `F_SETPIPE_… |
@@ -1413,6 +1417,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74359 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2026-74359 | Small-classics trio: getdents(78) + setrlimit(160) + syslog(103). getdents: fd_getdents g… |  |
 | CVE-2026-74359 | run-488 | fixed in-tree — fd_getdents legacy:bool -> fmt:u8 (0=dirent64 both ABIs, 1=x86-64 legacy nr78, 2=i386 dirent); fmt2 reclen (11+namelen+1+3)&!3, u32 ino/off@0/4, u16 reclen@8, u8 t… |
+| CVE-2026-74362 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2026-74362 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2026-74441 | run-543 | fixed in-tree — stub_irq_ipi gate at 0xf6 + IRQ_IPI dispatch arm + apic::ipi_vec fixed-vector sender; cpu::load_ap_tables() lgdt/data/CS-return/lidt on AP before any IRQ can land… |
 | CVE-2026-74441 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2026-74441 | run-551 | fixed in-tree — KTHR[c][KTHR_MAX=4], kthr_own_slot rsp-range scan (doubles as wrong-context guard), kthr_poll FCFS lowest-index RUNNABLE, spawn returns slot idx, wake(cpu,slot), c… |
@@ -1500,6 +1506,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89595 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-89596 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
 | CVE-2026-89600 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
+| CVE-2026-89601 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2026-89601 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
 | CVE-2026-89603 | run-568 | N/A by construction — CVE-2026-46333 needs pidfd_getfd/dumpable-gated cred access (none in Rustux; attach is same-uid/tracer-only); CVE-2026-90347 is arm64-only (Rustux is x86_64)… |
@@ -1553,6 +1561,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
 | CVE-2026-92499 | run-604 | fixed in-tree — sys_ioctl TCGETS/TCSETS arms fail closed with ENOTTY on a destroyed pty pair instead of falling back to the shared console TERMIOS cell (stale end unconstructible… |
+| CVE-2026-92499 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2026-92499 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2026-92522 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-92522 | run-542 | fixed in-tree — smp.rs INIT-SIPI-SIPI bring-up: MADT proc ids -> acpi::madt().procs (bounded 8), xAPIC/x2APIC ICR senders in apic.rs, 16->32->64 trampoline blob in .smptram DATA s… |
 | CVE-2026-93134 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
@@ -1746,6 +1756,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-99596 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-99603 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
+| CVE-2026-99607 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
+| CVE-2026-99607 | run-605 | fixed in-tree — real sync family + writeback policy (bg 4 / throttle 7 blocks, expire 500 ticks @100Hz, deferred flush from timer tick), engine flush per transport, partial-sector… |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99616 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2026-99645 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |

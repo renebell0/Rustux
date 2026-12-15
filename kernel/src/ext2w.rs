@@ -1894,4 +1894,47 @@ mod tests {
             assert!(fs.sync());
         }
     }
+
+
+    /// Unmount: final sync, then mark the filesystem clean
+    /// (`s_state = 1`, `s_wtime` stamped) on disk. Takes `&mut`
+    /// (not `self`) so a failed close keeps the fs usable — still
+    /// dirty, still mounted. After a successful close the fs must
+    /// not be used again (its on-disk state is clean but the
+    /// in-memory cache may disagree). False if the final sync or
+    /// the clean mark failed: the fs stays dirty and the next
+    /// `open` refuses it until e2fsck.
+    pub fn close(&mut self) -> bool {
+        if !self.sync() {
+            return false;
+        }
+        let (blk, off) = self.sb_loc();
+        let bs = self.bs() as usize;
+        let mut buf = [0u8; MAX_BLOCK];
+        if !self.io.read(blk * self.bs(), &mut buf[..bs]) {
+            return false;
+        }
+        wr16(&mut buf, off + 58, 1);
+        wr32(&mut buf, off + 48, self.now);
+        if !self.io.write(blk * self.bs(), &buf[..bs]) {
+            return false;
+        }
+        self.fs_dirty = false;
+        true
+    }
+
+
+    /// (dirty blocks, dirty bytes) in the cache — the writeback
+    /// policy's view of this fs. Public, not just tests: the kernel
+    /// writeback layer accounts from it. Bytes are the cache
+    /// footprint (dirty blocks x block size), not exact file bytes.
+    pub fn dirty_stats(&self) -> (u64, u64) {
+        let n = self
+            .cache
+            .iter()
+            .filter(|e| e.as_ref().is_some_and(|ent| ent.dirty))
+            .count() as u64;
+        (n, n * self.bs())
+    }
+
 }
