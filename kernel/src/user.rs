@@ -29005,19 +29005,55 @@ pub fn sys_sync() -> u64 {
     0
 }
 
-/// Global disk index for a block-device source name, by transport.
-fn ext_disk_for_src(src: &[u8]) -> Option<usize> {
-    let want: (u8, usize) = match src {
-        b"/dev/vda" | b"dev/vda" => (2, 0),
-        b"/dev/nvme0n1" | b"dev/nvme0n1" => (3, 0),
-        b"/dev/sda" | b"dev/sda" => {
-            // major 8 drv 0: ATA first, AHCI when no ATA disk.
-            return (0..crate::ext2::disk_count())
-                .find(|&d| matches!(crate::ext2::transport(d), (0, 0) | (1, 0)));
+/// Global disk index + optional partition number for a
+/// block-device source name, by transport. Whole device
+/// (`/dev/vda`) scans for an ext fs; a partition name
+/// (`/dev/vda1`, `/dev/sda2`, `/dev/nvme0n1p1`, run-652) resolves
+/// exactly that GPT/MBR partition, like Linux. Partition 0 and
+/// trailing garbage are unknown sources (ENODEV).
+fn ext_disk_for_src(src: &[u8]) -> Option<(usize, Option<u32>)> {
+    let name = src.strip_prefix(b"/dev/").or_else(|| src.strip_prefix(b"dev/"))?;
+    let (base, part): (&[u8], Option<u32>) = 'parse: {
+        for stem in [&b"vda"[..], &b"sda"[..], &b"nvme0n1p"[..]] {
+            if let Some(rest) = name.strip_prefix(stem) {
+                if rest.is_empty() {
+                    // nvme0n1p with no number is not a device; the
+                    // whole-device stem is nvme0n1 (handled below).
+                    if stem == b"nvme0n1p" {
+                        return None;
+                    }
+                    break 'parse (stem, None);
+                }
+                if rest.iter().all(|c| c.is_ascii_digit()) {
+                    let mut n: u32 = 0;
+                    for &c in rest {
+                        n = n.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+                    }
+                    if n == 0 {
+                        return None;
+                    }
+                    let stem = if stem == b"nvme0n1p" { &b"nvme0n1"[..] } else { stem };
+                    break 'parse (stem, Some(n));
+                }
+            }
         }
-        _ => return None,
+        if name == b"nvme0n1" {
+            break 'parse (&b"nvme0n1"[..], None);
+        }
+        return None;
     };
-    (0..crate::ext2::disk_count()).find(|&d| crate::ext2::transport(d) == want)
+    let disk = match base {
+        b"vda" => (0..crate::ext2::disk_count())
+            .find(|&d| crate::ext2::transport(d) == (2, 0))?,
+        b"nvme0n1" => (0..crate::ext2::disk_count())
+            .find(|&d| crate::ext2::transport(d) == (3, 0))?,
+        _ => {
+            // sda: major 8 drv 0: ATA first, AHCI when no ATA disk.
+            (0..crate::ext2::disk_count())
+                .find(|&d| matches!(crate::ext2::transport(d), (0, 0) | (1, 0)))?
+        }
+    };
+    Some((disk, part))
 }
 
 /// Mount an ext2/3/4 filesystem with JBD2 recovery (run-644).
@@ -29034,7 +29070,7 @@ fn ext_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> 
     let Some(norecovery) = crate::ext2::parse_ext_opts(data) else {
         return Err(EINVAL_);
     };
-    let Some(disk) = ext_disk_for_src(src) else {
+    let Some((disk, part)) = ext_disk_for_src(src) else {
         return Err(ENODEV_);
     };
     let readonly = flags & 0x1 != 0; // MS_RDONLY
@@ -29042,8 +29078,25 @@ fn ext_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> 
         return Err(EBUSY_);
     }
     let mut dev = crate::ext2::DiskIo { disk };
-    let Some((base, size, m)) = crate::ext2::find_ext(&mut dev) else {
-        return Err(EINVAL_);
+    // Partition source: exactly that partition (ENODEV when the
+    // table has no such entry, EINVAL when it holds no ext fs).
+    // Whole-device source: scan whole + partitions (GPT or MBR).
+    let (base, size, m) = match part {
+        Some(n) => {
+            let Some((base, size)) = crate::ext2::find_partition(&dev, n) else {
+                return Err(ENODEV_);
+            };
+            let Some(m) = crate::ext2::mount(&dev, base, size) else {
+                return Err(EINVAL_);
+            };
+            (base, size, m)
+        }
+        None => {
+            let Some(found) = crate::ext2::find_ext(&mut dev) else {
+                return Err(EINVAL_);
+            };
+            found
+        }
     };
     let journal = m.sb.has_journal();
     let family_ok = match fstype {
@@ -29056,7 +29109,7 @@ fn ext_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> 
     }
     if journal && !norecovery {
         // Recovery before exposure; failed replay refuses RW.
-        if crate::ext2::mount_recover(&mut dev, base, size).is_none() {
+        if crate::ext2::mount_recover(&mut dev, base, size, crate::rtc::wall_now().0).is_none() {
             return Err(EIO_);
         }
     }
