@@ -25,6 +25,7 @@ static int fails;
 #define check(c, msg) do { \
     if (c) printf("rttest: %-42s ok\n", msg); \
     else { printf("rttest: %-42s FAIL\n", msg); fails++; } \
+    fflush(stdout); \
 } while (0)
 
 #ifndef SYS_sched_setattr

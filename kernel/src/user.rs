@@ -71510,6 +71510,11 @@ fn rt_pick(cpu: usize) -> Option<usize> {
             if klib::rt_sched::is_rt(t.sched_policy) {
                 if t.state != TaskState::Runnable {
                     t.rt_seq = 0;
+                    // Blocked time is not runtime: without this
+                    // the first tick after a wake charges the
+                    // whole blocked stretch (clamped 1 s) to
+                    // the RR slice and the RT bandwidth accrual.
+                    t.rt_last_tick = 0;
                 } else if t.rt_seq == 0 {
                     t.rt_seq = rt_next_seq();
                 }
