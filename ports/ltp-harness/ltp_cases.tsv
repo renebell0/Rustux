@@ -48,7 +48,7 @@ eventfd-counter	eventfd/read/write	EFD_NONBLOCK|EFD_CLOEXEC	empty EAGAIN, 5 roun
 socketpair-unix-roundtrip	socketpair/write/read	AF_UNIX SOCK_STREAM both ways, EOF on peer close	fds
 chdir-getcwd	mkdir/chdir/getcwd/rmdir	/tmp_ltp_d2	getcwd == dir, back to /, rmdir	dirs
 openat-getdents	openat/unlinkat/opendir/readdir	/tmp_ltp_d2/inner	created via dirfd, listed, unlinked via dirfd	dirs
-uname-linux	uname	—	sysname Linux, machine+release nonempty	identity
+uname-fields	uname	—	sysname+machine+release nonempty (sysname is OS identity: Linux/Rustux)	identity
 clock-monotonic	clock_gettime	CLOCK_MONOTONIC x2 + bad clock	non-decreasing, nsec in range, bad EINVAL	time
 getrlimit-nofile	getrlimit	RLIMIT_NOFILE	cur > 0 and cur <= max or infinity	limits
 sysinfo-totalram	sysinfo	—	uptime >= 0, totalram > 0, mem_unit > 0	system

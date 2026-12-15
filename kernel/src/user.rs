@@ -23825,7 +23825,10 @@ pub fn sys_getcwd(buf: u64, len: u64) -> u64 {
 }
 
 /// clock_getres(clk, res): the APIC ticks at 100Hz — 10ms.
-pub fn sys_clock_getres(_clk: u64, res: u64, ts32: bool) -> u64 {
+pub fn sys_clock_getres(clk: u64, res: u64, ts32: bool) -> u64 {
+    if clk > 11 {
+        return EINVAL; // unknown clockid (run-649, like gettime)
+    }
     if res == 0 {
         return 0;
     }

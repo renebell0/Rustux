@@ -24,6 +24,7 @@ typedef long i64;
 #define UHI  0x800000000000UL
 
 #define EFAULT ((i64)-14)
+#define EINVAL ((i64)-22)
 
 static inline int wr_ok(u64 p, u64 n) {
     // n > 0 always at call sites; p+n cannot overflow past UHI.
@@ -44,6 +45,14 @@ static inline void now_split(u64 clk, u64 *s, u64 *ns) {
 }
 
 long __vdso_clock_gettime(u64 clk, u64 ts) {
+    // Unknown clockid EINVALs, mirroring sys_clock_gettime
+    // (upstream clockid_to_kclock NULL -> -EINVAL; fixed ids
+    // 0..=11). Caught by run-649 ltptest clock-monotonic: glibc
+    // routes clock_gettime through this vDSO, so the syscall
+    // fix alone was invisible to the test.
+    if (clk > 11) {
+        return EINVAL;
+    }
     if (!wr_ok(ts, 16)) {
         return EFAULT;
     }
@@ -56,7 +65,9 @@ long __vdso_clock_gettime(u64 clk, u64 ts) {
 }
 
 long __vdso_clock_getres(u64 clk, u64 res) {
-    (void)clk;
+    if (clk > 11) {
+        return EINVAL; // unknown clockid, like clock_gettime
+    }
     if (res == 0) {
         return 0;
     }

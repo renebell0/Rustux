@@ -577,9 +577,11 @@ int main(void) {
     {
         struct utsname u;
         memset(&u, 0, sizeof(u));
-        check(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0
+        // sysname is the OS identity: "Linux" on the host golden,
+        // "Rustux" under Rustux — assert it is present, not equal.
+        check(uname(&u) == 0 && u.sysname[0] != '\0'
                   && u.machine[0] != '\0' && u.release[0] != '\0',
-              "uname-linux");
+              "uname-fields");
     }
     {
         struct timespec a;
