@@ -146,7 +146,7 @@ int main(void) {
     sa.policy = 2; // FIFO
     errno = 0;
     check(syscall(SYS_sched_setattr, 0, &sa, sizeof sa, 0) < 0
-          && errno == EINVAL, "setattr FIFO EINVAL");
+          && errno == EINVAL, "setattr RR prio 0 EINVAL");
     sa.policy = 0; sa.nice = -30;
     errno = 0;
     check(syscall(SYS_sched_setattr, 0, &sa, sizeof sa, 0) < 0
