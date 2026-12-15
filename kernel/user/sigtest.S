@@ -4,6 +4,11 @@
 # interrupted by SIGUSR1 (handler runs, sigreturn -> -EINTR), and
 # signal-death wstatus (bare signo) via wait4.
 # Parent exit code = failed checks; child dies to SIGTERM.
+# Entry-sync: the child waits on a second pipe until the parent is
+# about to enter read() -- an unsynchronized kill can land before
+# the parent blocks (handler runs, then read() sleeps forever on
+# the empty pipe), which under KVM/real parallelism hung the whole
+# boot suite (CI tabs=2, sigtest never exiting).
     .section .text
     .globl _start
 _start:
@@ -67,6 +72,16 @@ _start:
     inc %r15d
 6:
     mov -256(%rsp), %r14d       # rfd
+    # sync pipe -> srfd/swfd at -272(%rsp): entry-sync (see header)
+    mov $22, %eax
+    lea -272(%rsp), %rdi
+    xor %esi, %esi
+    syscall
+    test %rax, %rax
+    je 62f
+    inc %r15d
+62:
+    mov -268(%rsp), %r13d       # swfd (parent signals ready)
     # fork — child signals, parent blocks on the empty pipe
     mov $57, %eax
     syscall
@@ -79,6 +94,15 @@ _start:
 
 parent:
     mov %rax, %r12              # child pid
+    # signal ready, then immediately block in read: the child
+    # cannot kill before this byte, and its wake latency dwarfs
+    # the few instructions to the blocking read
+    movb $0x52, -512(%rsp)      # 'R'
+    mov %r13, %rdi
+    lea -512(%rsp), %rsi
+    mov $1, %edx
+    mov $1, %eax
+    syscall
     # read(rfd, buf, 1): blocks; child's kill -> handler ->
     # sigreturn -> -EINTR
     mov %r14, %rdi
@@ -122,7 +146,13 @@ report:
     ud2
 
 child:
-    # kill(ppid, SIGUSR1) — interrupts the parent's blocked read
+    # wait for the parent's ready byte before signalling
+    mov -272(%rsp), %edi        # srfd
+    lea -512(%rsp), %rsi
+    mov $1, %edx
+    xor %eax, %eax
+    syscall
+    # kill(ppid, SIGUSR1) -- interrupts the parent's blocked read
     mov $110, %eax
     syscall                     # getppid
     mov %rax, %r14
