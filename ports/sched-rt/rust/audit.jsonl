@@ -1,0 +1,1 @@
+{"time":"2026-12-15T02:06:35Z","command":"gate","change":"gate","unit":"wrappers.c","crate":"wrappers-rs","crate_dir":"rust/wrappers-rs","cases":{"matched":222,"total":222},"gate":{"passed":true,"checks_passed":19,"checks":19},"version":"5.2.0","commit":"49907c8e0197a0aba22a509acce6f5b9d24ae459"}
