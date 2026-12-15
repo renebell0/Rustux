@@ -2500,6 +2500,9 @@ extern "C" fn rustux_main_inner() -> ! {
     // virtio-snd: ALSA card + PCM device registration — the
     // control queue answers PCM_INFO at probe; streaming is later.
     virtio::snd_probe();
+    // virtio-gpu: 2D control queue + display-info + scanout
+    // selftest; GEM dumb buffers scan out through it (kms.rs).
+    virtio::gpu_probe();
     // virtio-net: second NIC next to the e1000e — its own RX/TX
     // virtqueues, ARP round-trip proves the datapath (socket-layer
     // NIC dispatch is a later rung).

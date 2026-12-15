@@ -8404,7 +8404,7 @@ impl Task {
                                 // same as the native walk below.
                                 // Compat slot 0 => pml4 index 0.
                                 let va = (j << 30) | (k << 21) | (l << 12);
-                                if !shm_owns(self, va, le & PHYS_MASK) {
+                                if !shm_owns(self, va, le & PHYS_MASK) && !crate::kms::owns_phys(le & PHYS_MASK) {
                                     kalloc::free_frame(le & PHYS_MASK);
                                 }
                             } else if crate::swap::is_swap_entry(le) {
@@ -8456,7 +8456,7 @@ impl Task {
                             // Segment frames stay — SHMSEGS frees
                             // them on the last VMA ref (phys-verified:
                             // stale VMAs can't shield private frames).
-                            if !shm_owns(self, va, leaf & PHYS_MASK) {
+                            if !shm_owns(self, va, leaf & PHYS_MASK) && !crate::kms::owns_phys(leaf & PHYS_MASK) {
                                 kalloc::free_frame(leaf & PHYS_MASK);
                             }
                             teardownwin!();
@@ -14728,7 +14728,7 @@ fn unmap_page(t: &mut Task, va: u64) {
         // Segment frames are owned by SHMSEGS, not the task — clear
         // the translation but never free them. Phys-verified: a
         // stale VMA can't shield a private frame from freeing.
-        if !shm_owns(t, va, e & PHYS_MASK) {
+        if !shm_owns(t, va, e & PHYS_MASK) && !crate::kms::owns_phys(e & PHYS_MASK) {
             kalloc::free_frame(e & PHYS_MASK);
         }
         wr64(ent, 0);
@@ -15566,6 +15566,13 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             if o.accmode == 1 {
                 return EACCES; // fd not open for reading
             }
+            // GEM dumb buffers: MAP_SHARED on card0 at the MAP_DUMB
+            // fake offset aliases the object's frames (run-648).
+            if let FdKind::Dev(di) = &o.kind {
+                if vfile(*di).is_some_and(|v| v.rdev == 0xe200) {
+                    return gem_mmap(t, addr, len, prot, flags, off);
+                }
+            }
             let FdKind::Perf(i) = &o.kind else {
                 return ENODEV;
             };
@@ -15866,6 +15873,86 @@ fn map_frame(t: &mut Task, va: u64, phys: u64, flags: u64) -> bool {
 /// SHMSEGS and alias it at `va`. The segment owns the frames for the
 /// union of all VMA lifetimes — fork shares them verbatim instead of
 /// deep-copying, munmap/exit drop refs, the last ref frees.
+/// MAP_SHARED on /dev/dri/card0 at a MAP_DUMB fake offset: alias
+/// the GEM object's contiguous frames. The object owns the frames
+/// (kms::owns_phys guards unmap/teardown/fork); munmap only drops
+/// the translation. Length must not exceed the object (EINVAL,
+/// like drm_gem_mmap's size check); exec is refused (EACCES, GEM
+/// mappings are never executable upstream).
+fn gem_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64, off: u64) -> u64 {
+    const ENOMEM: u64 = (-12i64) as u64;
+    const ENODEV: u64 = (-19i64) as u64;
+    const MAP_FIXED: u64 = 0x10;
+    if len == 0 || prot > 7 || t.is_compat {
+        return if len == 0 || prot > 7 { EINVAL } else { ENODEV };
+    }
+    if prot & 4 != 0 {
+        return (-13i64) as u64; // EACCES
+    }
+    let Some((phys, size)) = crate::kms::mmap_lookup(off) else {
+        return EINVAL;
+    };
+    let Some(len) = len.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)) else {
+        return ENOMEM;
+    };
+    if len > size {
+        return EINVAL;
+    }
+    if t.nranges >= MAX_RANGES {
+        return ENOMEM;
+    }
+    let (ulo, uhi) = user_window(t);
+    let va = if addr != 0 {
+        if addr & (PAGE - 1) != 0 || addr < ulo || addr.checked_add(len).is_none_or(|e| e > uhi) {
+            return if flags & MAP_FIXED != 0 { EINVAL } else { ENOMEM };
+        }
+        if flags & MAP_FIXED != 0 {
+            if range_sealed(t, addr, addr + len) {
+                return (-1i64) as u64; // EPERM — mseal'd range
+            }
+            if clip_entry_count(t, addr, addr + len) >= MAX_RANGES {
+                return ENOMEM;
+            }
+            let mut v = addr;
+            while v < addr + len {
+                unmap_page(t, v);
+                v += PAGE;
+            }
+            shm_unmap_range(t, addr, addr + len);
+            range_clip(t, addr, addr + len);
+            uffd_unmap_range(t.pml4, addr, addr + len);
+            flush_tlb();
+            addr
+        } else if t.ranges[..t.nranges]
+            .iter()
+            .any(|&(lo, hi, _)| lo < addr + len && hi > addr)
+        {
+            let Some(v) = mmap_find(t, len) else { return ENOMEM };
+            v
+        } else {
+            addr
+        }
+    } else {
+        let Some(v) = mmap_find(t, len) else { return ENOMEM };
+        v
+    };
+    let leaf = prot_leaf(prot);
+    let npages = (len / PAGE) as usize;
+    for i in 0..npages {
+        if !map_frame(t, va + (i as u64) * PAGE, phys + (i as u64) * PAGE, leaf) {
+            let mut v = va;
+            while v < va + (i as u64) * PAGE {
+                unmap_page(t, v);
+                v += PAGE;
+            }
+            flush_tlb();
+            return ENOMEM;
+        }
+    }
+    range_add(t, va, va + len, prot_rng(prot));
+    va
+}
+
 fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     const ENOMEM: u64 = (-12i64) as u64;
     const ENODEV: u64 = (-19i64) as u64;
@@ -24200,6 +24287,24 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                     unsafe { (ptr as *mut u32).write_unaligned(id) };
                 }
             }
+            // fb array: scanout + every live fb2, up to caller cap.
+            if r.fb_id_ptr != 0 && r.count_fbs > 0 {
+                let mut ids = [0u32; 9];
+                let n = crate::kms::fb_ids(&mut ids);
+                let take = n.min(r.count_fbs as usize);
+                if take > 0 {
+                    if !range_ok_w(r.fb_id_ptr, (take * 4) as u64) {
+                        return EFAULT;
+                    }
+                    for (i, id) in ids[..take].iter().enumerate() {
+                        // SAFETY: validated take*4-byte user window.
+                        unsafe {
+                            ((r.fb_id_ptr + (i * 4) as u64) as *mut u32)
+                                .write_unaligned(*id)
+                        };
+                    }
+                }
+            }
             r.count_fbs = real.count_fbs;
             r.count_crtcs = real.count_crtcs;
             r.count_connectors = real.count_connectors;
@@ -24454,9 +24559,11 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             0
         }
         0xC02064B2 | 0xC01064B3 | 0xC00464B4 | 0xC06864B8 | 0xC06864CE => {
-            // CREATE_DUMB / MAP_DUMB / DESTROY_DUMB / ADDFB2 / GETFB2
-            // — no GEM backend in this rung: -EOPNOTSUPP, like a
-            // driver whose dumb_create hook is NULL.
+            // GEM dumb buffers + ADDFB2/GETFB2 (run-648): CREATE_DUMB
+            // mints a zeroed contiguous object, MAP_DUMB returns the
+            // fake offset sys_mmap aliases MAP_SHARED, DESTROY_DUMB
+            // drops the handle (frames die with the last fb ref).
+            use klib::drm_gem as dg;
             let FdKind::Dev(i) = &o.kind else {
                 return ENOTTY_;
             };
@@ -24466,7 +24573,98 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if !crate::kms::ready() {
                 return (-6i64) as u64; // ENXIO
             }
-            (-95i64) as u64
+            match req {
+                0xC02064B2 => {
+                    if !range_ok_w(arg, 32) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 32-byte user window.
+                    let mut d: dg::CreateDumb =
+                        unsafe { core::ptr::read_unaligned(arg as *const dg::CreateDumb) };
+                    match crate::kms::create_dumb(d.width, d.height, d.bpp, d.flags) {
+                        Ok((handle, pitch, size)) => {
+                            d.handle = handle;
+                            d.pitch = pitch;
+                            d.size = size;
+                            // SAFETY: validated 32-byte user window.
+                            unsafe {
+                                core::ptr::write_unaligned(arg as *mut dg::CreateDumb, d)
+                            };
+                            0
+                        }
+                        Err(e) => (e as i64) as u64,
+                    }
+                }
+                0xC01064B3 => {
+                    if !range_ok_w(arg, 16) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 16-byte user window.
+                    let mut d: dg::MapDumb =
+                        unsafe { core::ptr::read_unaligned(arg as *const dg::MapDumb) };
+                    match crate::kms::map_dumb(d.handle) {
+                        Ok(off) => {
+                            d.offset = off;
+                            // SAFETY: validated 16-byte user window.
+                            unsafe {
+                                core::ptr::write_unaligned(arg as *mut dg::MapDumb, d)
+                            };
+                            0
+                        }
+                        Err(e) => (e as i64) as u64,
+                    }
+                }
+                0xC00464B4 => {
+                    if !range_ok(arg, 4) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 4-byte user window.
+                    let handle = unsafe { (arg as *const u32).read_unaligned() };
+                    let e = crate::kms::destroy_dumb(handle);
+                    if e != 0 {
+                        return (e as i64) as u64;
+                    }
+                    0
+                }
+                0xC06864B8 => {
+                    if !range_ok_w(arg, 104) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 104-byte user window.
+                    let mut d: dg::FbCmd2 =
+                        unsafe { core::ptr::read_unaligned(arg as *const dg::FbCmd2) };
+                    match crate::kms::addfb2(&d) {
+                        Ok(id) => {
+                            d.fb_id = id;
+                            // SAFETY: validated 104-byte user window.
+                            unsafe {
+                                core::ptr::write_unaligned(arg as *mut dg::FbCmd2, d)
+                            };
+                            0
+                        }
+                        Err(e) => (e as i64) as u64,
+                    }
+                }
+                _ => {
+                    // GETFB2
+                    if !range_ok_w(arg, 104) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 104-byte user window.
+                    let d: dg::FbCmd2 =
+                        unsafe { core::ptr::read_unaligned(arg as *const dg::FbCmd2) };
+                    match crate::kms::getfb2(d.fb_id) {
+                        Some(out) => {
+                            // SAFETY: validated 104-byte user window.
+                            unsafe {
+                                core::ptr::write_unaligned(arg as *mut dg::FbCmd2, out)
+                            };
+                            0
+                        }
+                        None => EINVAL,
+                    }
+                }
+            }
         }
         // EVIOCGNAME(n) — _IOC(_IOC_READ,'E',0x06,n): bits 16..29
         // carry the user buffer size, so match on the opcode bits.
@@ -74868,7 +75066,7 @@ fn fork_address_space(c: &mut Task, ppml4: u64) -> bool {
                         continue;
                     }
                     let va = (i << 39) | (j << 30) | (k << 21) | (l << 12);
-                    if shm_owns(c, va, le & PHYS_MASK) {
+                    if shm_owns(c, va, le & PHYS_MASK) || crate::kms::owns_phys(le & PHYS_MASK) {
                         // Shared-anon leaf: alias the SAME frame —
                         // SysV shm must stay shared across fork, same
                         // as the native window branch below.
@@ -74945,7 +75143,7 @@ fn fork_address_space(c: &mut Task, ppml4: u64) -> bool {
                         | ((j as u64) << 30)
                         | ((k as u64) << 21)
                         | ((l as u64) << 12);
-                    if shm_owns(c, va, le & PHYS_MASK) {
+                    if shm_owns(c, va, le & PHYS_MASK) || crate::kms::owns_phys(le & PHYS_MASK) {
                         // Shared-anon leaf: alias the SAME frame — the
                         // phys check keeps a stale VMA from turning a
                         // private remap into a cross-task alias.
