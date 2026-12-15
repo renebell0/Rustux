@@ -824,6 +824,18 @@ enum FdKind {
         map: ProcMap,
         sys: Option<&'static [u8]>,
     },
+    /// A cgroupfs v2 interface file (run-614) — kernfs semantics,
+    /// not the Proc snapshot model: every read re-renders the
+    /// current value (tasks migrate, counters move), and a write
+    /// dispatches on (node, file) to cg_write. `mnt` is the MOUNTS
+    /// slot the open resolved under (for the MS_RDONLY veto; the
+    /// fstype re-check guards a reused slot after umount).
+    CgFile {
+        mode: u32,
+        node: u8,
+        file: u8,
+        mnt: usize,
+    },
     /// /proc/<pid>/mem — a live seekable window into the target
     /// task's address space, NOT a snapshot: reads/writes translate
     /// through the target's pml4 at the OFD position. Carries the
@@ -2891,6 +2903,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::MQueue(_) => "MQueue",
         FdKind::Landlock(_) => "Landlock",
         FdKind::Proc { .. } => "Proc",
+        FdKind::CgFile { .. } => "CgFile",
         FdKind::ProcMem(_) => "ProcMem",
         FdKind::Kmsg => "Kmsg",
         FdKind::Dev(_) => "Dev",
@@ -4262,6 +4275,18 @@ pub struct Task {
     /// friends translate them through this slot's maps, and
     /// capable() walks the slot's parent chain.
     userni: u8,
+    /// Index into CGTABS — the task's cgroup namespace (CLONE_NEWCGROUP).
+    /// Its `root` is the cgroup node that is the visible root of the
+    /// hierarchy for this task (/proc/<pid>/cgroup paths are relative
+    /// to it); membership itself lives in `cg` and never moves on a
+    /// cgroup-ns join, exactly like pidni/pidcni for PID namespaces.
+    cgi: u8,
+    /// Index into CGROUPS — the task's cgroup membership (v2 unified
+    /// hierarchy). Inherited across fork/clone; moved only by a write
+    /// to a target group's cgroup.procs / cgroup.threads. A zombie
+    /// keeps its node until reaped (upstream keeps the association
+    /// too, so /proc/<pid>/cgroup still resolves for it).
+    cg: u8,
     /// ns-local pid in the task's own pid namespace (== pid in
     /// the root namespace); vppid is the parent's ns-local pid or
     /// 0 for the namespace init.
@@ -5565,6 +5590,34 @@ fn user_root() -> u8 {
     0
 }
 
+/// cgroup namespace table — CLONE_NEWCGROUP (run-614, rung C1). Same
+/// users-counted discipline as the other namespace tables; slot 0 is
+/// the pinned boot namespace. Unlike the other tables the payload is
+/// the hierarchy root: the cgroup node that is the visible root for
+/// members of this namespace. A fresh namespace roots at the
+/// creator's CURRENT cgroup (upstream: the ns root is the cgroup the
+/// creator belongs to at creation), so /proc/<pid>/cgroup inside it
+/// renders "/" for a member of that group.
+struct CgTab {
+    users: u8,
+    root: u8,
+}
+const CGTAB_EMPTY: CgTab = CgTab { users: 0, root: 0 };
+const MAX_CGTABS: usize = MAX_TASKS;
+const CGI_NONE: u8 = u8::MAX;
+static mut CGTABS: [CgTab; MAX_CGTABS] = [CGTAB_EMPTY; MAX_CGTABS];
+
+/// Boot namespace handle: pins slot 0 with a permanent user count
+/// of 1, so release on the last real task never frees the root.
+fn cg_root() -> u8 {
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(CGTABS) };
+    if ts[0].users == 0 {
+        ts[0].users = 1;
+        ts[0].root = 0;
+    }
+    0
+}
+
 fn usertab_share(i: u8) {
     unsafe { (*core::ptr::addr_of_mut!(USERTABS))[i as usize].users += 1 };
 }
@@ -5598,6 +5651,15 @@ fn usertab_alloc_new(parent: u8, owner: u32) -> Option<u8> {
             n_gid: 0,
             setgroups_allowed: parent_flag,
         };
+        i as u8
+    })
+}
+
+fn cgstab_alloc(root: u8) -> Option<u8> {
+    cg_root();
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(CGTABS) };
+    ts.iter().position(|x| x.users == 0).map(|i| {
+        ts[i] = CgTab { users: 1, root };
         i as u8
     })
 }
@@ -5745,6 +5807,807 @@ fn ns_owner(k: u8, i: u8) -> u8 {
     }
 }
 
+fn cgstab_share(i: u8) {
+    unsafe { (*core::ptr::addr_of_mut!(CGTABS))[i as usize].users += 1 };
+}
+
+fn cgstab_release(i: u8) {
+    if i == CGI_NONE {
+        return;
+    }
+    let ts = unsafe { &mut *core::ptr::addr_of_mut!(CGTABS) };
+    let tb = &mut ts[i as usize];
+    tb.users -= 1;
+    if tb.users == 0 {
+        *tb = CGTAB_EMPTY;
+    }
+}
+
+/// The cgroup v2 unified hierarchy (run-614, rung C2). One global
+/// tree of nodes; every task belongs to exactly one node (`Task.cg`).
+/// Nodes are created by mkdir under a cgroup2 mount and removed by
+/// rmdir when they hold no live processes and no children — a node
+/// with only zombies is empty upstream and is removable here too.
+/// The hierarchy is NOT per-mount-namespace: umount leaves the tree
+/// (and its tasks) in place, like upstream. `alive == false` slots
+/// are reusable; a removed node's name/parent are kept so a zombie
+/// still associated with it keeps a renderable /proc/<pid>/cgroup
+/// path (without the upstream " (deleted)" suffix — documented
+/// divergence).
+const MAX_CGROUPS: usize = 64;
+const CG_NONE: u8 = u8::MAX;
+/// Only implemented controller so far: pids. cpu/cpuset/io/memory
+/// are known-but-unavailable (subtree_control +<name> answers
+/// ENOENT for them); the cpu.max/memory.* rungs (plan C3) add bits
+/// here. A single u16 leaves room for the full controller set.
+const CG_PIDS: u16 = 1;
+struct Cgroup {
+    alive: bool,
+    parent: u8,
+    name: [u8; 32],
+    nlen: u8,
+    /// Controllers enabled for this group's CHILDREN — its
+    /// cgroup.subtree_control contents. The root is exempt from the
+    /// no-internal-process constraint; any non-root group with a
+    /// non-empty subtree may not hold processes of its own.
+    subtree: u16,
+    /// pids.max: u32::MAX renders "max" (no limit). The root has no
+    /// pids files at all (upstream convention: the root cgroup is
+    /// exempt from resource control), so this only matters below it.
+    pids_max: u32,
+    /// pids.events "max": fork refusals attributed to this cgroup's
+    /// subtree (any limit enforcement at or below it).
+    pids_ev_max: u64,
+}
+const CG_EMPTY: Cgroup = Cgroup {
+    alive: false,
+    parent: CG_NONE,
+    name: [0; 32],
+    nlen: 0,
+    subtree: 0,
+    pids_max: u32::MAX,
+    pids_ev_max: 0,
+};
+static mut CGROUPS: [Cgroup; MAX_CGROUPS] = [CG_EMPTY; MAX_CGROUPS];
+
+/// Lazily seeds the hierarchy root (node 0, parentless, empty
+/// subtree) — every cgroup lookup routes through here first.
+fn cg_init_root() {
+    let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+    if !gs[0].alive {
+        gs[0] = Cgroup {
+            alive: true,
+            parent: CG_NONE,
+            name: [0; 32],
+            nlen: 0,
+            subtree: 0,
+            pids_max: u32::MAX,
+            pids_ev_max: 0,
+        };
+    }
+}
+
+/// Is `node` the given ancestor-or-self in the hierarchy?
+fn cg_is_desc(node: u8, anc: u8) -> bool {
+    cg_init_root();
+    let mut cur = node;
+    loop {
+        if cur == anc {
+            return true;
+        }
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        let Some(g) = gs.get(cur as usize) else {
+            return false;
+        };
+        if g.parent == CG_NONE {
+            return false;
+        }
+        cur = g.parent;
+    }
+}
+
+/// Live (non-zombie) tasks directly in `node`.
+fn cg_live_procs(node: u8) -> u64 {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks
+        .iter()
+        .flatten()
+        .filter(|t| t.cg == node && t.state != TaskState::Exited)
+        .count() as u64
+}
+
+/// Live tasks in `node` or any descendant — the pids.current
+/// definition (a parent's count is a superset of its children's).
+fn cg_subtree_procs(node: u8) -> u64 {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    tasks
+        .iter()
+        .flatten()
+        .filter(|t| t.state != TaskState::Exited && cg_is_desc(t.cg, node))
+        .count() as u64
+}
+
+fn cg_has_children(node: u8) -> bool {
+    cg_init_root();
+    let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+    gs.iter()
+        .any(|g| g.alive && g.parent == node)
+}
+
+fn cg_child_named(parent: u8, name: &[u8]) -> Option<u8> {
+    cg_init_root();
+    let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+    gs.iter().position(|g| {
+        g.alive && g.parent == parent && &g.name[..g.nlen as usize] == name
+    }).map(|i| i as u8)
+}
+
+/// Count of alive descendants below `node` (excluding itself).
+fn cg_nr_descendants(node: u8) -> u64 {
+    cg_init_root();
+    let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+    gs.iter()
+        .filter(|g| g.alive && g.parent != CG_NONE && cg_is_desc_node(g, node))
+        .count() as u64
+}
+
+fn cg_is_desc_node(g: &Cgroup, anc: u8) -> bool {
+    let mut cur = g.parent;
+    while cur != CG_NONE {
+        if cur == anc {
+            return true;
+        }
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        let Some(p) = gs.get(cur as usize) else {
+            return false;
+        };
+        cur = p.parent;
+    }
+    false
+}
+
+/// Absolute path of `node` from the global root, "/g1/g2" style
+/// ("/" for the root itself). Renders into `out`, returns the length.
+fn cg_abs_path(node: u8, out: &mut [u8]) -> usize {
+    cg_init_root();
+    let mut comps: [&[u8]; 16] = [&[]; 16];
+    let mut n = 0usize;
+    let mut cur = node;
+    loop {
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        let Some(g) = gs.get(cur as usize) else {
+            break;
+        };
+        if g.parent == CG_NONE {
+            break;
+        }
+        if n < comps.len() {
+            comps[n] = &g.name[..g.nlen as usize];
+            n += 1;
+        }
+        cur = g.parent;
+    }
+    let mut m = 0usize;
+    if m < out.len() {
+        out[m] = b'/';
+        m += 1;
+    }
+    for i in (0..n).rev() {
+        if i + 1 < n && m < out.len() {
+            out[m] = b'/';
+            m += 1;
+        }
+        for &c in comps[i] {
+            if m >= out.len() {
+                break;
+            }
+            out[m] = c;
+            m += 1;
+        }
+    }
+    m
+}
+
+/// Path of `node` relative to namespace root `nsroot` — the
+/// /proc/<pid>/cgroup rendering. "/" when node IS the root, the
+/// "/rel/path" below it when a descendant, "/" when the node is
+/// outside the namespace's subtree (upstream shows "/" there too).
+fn cg_ns_path(node: u8, nsroot: u8, out: &mut [u8]) -> usize {
+    if node == nsroot || !cg_is_desc(node, nsroot) {
+        if !out.is_empty() {
+            out[0] = b'/';
+        }
+        return 1;
+    }
+    let mut full = [0u8; 256];
+    let fl = cg_abs_path(node, &mut full);
+    let mut rfull = [0u8; 256];
+    let rl = cg_abs_path(nsroot, &mut rfull);
+    // full starts with the root's path (or the root is "/").
+    let rel = if rl == 1 { &full[..fl] } else { &full[rl..fl] };
+    let n = rel.len().min(out.len());
+    out[..n].copy_from_slice(&rel[..n]);
+    n
+}
+
+/// The cgroup namespace root of a task — the hierarchy node its
+/// /proc/<pid>/cgroup paths and its cgroup2 mounts are relative to.
+fn cg_ns_root(cgi: u8) -> u8 {
+    cg_init_root();
+    if cgi == CGI_NONE {
+        return 0;
+    }
+    unsafe { (*core::ptr::addr_of!(CGTABS))[cgi as usize].root }
+}
+
+/// cgroupfs v2 interface files, by id. Core files exist in every
+/// group; the pids.* files only in a non-root group whose parent
+/// enabled pids in its subtree_control (cg_has_pids). The root
+/// itself never carries resource-control files (upstream convention).
+const CGF_CONTROLLERS: u8 = 0;
+const CGF_SUBTREE: u8 = 1;
+const CGF_PROCS: u8 = 2;
+const CGF_THREADS: u8 = 3;
+const CGF_EVENTS: u8 = 4;
+const CGF_STAT: u8 = 5;
+const CGF_TYPE: u8 = 6;
+const CGF_MAX_DEPTH: u8 = 7;
+const CGF_MAX_DESC: u8 = 8;
+const CGF_FREEZE: u8 = 9;
+const CGF_PIDS_MAX: u8 = 10;
+const CGF_PIDS_CUR: u8 = 11;
+const CGF_PIDS_EV: u8 = 12;
+const CGF_NAMES: [&[u8]; 13] = [
+    b"cgroup.controllers",
+    b"cgroup.subtree_control",
+    b"cgroup.procs",
+    b"cgroup.threads",
+    b"cgroup.events",
+    b"cgroup.stat",
+    b"cgroup.type",
+    b"cgroup.max.depth",
+    b"cgroup.max.descendants",
+    b"cgroup.freeze",
+    b"pids.max",
+    b"pids.current",
+    b"pids.events",
+];
+
+fn cg_file_writable(f: u8) -> bool {
+    matches!(
+        f,
+        CGF_SUBTREE | CGF_PROCS | CGF_THREADS | CGF_PIDS_MAX | CGF_FREEZE
+    )
+}
+
+fn cg_file_mode(f: u8) -> u32 {
+    if cg_file_writable(f) {
+        0o100644
+    } else {
+        0o100444
+    }
+}
+
+/// Controllers available to enable in `node` (its
+/// cgroup.controllers contents): the root offers every compiled-in
+/// controller; a child offers exactly what its parent enabled in
+/// its subtree_control (top-down rule).
+fn cg_controllers(node: u8) -> u16 {
+    if node == 0 {
+        return CG_PIDS;
+    }
+    let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+    let Some(g) = gs.get(node as usize) else {
+        return 0;
+    };
+    gs.get(g.parent as usize).map(|p| p.subtree).unwrap_or(0)
+}
+
+fn cg_has_pids(node: u8) -> bool {
+    node != 0 && cg_controllers(node) & CG_PIDS != 0
+}
+
+fn cg_file_visible(node: u8, f: u8) -> bool {
+    if f >= CGF_PIDS_MAX {
+        cg_has_pids(node)
+    } else {
+        true
+    }
+}
+
+/// What a canonical path under a cgroup2 mount names — a group
+/// directory, or one of its interface files.
+enum CgEnt {
+    Dir(u8),
+    File(u8, u8),
+}
+
+/// Resolve a canonical path under a cgroup2 mount in the caller's
+/// mount namespace, relative to the caller's cgroup-namespace root.
+/// None when the path is not under such a mount, when a component
+/// is missing, when a file is hidden (pids.* without the controller
+/// enabled), or when the group is outside the caller's namespace
+/// subtree (delegation containment: unreachable groups are ENOENT,
+/// never visible).
+fn cg_parse(path: &[u8]) -> Option<CgEnt> {
+    let mi = mount_i(path)?;
+    let ms = mounts();
+    let m = ms.get(mi)?.as_ref()?;
+    if &m.fstype[..m.fnlen as usize] != b"cgroup2" {
+        return None;
+    }
+    let mpath = &m.path[..m.n as usize];
+    let rel = path.strip_prefix(mpath)?;
+    let rel = rel.strip_prefix(b"/").unwrap_or(rel);
+    let rel = if rel.last() == Some(&b'/') {
+        &rel[..rel.len() - 1]
+    } else {
+        rel
+    };
+    let root = cur_mut().map(|t| cg_ns_root(t.cgi)).unwrap_or(0);
+    if rel.is_empty() {
+        return Some(CgEnt::Dir(root));
+    }
+    let mut cur = root;
+    let mut it = rel.split(|&c| c == b'/').peekable();
+    while let Some(comp) = it.next() {
+        if comp.is_empty() {
+            return None;
+        }
+        if it.peek().is_none() {
+            // Last component: a child group wins over a file name
+            // (a group is a directory; files are leaves).
+            if let Some(child) = cg_child_named(cur, comp) {
+                return Some(CgEnt::Dir(child));
+            }
+            let f = CGF_NAMES.iter().position(|n| *n == comp)? as u8;
+            if !cg_file_visible(cur, f) {
+                return None;
+            }
+            return Some(CgEnt::File(cur, f));
+        }
+        cur = cg_child_named(cur, comp)?;
+    }
+    Some(CgEnt::Dir(cur))
+}
+
+/// Render a cgroup interface file's contents into the seq buffer —
+/// the snapshot an open() captures. Formats match upstream
+/// cgroup-v2.rst and the host record (run-614 record logs):
+/// controllers/subtree_control are space-separated + '\n' when
+/// non-empty, empty when nothing is enabled; cgroup.events is
+/// "populated N\nfrozen 0\n"; cgroup.stat carries nr_descendants,
+/// nr_subsys_pids (self + descendants with pids enabled) and
+/// nr_dying_descendants 0 (no dying state is tracked — a node is
+/// removed synchronously, so the count is honestly always 0).
+fn cg_fill(node: u8, file: u8, s: &mut klib::seqbuf::SeqBuf) {
+    use klib::fmt::Arg;
+    cg_init_root();
+    let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+    let Some(g) = gs.get(node as usize) else {
+        return;
+    };
+    match file {
+        CGF_CONTROLLERS => {
+            if cg_controllers(node) & CG_PIDS != 0 {
+                s.puts(b"pids\n");
+            }
+        }
+        CGF_SUBTREE => {
+            if g.subtree & CG_PIDS != 0 {
+                s.puts(b"pids\n");
+            }
+        }
+        CGF_PROCS => {
+            // One line per member PROCESS: only the thread-group
+            // leader (pid == tgid) prints, so threads never
+            // duplicate a process. Zombies are excluded (upstream:
+            // a zombie does not appear in cgroup.procs and can't
+            // be moved).
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            for t in tasks.iter().flatten() {
+                if t.cg != node || t.state == TaskState::Exited || t.pid != t.tgid {
+                    continue;
+                }
+                s.printf(b"%d\n", &[Arg::U(t.tgid)]);
+            }
+        }
+        CGF_THREADS => {
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            for t in tasks.iter().flatten() {
+                if t.cg != node || t.state == TaskState::Exited {
+                    continue;
+                }
+                s.printf(b"%d\n", &[Arg::U(t.pid)]);
+            }
+        }
+        CGF_EVENTS => {
+            let pop = if cg_subtree_procs(node) > 0 { 1 } else { 0 };
+            s.printf(b"populated %u\nfrozen 0\n", &[Arg::U(pop)]);
+        }
+        CGF_STAT => {
+            let mut npids = 0u64;
+            for (i, og) in gs.iter().enumerate() {
+                if !og.alive {
+                    continue;
+                }
+                if (i as u8 == node || cg_is_desc(i as u8, node)) && cg_has_pids(i as u8) {
+                    npids += 1;
+                }
+            }
+            s.printf(
+                b"nr_descendants %u\nnr_subsys_pids %u\nnr_dying_descendants 0\n",
+                &[Arg::U(cg_nr_descendants(node)), Arg::U(npids)],
+            );
+        }
+        CGF_TYPE => {
+            // No threaded subtrees exist — every group is a plain
+            // domain cgroup (cgroup.type "threaded" is a follow-up).
+            s.puts(b"domain\n");
+        }
+        CGF_MAX_DEPTH | CGF_MAX_DESC => {
+            s.puts(b"max\n");
+        }
+        CGF_FREEZE => {
+            // No freezer: nothing is ever frozen (writes of "1"
+            // answer EOPNOTSUPP in cg_write).
+            s.puts(b"0\n");
+        }
+        CGF_PIDS_MAX => {
+            if g.pids_max == u32::MAX {
+                s.puts(b"max\n");
+            } else {
+                s.printf(b"%u\n", &[Arg::U(g.pids_max as u64)]);
+            }
+        }
+        CGF_PIDS_CUR => {
+            s.printf(b"%u\n", &[Arg::U(cg_subtree_procs(node))]);
+        }
+        CGF_PIDS_EV => {
+            s.printf(b"max %u\n", &[Arg::U(g.pids_ev_max)]);
+        }
+        _ => {}
+    }
+}
+
+/// Strip leading/trailing ASCII whitespace (space/tab/CR/LF) — the
+/// shell-echo form every cgroup write arrives in.
+fn cg_trim(data: &[u8]) -> &[u8] {
+    let mut a = 0usize;
+    let mut b = data.len();
+    while a < b && matches!(data[a], b' ' | b'\t' | b'\n' | b'\r') {
+        a += 1;
+    }
+    while b > a && matches!(data[b - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        b -= 1;
+    }
+    &data[a..b]
+}
+
+/// Parse a strict decimal u64 (digits only, no sign, no spaces —
+/// callers trim first). None on empty/garbage/overflow.
+fn cg_parse_u64(data: &[u8]) -> Option<u64> {
+    if data.is_empty() || !data.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut v: u64 = 0;
+    for &c in data {
+        v = v.checked_mul(10)?.checked_add((c - b'0') as u64)?;
+    }
+    Some(v)
+}
+
+/// Migrate one process (its whole thread group) into `dst` —
+/// the cgroup.procs / cgroup.threads write. Errnos per
+/// cgroup-v2.rst + the host record: garbage EINVAL, unknown/dead
+/// pid ESRCH, unreachable (outside the writer's cgroup ns) ENOENT,
+/// target distributing controllers EBUSY (no-internal-process;
+/// root exempt). Organisational moves are never refused by
+/// pids.max — only fork/clone are.
+fn cg_migrate(dst: u8, data: &[u8]) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const ESRCH: u64 = (-3i64) as u64;
+    const ENOENT: u64 = (-2i64) as u64;
+    const EBUSY: u64 = (-16i64) as u64;
+    let pid = match cg_parse_u64(cg_trim(data)) {
+        Some(p) => p,
+        None => return EINVAL,
+    };
+    let Some(w) = cur_mut() else {
+        return EINVAL;
+    };
+    let nsroot = cg_ns_root(w.cgi);
+    // Resolve the target in the writer's pid-namespace view (0 =
+    // self); a zombie target is ESRCH — it stays associated with
+    // its group until reaped but can't be moved.
+    let (target_tgid, src) = if pid == 0 {
+        (w.tgid, w.cg)
+    } else {
+        let Some(global) = vpid_in(pid as i64) else {
+            return ESRCH;
+        };
+        if global <= 0 {
+            return ESRCH;
+        }
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let Some(tt) = tasks
+            .iter()
+            .flatten()
+            .find(|t| t.pid == global as u64)
+        else {
+            return ESRCH;
+        };
+        if tt.state == TaskState::Exited {
+            return ESRCH;
+        }
+        (tt.tgid, tt.cg)
+    };
+    // Delegation containment: both ends must be reachable from the
+    // writer's cgroup namespace, else ENOENT.
+    if !cg_is_desc(src, nsroot) || !cg_is_desc(dst, nsroot) {
+        return ENOENT;
+    }
+    if src == dst {
+        return 0;
+    }
+    if dst != 0 {
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        if gs.get(dst as usize).is_some_and(|g| g.subtree != 0) {
+            return EBUSY;
+        }
+    }
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for t in tasks.iter_mut().flatten() {
+        if t.tgid == target_tgid {
+            t.cg = dst;
+        }
+    }
+    0
+}
+
+/// The cgroup.subtree_control write — "+pids -pids" tokens, all or
+/// nothing (upstream: either all operations succeed or all fail;
+/// last op per controller wins). Unknown names EINVAL; known but
+/// unavailable controllers (cpu/cpuset/io/memory/...) ENOENT;
+/// enabling a controller not listed in this cgroup's
+/// cgroup.controllers ENOENT (top-down: a child can only enable
+/// what its parent enabled); enabling on a populated non-root
+/// group EBUSY (no-internal-process; root exempt); disabling while
+/// a child has it enabled EBUSY.
+fn cg_subtree_write(node: u8, data: &[u8]) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const ENOENT: u64 = (-2i64) as u64;
+    const EBUSY: u64 = (-16i64) as u64;
+    let mut want: Option<bool> = None;
+    for tok in data.split(|&c| c == b' ' || c == b'\t' || c == b'\n' || c == b'\r') {
+        if tok.is_empty() {
+            continue;
+        }
+        let (op, name) = match tok[0] {
+            b'+' => (true, &tok[1..]),
+            b'-' => (false, &tok[1..]),
+            _ => return EINVAL,
+        };
+        match name {
+            b"pids" => want = Some(op),
+            // Known controllers this kernel does not implement yet
+            // (plan C3) — listed in cgroup.controllers nowhere, so
+            // enabling one is ENOENT, never a silent success.
+            b"cpu" | b"cpuset" | b"io" | b"memory" | b"hugetlb" | b"rdma" | b"misc" => {
+                return ENOENT;
+            }
+            _ => return EINVAL,
+        }
+    }
+    let Some(en) = want else {
+        return 0; // empty write is a no-op success
+    };
+    cg_init_root();
+    let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+    // Validate first, mutate after: the reads below borrow the
+    // table (shared), and the disable-block probe scans it — a
+    // live &mut on the node can't coexist with either.
+    let Some(g) = gs.get(node as usize) else {
+        return ENOENT;
+    };
+    if en {
+        if g.subtree & CG_PIDS != 0 {
+            return 0; // already enabled — idempotent
+        }
+        if cg_controllers(node) & CG_PIDS == 0 {
+            return ENOENT;
+        }
+        if node != 0 && cg_live_procs(node) > 0 {
+            return EBUSY;
+        }
+    } else {
+        if g.subtree & CG_PIDS == 0 {
+            return 0; // already disabled — idempotent
+        }
+        // A controller can't be disabled while a child has it
+        // enabled in its own subtree_control (top-down rule).
+        let blocked = gs
+            .iter()
+            .any(|c| c.alive && c.parent == node && c.subtree & CG_PIDS != 0);
+        if blocked {
+            return EBUSY;
+        }
+    }
+    let Some(g) = gs.get_mut(node as usize) else {
+        return ENOENT;
+    };
+    if en {
+        g.subtree |= CG_PIDS;
+    } else {
+        g.subtree &= !CG_PIDS;
+    }
+    0
+}
+
+/// Write dispatch for a writable cgroupfs file. `data` is the write
+/// buffer as given (one value per write upstream); returns 0 or a
+/// negative errno. The uid gate is DAC: interface files are
+/// root-owned 0644, so a non-root writer answers EACCES (the
+/// CAP_SYS_ADMIN mount/setns gates stay EPERM where they belong).
+fn cg_write(node: u8, file: u8, data: &[u8]) -> u64 {
+    const EINVAL: u64 = (-22i64) as u64;
+    const EACCES: u64 = (-13i64) as u64;
+    const EOPNOTSUPP: u64 = (-95i64) as u64;
+    let Some(t) = cur_mut() else {
+        return EINVAL;
+    };
+    if t.uid != 0 {
+        return EACCES;
+    }
+    match file {
+        CGF_PROCS | CGF_THREADS => cg_migrate(node, data),
+        CGF_SUBTREE => cg_subtree_write(node, data),
+        CGF_PIDS_MAX => {
+            let v = cg_trim(data);
+            if v == b"max" {
+                let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+                if let Some(g) = gs.get_mut(node as usize) {
+                    g.pids_max = u32::MAX;
+                }
+                0
+            } else {
+                match cg_parse_u64(v) {
+                    Some(n) if n <= u32::MAX as u64 => {
+                        let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+                        if let Some(g) = gs.get_mut(node as usize) {
+                            g.pids_max = n as u32;
+                        }
+                        0
+                    }
+                    _ => EINVAL,
+                }
+            }
+        }
+        CGF_FREEZE => {
+            // No freezer exists: "0" is a no-op success, "1" is
+            // EOPNOTSUPP (fail-closed, never a fake freeze).
+            let v = cg_trim(data);
+            if v == b"0" {
+                0
+            } else if v == b"1" {
+                EOPNOTSUPP
+            } else {
+                EINVAL
+            }
+        }
+        _ => EINVAL,
+    }
+}
+
+/// mkdir under a cgroup2 mount: create a child group. Called from
+/// fs_mkdir once the parent has parsed as a cgroup directory.
+fn cg_mkdir(parent: u8, name: &[u8]) -> u64 {
+    const EACCES: u64 = (-13i64) as u64;
+    const EEXIST: u64 = (-17i64) as u64;
+    const ENOSPC: u64 = (-28i64) as u64;
+    const ENAMETOOLONG: u64 = (-36i64) as u64;
+    let Some(t) = cur_mut() else {
+        return EACCES;
+    };
+    if t.uid != 0 {
+        return EACCES;
+    }
+    if name.is_empty() || name == b"." || name == b".." {
+        return EEXIST;
+    }
+    if name.len() > 32 {
+        return ENAMETOOLONG;
+    }
+    // An interface-file name would be shadowed by the file itself
+    // and unreachable as a directory — fail closed (documented
+    // divergence from upstream, which permits the collision).
+    if CGF_NAMES.contains(&name) {
+        return EEXIST;
+    }
+    if cg_child_named(parent, name).is_some() {
+        return EEXIST;
+    }
+    cg_init_root();
+    let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+    // Slot reuse is safe only when nothing still names the dead
+    // node: a zombie task keeps its cg until reaped, and an open
+    // CgFile fd keeps (node, file) — reusing the slot under either
+    // would silently retarget the zombie's /proc/<pid>/cgroup or
+    // the fd's reads/writes at the new group (upstream kernfs
+    // refcounts the cgroup for both; we approximate by refusing
+    // the reuse while any reference remains, failing closed with
+    // ENOSPC when every slot is dead-but-referenced).
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    let Some(i) = gs.iter().enumerate().position(|(i, g)| {
+        if g.alive {
+            return false;
+        }
+        if tasks.iter().flatten().any(|t| t.cg as usize == i) {
+            return false;
+        }
+        if ofds.iter().flatten().any(|o| {
+            matches!(&o.kind, FdKind::CgFile { node, .. } if *node as usize == i)
+        }) {
+            return false;
+        }
+        true
+    }) else {
+        return ENOSPC;
+    };
+    let mut nm = [0u8; 32];
+    nm[..name.len()].copy_from_slice(name);
+    gs[i] = Cgroup {
+        alive: true,
+        parent,
+        name: nm,
+        nlen: name.len() as u8,
+        subtree: 0,
+        pids_max: u32::MAX,
+        pids_ev_max: 0,
+    };
+    0
+}
+
+/// rmdir under a cgroup2 mount: remove an empty group. EBUSY while
+/// it holds live processes or children; a group with only zombies
+/// is empty upstream and removable here. The hierarchy root and the
+/// caller's namespace root (its mount root) are never removable.
+fn cg_rmdir(node: u8) -> u64 {
+    const EACCES: u64 = (-13i64) as u64;
+    const EBUSY: u64 = (-16i64) as u64;
+    let Some(t) = cur_mut() else {
+        return EACCES;
+    };
+    if t.uid != 0 {
+        return EACCES;
+    }
+    if node == 0 || node == cg_ns_root(t.cgi) {
+        return EBUSY;
+    }
+    if cg_has_children(node) {
+        return EBUSY;
+    }
+    if cg_live_procs(node) > 0 {
+        return EBUSY;
+    }
+    let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+    if let Some(g) = gs.get_mut(node as usize) {
+        g.alive = false;
+    }
+    0
+}
+
+/// Open a cgroupfs interface file: mint the live-render FdKind::CgFile.
+fn cg_open(node: u8, file: u8, mnt: usize) -> Option<FdKind> {
+    Some(FdKind::CgFile {
+        mode: cg_file_mode(file),
+        node,
+        file,
+        mnt,
+    })
+}
+
 /// Namespace kinds for nsfs/setns — indexes into the per-type
 /// tables above, in /proc/<pid>/ns/ listing order is irrelevant;
 /// these are just our internal tags.
@@ -5754,7 +6617,8 @@ const NSK_NET: u8 = 2;
 const NSK_MNT: u8 = 3;
 const NSK_PID: u8 = 4;
 const NSK_USER: u8 = 5;
-const NSK_COUNT: usize = 6;
+const NSK_CGROUP: u8 = 6;
+const NSK_COUNT: usize = 7;
 
 /// The CLONE_NEW* flag each kind answers to — setns's nstype arg,
 /// the Landlock NAMESPACE_USE bitmask, and unshare's checks all
@@ -5766,10 +6630,11 @@ const NS_FLAG: [u64; NSK_COUNT] = [
     0x0002_0000, // MNT
     0x2000_0000, // PID
     0x1000_0000, // USER
+    0x0200_0000, // CGROUP
 ];
 
 /// /proc/<pid>/ns/ leaf names, indexed by NSK_*.
-const NS_NAMES: [&[u8]; NSK_COUNT] = [b"uts", b"ipc", b"net", b"mnt", b"pid", b"user"];
+const NS_NAMES: [&[u8]; NSK_COUNT] = [b"uts", b"ipc", b"net", b"mnt", b"pid", b"user", b"cgroup"];
 
 /// Pin a namespace-table slot for an nsfd — the fd's own ref.
 /// u8::MAX is every table's released-slot sentinel (a zombie
@@ -5786,7 +6651,9 @@ fn nsfd_share(k: u8, i: u8) {
         NSK_NET => nettab_share(i),
         NSK_MNT => mnttab_share(i),
         NSK_USER => usertab_share(i),
-        _ => pidtab_share(i),
+        NSK_PID => pidtab_share(i),
+        NSK_CGROUP => cgstab_share(i),
+        _ => {}
     }
 }
 
@@ -5801,7 +6668,9 @@ fn nsfd_release(k: u8, i: u8) {
         NSK_NET => nettab_release(i),
         NSK_MNT => mnttab_release(i),
         NSK_USER => usertab_release(i),
-        _ => pidtab_release(i),
+        NSK_PID => pidtab_release(i),
+        NSK_CGROUP => cgstab_release(i),
+        _ => {}
     }
 }
 
@@ -5817,7 +6686,9 @@ fn task_ns_slot(t: &Task, k: u8) -> u8 {
         NSK_NET => t.netni,
         NSK_MNT => t.mnti,
         NSK_USER => t.userni,
-        _ => t.pidcni,
+        NSK_PID => t.pidcni,
+        NSK_CGROUP => t.cgi,
+        _ => u8::MAX,
     }
 }
 
@@ -5865,10 +6736,22 @@ fn ns_install(t: &mut Task, k: u8, i: u8) {
             let old = core::mem::replace(&mut t.userni, i);
             usertab_release(old);
         }
-        _ => {
+        NSK_PID => {
             let old = core::mem::replace(&mut t.pidcni, i);
             pidtab_release(old);
         }
+        NSK_CGROUP => {
+            // Membership never moves on a cgroup-ns join — only the
+            // visible root changes (upstream: entering a cgroup ns
+            // re-roots the caller's view at its current cgroup).
+            let old = core::mem::replace(&mut t.cgi, i);
+            cgstab_release(old);
+        }
+        // Callers only ever pass a valid NSK_* (nsfd kinds come from
+        // proc_parse's NS_NAMES position; pidfd setns iterates the
+        // explicit kind list) — anything else is a kernel bug, and
+        // silently moving a slot would hide it. Fail loud in debug.
+        _ => debug_assert!(false, "ns_install: invalid kind"),
     }
 }
 
@@ -7395,6 +8278,12 @@ impl Task {
         usertab_release(i);
     }
 
+    fn release_cgns(&mut self) {
+        let i = self.cgi;
+        self.cgi = CGI_NONE;
+        cgstab_release(i);
+    }
+
     fn release_secfilt(&mut self) {
         let m = self.filtmask;
         self.filtmask = 0;
@@ -7444,6 +8333,7 @@ impl Task {
         self.release_mnt();
         self.release_pidns();
         self.release_user();
+        self.release_cgns();
         aio_release_tgid(self.tgid);
         iop_release_tgid(self.tgid);
         ptrace_release_tracer(self.pid);
@@ -12857,6 +13747,8 @@ fn load(img: &[u8]) -> Option<Task> {
     pidtab_share(pidcni);
     let userni = user_root();
     usertab_share(userni);
+    let cgi = cg_root();
+    cgstab_share(cgi);
     let spawn_mask = crate::smp::online_mask();
     // Spawn placement (run-561): home the newborn on the
     // least-loaded allowed CPU so a spawn burst spreads at birth;
@@ -12881,6 +13773,8 @@ fn load(img: &[u8]) -> Option<Task> {
         pidni,
         pidcni,
         userni,
+        cgi,
+        cg: 0,
         vpid: 0, // spawn() backfills pid/vpid/vppid once the pid exists
         vppid: 0,
         pidns_pending: false,
@@ -16693,7 +17587,7 @@ pub fn sys_syncfs(fd: u64) -> u64 {
 /// Raw fork(2) syscall entry: fork() returns the global pid for
 /// internal consumers; the user-visible report is parent-ns.
 pub fn sys_fork_entry(ctx: &mut UCtx) -> u64 {
-    let g = fork(ctx, false, false, false, false, false, false, false, false);
+    let g = fork(ctx, false, false, false, false, false, false, false, false, false);
     if (g as i64) < 0 {
         return g;
     }
@@ -16738,12 +17632,13 @@ pub fn sys_unshare(flags: u64) -> u64 {
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
     const CLONE_NEWUSER: u64 = 0x1000_0000;
-    // CGROUP 0x0200_0000 and TIME 0x0000_0080 are EINVAL here —
-    // USER is NOT in this mask: unshare(CLONE_NEWUSER) is
-    // implemented (run-608, U1) and unprivileged.
-    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000 | 0x0200_0000;
-    const CLONE_NS_MASK: u64 =
-        CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUSER;
+    const CLONE_NEWCGROUP: u64 = 0x0200_0000;
+    // Bits clone(2) itself refuses (unimplemented NEW* kinds):
+    // 0x40 and 0x00800000 are reserved. USER and CGROUP are NOT
+    // in this mask: both are implemented (run-608 U1, run-614).
+    const CLONE_NEW: u64 = 0x0000_0040 | 0x0080_0000;
+    const CLONE_NS_MASK: u64 = CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS
+        | CLONE_NEWPID | CLONE_NEWUSER | CLONE_NEWCGROUP;
     const KNOWN: u64 = CLONE_FILES
         | CLONE_FS
         | CLONE_SIGHAND
@@ -16790,6 +17685,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
         CLONE_NEWNS,
         CLONE_NEWPID,
         CLONE_NEWUSER,
+        CLONE_NEWCGROUP,
     ] {
         if flags & f != 0 && !ll_ns_allow(t, f) {
             return EPERM_;
@@ -16976,6 +17872,41 @@ pub fn sys_unshare(flags: u64) -> u64 {
     } else {
         None
     };
+    let ncgstab = if flags & CLONE_NEWCGROUP != 0 {
+        // Fresh namespace rooted at the caller's CURRENT cgroup —
+        // the caller itself never migrates (like NEWNS, the new
+        // namespace is a view; membership is unchanged).
+        let Some(n) = cgstab_alloc(t.cg) else {
+            if let Some(x) = nuserni {
+                usertab_release(x);
+            }
+            if let Some(x) = nmnti {
+                mnttab_release(x);
+            }
+            if let Some(x) = nnetni {
+                nettab_release(x);
+            }
+            if let Some(x) = nipci {
+                ipctab_release(x);
+            }
+            if let Some(x) = nutsi {
+                utstab_release(x);
+            }
+            if let Some(x) = nsigh {
+                sigtab_release(x);
+            }
+            if let Some(x) = nfsi {
+                fstab_release(x);
+            }
+            if let Some(x) = nfdi {
+                fdtab_release(x);
+            }
+            return ENOMEM_;
+        };
+        Some(n)
+    } else {
+        None
+    };
     if let Some(n) = nfdi {
         let old = core::mem::replace(&mut t.fdi, n);
         fdtab_release(old);
@@ -17010,6 +17941,10 @@ pub fn sys_unshare(flags: u64) -> u64 {
         let old = core::mem::replace(&mut t.userni, n);
         usertab_release(old);
     }
+    if let Some(n) = ncgstab {
+        let old = core::mem::replace(&mut t.cgi, n);
+        cgstab_release(old);
+    }
     if flags & CLONE_NEWPID != 0 {
         t.pidns_pending = true;
     }
@@ -17021,7 +17956,7 @@ pub fn sys_unshare(flags: u64) -> u64 {
 /// EBADF → flag/type EINVAL → prepare → per-kind ptrace +
 /// Landlock namespace_install + CAP_SYS_ADMIN validation →
 /// commit. All-or-nothing: every requested kind validates before
-/// any slot moves. Flat-model divergences: no userns/cgroup/time
+/// any slot moves. Flat-model divergences: no userns/time
 /// kinds (their flag bits EINVAL), and the mount-ns join keeps our
 /// per-task mnti rather than upstream's shared nsproxy switch.
 pub fn sys_setns(fd: u64, flags: u64) -> u64 {
@@ -17029,7 +17964,7 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
     const ESRCH: u64 = (-3i64) as u64;
-    const KNOWN: u64 = NS_FLAG[0] | NS_FLAG[1] | NS_FLAG[2] | NS_FLAG[3] | NS_FLAG[4] | NS_FLAG[5];
+    const KNOWN: u64 = NS_FLAG[0] | NS_FLAG[1] | NS_FLAG[2] | NS_FLAG[3] | NS_FLAG[4] | NS_FLAG[5] | NS_FLAG[6];
     let Some(t) = cur_mut() else { return EINVAL };
     // Resolve the descriptor's payload — EBADF for a dead fd,
     // EINVAL for a live fd that isn't an ns handle (upstream's
@@ -17052,7 +17987,7 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
             }
             FdKind::Pidfd(p) => {
                 // check_setns_flags: a nonzero subset of the kinds
-                // we implement — userns/cgroup/time bits EINVAL.
+                // we implement — userns/time bits EINVAL.
                 if flags == 0 || flags & !KNOWN != 0 {
                     return EINVAL;
                 }
@@ -17070,8 +18005,8 @@ pub fn sys_setns(fd: u64, flags: u64) -> u64 {
                     return ESRCH;
                 };
                 // Snapshot the target's CURRENT slots in upstream's
-                // validate order: mnt, uts, ipc, pid, net, user.
-                for &k in &[NSK_MNT, NSK_UTS, NSK_IPC, NSK_PID, NSK_NET, NSK_USER] {
+                // validate order: mnt, uts, ipc, pid, net, user, cgroup.
+                for &k in &[NSK_MNT, NSK_UTS, NSK_IPC, NSK_PID, NSK_NET, NSK_USER, NSK_CGROUP] {
                     if flags & NS_FLAG[k as usize] == 0 {
                         continue;
                     }
@@ -22158,6 +23093,16 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 FdKind::Mount(_) | FdKind::FsCtx(_) => 0u64,
                 FdKind::File(d) => d.len().saturating_sub(o.pos) as u64,
                 FdKind::Proc { len, .. } => len.saturating_sub(o.pos) as u64,
+                // cgroupfs interface files render on read, kernfs-
+                // style: FIONREAD is the rendered length past the
+                // current position (same render the read path does).
+                FdKind::CgFile { node, file, .. } => {
+                    let (node, file) = (*node, *file);
+                    let mut tmp = [0u8; 4096];
+                    let mut s = klib::seqbuf::SeqBuf::new(&mut tmp);
+                    cg_fill(node, file, &mut s);
+                    s.used().saturating_sub(o.pos) as u64
+                },
                 // mem is a VA window, not a stream — no readable
                 // count exists to report; kmsg likewise (the shared
                 // cursor's pending bytes aren't this fd's to size).
@@ -23194,6 +24139,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
     const CLONE_NEWNS: u64 = 0x0002_0000;
     const CLONE_NEWPID: u64 = 0x2000_0000;
     const CLONE_NEWUSER: u64 = 0x1000_0000;
+    const CLONE_NEWCGROUP: u64 = 0x0200_0000;
     const KNOWN: u64 = SIGMASK
         | CLONE_FILES
         | CLONE_SIGHAND
@@ -23208,6 +24154,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
         | CLONE_NEWNS
         | CLONE_NEWPID
         | CLONE_NEWUSER
+        | CLONE_NEWCGROUP
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID;
@@ -23259,7 +24206,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
     // CLONE_NEWUSER is the exception to the CAP_SYS_ADMIN gate:
     // unprivileged creation is the point (R1), gated instead by
     // R12 (euid AND egid mapped in the caller's userns).
-    if flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID) != 0
+    if flags & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWCGROUP) != 0
         && !cur_mut().is_some_and(|t| t.uid == 0 && ll_cap_allow(t, CAP_SYS_ADMIN))
     {
         return (-1i64) as u64; // EPERM — CAP_SYS_ADMIN required
@@ -23275,7 +24222,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
     // sys_unshare; clone3 funnels through here too.
     let ns_flags = flags
         & (CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID
-            | CLONE_NEWUSER);
+            | CLONE_NEWUSER | CLONE_NEWCGROUP);
     if ns_flags != 0
         && cur_mut().is_some_and(|t| {
             [
@@ -23285,6 +24232,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
                 CLONE_NEWNS,
                 CLONE_NEWPID,
                 CLONE_NEWUSER,
+                CLONE_NEWCGROUP,
             ]
             .iter()
             .any(|f| ns_flags & f != 0 && !ll_ns_allow(t, *f))
@@ -23312,6 +24260,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             flags & CLONE_NEWNS != 0,
             flags & CLONE_NEWPID != 0,
             flags & CLONE_NEWUSER != 0,
+            flags & CLONE_NEWCGROUP != 0,
         )
     } else {
         fork(
@@ -23324,6 +24273,7 @@ fn sys_clone_g(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, tls
             flags & CLONE_NEWNS != 0,
             flags & CLONE_NEWPID != 0,
             flags & CLONE_NEWUSER != 0,
+            flags & CLONE_NEWCGROUP != 0,
         )
     };
     if (child as i64) < 0 {
@@ -23425,7 +24375,7 @@ pub fn sys_clone(ctx: &mut UCtx, flags: u64, stack: u64, ptid: u64, ctid: u64, t
 pub fn sys_vfork(ctx: &mut UCtx) -> u64 {
     let child = clone_vm(
         ctx, ctx.rsp, 0, false, false, false, false, false, false, false, false, false, false,
-        false,
+        false, false,
     );
     if (child as i64) < 0 {
         return child;
@@ -23498,6 +24448,7 @@ pub fn sys_clone3(ctx: &mut UCtx, cl: u64, size: u64) -> u64 {
         | 0x0002_0000 // CLONE_NEWNS
         | 0x2000_0000 // CLONE_NEWPID
         | 0x1000_0000 // CLONE_NEWUSER
+        | 0x0200_0000 // CLONE_NEWCGROUP (run-614)
         | PARENT_SETTID
         | CHILD_CLEARTID
         | CHILD_SETTID
@@ -24110,6 +25061,16 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         // length is the honest size of this snapshot. `mode` is
         // the proc inode's own st_mode captured at open.
         FdKind::Proc { buf, len, mode, .. } => (*mode as u64, *len as u64, buf / 4096),
+        // cgroupfs interface files stat as kernfs regulars: size 0
+        // (they render on read), mode from the open; the inode is
+        // synthetic (0xC600_0000 | node<<8 | (file+1)), shared with
+        // fill_stat so stat and fstat agree on one file. The +1
+        // keeps files off the dir ino (file slot 0).
+        FdKind::CgFile { mode, node, file, .. } => (
+            *mode as u64,
+            0,
+            0xC600_0000u64 | ((*node as u64) << 8) | ((*file as u64) + 1),
+        ),
         // /proc/<pid>/mem stats 0600 like Linux — owner-only even in
         // the metadata, size 0 (the window is unbounded).
         FdKind::ProcMem(_) => (0o100600, 0, 0),
@@ -25282,12 +26243,18 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
     if !dir_exists(p) {
         return ENOENT_;
     }
+    // Unknown fstype answers ENODEV before the mount-point check:
+    // Linux resolves the filesystem type first (do_new_mount's
+    // get_fs_type), so a bogus type on an already-mounted target
+    // is ENODEV, not EBUSY (cgtest's bad-fstype probe).
+    let is_ramfs = fstype == b"ramfs";
+    // cgroup2 (run-614) mounts alongside tmpfs/ramfs: the unified
+    // hierarchy's fstype, magic 0x63677270 ("cgrp").
+    if fstype != b"tmpfs" && !is_ramfs && fstype != b"cgroup2" {
+        return ENODEV_; // unknown fstype to the mounter
+    }
     if mount_exact(p).is_some() {
         return EBUSY_;
-    }
-    let is_ramfs = fstype == b"ramfs";
-    if fstype != b"tmpfs" && !is_ramfs {
-        return ENODEV_; // unknown fstype to the mounter
     }
     // Parse the option string before minting anything: a bad
     // tmpfs option fails the mount (EINVAL), like Linux.
@@ -25542,6 +26509,7 @@ pub fn sys_statmount(req: u64, buf: u64, bufsize: u64, flags: u64) -> u64 {
         let magic: u64 = match &m.fstype[..m.fnlen as usize] {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
+            b"cgroup2" => 0x63677270,
             _ => 0x8584_58f6,
         };
         w64(24, magic);
@@ -25971,7 +26939,9 @@ fn ns_slot_live(k: u8, i: usize) -> bool {
         NSK_NET => unsafe { (*core::ptr::addr_of!(NETTABS))[i].users != 0 },
         NSK_MNT => unsafe { (*core::ptr::addr_of!(MNTTABS))[i].users != 0 },
         NSK_USER => unsafe { (*core::ptr::addr_of!(USERTABS))[i].users != 0 },
-        _ => unsafe { (*core::ptr::addr_of!(PIDTABS))[i].users != 0 },
+        NSK_PID => unsafe { (*core::ptr::addr_of!(PIDTABS))[i].users != 0 },
+        NSK_CGROUP => unsafe { (*core::ptr::addr_of!(CGTABS))[i].users != 0 },
+        _ => false,
     }
 }
 
@@ -26007,14 +26977,15 @@ pub fn sys_listns(req: u64, ids: u64, nr: u64, flags: u64) -> u64 {
         return EINVAL_;
     }
     // (kind, enum ns_type bit) — MNT 1<<17, UTS 1<<26, IPC 1<<27,
-    // PID 1<<29, NET 1<<30, USER 1<<25. CGROUP/TIME can't exist here.
+    // PID 1<<29, NET 1<<30, USER 1<<28, CGROUP 1<<25. TIME can't exist here.
     const KINDS: [(u8, u32); NSK_COUNT] = [
         (NSK_UTS, 1 << 26),
         (NSK_IPC, 1 << 27),
         (NSK_NET, 1 << 30),
         (NSK_MNT, 1 << 17),
         (NSK_PID, 1 << 29),
-        (NSK_USER, 1 << 25),
+        (NSK_USER, 1 << 28),
+        (NSK_CGROUP, 1 << 25),
     ];
     // user_ns_id: 0 lists everything, LISTNS_CURRENT_USER(-1) the
     // caller's userns — init here, which owns every slot. Any other
@@ -26703,7 +27674,7 @@ static mut FSCS: [Option<FsCtx>; MAX_FSCS] = [const { None }; 8];
 
 /// fsopen(430): CAP_SYS_ADMIN (an fs_context can create mounts);
 /// flags = FSOPEN_CLOEXEC only; fstype must be one the mounter
-/// knows (tmpfs/ramfs — same ENODEV rule as mount(2)).
+/// knows (tmpfs/ramfs/cgroup2 — same ENODEV rule as mount(2)).
 pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;
     const ENODEV_: u64 = (-19i64) as u64;
@@ -26718,7 +27689,7 @@ pub fn sys_fsopen(name: &[u8], flags: u64) -> u64 {
     if t.uid != 0 || !ll_cap_allow(t, CAP_SYS_ADMIN) {
         return (-1i64) as u64; // CAP_SYS_ADMIN
     }
-    if name != b"tmpfs" && name != b"ramfs" {
+    if name != b"tmpfs" && name != b"ramfs" && name != b"cgroup2" {
         return ENODEV_;
     }
     let fscs = unsafe { &mut *core::ptr::addr_of_mut!(FSCS) };
@@ -28363,6 +29334,14 @@ pub fn fs_mkdir(dfd: u64, path: &[u8], mode: u64) -> u64 {
             return if is_file(par) { ENOTDIR_ } else { ENOENT };
         }
     }
+    // cgroupfs mkdir (run-614): the parent parses as a cgroup
+    // directory and the leaf is the new group name — bypass the
+    // VDIR/Landlock/wx checks (cg_mkdir carries its own uid gate).
+    if let Some(pi) = p.iter().rposition(|&c| c == b'/') {
+        if let Some(CgEnt::Dir(par_node)) = cg_parse(&p[..pi]) {
+            return cg_mkdir(par_node, &p[pi + 1..]);
+        }
+    }
     let e = ll_fs_check(p, 1u64 << 7); // MAKE_DIR
     if e != 0 {
         return e;
@@ -28451,6 +29430,11 @@ pub fn fs_rmdir(dfd: u64, path: &[u8]) -> u64 {
     }
     if mount_ro(p) {
         return EROFS_;
+    }
+    // cgroupfs rmdir (run-614): bypass the VDIR/Landlock checks
+    // (cg_rmdir carries its own uid gate and EBUSY rules).
+    if let Some(CgEnt::Dir(node)) = cg_parse(p) {
+        return cg_rmdir(node);
     }
     let mut pre = [0u8; 256];
     pre[..p.len()].copy_from_slice(p);
@@ -28982,6 +29966,7 @@ fn fill_statfs(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,     // PROC_SUPER_MAGIC
             b"tmpfs" => 0x1021994, // TMPFS_MAGIC
             b"ramfs" => 0x8584_58f6, // RAMFS_MAGIC
+            b"cgroup2" => 0x63677270, // CGROUP2_SUPER_MAGIC ("cgrp")
             _ => 0x8584_58f6,      // RAMFS_MAGIC (rustux, devtmpfs)
         };
         // ST_* = MS_* for the low bits; RELATIME reports via opts,
@@ -28991,8 +29976,8 @@ fn fill_statfs(buf: u64, mi: usize) {
         w(1, 4096);
         w(8, 255);
         w(10, st);
-        if magic == 0x9fa0 {
-            return; // procfs has no storage accounting
+        if magic == 0x9fa0 || magic == 0x63677270 {
+            return; // procfs/cgroupfs have no storage accounting
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
         w(2, blocks);
@@ -29020,6 +30005,7 @@ fn fill_statfs32(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
             b"ramfs" => 0x8584_58f6,
+            b"cgroup2" => 0x63677270,
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -29028,8 +30014,8 @@ fn fill_statfs32(buf: u64, mi: usize) {
         w(9, 255); // namelen@36
         w(10, 4096); // frsize@40
         w(11, st); // flags@44
-        if magic == 0x9fa0 {
-            return;
+        if magic == 0x9fa0 || magic == 0x63677270 {
+            return; // procfs/cgroupfs have no storage accounting
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
         w(2, blocks as u32);
@@ -29058,6 +30044,7 @@ fn fill_statfs64(buf: u64, mi: usize) {
             b"proc" => 0x9fa0,
             b"tmpfs" => 0x1021994,
             b"ramfs" => 0x8584_58f6,
+            b"cgroup2" => 0x63677270,
             _ => 0x8584_58f6,
         };
         let st = (m.flags as u32) & (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x400 | 0x800);
@@ -29066,8 +30053,8 @@ fn fill_statfs64(buf: u64, mi: usize) {
         w32(14, 255); // namelen@56
         w32(15, 4096); // frsize@60
         w32(16, st); // flags@64
-        if magic == 0x9fa0 {
-            return;
+        if magic == 0x9fa0 || magic == 0x63677270 {
+            return; // procfs/cgroupfs have no storage accounting
         }
         let (blocks, bfree, files, ffree) = statfs_counts(mi);
         w64(1, blocks); // blocks@8
@@ -32353,6 +33340,11 @@ pub fn nt_thread_create(
             usertab_share(p.userni);
             p.userni
         },
+        cgi: {
+            cgstab_share(p.cgi);
+            p.cgi
+        },
+        cg: p.cg,
         vpid: if p.pidni == 0 {
             0
         } else {
@@ -34279,6 +35271,31 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             o.pos += n;
             n as u64
         }
+        FdKind::CgFile { node, file, .. } => {
+            // Live re-render, kernfs-style: each read renders the
+            // current value into a stack buffer (tasks migrate and
+            // counters move between reads — a snapshot would lie).
+            if o.accmode == 1 {
+                return EBADF; // O_WRONLY
+            }
+            let (node, file) = (*node, *file);
+            let mut tmp = [0u8; 4096];
+            let mut s = klib::seqbuf::SeqBuf::new(&mut tmp);
+            cg_fill(node, file, &mut s);
+            let dlen = s.used();
+            let avail = dlen.saturating_sub(o.pos);
+            let n = core::cmp::min(len as usize, avail);
+            if n == 0 {
+                return 0;
+            }
+            if !range_ok_w(buf, n as u64) {
+                return EFAULT;
+            }
+            // SAFETY: user-window proof as above; tmp is stack-local.
+            unsafe { core::ptr::copy_nonoverlapping(tmp.as_ptr().add(o.pos), buf as *mut u8, n) };
+            o.pos += n;
+            n as u64
+        }
         FdKind::Ram(i) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -34507,6 +35524,42 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             return proc_sys_apply(o, kbuf, name, buf, len, true);
         }
         return EBADF;
+    }
+    if let FdKind::CgFile { node, file, mnt, .. } = &o.kind {
+        // cgroupfs write: O_RDONLY answers EBADF; a read-only
+        // mount answers EROFS (re-checked here — a remount after
+        // open still vetoes, like upstream); the value parses as
+        // one whole write. Success reports the full byte count.
+        if o.accmode == 0 {
+            return EBADF; // O_RDONLY
+        }
+        let (node, file, mnt) = (*node, *file, *mnt);
+        if len as usize > 4096 {
+            return (-22i64) as u64; // EINVAL — kernfs PAGE_SIZE cap
+        }
+        if len > 0 && !range_ok(buf, len) {
+            return EFAULT;
+        }
+        let ro = unsafe { &*core::ptr::addr_of!(MOUNTS) }
+            .get(mnt)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|m| &m.fstype[..m.fnlen as usize] == b"cgroup2" && m.flags & 1 != 0);
+        if ro {
+            return (-30i64) as u64; // EROFS
+        }
+        let mut pay = [0u8; 4096];
+        if len > 0 {
+            // SAFETY: buf validated readable for len bytes above.
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf as *const u8, pay.as_mut_ptr(), len as usize);
+            }
+        }
+        let r = cg_write(node, file, &pay[..len as usize]);
+        if r != 0 {
+            return r;
+        }
+        o.pos += len as usize;
+        return len;
     }
     if let FdKind::Tcp(i) = &o.kind {
         return tcp_send(*i, buf, len, false);
@@ -35257,7 +36310,13 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
     if !is_file(path) && dir_exists(path) {
         // Any directory — root, VDIRS, implicit prefix, virtual proc.
         st[2] = 2; // st_nlink
-        if let Some(i) = vdir_find(path) {
+        if let Some(CgEnt::Dir(node)) = cg_parse(path) {
+            // cgroupfs dirs: S_IFDIR | 0555, synthetic ino
+            // 0xC600_0000 | node<<8 (the file slot is 0 for dirs,
+            // files use file+1 — see ofd_stat_shape).
+            st[1] = 0xC600_0000u64 | ((node as u64) << 8);
+            st[3] = 0o40555;
+        } else if let Some(i) = vdir_find(path) {
             // An explicit mkdir'd dir reports its stored metadata.
             let ds = unsafe { &*core::ptr::addr_of!(VDIRS) };
             let Some(d) = ds[i].as_ref() else {
@@ -35418,6 +36477,14 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
                 0o100444
             };
         }
+    } else if let Some(CgEnt::File(node, file)) = cg_parse(path) {
+        // cgroupfs interface file: kernfs regular, size 0 (renders
+        // on read), mode per file, ino 0xC600_0000 | node<<8 |
+        // (file+1) — the +1 keeps files off the dir ino (file slot
+        // 0), matching ofd_stat_shape so stat/fstat agree.
+        st[1] = 0xC600_0000u64 | ((node as u64) << 8) | ((file as u64) + 1);
+        st[2] = 1;
+        st[3] = 0o100000 | cg_file_mode(file) as u64;
     } else {
         let Some(arc) = (unsafe { *core::ptr::addr_of!(INITRD) }) else {
             return Err(ENOENT);
@@ -36716,6 +37783,10 @@ fn is_file(p: &[u8]) -> bool {
     if vfile_find(p).is_some() || fs_lookup(p).is_some() {
         return true;
     }
+    // A cgroupfs interface file is a file; its directory is not.
+    if matches!(cg_parse(p), Some(CgEnt::File(..))) {
+        return true;
+    }
     // Every proc ent is openable except the synthetic subdirs —
     // fd links stat/open their target, so they count as files.
     !matches!(
@@ -36750,6 +37821,11 @@ pub fn fs_is_archive(path: &[u8]) -> bool {
 /// entry deeper under `p/` makes p an implicit dir.
 fn dir_exists(p: &[u8]) -> bool {
     if p.is_empty() || vdir_find(p).is_some() {
+        return true;
+    }
+    // A cgroupfs directory (mount root or any child group) exists
+    // when it parses under a cgroup2 mount in the caller's view.
+    if matches!(cg_parse(p), Some(CgEnt::Dir(_))) {
         return true;
     }
     if p == b"proc"
@@ -36826,7 +37902,7 @@ fn dir_exists(p: &[u8]) -> bool {
 /// Leaf entries a per-task dir exports. "exe"/"cwd"/"root" aren't
 /// rendered text — they resolve like symlinks; "fd"/"fdinfo" are
 /// directories of the task's live fd table.
-const PROC_TFILES: [&[u8]; 20] = [
+const PROC_TFILES: [&[u8]; 21] = [
     b"stat",
     b"status",
     b"comm",
@@ -36844,12 +37920,13 @@ const PROC_TFILES: [&[u8]; 20] = [
     b"mem",
     b"ns",
     b"mountinfo",
+    b"cgroup",
     b"uid_map",
     b"gid_map",
     b"setgroups",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 19] = [
+const PROC_GFILES: [&[u8]; 20] = [
     b"uptime",
     b"meminfo",
     b"loadavg",
@@ -36869,6 +37946,7 @@ const PROC_GFILES: [&[u8]; 19] = [
     b"keys",
     b"devices",
     b"iomem",
+    b"cgroups",
 ];
 
 /// What a canonical "proc/..." path names — global file by PROC_GFILES
@@ -38456,6 +39534,21 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     );
                 }
             }
+            b"cgroups" => {
+                // /proc/cgroups — the unified hierarchy only: one
+                // row per subsystem known here, num_cgroups is the
+                // live group count for all of them. Only pids is
+                // enabled (run-614); cpu/memory/cpuset/io are
+                // known-but-unavailable (plan C3).
+                let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+                let ncg = gs.iter().filter(|g| g.alive).count() as u64;
+                s.puts(b"#subsys_name\thierarchy\tnum_cgroups\tenabled\n");
+                s.printf(b"pids\t0\t%u\t1\n", &[Arg::U(ncg)]);
+                s.printf(b"cpu\t0\t%u\t0\n", &[Arg::U(ncg)]);
+                s.printf(b"memory\t0\t%u\t0\n", &[Arg::U(ncg)]);
+                s.printf(b"cpuset\t0\t%u\t0\n", &[Arg::U(ncg)]);
+                s.printf(b"io\t0\t%u\t0\n", &[Arg::U(ncg)]);
+            }
             _ => {}
         },
         ProcEnt::NetFile(name) => match name {
@@ -39817,6 +40910,21 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         s.puts(if f & 1 != 0 { b" ro\n" } else { b" rw\n" });
                     }
                 }
+                b"cgroup" => {
+                    // /proc/<pid>/cgroup — the unified hierarchy:
+                    // "0::<path>\n", the path relative to the
+                    // READER's cgroup-namespace root ("/" when the
+                    // target sits outside it). No " (deleted)"
+                    // suffix: a removed group keeps its name for
+                    // zombies (documented divergence, run-614).
+                    let reader_cgi = cur_mut().map(|c| c.cgi).unwrap_or(CGI_NONE);
+                    let root = cg_ns_root(reader_cgi);
+                    let mut pb = [0u8; 128];
+                    let n = cg_ns_path(t.cg, root, &mut pb);
+                    s.puts(b"0::");
+                    s.putmem(&pb[..n]);
+                    s.putc(b'\n');
+                }
                 _ => {}
             }
         }
@@ -40416,8 +41524,9 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
             Some(fd_link_name(&o.kind, out))
         }
         ProcEnt::Ns(slot, k) => {
-            // ns:<type>:[<ino>] — upstream's nsfs link text; the
-            // ino packs kind+slot like ofd_stat_shape's.
+            // <type>:[<ino>] — upstream's nsfs link text (no "ns:"
+            // prefix: /proc/self/ns/cgroup reads "cgroup:[ino]");
+            // the ino packs kind+slot like ofd_stat_shape's.
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
             let t = tasks.get(slot)?.as_ref()?;
             let i = task_ns_slot(t, k);
@@ -40425,7 +41534,6 @@ fn proc_link_target(path: &[u8], out: &mut [u8]) -> Option<usize> {
                 return None;
             }
             let mut s = klib::seqbuf::SeqBuf::new(out);
-            s.puts(b"ns:");
             s.putmem(NS_NAMES[k as usize]);
             s.puts(b":[");
             s.printf(b"%d", &[klib::fmt::Arg::U(((k as u64) << 32) | i as u64)]);
@@ -40558,6 +41666,22 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         }
         FdKind::Proc { .. } | FdKind::Kmsg => {
             s.puts(b"anon_inode:[proc]");
+        }
+        FdKind::CgFile { node, file, mnt, .. } => {
+            // kernfs link: /<mount>/<group-path>/<file> — the
+            // mount path comes from the stored MOUNTS slot.
+            let mnt_path = unsafe { &*core::ptr::addr_of!(MOUNTS) }
+                .get(*mnt)
+                .and_then(|s| s.as_ref())
+                .map(|m| &m.path[..m.n as usize])
+                .unwrap_or(b"sys/fs/cgroup");
+            s.putc(b'/');
+            s.putmem(mnt_path);
+            let mut pb = [0u8; 128];
+            let n = cg_abs_path(*node, &mut pb);
+            s.putmem(&pb[..n]);
+            s.putc(b'/');
+            s.putmem(CGF_NAMES[*file as usize]);
         }
     }
     s.used()
@@ -42053,6 +43177,10 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             // answers EACCES on Linux, not EOPNOTSUPP.
             return (-13i64) as u64; // EACCES
         }
+        if matches!(cg_parse(path), Some(CgEnt::Dir(_))) {
+            // cgroupfs has no unnamed inodes — EOPNOTSUPP.
+            return (-95i64) as u64;
+        }
         if mount_ro(path) {
             return EROFS;
         }
@@ -42544,6 +43672,25 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
             return (-12i64) as u64; // ENOMEM — the frame alloc failed
         };
         kind
+    } else if let Some(CgEnt::File(node, file)) = cg_parse(path) {
+        // cgroupfs interface files (run-614): directories fall
+        // through to the dir_exists arm below (dir_exists is true
+        // for them via the cg hook); files mint here with their
+        // kernfs mode — 0444 files refuse any write accmode, 0644
+        // files refuse writes from non-root (root-owned DAC).
+        if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+            return EEXIST;
+        }
+        if flags & O_DIRECTORY != 0 {
+            return ENOTDIR;
+        }
+        if acc != 0 && (!cg_file_writable(file) || t.uid != 0) {
+            return (-13i64) as u64; // EACCES
+        }
+        let Some(kind) = cg_open(node, file, mount_i(path).unwrap_or(0)) else {
+            return (-12i64) as u64; // ENOMEM — the frame alloc failed
+        };
+        kind
     } else if dir_exists(path) {
         // Cross-uid /proc DAC: /proc/<pid>/{fd,fdinfo} are the
         // owner-only enumeration class — Linux carries them 0500,
@@ -42571,6 +43718,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         // it even though its pid dirs read as directories.
         if path.starts_with(b"proc/") {
             return EROFS;
+        }
+        // cgroupfs takes no regular files either — groups come from
+        // mkdir, interface files are kernel-owned.
+        if let Some(pi) = path.iter().rposition(|&c| c == b'/') {
+            if matches!(cg_parse(&path[..pi]), Some(CgEnt::Dir(_))) {
+                return EROFS;
+            }
         }
         // The parent must be a real directory; a file in a path
         // component is ENOTDIR like Linux.
@@ -47433,8 +48587,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
                 0
             }
         }
-        // File, dir and proc reads never block (EOF reads return 0).
-        FdKind::File(_) | FdKind::Dir(_) | FdKind::Proc { .. } => POLLIN,
+        // File, dir, proc and cgroupfs reads never block (EOF reads
+        // return 0; cgroup files render synchronously on read).
+        FdKind::File(_) | FdKind::Dir(_) | FdKind::Proc { .. } | FdKind::CgFile { .. } => POLLIN,
         // A RAM file is a regular file: reads never block at EOF and
         // writes never block — Linux polls both ready always.
         FdKind::Ram(_) => POLLIN | POLLOUT,
@@ -66086,6 +67241,31 @@ fn dir_child<'a>(dir: &[u8], name: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// Push name's first component under dir into the dedup'd list.
+/// Stage "dpath/name" into a 160-byte scratch for getdents —
+/// returns the used length (truncates rather than overflowing).
+fn cg_dent_path(dpath: &[u8], name: &[u8], out: &mut [u8; 160]) -> usize {
+    let mut m = 0usize;
+    for &c in dpath {
+        if m >= out.len() {
+            break;
+        }
+        out[m] = c;
+        m += 1;
+    }
+    if m < out.len() {
+        out[m] = b'/';
+        m += 1;
+    }
+    for &c in name {
+        if m >= out.len() {
+            break;
+        }
+        out[m] = c;
+        m += 1;
+    }
+    m
+}
+
 fn dir_add<'a>(dir: &[u8], names: &mut [Option<&'a [u8]>; 384], n: &mut usize, name: &'a [u8]) {
     if let Some(comp) = dir_child(dir, name) {
         if *n < names.len() && !names[..*n].iter().flatten().any(|e| *e == comp) {
@@ -66466,6 +67646,37 @@ pub fn fd_getdents(fd: u64, buf: u64, count: u64, fmt: u8) -> u64 {
                     }
                 }
             }
+        }
+    }
+    // cgroupfs enumeration (run-614): a cgroup directory lists its
+    // child groups and its visible interface files. Full paths are
+    // staged in a static scratch first (names[] borrows must
+    // outlive the pass, like PROC_PIDBUF above — staging and
+    // dir_add are separate loops so the mutable staging borrow
+    // never overlaps a names[] borrow); dir_add extracts the first
+    // component under dpath.
+    if let Some(CgEnt::Dir(node)) = cg_parse(dpath) {
+        static mut CG_DENTBUF: [[u8; 160]; 80] = [[0; 160]; 80];
+        let dentbuf = unsafe { &mut *core::ptr::addr_of_mut!(CG_DENTBUF) };
+        let mut staged: [usize; 80] = [0; 80];
+        let mut ns = 0usize;
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        for g in gs.iter() {
+            if !g.alive || g.parent != node || ns >= dentbuf.len() {
+                continue;
+            }
+            staged[ns] = cg_dent_path(dpath, &g.name[..g.nlen as usize], &mut dentbuf[ns]);
+            ns += 1;
+        }
+        for f in 0..CGF_NAMES.len() as u8 {
+            if !cg_file_visible(node, f) || ns >= dentbuf.len() {
+                continue;
+            }
+            staged[ns] = cg_dent_path(dpath, CGF_NAMES[f as usize], &mut dentbuf[ns]);
+            ns += 1;
+        }
+        for (i, m) in staged[..ns].iter().enumerate() {
+            dir_add(dpath, &mut names, &mut n, &dentbuf[i][..*m]);
         }
     }
     if let Some(arc) = unsafe { *core::ptr::addr_of!(INITRD) } {
@@ -69508,6 +70719,46 @@ fn fork_sweep_dead(wpid: u64) {
 /// OFDs (shared offsets — the Linux semantic), and a ctx equal to
 /// the parent's except rax=0. Parent's rax gets the child pid.
 #[allow(clippy::too_many_arguments)]
+/// Fork/clone gate for the pids controller (run-614): walk the
+/// would-be child's cgroup up to the root; any ancestor whose
+/// pids_max is finite and already reached refuses the birth with
+/// EAGAIN (upstream pids_can_fork) and bumps pids.events "max" on
+/// the child's cgroup and every ancestor — upstream counts the
+/// failure in every subtree containing it (without the
+/// pids_localevents mount option). Migration (cgroup.procs writes)
+/// is NOT gated: organisational operations may push pids.current
+/// past pids.max, only fork/clone may not. Returns the blocking
+/// ancestor's node, or None.
+fn cg_fork_check(child_cg: u8) -> Option<u8> {
+    cg_init_root();
+    let mut cur = child_cg;
+    let mut blocked: Option<u8> = None;
+    loop {
+        let gs = unsafe { &*core::ptr::addr_of!(CGROUPS) };
+        let Some(g) = gs.get(cur as usize) else {
+            break;
+        };
+        if g.pids_max != u32::MAX && cg_subtree_procs(cur) >= g.pids_max as u64 {
+            blocked = Some(cur);
+            break;
+        }
+        if g.parent == CG_NONE {
+            break;
+        }
+        cur = g.parent;
+    }
+    if let Some(b) = blocked {
+        // Upstream (pids_can_fork) attributes the refusal to the
+        // ONE cgroup whose limit tripped — the closest to the
+        // child — not to every ancestor.
+        let gs = unsafe { &mut *core::ptr::addr_of_mut!(CGROUPS) };
+        if let Some(g) = gs.get_mut(b as usize) {
+            g.pids_ev_max += 1;
+        }
+    }
+    blocked
+}
+
 pub fn fork(
     ctx: &mut UCtx,
     files: bool,
@@ -69518,6 +70769,7 @@ pub fn fork(
     newns: bool,
     newpid: bool,
     newuser: bool,
+    newcgroup: bool,
 ) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
@@ -69541,6 +70793,12 @@ pub fn fork(
         Ok(r) => r,
         Err(e) => return e,
     };
+    // pids controller: the child is born into the parent's cgroup —
+    // a full ancestor chain refuses the birth with EAGAIN before any
+    // table/frame is allocated, so there is nothing to unwind.
+    if cg_fork_check(p.cg).is_some() {
+        return EAGAIN;
+    }
     // CLONE_FILES shares the parent's table (users++); otherwise a
     // private copy with each named OFD ref bumped (fdtab_dup).
     // Dispositions always copy at fork (SIGHAND needs VM).
@@ -69644,6 +70902,27 @@ pub fn fork(
         sigtab_release(csigh);
         return ENOMEM;
     }
+    // CLONE_NEWCGROUP: a fresh namespace rooted at the parent's
+    // CURRENT cgroup — the child is born into that same group, and
+    // the namespace only changes what it SEES as the hierarchy root.
+    let ccgi = if newcgroup {
+        match cgstab_alloc(p.cg) {
+            Some(i) => i,
+            None => {
+                mnttab_release(cmnti);
+                nettab_release(cnetni);
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                return ENOMEM;
+            }
+        }
+    } else {
+        cgstab_share(p.cgi);
+        p.cgi
+    };
     // unshare(CLONE_NEWPID) arming consumable: the next child enters
     // a fresh namespace. Refused flat-nesting inside a non-root ns
     // surfaces as ENOMEM here — sys_clone pre-validates EINVAL.
@@ -69654,6 +70933,7 @@ pub fn fork(
         // The armed pending is consumed either way — leaving it set
         // would make EVERY later fork hit this same refusal.
         p.pidns_pending = false;
+        cgstab_release(ccgi);
         mnttab_release(cmnti);
         nettab_release(cnetni);
         ipctab_release(cipci);
@@ -69674,6 +70954,7 @@ pub fn fork(
         match usertab_alloc_new(p.userni, p.uid) {
             Some(i) => i,
             None => {
+                cgstab_release(ccgi);
                 pidtab_release(cpidni);
                 mnttab_release(cmnti);
                 nettab_release(cnetni);
@@ -69711,6 +70992,7 @@ pub fn fork(
                 // Only the pidns_slot_for ref exists here — the
                 // pidcni field's second share never evaluated.
                 usertab_release(cuserni);
+                cgstab_release(ccgi);
                 pidtab_release(cpidni);
                 mnttab_release(cmnti);
                 nettab_release(cnetni);
@@ -69774,6 +71056,8 @@ pub fn fork(
             cpidni
         },
         userni: cuserni,
+        cgi: ccgi,
+        cg: p.cg,
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,
@@ -70000,6 +71284,7 @@ fn clone_vm(
     newns: bool,
     newpid: bool,
     newuser: bool,
+    newcgroup: bool,
 ) -> u64 {
     const EAGAIN: u64 = (-11i64) as u64;
     const ENOMEM: u64 = (-12i64) as u64;
@@ -70019,6 +71304,10 @@ fn clone_vm(
         Ok(r) => r,
         Err(e) => return e,
     };
+    // pids controller — same pre-allocation EAGAIN as fork().
+    if cg_fork_check(p.cg).is_some() {
+        return EAGAIN;
+    }
     let ks = kstack_alloc();
     if ks == 0 {
         return ENOMEM;
@@ -70155,6 +71444,28 @@ fn clone_vm(
         kstack_kfree(ks);
         return ENOMEM;
     }
+    // CLONE_NEWCGROUP — same fresh-ns-rooted-at-parent's-cgroup shape
+    // as fork(); the failure unwinds the mm/kstack too.
+    let ccgi = if newcgroup {
+        match cgstab_alloc(p.cg) {
+            Some(i) => i,
+            None => {
+                mnttab_release(cmnti);
+                nettab_release(cnetni);
+                ipctab_release(cipci);
+                utstab_release(cutsi);
+                fstab_release(cfsi);
+                fdtab_release(cfdi);
+                sigtab_release(csigh);
+                mm_release(p.pml4);
+                kstack_kfree(ks);
+                return ENOMEM;
+            }
+        }
+    } else {
+        cgstab_share(p.cgi);
+        p.cgi
+    };
     let newpid_eff = (newpid || p.pidns_pending) && !thread;
     // Children join the pid-ns-for-children (pidcni), never the
     // caller's own pidni — setns(pid) moves only pidcni. A
@@ -70168,6 +71479,7 @@ fn clone_vm(
         let Some(c) = pidns_slot_for(p.pidcni, newpid_eff, p.userni) else {
             // Consume the armed pending — same DoS guard as fork().
             p.pidns_pending = false;
+            cgstab_release(ccgi);
             mnttab_release(cmnti);
             nettab_release(cnetni);
             ipctab_release(cipci);
@@ -70193,6 +71505,7 @@ fn clone_vm(
         match usertab_alloc_new(p.userni, p.uid) {
             Some(i) => i,
             None => {
+                cgstab_release(ccgi);
                 pidtab_release(cpidni);
                 pidtab_release(cpidcni);
                 mnttab_release(cmnti);
@@ -70279,6 +71592,8 @@ fn clone_vm(
         pidni: cpidni,
         pidcni: cpidcni,
         userni: cuserni,
+        cgi: ccgi,
+        cg: p.cg,
         vpid: cvpid,
         vppid: cvppid,
         pidns_pending: false,
@@ -71272,8 +72587,8 @@ fn ttou_gate() -> u64 {
 /// name to its index, 2 copies index's name to user buf, 3 is the
 /// count. The registry is the fstypes this kernel can serve:
 /// the seeded ramfs namespace, tmpfs, ramfs (both mountable),
-/// proc, devtmpfs, and ext2 (the disk adapter parses it).
-const SYSFS_FS: [&[u8]; 6] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs"];
+/// proc, devtmpfs, ext2 (the disk adapter parses it), and cgroup2.
+const SYSFS_FS: [&[u8]; 7] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs", b"cgroup2"];
 
 pub fn sys_sysfs(option: u64, a2: u64, a3: u64, name: Option<&[u8]>) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;

@@ -75,8 +75,11 @@ int main(void) {
     check(sys_unshare(CLONE_THREAD) == -1 && errno == EINVAL,
           "unshare CLONE_THREAD -> EINVAL");
     errno = 0;
-    check(sys_unshare(0x02000000 /*CLONE_NEWCGROUP*/) == -1 && errno == EINVAL,
-          "unshare CLONE_NEWCGROUP -> EINVAL");
+    /* CLONE_NEWCGROUP is a real namespace now (run-614, rung C1):
+       unsharing it succeeds and moves the caller into a fresh
+       cgroup ns rooted at its current cgroup. */
+    check(sys_unshare(0x02000000 /*CLONE_NEWCGROUP*/) == 0,
+          "unshare CLONE_NEWCGROUP -> 0");
     errno = 0;
     check(sys_unshare(0x80000000) == -1 && errno == EINVAL,
           "unshare unknown bit -> EINVAL");
