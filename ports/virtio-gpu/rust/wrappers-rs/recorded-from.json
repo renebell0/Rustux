@@ -1,0 +1,15 @@
+{
+  "unit": "wrappers.c",
+  "files": 1,
+  "fingerprint": "496cb025bb4d86cf",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "cases": 222,
+  "cases_hash": "3a92722845d051ca",
+  "generated": 222,
+  "dropped": 0,
+  "inapplicable": 0
+}

@@ -1,6 +1,6 @@
 // kmstest — DRM/KMS modesetting ABI proof for /dev/dri/card0 (rung 31):
 // version/caps, resources, connector/encoder/crtc, addfb/getfb/rmfb,
-// setcrtc accept/reject ladder, no-GEM EOPNOTSUPP, ENOTTY on fb0.
+// setcrtc accept/reject ladder, GEM dumb smoke, ENOTTY on fb0.
 // Uses the real UAPI headers (<drm/drm.h>, <drm/drm_mode.h>) so the
 // ioctl numbers and struct layouts are checked against the system
 // headers, not local copies. check() convention; exit = failures.
@@ -67,8 +67,8 @@ int main(void) {
     // ---- DRM_IOCTL_GET_CAP ------------------------------------------
     struct drm_get_cap cap;
     cap.capability = DRM_CAP_DUMB_BUFFER; cap.value = 99;
-    check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 0,
-          "GET_CAP DUMB_BUFFER 0");
+    check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 1,
+          "GET_CAP DUMB_BUFFER 1");
     cap.capability = DRM_CAP_DUMB_PREFERRED_DEPTH; cap.value = 0;
     check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 32,
           "GET_CAP DUMB_PREFERRED_DEPTH 32");
@@ -325,23 +325,18 @@ int main(void) {
     check(ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set) == 0,
           "SETCRTC re-enable ok");
 
-    // ---- No-GEM ops ------------------------------------------------------
+    // ---- GEM dumb (run-648; full matrix in vgputest) -------------------
     struct drm_mode_create_dumb dumb;
     memset(&dumb, 0, sizeof dumb);
     dumb.width = 64; dumb.height = 64; dumb.bpp = 32;
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) == -1 &&
-          errno == EOPNOTSUPP, "CREATE_DUMB EOPNOTSUPP");
-    struct drm_mode_fb_cmd2 fb2;
-    memset(&fb2, 0, sizeof fb2);
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb2) == -1 &&
-          errno == EOPNOTSUPP, "ADDFB2 EOPNOTSUPP");
-    struct drm_mode_map_dumb map;
-    memset(&map, 0, sizeof map);
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map) == -1 &&
-          errno == EOPNOTSUPP, "MAP_DUMB EOPNOTSUPP");
+    check(ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) == 0 &&
+          dumb.handle != 0 && dumb.pitch == 256 && dumb.size == 16384,
+          "CREATE_DUMB 64x64 ok");
+    struct drm_mode_destroy_dumb destroy;
+    memset(&destroy, 0, sizeof destroy);
+    destroy.handle = dumb.handle;
+    check(ioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy) == 0,
+          "DESTROY_DUMB ok");
 
     // ---- DRM ioctl on the wrong device ----------------------------------
     int fbfd = open("/dev/fb0", O_RDWR);
