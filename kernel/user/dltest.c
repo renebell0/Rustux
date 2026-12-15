@@ -134,7 +134,10 @@ static void sleep_ms(int ms)
 static volatile sig_atomic_t xcpu_seen;
 static void on_xcpu(int sig) { (void)sig; xcpu_seen = 1; }
 
-/* PI boosting section (run-653) threads. Owner + spinners pin
+/* PI boosting section (run-653) threads. Thread exits use
+   syscall(60): glibc _exit is exit_group(231) and zaps the
+   whole thread group (dltest died silently at pi_stop).
+   Owner + spinners pin
    to cpu0; the donor keeps the full mask (DL admission rule),
    admits 50/100/100, then blocks in LOCK_PI on pi_word. */
 volatile unsigned int pi_word;
@@ -150,7 +153,7 @@ int pi_owner_fn(void *x) {
     (void)x;
     pi_pin_cpu0();
     if (syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0) != 0)
-        _exit(1);
+        syscall(60, 1);
     pi_locked = 1;
     while (!pi_release) {
         pi_owner_ctr++;
@@ -159,7 +162,7 @@ int pi_owner_fn(void *x) {
     }
     syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
     pi_owner_done = 1;
-    _exit(0);
+    syscall(60, 0);
 }
 int pi_spinner_fn(void *x) {
     (void)x;
@@ -170,7 +173,7 @@ int pi_spinner_fn(void *x) {
             syscall(24); /* sched_yield */
     }
     __sync_fetch_and_add(&pi_spin_done, 1);
-    _exit(0);
+    syscall(60, 0);
 }
 int pi_donor_fn(void *x) {
     (void)x;
@@ -178,7 +181,7 @@ int pi_donor_fn(void *x) {
     mk_attr(&sa, SCHED_DEADLINE, 0, MS(100), MS(500), MS(500));
     if (set_attr(&sa) != 0) {
         pi_donor_done = 1;
-        _exit(1);
+        syscall(60, 1);
     }
     long r = syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0);
     pi_donor_ok = (r == 0
@@ -187,7 +190,7 @@ int pi_donor_fn(void *x) {
         syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
     set_other();
     pi_donor_done = 1;
-    _exit(0);
+    syscall(60, 0);
 }
 
 int main(void)

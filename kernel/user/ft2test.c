@@ -128,7 +128,7 @@ int pi_thread(void *arg) {
         syscall(SYS_futex, (void *)&piw2, 7, 0, 0, 0, 0);
     }
     pi_done = 1;
-    _exit(0);
+    syscall(60 /* exit: thread only, _exit is exit_group */, 0);
 }
 
 int main(void) {
