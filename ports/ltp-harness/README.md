@@ -1,4 +1,4 @@
-# LTP harness v0 (rung 78)
+# LTP harness (rung 78 v0; run-649 expansion)
 #
 # Diff-test: the same static-PIE `ltptest` binary runs natively on host
 # Linux (golden) and under QEMU Rustux; the two outputs must be identical.
@@ -9,17 +9,32 @@
 # the FAIL lines explicitly, so a stray volatile field fails loudly
 # instead of being silently normalized away.
 #
-# v0 scope: 20 cases, only syscall surface already implemented in
-# Rustux. Deliberately OUT: network (DNS/slirp hang), ext2/3/4 write,
-# io_uring, ptrace, namespaces, timing signals, fuzz/surgeon.
-# Groups: identity/process 4, basic files 6, dirs 3, errno edges 4,
-# memory/time 3. See ltp_cases.tsv for the case index.
+# Scope: 54 cases (v0 was 20; run-649 added 34), only syscall
+# surface already implemented in Rustux, in the shape of the
+# corresponding upstream LTP cases (waitpid01, open06, pread01,
+# link01, symlink01, fcntl01, pipe01, poll01, epoll_ctl01,
+# eventfd01, socketpair01, uname01, clock_gettime01, madvise01,
+# ...). Deliberately OUT: network (DNS/slirp hang), ext2/3/4
+# write, io_uring, ptrace, namespaces, timing signals,
+# fuzz/surgeon. Groups: identity/process 4+5, basic files 6+10,
+# dirs 3+2, errno edges 4+2, memory/time 3+2, fds/pipes/
+# readiness 7, system/limits 6. See ltp_cases.tsv for the index.
+# Semantics of every added syscall were checked against the
+# Linux v7.4-rc3 tree in ~/linux-ref before writing the case
+# (fs/read_write.c pread/pwrite pos handling, fs/namei.c
+# rename/link/symlink, fs/open.c chmod/ftruncate/chdir,
+# fs/fcntl.c, fs/pipe.c, fs/eventfd.c, fs/eventpoll.c,
+# fs/select.c poll, net/socket.c socketpair, kernel/sys.c
+# gettid/getpgid/uname/getrlimit/prctl/umask/sysinfo,
+# kernel/signal.c kill, kernel/sched/syscalls.c sched_yield,
+# kernel/exit.c wait4, kernel/time/posix-timers.c
+# clock_gettime, mm/madvise.c).
 #
 # Oracle: host-Linux kernel as the live oracle (same binary runs
 # natively and in Rustux). No full LTP clone (hundreds of MB,
 # thousands of cases presupposing unwritten filesystems/network —
-# noise, not signal); no Linux tree clone without coordinator say-so.
-# ~/linux-ref does not exist; the formal tree-diff gate is N/A.
+# noise, not signal). ~/linux-ref (v7.4-rc3) is the semantics
+# reference for case selection, not a diff target.
 #
 # Usage:
 #   ./run-diff.sh            # host golden -> expected.txt, then
@@ -34,17 +49,19 @@
 # run-diff.sh (same precedent as rungs 96/97 with their equivalent
 # gates). There is no Rust port to record/diff/gate here.
 
-# Cases: 20 (ltp_cases.tsv, one row per check() in ltptest.c).
-# Golden (host Linux, static-PIE): ltptest: 20/20 passed, rc=0.
-# Rustux (QEMU): TBD at gate time — see HANDOVER run-602.
+# Cases: 54 (ltp_cases.tsv, one row per check() in ltptest.c).
+# Golden (host Linux, static-PIE): ltptest: 54/54 passed, rc=0.
+# Rustux (QEMU): see HANDOVER run-649 for the gate result.
+# The case count is derived from ltp_cases.tsv by both scripts;
+# it is not hardcoded anywhere.
 
 ## Layout
 
 - `kernel/user/ltptest.c` — the test binary (static-PIE, `check()`
-  convention, exit = failures). Wired into `USER_ELFS`, the mkinitrd
-  line, and the `lstest.S` root-record floor (104 -> 105: the initrd
-  root gains the `ltptest` record; the kernel spawns every root ELF
-  as a task at boot, so no runner list change is needed).
+  convention, exit = failures). Already wired into `USER_ELFS`
+  and the mkinitrd line since v0; run-649 adds no root ELF, so
+  the `lstest.S` floor (110) is untouched. New cases assume no
+  fd number (MAX_FDS=16) and clean up every scratch name.
 - `ltp_cases.tsv` — case index (id, syscall, args, expected, tags).
 - `run-diff.sh` — golden vs Rustux diff driver.
 - `verify-all.sh` — syntax + host selftest + case-count cross-check.

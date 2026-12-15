@@ -1,8 +1,8 @@
-# LTP harness v0 case table — one row per ltptest.c check().
+# LTP harness case table (run-649: 54 cases; v0 was 20) — one row per ltptest.c check().
 # Columns: id, syscall(s), args, expected, tags.
 # The binary is the authority (same static-PIE ELF runs on host Linux
 # and under QEMU Rustux); this table is the human-readable index and
-# the source for run-diff.sh's case count (20).
+# the source for run-diff.sh's case count (54).
 id	syscall	args	expected	tags
 getpid-positive	getpid	—	> 0	identity
 uid-gid-match	getuid/geteuid/getgid/getegid	—	uid==euid && gid==egid	identity
@@ -24,3 +24,37 @@ write-badfd-ebadf	write	fd 99	EBADF	errno
 brk-grows	brk	sbrk(4096)	break grows	memory
 mmap-anon	mmap/munmap	4096 PROT_READ|PROT_WRITE MAP_ANON	write/read byte, munmap==0	memory
 nanosleep-0	nanosleep	{0,0}	== 0	time
+waitpid-exit-code	fork/waitpid	child _exit(7)	WEXITSTATUS==7, re-wait ECHILD	process
+gettid-eq-pid	gettid	—	tid == pid (main thread)	identity
+getpgrp-getpgid	getpgrp/getpgid	0	equal and > 0	identity
+kill-signal0	kill	self, sig 0	== 0 (exists, permitted)	process
+sched-yield	sched_yield	—	== 0	process
+open-excl-eexist	open	/tmp_ltp2 O_CREAT|O_EXCL on existing	EEXIST	files
+open-append-eof	open/write/read	/tmp_ltp2 O_APPEND after lseek 0	write lands at EOF	files
+pread-pwrite-offset	pread/pwrite	/tmp_ltp2 offset 1/0	bytes changed, file pos untouched	files
+readv-writev	readv/writev	/tmp_ltp2 2 iovecs	4 bytes scatter/gather	files
+ftruncate-grow-zerofill	ftruncate/truncate	/tmp_ltp2 shrink 2 grow 6 truncate 3	gap zero-filled, size exact	files
+rename-moves-file	rename	/tmp_ltp2 -> /tmp_ltp2_moved	old ENOENT, bytes move, rename back	files
+link-hardlink-nlink	link/stat	/tmp_ltp2 alias	same ino, nlink 2, alias write visible	files
+symlink-readlink-lstat	symlink/readlink/lstat/stat	/tmp_ltp2_link -> /tmp_ltp2	target exact, S_ISLNK vs S_ISREG, re-create EEXIST	files
+chmod-fchmod-mode	chmod/fchmod/stat/access	/tmp_ltp2 0640 then 0600	mode bits exact, X_OK EACCES	files
+fsync-fdatasync	fsync/fdatasync	/tmp_ltp2	both == 0	files
+fcntl-cloexec	open/fcntl/dup	O_CLOEXEC, F_GETFD/F_SETFD/F_GETFL	cloexec set, cleared, dup clears it	fds
+fcntl-nonblock-pipe	pipe2/fcntl/read/write	O_CLOEXEC + O_NONBLOCK	empty read EAGAIN, then roundtrip	fds
+pipe-roundtrip-eof-espipe	pipe/write/read/lseek	—	lseek ESPIPE, EOF read == 0 after writer close	fds
+poll-pipe-ready	poll	pipe timeout 0	empty 0, after write POLLIN	fds
+epoll-pipe-ready	epoll_create1/epoll_ctl/epoll_wait	pipe, data.u64=42	idle 0, ready EPOLLIN+cookie, DEL ok	fds
+eventfd-counter	eventfd/read/write	EFD_NONBLOCK|EFD_CLOEXEC	empty EAGAIN, 5 roundtrips, short write EINVAL	fds
+socketpair-unix-roundtrip	socketpair/write/read	AF_UNIX SOCK_STREAM both ways, EOF on peer close	fds
+chdir-getcwd	mkdir/chdir/getcwd/rmdir	/tmp_ltp_d2	getcwd == dir, back to /, rmdir	dirs
+openat-getdents	openat/unlinkat/opendir/readdir	/tmp_ltp_d2/inner	created via dirfd, listed, unlinked via dirfd	dirs
+uname-linux	uname	—	sysname Linux, machine+release nonempty	identity
+clock-monotonic	clock_gettime	CLOCK_MONOTONIC x2 + bad clock	non-decreasing, nsec in range, bad EINVAL	time
+getrlimit-nofile	getrlimit	RLIMIT_NOFILE	cur > 0 and cur <= max or infinity	limits
+sysinfo-totalram	sysinfo	—	uptime >= 0, totalram > 0, mem_unit > 0	system
+prctl-name-roundtrip	prctl	PR_SET_NAME/PR_GET_NAME	name roundtrips	system
+umask-roundtrip	umask	0077 then restore	previous mask returned	system
+madvise-dontneed	mmap/madvise/munmap	MADV_NORMAL, MADV_DONTNEED, advice 99	page zeroed, bad advice EINVAL	memory
+mmap-shared-fork	mmap/fork/waitpid	MAP_SHARED|MAP_ANONYMOUS	child write visible to parent	memory
+close-dup-badfd	dup/close/fcntl	closed dup fd	close/dup/F_GETFD all EBADF	errno
+path-errno-edges	chdir/rename/readlink/rmdir	missing paths, regular file, non-empty dir	ENOENT, ENOENT, EINVAL, ENOTEMPTY	errno
