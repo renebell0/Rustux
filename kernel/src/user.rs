@@ -69270,6 +69270,12 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     t.stime += 1;
                 }
             }
+            // RR slice charges on kernel time too (task_tick_rt
+            // runs regardless of frame): a syscall-heavy RR task
+            // must still rotate. Expiry only re-stamps it to the
+            // tail here; the next CPL3 tick / block / yield pick
+            // performs the actual switch.
+            rt_tick_charge(cur);
         }
         return img;
     }
