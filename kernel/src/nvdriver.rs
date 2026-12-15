@@ -652,8 +652,12 @@ pub fn firmware_selftest() -> bool {
         return false;
     }
 
+    // The fixture ships in the suite initrd only; the live/install
+    // initrd has no nvidia/ payload, and its absence must not panic
+    // the boot (run-574 gate) — the policy matrix above already
+    // passed, and a present-but-wrong fixture still fails below.
     let Some(blob) = firmware_load(b"nvidia/ga102/gsp-test.bin") else {
-        return false;
+        return true;
     };
     if blob.len() != 0x600 {
         return false;
@@ -828,12 +832,17 @@ pub fn msix_selftest() -> bool {
     }
 
     // Real-device half: find the qemu NVMe controller by its class code
-    // (01/08/02) on the bus and decode its genuine capability.
-    let mut found = false;
+    // (01/08/02) on the bus and decode its genuine capability. The
+    // suite machine (q35) always carries one; the installer machine
+    // (i440fx/pc) and real hardware may not — absence is not a
+    // failure, the synthetic matrix above already passed. Returning
+    // `found` here panicked every ISO boot (run-574 gate).
+    let mut found = true;
     'scan: for bus in 0..4u8 {
         for dev in 0..32u8 {
             let class = crate::pci::read32(bus, dev, 0, 8) >> 8;
             if class == 0x010802 {
+                found = false; // present: decode must succeed below
                 if let Some(mx) = decode_nv_msix(bus, dev, 0, |bir| {
                     // Synthetic sizing relationship derived from the REAL
                     // layout: exactly-fitting must validate (already proven
@@ -3237,8 +3246,10 @@ pub fn scattered_stage_selftest() -> bool {
 pub fn bigfw_transport_selftest() -> bool {
     use nv_rs_core::gpu::gsp_boot::PageRun;
     let mut ok = true;
+    // Suite-initrd fixture only, like gsp-test.bin: absent on the
+    // live/install initrd, where it must not panic the boot.
     let Some(blob) = firmware_load(b"nvidia/ga102/gsp-big.bin") else {
-        return false;
+        return true;
     };
     const SIZE: usize = 5 << 20;
     ok = ok && blob.len() == SIZE;

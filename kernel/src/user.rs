@@ -22932,17 +22932,25 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             0
         }
         0x5309 => {
-            // CDROMEJECT — the ATAPI START STOP UNIT packet on the
-            // secondary-channel CD drive. The fd must be an sr
-            // node; everything else is ENOTTY like a mistyped
-            // ioctl on the wrong device class.
+            // CDROMEJECT — the ATAPI START STOP UNIT packet
+            // (LoEj set). The CD hangs off AHCI on q35 (the suite
+            // machine) and off the legacy secondary IDE channel
+            // on i440fx/pc (the installer machine), so try the
+            // AHCI packet path first — same transport LOCKDOOR /
+            // READTOC use — and fall back to the ATA PIO eject.
+            // The fd must be an sr node; everything else is
+            // ENOTTY like a mistyped ioctl on the wrong class.
             let FdKind::Dev(i) = &o.kind else {
                 return ENOTTY_;
             };
             if !vfile(*i).is_some_and(|v| v.rdev == 0xb00) {
                 return ENOTTY_;
             }
-            if crate::ata::eject() {
+            let mut cdb = [0u8; 12];
+            cdb[0] = 0x1b; // START STOP UNIT
+            cdb[4] = 0x02; // LoEj: eject
+            let mut none = [];
+            if crate::ahci::atapi_cmd(&cdb, &mut none) || crate::ata::eject() {
                 0
             } else {
                 (-5i64) as u64

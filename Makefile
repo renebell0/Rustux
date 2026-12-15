@@ -709,8 +709,10 @@ $(INITRD_ISO): $(LIVE_DEPS) $(HD_IMG)
 # root the installer formats. mkfs.fat --offset places the
 # filesystem inside the partition and -h records the hidden
 # sectors so the firmware finds /EFI/BOOT/BOOTX64.EFI there.
+# 96 MiB: kernel (~34 MiB) + live initrd (~31 MiB) outgrew the
+# old 48 MiB image (mcopy "Disk full", run-574 gate 2026-12-14).
 $(HD_IMG): $(KERNEL) $(INITRD_LIVE)
-	dd if=/dev/zero of=$@ bs=1M count=48
+	dd if=/dev/zero of=$@ bs=1M count=96
 	mkfs.fat -F 16 --offset=2048 -h 2048 -n RUSTUX $@
 	mmd -i $@@@$$((2048 * 512)) ::/EFI
 	mmd -i $@@@$$((2048 * 512)) ::/EFI/BOOT
@@ -719,8 +721,10 @@ $(HD_IMG): $(KERNEL) $(INITRD_LIVE)
 	python3 -c 'import zlib; print("%08x" % zlib.crc32(open("$(INITRD_LIVE)","rb").read()))' > hd-initrd.crc
 	mcopy -i $@@@$$((2048 * 512)) hd-initrd.crc ::/initrd.crc
 
+# 192 MiB: initrd-iso embeds hd.img (96 MiB) plus the live
+# payload, and the ESP also carries the kernel itself.
 $(ESP_ISO): $(KERNEL) $(INITRD_ISO)
-	dd if=/dev/zero of=$@ bs=1M count=96
+	dd if=/dev/zero of=$@ bs=1M count=192
 	mformat -F -i $@ ::
 	mmd -i $@ ::/EFI
 	mmd -i $@ ::/EFI/BOOT
