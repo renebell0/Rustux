@@ -67,12 +67,15 @@ static int64_t mono_ms(void)
 }
 
 /* Spin counting into *counter until the wall deadline. Time is
-   checked every 8192 increments so the counter rate stays a
-   CPU-share measure, not a syscall-rate measure. */
+   checked every 262144 increments: with a small batch the
+   spinner spends most of its time inside clock_gettime, timer
+   ticks land on kernel frames, and the RR slice (charged on
+   CPL3 ticks) never expires — gate7 RR peer count 8192. The
+   batch must dominate the syscall so ticks see user time. */
 static void spin_until(volatile unsigned long *counter, int64_t deadline_ms)
 {
     for (;;) {
-        for (int i = 0; i < 8192; i++)
+        for (int i = 0; i < 262144; i++)
             (*counter)++;
         if (mono_ms() >= deadline_ms)
             return;
