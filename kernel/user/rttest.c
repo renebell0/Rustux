@@ -304,10 +304,20 @@ int main(void)
         close(ga[0]); close(gb[0]);
         for (int i = 0; i < 50; i++)
             syscall(SYS_sched_yield);
+        /* Release both gates from FIFO 50: an OTHER parent
+           pinned to cpu0 is preempted by the first woken RT
+           child before it can write the second gate, so the
+           peer wakes after the deadline (gate4: RR b=8192).
+           At FIFO 50 the parent outranks both children until
+           it drops back to OTHER with both already runnable. */
+        if (set_sched(SCHED_FIFO, 50) != 0)
+            check(0, "parent FIFO 50 for gate release");
         sh->deadline = mono_ms() + cases[c].ms;
         if (write(ga[1], "g", 1) != 1 || write(gb[1], "g", 1) != 1)
             check(0, "gate release write (pair)");
         close(ga[1]); close(gb[1]);
+        if (set_sched(SCHED_OTHER, 0) != 0)
+            check(0, "parent back to OTHER after release");
         int oka = wait_ok(a), okb = wait_ok(b);
         unsigned long hi = sh->cnt[0] > sh->cnt[1] ? sh->cnt[0] : sh->cnt[1];
         unsigned long lo = sh->cnt[0] > sh->cnt[1] ? sh->cnt[1] : sh->cnt[0];
