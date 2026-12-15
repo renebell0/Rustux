@@ -92,6 +92,95 @@ pub fn rr_tick(policy: u32, slice: u32, has_equal_peer: bool) -> (u32, bool) {
     (RR_TIMESLICE_TICKS, has_equal_peer)
 }
 
+// ---- RT bandwidth throttling (run-660, mirror of rt_sched.c) ----
+pub const RT_PERIOD_DEFAULT_US: i32 = 1_000_000;
+pub const RT_RUNTIME_DEFAULT_US: i32 = 950_000;
+pub const RT_RUNTIME_INF: i32 = -1;
+
+pub fn valid_rt_period(period_us: i32) -> bool {
+    period_us >= 1
+}
+
+pub fn valid_rt_runtime(runtime_us: i32, period_us: i32) -> bool {
+    runtime_us == RT_RUNTIME_INF || (0..=period_us).contains(&runtime_us)
+}
+
+pub fn valid_rt_pair(period_us: i32, runtime_us: i32) -> bool {
+    valid_rt_period(period_us) && valid_rt_runtime(runtime_us, period_us)
+}
+
+#[derive(Clone, Copy)]
+pub struct RtBw {
+    pub period_us: i32,
+    pub runtime_us: i32,
+    pub time_us: u64,
+    pub anchor_us: u64,
+}
+
+impl RtBw {
+    pub fn new() -> Self {
+        RtBw {
+            period_us: RT_PERIOD_DEFAULT_US,
+            runtime_us: RT_RUNTIME_DEFAULT_US,
+            time_us: 0,
+            anchor_us: 0,
+        }
+    }
+    pub fn replenish(&mut self, now_us: u64) {
+        if self.period_us < 1 || now_us <= self.anchor_us {
+            return;
+        }
+        let period = self.period_us as u64;
+        let periods = (now_us - self.anchor_us) / period;
+        if periods == 0 {
+            return;
+        }
+        self.anchor_us += periods * period;
+        if self.runtime_us == RT_RUNTIME_INF {
+            self.time_us = 0;
+            return;
+        }
+        let credit = periods.saturating_mul(self.runtime_us.max(0) as u64);
+        self.time_us = self.time_us.saturating_sub(credit);
+    }
+    fn exceeded(&self) -> bool {
+        self.runtime_us >= 0
+            && self.runtime_us < self.period_us
+            && self.time_us > self.runtime_us as u64
+    }
+    pub fn throttled(&mut self, now_us: u64) -> bool {
+        self.replenish(now_us);
+        self.exceeded()
+    }
+    pub fn charge(&mut self, now_us: u64, delta_us: u64) -> bool {
+        self.replenish(now_us);
+        if self.runtime_us == RT_RUNTIME_INF {
+            self.time_us = 0;
+        } else {
+            self.time_us = self.time_us.saturating_add(delta_us);
+        }
+        self.exceeded()
+    }
+    pub fn set_period(&mut self, period_us: i32, now_us: u64) -> bool {
+        if !valid_rt_pair(period_us, self.runtime_us) {
+            return false;
+        }
+        self.period_us = period_us;
+        self.time_us = 0;
+        self.anchor_us = now_us;
+        true
+    }
+    pub fn set_runtime(&mut self, runtime_us: i32, now_us: u64) -> bool {
+        if !valid_rt_pair(self.period_us, runtime_us) {
+            return false;
+        }
+        self.runtime_us = runtime_us;
+        self.time_us = 0;
+        self.anchor_us = now_us;
+        true
+    }
+}
+
 // ---- sequencer (mirror of wrappers.c) ----
 
 const MAX_ENTS: usize = 6;
@@ -111,6 +200,8 @@ struct World {
     seq_counter: u64,
     running: i32,
     rng: u64,
+    bw: RtBw,
+    now_us: u64,
 }
 
 impl World {
@@ -138,6 +229,9 @@ impl World {
         let mut best: i32 = -1;
         for i in 0..MAX_ENTS {
             if !self.e[i].runnable || class_rank(self.e[i].policy) <= 1 {
+                continue;
+            }
+            if is_rt(self.e[i].policy) && self.bw.throttled(self.now_us) {
                 continue;
             }
             if best < 0 {
@@ -181,6 +275,8 @@ fn fnv(mut h: u64, v: u64) -> u64 {
 
 const POLICIES: [u32; 8] = [0, 1, 2, 3, 5, 6, 4, 7];
 const PRIOS: [i32; 8] = [0, 1, 10, 50, 99, 100, -1, 5];
+const PERIODS: [i32; 8] = [1000000, 100000, 50000, 0, -1, 2000000, 950000, 1];
+const RUNTIMES: [i32; 8] = [950000, 20000, -1, 0, -2, 1000001, 50000, 100000];
 
 pub fn run_scenario(seed: u64, nops: usize) -> u64 {
     let mut w = World {
@@ -188,6 +284,8 @@ pub fn run_scenario(seed: u64, nops: usize) -> u64 {
         seq_counter: 0,
         running: -1,
         rng: if seed != 0 { seed } else { 0x9E3779B97F4A7C15 },
+        bw: RtBw::new(),
+        now_us: 0,
     };
     let mut h = 0xcbf29ce484222325u64;
     for _ in 0..nops {
@@ -195,7 +293,7 @@ pub fn run_scenario(seed: u64, nops: usize) -> u64 {
         let i = (r % MAX_ENTS as u64) as usize;
         let mut last_pick: i32 = -1;
         let mut last_err: i32 = 0;
-        match (r >> 8) % 6 {
+        match (r >> 8) % 8 {
             0 => {
                 let pol = POLICIES[((r >> 16) % 8) as usize];
                 let pri = PRIOS[((r >> 24) % 8) as usize];
@@ -226,6 +324,13 @@ pub fn run_scenario(seed: u64, nops: usize) -> u64 {
                 }
             }
             1 => {
+                w.now_us += 10000;
+                if w.running >= 0
+                    && w.e[w.running as usize].runnable
+                    && is_rt(w.e[w.running as usize].policy)
+                {
+                    w.bw.charge(w.now_us, 10000);
+                }
                 if w.running >= 0 && w.e[w.running as usize].runnable {
                     let me = w.running as usize;
                     let peer = w.has_equal_peer(me);
@@ -265,6 +370,22 @@ pub fn run_scenario(seed: u64, nops: usize) -> u64 {
                 w.e[j].seq = 0;
                 w.e[j].runnable = true;
             }
+            6 => {
+                let ok = if (r >> 40) & 1 != 0 {
+                    let v = PERIODS[((r >> 16) % 8) as usize];
+                    w.bw.set_period(v, w.now_us)
+                } else {
+                    let v = RUNTIMES[((r >> 16) % 8) as usize];
+                    w.bw.set_runtime(v, w.now_us)
+                };
+                if !ok {
+                    last_err = -22;
+                }
+            }
+            7 => {
+                w.now_us += ((r >> 16) % 20) * 10000;
+                w.bw.replenish(w.now_us);
+            }
             _ => {
                 last_pick = w.pick();
                 w.running = last_pick;
@@ -283,6 +404,13 @@ pub fn run_scenario(seed: u64, nops: usize) -> u64 {
             h = fnv(h, e.reset_on_fork as u64);
             h = fnv(h, rr_interval_ns(e.policy));
         }
+        h = fnv(h, w.bw.period_us as i64 as u64);
+        h = fnv(h, w.bw.runtime_us as i64 as u64);
+        h = fnv(h, w.bw.time_us);
+        h = fnv(h, w.bw.anchor_us);
+        h = fnv(h, w.now_us);
+        let thr = w.bw.throttled(w.now_us);
+        h = fnv(h, thr as u64);
     }
     h
 }

@@ -9153,6 +9153,11 @@ fn runq_pop_valid(cpu: usize) -> Option<usize> {
                     && t.home_cpu as usize == cpu
                     && t.cpu_mask & (1u64 << cpu) != 0
                     && !pick_held(n)
+                    // A throttled RT task in the normal ring
+                    // must not leak through it (run-660); the
+                    // dropped entry is re-added by reconcile
+                    // and picks again once unthrottled.
+                    && !rt_task_throttled(t, cpu)
             })
         };
         if valid {
@@ -9228,7 +9233,10 @@ fn runq_steal(cpu: usize) -> Option<usize> {
             if t.home_cpu as usize != v {
                 continue;
             }
-            if t.cpu_mask & (1u64 << cpu) == 0 || pick_held(n) {
+            if t.cpu_mask & (1u64 << cpu) == 0
+                || pick_held(n)
+                || rt_task_throttled(t, cpu)
+            {
                 continue;
             }
             found = Some((pos, n));
@@ -19933,6 +19941,109 @@ static RT_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::ne
 
 fn rt_next_seq() -> u64 {
     RT_SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// RT bandwidth throttling (run-660): the root group's
+/// sched_rt_period_us / sched_rt_runtime_us sysctls (defaults
+/// 1000000 / 950000 = 95%, runtime -1 = no limit) and one
+/// rt_rq accrual per cpu (rt_time + period anchor, in us).
+/// No runtime sharing between cpus and no cgroup hierarchy:
+/// each cpu's RT class may use `runtime` of every `period`,
+/// then it is throttled (dequeued) until the period timer
+/// replenishes it, leaving the rest to SCHED_OTHER. Pure
+/// decision logic lives in klib::rt_sched (port-proven); the
+/// atomics here are only mutated under the BKL (tick, pick,
+/// sysctl write), so load/compute/store cannot tear against a
+/// concurrent updater in practice.
+static RT_PERIOD_US: core::sync::atomic::AtomicI64 =
+    core::sync::atomic::AtomicI64::new(klib::rt_sched::RT_PERIOD_DEFAULT_US as i64);
+static RT_RUNTIME_US: core::sync::atomic::AtomicI64 =
+    core::sync::atomic::AtomicI64::new(klib::rt_sched::RT_RUNTIME_DEFAULT_US as i64);
+static RT_BW_TIME_US: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+static RT_BW_ANCHOR_US: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+
+/// Monotonic us at tick granularity (HZ=100, one tick 10 ms):
+/// the accounting quantum of this throttle. Sub-tick periods
+/// are accepted by the sysctl but only take effect at tick
+/// resolution, unlike upstream's hrtimer.
+fn rt_bw_now_us() -> u64 {
+    crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) * 10_000
+}
+
+fn rt_bw_pair() -> (i32, i32) {
+    (
+        RT_PERIOD_US.load(core::sync::atomic::Ordering::Relaxed) as i32,
+        RT_RUNTIME_US.load(core::sync::atomic::Ordering::Relaxed) as i32,
+    )
+}
+
+/// Replenish cpu's accrual to now (the period timer, lazily)
+/// and answer whether its RT class is throttled.
+fn rt_bw_throttled(cpu: usize) -> bool {
+    if cpu >= crate::smp::WORK_SLOTS {
+        return false;
+    }
+    let (period, runtime) = rt_bw_pair();
+    let now = rt_bw_now_us();
+    let time = RT_BW_TIME_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let anchor = RT_BW_ANCHOR_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let (time, anchor) = klib::rt_sched::rt_replenish(time, anchor, now, period, runtime);
+    RT_BW_TIME_US[cpu].store(time, core::sync::atomic::Ordering::Relaxed);
+    RT_BW_ANCHOR_US[cpu].store(anchor, core::sync::atomic::Ordering::Relaxed);
+    klib::rt_sched::rt_throttled(time, period, runtime)
+}
+
+/// update_curr_rt: accrue `delta_us` of RT runtime on cpu.
+fn rt_bw_charge(cpu: usize, delta_us: u64) {
+    if cpu >= crate::smp::WORK_SLOTS {
+        return;
+    }
+    let (period, runtime) = rt_bw_pair();
+    let now = rt_bw_now_us();
+    let time = RT_BW_TIME_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let anchor = RT_BW_ANCHOR_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let (time, anchor) = klib::rt_sched::rt_replenish(time, anchor, now, period, runtime);
+    let time = if runtime == klib::rt_sched::RT_RUNTIME_INF {
+        0
+    } else {
+        time.saturating_add(delta_us)
+    };
+    RT_BW_TIME_US[cpu].store(time, core::sync::atomic::Ordering::Relaxed);
+    RT_BW_ANCHOR_US[cpu].store(anchor, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when task `t` must not be picked on `cpu` because the
+/// RT class there is throttled. DL is never throttled by this
+/// budget (its own admission/CBS governs it).
+fn rt_task_throttled(t: &Task, cpu: usize) -> bool {
+    klib::rt_sched::is_rt(t.sched_policy) && rt_bw_throttled(cpu)
+}
+
+/// sched_rt_handler write side for the two sysctls: validate
+/// the resulting pair (a period write stranding runtime above
+/// it is EINVAL, upstream's undo), apply, and reset every
+/// cpu's accrual (the __enable_runtime shape). False = EINVAL
+/// with state untouched.
+fn rt_sysctl_set(name: &[u8], value: i32) -> bool {
+    let (period, runtime) = rt_bw_pair();
+    let (period, runtime) = if name == b"sched_rt_period_us" {
+        (value, runtime)
+    } else {
+        (period, value)
+    };
+    if !klib::rt_sched::valid_rt_pair(period, runtime) {
+        return false;
+    }
+    RT_PERIOD_US.store(period as i64, core::sync::atomic::Ordering::Relaxed);
+    RT_RUNTIME_US.store(runtime as i64, core::sync::atomic::Ordering::Relaxed);
+    let now = rt_bw_now_us();
+    for cpu in 0..crate::smp::WORK_SLOTS {
+        RT_BW_TIME_US[cpu].store(0, core::sync::atomic::Ordering::Relaxed);
+        RT_BW_ANCHOR_US[cpu].store(now, core::sync::atomic::Ordering::Relaxed);
+    }
+    true
 }
 
 /// Caller snapshot for the scheduling privilege rule: (uid,
@@ -37218,6 +37329,49 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
+/// The writable /proc/sys/kernel leaves: the UTS string pair
+/// (run-612) and the RT bandwidth sysctls (run-660), all 0644.
+fn sysk_writable(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"hostname" | b"domainname" | b"sched_rt_period_us" | b"sched_rt_runtime_us"
+    )
+}
+
+/// proc_dointvec_minmax's value grammar, distilled: optional
+/// sign, decimal digits, optional trailing whitespace/newline;
+/// anything else (or a value outside i32) is EINVAL.
+fn parse_sysctl_int(input: &[u8]) -> Option<i32> {
+    let mut i = 0usize;
+    while i < input.len() && (input[i] == b' ' || input[i] == b'\t') {
+        i += 1;
+    }
+    let neg = i < input.len() && input[i] == b'-';
+    if neg || (i < input.len() && input[i] == b'+') {
+        i += 1;
+    }
+    let start = i;
+    let mut v: i64 = 0;
+    while i < input.len() && input[i].is_ascii_digit() {
+        v = v.checked_mul(10)?.checked_add((input[i] - b'0') as i64)?;
+        if v > i32::MAX as i64 + 1 {
+            return None;
+        }
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    while i < input.len() && matches!(input[i], b' ' | b'\t' | b'\n' | b'\r' | 0) {
+        i += 1;
+    }
+    if i != input.len() {
+        return None;
+    }
+    let v = if neg { -v } else { v };
+    i32::try_from(v).ok()
+}
+
 /// Apply one proc_dostring write to a writable /proc/sys/kernel
 /// OFD (hostname/domainname): validate the user range, apply to
 /// the caller's UTS namespace, refresh the snapshot frame so a
@@ -37239,7 +37393,7 @@ fn proc_sys_apply(
     if o.accmode == 0 {
         return EBADF; // O_RDONLY
     }
-    if name != b"hostname" && name != b"domainname" {
+    if !sysk_writable(name) {
         return EROFS_;
     }
     // An empty write is a no-op success (upstream !*lenp) — no
@@ -37259,7 +37413,24 @@ fn proc_sys_apply(
     unsafe {
         core::ptr::copy_nonoverlapping(buf as *const u8, prefix.as_mut_ptr(), take);
     }
-    let r = uts_sys_write(name, &prefix[..take], len as usize);
+    // The RT bandwidth sysctls take proc_dointvec_minmax, not
+    // proc_dostring: one signed decimal, range-checked against
+    // the live pair by rt_sysctl_set (EINVAL, state untouched).
+    // Root only, like the string pair (0644 + EPERM defence).
+    let r = if name == b"sched_rt_period_us" || name == b"sched_rt_runtime_us" {
+        if cur_mut().is_some_and(|t| t.uid != 0) {
+            -1 // EPERM
+        } else if len as usize > prefix.len() {
+            -22 // EINVAL: no valid int is this long
+        } else {
+            match parse_sysctl_int(&prefix[..take]) {
+                Some(v) if rt_sysctl_set(name, v) => len as i64,
+                _ => -22, // EINVAL
+            }
+        }
+    } else {
+        uts_sys_write(name, &prefix[..take], len as usize)
+    };
     if r < 0 {
         return r as u64;
     }
@@ -38267,7 +38438,7 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // 0444 for the fixed uname strings; size 0 like every
             // generated proc file.
             st[2] = 1;
-            st[3] = if name == b"hostname" || name == b"domainname" {
+            st[3] = if sysk_writable(name) {
                 0o100644
             } else {
                 0o100444
@@ -40056,12 +40227,14 @@ const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
 /// uname strings. Every other upstream entry (hostname's ~150
 /// neighbours: panic, pid_max, random, ...) has no backing in
 /// Rustux and stays ENOENT.
-const PROC_SYSK_FILES: [&[u8]; 5] = [
+const PROC_SYSK_FILES: [&[u8]; 7] = [
     b"hostname",
     b"domainname",
     b"ostype",
     b"osrelease",
     b"version",
+    b"sched_rt_period_us",
+    b"sched_rt_runtime_us",
 ];
 
 /// Synthetic top-level files under /proc/asound.
@@ -42638,6 +42811,17 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 }
                 // Fixed uname strings — same bytes sys_uname
                 // reports (sysname/release/version).
+                // RT bandwidth sysctls (run-660): proc_dointvec
+                // read side, "<value>\n".
+                b"sched_rt_period_us" | b"sched_rt_runtime_us" => {
+                    let (period, runtime) = rt_bw_pair();
+                    let v = if name == b"sched_rt_period_us" {
+                        period
+                    } else {
+                        runtime
+                    };
+                    s.printf(b"%d\n", &[Arg::I(v as i64)]);
+                }
                 b"ostype" => { s.puts(b"Rustux\n"); }
                 b"osrelease" => { s.puts(b"0.1.0\n"); }
                 b"version" => { s.puts(b"rustux kernel\n"); }
@@ -43633,7 +43817,7 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
             (0o100644, (-1i64) as u64, None)
         }
         ProcEnt::SysKernel(name) => {
-            let mode = if name == b"hostname" || name == b"domainname" {
+            let mode = if sysk_writable(name) {
                 0o100644
             } else {
                 0o100444
@@ -45579,7 +45763,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         )
         && !matches!(
             proc_parse(path),
-            Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
+            Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
         )
     {
         return EROFS;
@@ -45874,8 +46058,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                 | Some(ProcEnt::Task(_, b"uid_map"))
                 | Some(ProcEnt::Task(_, b"gid_map"))
                 | Some(ProcEnt::Task(_, b"setgroups"))
-                | Some(ProcEnt::SysKernel(b"hostname"))
-                | Some(ProcEnt::SysKernel(b"domainname"))
+        ) || matches!(
+            proc_parse(path),
+            Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
         );
         if writing && !proc_writable {
             return EROFS;
@@ -45889,7 +46074,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if writing
             && matches!(
                 proc_parse(path),
-                Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
+                Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
             )
             && t.uid != 0
         {
@@ -71337,6 +71522,9 @@ fn rt_pick(cpu: usize) -> Option<usize> {
                 || t.cpu_mask & bit == 0
                 || !klib::rt_sched::is_rt(t.sched_policy)
                 || pick_held(i)
+                // Throttled RT class is dequeued on this cpu
+                // (run-660); DL above it still picks.
+                || rt_task_throttled(t, cpu)
             {
                 continue;
             }
@@ -71386,11 +71574,12 @@ fn rt_tick_charge(cur: usize) {
     let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
         return;
     };
-    if t.sched_policy != klib::rt_sched::SCHED_RR {
+    if !klib::rt_sched::is_rt(t.sched_policy) {
         return;
     }
+    let is_rr = t.sched_policy == klib::rt_sched::SCHED_RR;
     let prio = t.sched_priority;
-    let has_peer = tasks.iter().enumerate().any(|(i, s)| {
+    let has_peer = is_rr && tasks.iter().enumerate().any(|(i, s)| {
         i != cur
             && s.as_ref().is_some_and(|o| {
                 o.state == TaskState::Runnable
@@ -71411,6 +71600,12 @@ fn rt_tick_charge(cur: usize) {
         now.saturating_sub(t.rt_last_tick).clamp(1, 100)
     };
     t.rt_last_tick = now;
+    // update_curr_rt (run-660): the same elapsed charge feeds
+    // the RT bandwidth accrual, 10 ms per tick, FIFO and RR.
+    rt_bw_charge(cpu::cpu_slot(), elapsed * 10_000);
+    if !is_rr {
+        return;
+    }
     let mut requeue = false;
     for _ in 0..elapsed {
         let (slice, rq) =
@@ -71533,6 +71728,7 @@ fn pick_next() -> Option<usize> {
                     && !dl_is_throttled(t)
                     && t.cpu_mask & bit != 0
                     && (!home_only || t.home_cpu as usize == slot)
+                    && !rt_task_throttled(t, slot)
             }) && !pick_held(i)
             {
                 return Some(i);
@@ -73162,7 +73358,11 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
             // loop instead: an allowed cpu steals it at once.
             Some(t)
                 if t.state == TaskState::Runnable
-                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32)
+                    // A throttled RT cur with nothing else
+                    // runnable parks (idle) until replenishment
+                    // instead of resuming (run-660).
+                    && !rt_task_throttled(t, cpu::cpu_slot()) =>
             {
                 return &t.ctx
             }
@@ -73674,8 +73874,12 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         match tasks[cur].as_ref() {
             Some(t)
                 if t.state == TaskState::Runnable
-                    && !dl_is_throttled(t)
-                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+                        && !dl_is_throttled(t)
+                        && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32)
+                        // A throttled RT cur with nothing else
+                        // runnable parks (idle) until replenishment
+                        // instead of resuming (run-660).
+                        && !rt_task_throttled(t, cpu::cpu_slot()) =>
             {
                 return &t.ctx
             }

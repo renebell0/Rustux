@@ -18,6 +18,8 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <stdlib.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -138,6 +140,79 @@ static void spinner_child(int idx, int policy, int prio, int ms,
     if (watch >= 0)
         sh->snap[idx + 2] = sh->cnt[watch];
     _exit(0);
+}
+
+static int wait_ok(pid_t pid);
+
+/* ---- RT bandwidth sysctls (run-660) ---- */
+#define RT_PERIOD_PATH "/proc/sys/kernel/sched_rt_period_us"
+#define RT_RUNTIME_PATH "/proc/sys/kernel/sched_rt_runtime_us"
+
+static int read_sysctl(const char *path, long *out)
+{
+    char buf[32];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    int n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+    *out = strtol(buf, NULL, 10);
+    return 0;
+}
+
+/* Returns 0 on success, errno on failure. */
+static int write_sysctl(const char *path, const char *val)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return errno;
+    int n = write(fd, val, strlen(val));
+    int e = errno;
+    close(fd);
+    return n == (int)strlen(val) ? 0 : e;
+}
+
+/* FIFO spinner vs OTHER spinner on pinned cpu0 for `ms`:
+   reports the FIFO count and how much OTHER advanced while
+   the FIFO task was released. Same gate shape as the pair
+   cases; the parent is OTHER and waitpid-blocks. */
+static int fifo_vs_other(int ms, unsigned long *fifo_cnt,
+                         unsigned long *other_delta)
+{
+    int gate[2], ready[2];
+    memset((void *)sh, 0, sizeof *sh);
+    if (pipe(gate) != 0 || pipe(ready) != 0)
+        return -1;
+    pid_t other = fork();
+    if (other == 0) {
+        spin_until(&sh->cnt[0], mono_ms() + ms + 4000);
+        _exit(0);
+    }
+    while (sh->cnt[0] == 0)
+        syscall(SYS_sched_yield);
+    pid_t fifo = fork();
+    if (fifo == 0) {
+        close(gate[1]); close(ready[0]);
+        spinner_child(1, SCHED_FIFO, 10, ms, gate[0], 0, ready[1]);
+    }
+    close(gate[0]); close(ready[1]);
+    char b;
+    if (read(ready[0], &b, 1) != 1)
+        check(0, "throttle FIFO ready");
+    close(ready[0]);
+    sh->deadline = mono_ms() + ms;
+    if (write(gate[1], "g", 1) != 1)
+        check(0, "throttle gate release");
+    close(gate[1]);
+    int ok = wait_ok(fifo);
+    *fifo_cnt = sh->cnt[1];
+    *other_delta = sh->snap[3] - sh->snap[1];
+    kill(other, 9);
+    waitpid(other, NULL, 0);
+    return ok ? 0 : -1;
 }
 
 static int wait_ok(pid_t pid)
@@ -373,6 +448,71 @@ int main(void)
         else
             check(hi > 0 && lo * 10 < hi, cases[c].msg);
     }
+
+    /* ---- RT bandwidth throttling (run-660) ---- */
+    long v = -1;
+    check(read_sysctl(RT_PERIOD_PATH, &v) == 0 && v == 1000000,
+          "sched_rt_period_us default 1000000");
+    v = -1;
+    check(read_sysctl(RT_RUNTIME_PATH, &v) == 0 && v == 950000,
+          "sched_rt_runtime_us default 950000");
+    check(write_sysctl(RT_RUNTIME_PATH, "1000001\n") == EINVAL,
+          "runtime > period EINVAL");
+    check(write_sysctl(RT_RUNTIME_PATH, "-2\n") == EINVAL,
+          "runtime -2 EINVAL");
+    check(write_sysctl(RT_PERIOD_PATH, "0\n") == EINVAL,
+          "period 0 EINVAL");
+    check(write_sysctl(RT_PERIOD_PATH, "-1\n") == EINVAL,
+          "period -1 EINVAL");
+    check(write_sysctl(RT_PERIOD_PATH, "500000\n") == EINVAL,
+          "period stranding runtime EINVAL");
+    check(write_sysctl(RT_RUNTIME_PATH, "abc\n") == EINVAL,
+          "runtime garbage EINVAL");
+    v = -1;
+    check(read_sysctl(RT_RUNTIME_PATH, &v) == 0 && v == 950000,
+          "failed writes leave runtime untouched");
+    check(write_sysctl(RT_RUNTIME_PATH, "0\n") == 0
+          && read_sysctl(RT_RUNTIME_PATH, &v) == 0 && v == 0,
+          "runtime 0 accepted");
+    check(write_sysctl(RT_RUNTIME_PATH, "950000\n") == 0,
+          "runtime restored 950000");
+    pid_t wc = fork();
+    if (wc == 0) {
+        if (setuid(1000) != 0)
+            _exit(3);
+        _exit(write_sysctl(RT_RUNTIME_PATH, "-1\n") == EACCES ? 0 : 1);
+    }
+    check(wc > 0 && wait_ok(wc), "non-root sysctl write EACCES");
+
+    /* 20% budget: period 100ms, runtime 20ms. A FIFO spinner
+       must be throttled most of each period, leaving the cpu
+       to OTHER; it still advances every period. */
+    check(write_sysctl(RT_RUNTIME_PATH, "20000\n") == 0
+          && write_sysctl(RT_PERIOD_PATH, "100000\n") == 0,
+          "set runtime 20000 period 100000");
+    unsigned long tfc = 0, tod = 0;
+    check(fifo_vs_other(800, &tfc, &tod) == 0, "throttled FIFO exits");
+    printf("rttest: throttled fifo=%lu other_delta=%lu\n", tfc, tod);
+    check(tfc > 0 && tod * 2 > tfc,
+          "throttled FIFO leaves cpu to OTHER");
+
+    /* -1 disables the limit: FIFO starves OTHER again. */
+    check(write_sysctl(RT_RUNTIME_PATH, "-1\n") == 0
+          && read_sysctl(RT_RUNTIME_PATH, &v) == 0 && v == -1,
+          "runtime -1 accepted (no limit)");
+    tfc = tod = 0;
+    check(fifo_vs_other(500, &tfc, &tod) == 0, "unlimited FIFO exits");
+    printf("rttest: unlimited fifo=%lu other_delta=%lu\n", tfc, tod);
+    check(tfc > 0 && tod * 20 < tfc,
+          "runtime -1 FIFO starves OTHER");
+
+    /* Restore the documented defaults for the rest of the
+       suite, whatever ran before. */
+    check(write_sysctl(RT_PERIOD_PATH, "1000000\n") == 0
+          && write_sysctl(RT_RUNTIME_PATH, "950000\n") == 0
+          && read_sysctl(RT_PERIOD_PATH, &v) == 0 && v == 1000000
+          && read_sysctl(RT_RUNTIME_PATH, &v) == 0 && v == 950000,
+          "sysctls restored to defaults");
 
     printf("rttest: %d failures\n", fails);
     return fails;

@@ -24,6 +24,8 @@ static struct ent E[MAX_ENTS];
 static u64 seq_counter;
 static int running;
 static u64 rng_state;
+static struct rt_bw bw; /* run-660: one cpu's RT bandwidth */
+static u64 now_us;
 
 static u64 rng_next(void)
 {
@@ -68,6 +70,9 @@ static int pick(void)
 		struct candidate a, b;
 		if (!E[i].runnable || class_rank(E[i].policy) <= 1)
 			continue;
+		/* Throttled RT class is dequeued; DL still picks. */
+		if (is_rt(E[i].policy) && rt_bw_throttled(&bw, now_us))
+			continue;
 		if (best < 0) {
 			best = i;
 			continue;
@@ -107,11 +112,21 @@ static u64 digest(u64 h, int last_pick, int last_err)
 		h = fnv(h, (u64)E[i].reset_on_fork);
 		h = fnv(h, rr_interval_ns(E[i].policy));
 	}
+	h = fnv(h, (u64)(s64)bw.period_us);
+	h = fnv(h, (u64)(s64)bw.runtime_us);
+	h = fnv(h, bw.time_us);
+	h = fnv(h, bw.anchor_us);
+	h = fnv(h, now_us);
+	h = fnv(h, (u64)rt_bw_throttled(&bw, now_us));
 	return h;
 }
 
 static const u32 POLICIES[] = { 0, 1, 2, 3, 5, 6, 4, 7 };
 static const s32 PRIOS[] = { 0, 1, 10, 50, 99, 100, -1, 5 };
+static const s32 PERIODS[] = { 1000000, 100000, 50000, 0,
+			       -1, 2000000, 950000, 1 };
+static const s32 RUNTIMES[] = { 950000, 20000, -1, 0,
+				-2, 1000001, 50000, 100000 };
 
 static u64 run_scenario(u64 seed, int nops)
 {
@@ -120,12 +135,14 @@ static u64 run_scenario(u64 seed, int nops)
 	memset(E, 0, sizeof(E));
 	seq_counter = 0;
 	running = -1;
+	rt_bw_init(&bw);
+	now_us = 0;
 	rng_state = seed ? seed : 0x9E3779B97F4A7C15ULL;
 	for (op = 0; op < nops; op++) {
 		u64 r = rng_next();
 		int i = (int)(r % MAX_ENTS);
 		int last_pick = -1, last_err = 0;
-		switch ((r >> 8) % 6) {
+		switch ((r >> 8) % 8) {
 		case 0: { /* setscheduler */
 			u32 pol = POLICIES[(r >> 16) % 8];
 			s32 pri = PRIOS[(r >> 24) % 8];
@@ -148,7 +165,11 @@ static u64 run_scenario(u64 seed, int nops)
 			}
 			break;
 		}
-		case 1: /* tick running */
+		case 1: /* tick running: 10 ms passes, RT accrues */
+			now_us += 10000;
+			if (running >= 0 && E[running].runnable &&
+			    is_rt(E[running].policy))
+				rt_bw_charge(&bw, now_us, 10000);
 			if (running >= 0 && E[running].runnable) {
 				int rq = 0;
 				E[running].slice = rr_tick(E[running].policy,
@@ -184,6 +205,22 @@ static u64 run_scenario(u64 seed, int nops)
 				E[j].seq = 0;
 				E[j].runnable = 1;
 			}
+			break;
+		case 6: { /* sysctl write: period or runtime */
+			int ok;
+			if ((r >> 40) & 1)
+				ok = rt_bw_set_period(&bw,
+					PERIODS[(r >> 16) % 8], now_us);
+			else
+				ok = rt_bw_set_runtime(&bw,
+					RUNTIMES[(r >> 16) % 8], now_us);
+			if (!ok)
+				last_err = -22; /* EINVAL */
+			break;
+		}
+		case 7: /* time passes without RT running */
+			now_us += ((r >> 16) % 20) * 10000;
+			rt_bw_replenish(&bw, now_us);
 			break;
 		default: /* pick */
 			last_pick = pick();

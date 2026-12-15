@@ -20,4 +20,22 @@
   HZ=100 in Rustux, so 10 ticks = 100 ms.
 - yield_task_rt: requeue to tail of the priority queue.
 - Class order (kernel/sched/core.c sched classes): deadline >
-  rt > fair. RT group bandwidth throttling not distilled.
+  rt > fair.
+- RT bandwidth (run-660): Documentation/scheduler/
+  sched-rt-group.rst sections 2.1-2.2 (period 1..INT_MAX,
+  runtime -1..period, -1 = no limit, defaults period
+  1000000 / runtime 950000 leaving 5% to SCHED_OTHER; note
+  the v7.4-rc3 code initialises sysctl_sched_rt_runtime to
+  1000000 in the fair-server era — the documented 950000
+  default is what run-660 implements). kernel/sched/rt.c:
+  sched_rt_sysctls (0644, extra1/extra2 ranges),
+  sched_rt_handler + sched_rt_global_validate (runtime >
+  period EINVAL with undo), update_curr_rt (accrue delta),
+  sched_rt_runtime_exceeded (throttle when rt_time > runtime
+  and runtime < period; runtime >= period never throttles),
+  do_sched_rt_period_timer (subtract overrun*runtime per
+  period, unthrottle when rt_time < runtime). Not distilled:
+  RT cgroup hierarchy, runtime sharing between CPUs
+  (balance_runtime), boosted-task exemption, DL bandwidth
+  revalidation on sysctl write (sched_dl_global_validate
+  EBUSY).
