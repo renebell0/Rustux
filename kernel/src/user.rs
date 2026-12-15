@@ -4211,6 +4211,7 @@ pub struct Task {
     sched_priority: i32,
     rt_slice: u32,
     rt_seq: u64,
+    rt_last_tick: u64,
     sched_flags: u64,
     dl_runtime: u64,
     dl_deadline: u64,
@@ -12899,6 +12900,7 @@ fn load(img: &[u8]) -> Option<Task> {
         sched_policy: 0,
         sched_priority: 0,
         rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
         rt_seq: 0,
         sched_flags: 0,
         dl_runtime: 0,
@@ -18019,6 +18021,7 @@ fn sched_apply(i: usize, policy: u32, priority: i32, reset: bool) -> u64 {
     t.sched_priority = priority;
     t.sched_flags = if reset { SCHED_FLAG_RESET_ON_FORK } else { 0 };
     t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+    t.rt_last_tick = 0;
     t.rt_seq = 0; // requeue at the tail of the new priority
     t.dl_runtime = 0;
     t.dl_deadline = 0;
@@ -23976,6 +23979,8 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
             if klib::rt_sched::is_rt(t.sched_policy) {
                 t.rt_seq = rt_next_seq();
                 t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+                t.rt_last_tick = 0;
+    t.rt_last_tick = 0;
             }
             t.cpu_mask
         }
@@ -32294,6 +32299,7 @@ pub fn nt_thread_create(
             p.sched_priority
         },
         rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
         rt_seq: 0,
         sched_flags: 0,
         dl_runtime: p.dl_runtime,
@@ -53288,6 +53294,7 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
         t.sched_priority = priority as i32;
         t.sched_flags = if reset { SCHED_FLAG_RESET_ON_FORK } else { 0 };
         t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+    t.rt_last_tick = 0;
         t.rt_seq = 0;
         t.dl_runtime = 0;
         t.dl_deadline = 0;
@@ -67255,9 +67262,27 @@ fn rt_tick_charge(cur: usize) {
                     && !pick_held(i)
             })
     });
+    // Charge by elapsed ticks, not by successful tick entries:
+    // contended ticks defer without charging, so a slice counted
+    // in entries can stretch far past the 100 ms quantum.
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
     let t = tasks[cur].as_mut().unwrap();
-    let (slice, requeue) = klib::rt_sched::rr_tick(t.sched_policy, t.rt_slice, has_peer);
-    t.rt_slice = slice;
+    let elapsed = if t.rt_last_tick == 0 {
+        1
+    } else {
+        now.saturating_sub(t.rt_last_tick).clamp(1, 100)
+    };
+    t.rt_last_tick = now;
+    let mut requeue = false;
+    for _ in 0..elapsed {
+        let (slice, rq) =
+            klib::rt_sched::rr_tick(t.sched_policy, t.rt_slice, has_peer);
+        t.rt_slice = slice;
+        requeue |= rq;
+        if rq {
+            break;
+        }
+    }
     if requeue {
         t.rt_seq = rt_next_seq();
     }
@@ -69876,6 +69901,7 @@ pub fn fork(
             p.sched_priority
         },
         rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
         rt_seq: 0,
         // Reset-on-fork is consumed by the fork (upstream clears
         // it in the child); a DL child never exists without reset,
@@ -70397,6 +70423,7 @@ fn clone_vm(
             p.sched_priority
         },
         rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
         rt_seq: 0,
         // Same rule as fork(): the flag is consumed by the fork
         // and a child never inherits a bandwidth reservation.
