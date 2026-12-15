@@ -319,6 +319,167 @@ run-bash: $(ESP_BASH)
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 		-no-reboot
 
+# Distro boot profile (run-657, Wave 5): a real pid 1 init
+# (kernel/user/init.c) as the solo root task — early mounts,
+# /etc/rcS, supervised login session (logout respawns, orphans
+# adopted and reaped), clean shutdown on SIGTERM. Opt-in image:
+# the suite initrd and its lstest floor are untouched.
+# `make run-distro` is interactive (login root/rustux on serial);
+# `make run-distro-test` boots the same payload plus the
+# /etc/rustux-selftest marker, which switches init to a scripted
+# bash session (coreutils, orphan adoption, logout->respawn) and
+# exits with the verdict for headless gating.
+INITRD_DISTRO      := initrd-distro.cpio
+INITRD_DISTRO_TEST := initrd-distro-test.cpio
+ESP_DISTRO         := esp-distro.img
+ESP_DISTRO_TEST    := esp-distro-test.img
+
+# init links libcrypt for the real /etc/shadow check (like livemenu).
+kernel/user/init.elf: kernel/user/init.c
+	gcc -static-pie -O2 -o $@ $< -lcrypt
+
+DISTRO_PAIRS := \
+	kernel/user/init.elf init \
+	kernel/user/busybox bin/busybox \
+	kernel/user/dash bin/sh \
+	kernel/user/dash bin/dash \
+	link:/bin/busybox bin/ash \
+	link:/bin/busybox bin/ls \
+	link:/bin/busybox bin/cat \
+	link:/bin/busybox bin/cp \
+	link:/bin/busybox bin/mv \
+	link:/bin/busybox bin/rm \
+	link:/bin/busybox bin/mkdir \
+	link:/bin/busybox bin/rmdir \
+	link:/bin/busybox bin/touch \
+	link:/bin/busybox bin/echo \
+	link:/bin/busybox bin/pwd \
+	link:/bin/busybox bin/df \
+	link:/bin/busybox bin/du \
+	link:/bin/busybox bin/free \
+	link:/bin/busybox bin/ps \
+	link:/bin/busybox bin/top \
+	link:/bin/busybox bin/uname \
+	link:/bin/busybox bin/hostname \
+	link:/bin/busybox bin/date \
+	link:/bin/busybox bin/mount \
+	link:/bin/busybox bin/umount \
+	link:/bin/busybox bin/sync \
+	link:/bin/busybox bin/grep \
+	link:/bin/busybox bin/head \
+	link:/bin/busybox bin/tail \
+	link:/bin/busybox bin/wc \
+	link:/bin/busybox bin/sleep \
+	link:/bin/busybox bin/kill \
+	link:/bin/busybox bin/chmod \
+	link:/bin/busybox bin/chown \
+	link:/bin/busybox bin/ln \
+	link:/bin/busybox bin/test \
+	link:/bin/busybox bin/true \
+	link:/bin/busybox bin/false \
+	link:/bin/busybox bin/printf \
+	link:/bin/busybox bin/which \
+	link:/bin/busybox bin/dmesg \
+	link:/bin/busybox bin/whoami \
+	link:/bin/busybox usr/bin/env \
+	link:/bin/busybox usr/bin/id \
+	link:/bin/busybox usr/bin/groups \
+	link:/bin/busybox sbin/reboot \
+	link:/bin/busybox sbin/poweroff \
+	link:/bin/busybox sbin/halt \
+	kernel/user/bash bin/bash \
+	kernel/user/etc/passwd etc/passwd \
+	mode:0600:kernel/user/etc/shadow etc/shadow \
+	kernel/user/etc/group etc/group \
+	kernel/user/etc/hosts etc/hosts \
+	kernel/user/etc/nsswitch.conf etc/nsswitch.conf \
+	kernel/user/etc/securetty etc/securetty \
+	kernel/user/etc/rcS etc/rcS \
+	kernel/user/etc/fstab etc/fstab \
+	kernel/user/resolv.conf etc/resolv.conf \
+	kernel/user/motd.txt etc/motd \
+	kernel/user/motd.txt motd.txt \
+	kernel/user/gsp-test.bin nvidia/ga102/gsp-test.bin \
+	kernel/user/gsp-big.bin nvidia/ga102/gsp-big.bin \
+	/lib64/ld-linux-x86-64.so.2 lib64/ld-linux-x86-64.so.2 \
+	/lib/x86_64-linux-gnu/libc.so.6 lib/x86_64-linux-gnu/libc.so.6 \
+	kernel/user/libtinfo.so.6 lib/x86_64-linux-gnu/libtinfo.so.6
+
+# The gsp fixtures ride along because the kernel's nvdriver boot
+# selftests assert on them (firmware/bigfw); a distro image
+# without them panics before init, same class as the NVMe above.
+DISTRO_DEPS := kernel/user/init.elf kernel/user/busybox kernel/user/bash \
+	kernel/user/dash kernel/user/libtinfo.so.6 kernel/user/motd.txt \
+	kernel/user/gsp-test.bin kernel/user/gsp-big.bin \
+	kernel/user/resolv.conf tools/mkinitrd.py \
+	$(addprefix kernel/user/etc/,passwd shadow group hosts nsswitch.conf securetty rcS fstab) \
+	/lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6
+
+$(INITRD_DISTRO): $(DISTRO_DEPS)
+	python3 tools/mkinitrd.py $(DISTRO_PAIRS) > $@
+
+$(INITRD_DISTRO_TEST): $(DISTRO_DEPS) kernel/user/etc/rustux-selftest kernel/user/etc/rustux-session.sh
+	python3 tools/mkinitrd.py $(DISTRO_PAIRS) \
+		kernel/user/etc/rustux-selftest etc/rustux-selftest \
+		kernel/user/etc/rustux-session.sh etc/rustux-session.sh > $@
+
+$(ESP_DISTRO): $(KERNEL) $(INITRD_DISTRO)
+	dd if=/dev/zero of=$@ bs=1M count=96
+	mformat -i $@ ::
+	mmd -i $@ ::/EFI
+	mmd -i $@ ::/EFI/BOOT
+	mcopy -i $@ $(KERNEL) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(INITRD_DISTRO) ::/initrd.cpio
+
+$(ESP_DISTRO_TEST): $(KERNEL) $(INITRD_DISTRO_TEST)
+	dd if=/dev/zero of=$@ bs=1M count=96
+	mformat -i $@ ::
+	mmd -i $@ ::/EFI
+	mmd -i $@ ::/EFI/BOOT
+	mcopy -i $@ $(KERNEL) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(INITRD_DISTRO_TEST) ::/initrd.cpio
+
+# The NVMe + e1000e devices are not distro payload: the kernel's
+# boot selftests assert on a real MSI-X capability (nvdriver
+# msix_selftest) and a PCI expansion ROM (pci rom_selftest), so
+# every bootable profile carries them, exactly like `make run`.
+run-distro: $(ESP_DISTRO) $(VIRTIO_DISK)
+	$(QEMU) \
+		-machine q35 \
+		-m 1G \
+		-smp 4 \
+		-cpu qemu64,+rdrand,+smep,+umip \
+		-bios $(OVMF) \
+		-drive file=$(ESP_DISTRO),format=raw,if=ide \
+		-drive file=$(VIRTIO_DISK),format=raw,if=none,id=distronvm \
+		-device nvme,id=distronvme,serial=distro0 \
+		-device nvme-ns,drive=distronvm,nsid=1 \
+		-netdev user,id=distron0 -device e1000e,netdev=distron0,romfile=roms/test-rom.bin \
+		-snapshot \
+		-serial stdio -display none \
+		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+		-no-reboot
+
+run-distro-test: $(ESP_DISTRO_TEST) $(VIRTIO_DISK)
+	timeout $(RUN_TIMEOUT) $(QEMU) \
+		-machine q35 \
+		-m 1G \
+		-smp 4 \
+		-cpu qemu64,+rdrand,+smep,+umip \
+		-bios $(OVMF) \
+		-drive file=$(ESP_DISTRO_TEST),format=raw,if=ide \
+		-drive file=$(VIRTIO_DISK),format=raw,if=none,id=distronvm \
+		-device nvme,id=distronvme,serial=distro0 \
+		-device nvme-ns,drive=distronvm,nsid=1 \
+		-netdev user,id=distron0 -device e1000e,netdev=distron0,romfile=roms/test-rom.bin \
+		-snapshot \
+		-serial stdio -display none \
+		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+		-no-reboot; \
+	status=$$?; \
+	if [ $$status -eq 33 ]; then echo "distro boot test: PASS (qemu exit 33)"; \
+	else echo "distro boot test: FAIL (qemu exit $$status)"; exit 1; fi
+
 INITRD_TOUT := initrd-ttout.cpio
 ESP_TOUT    := esp-ttout.img
 

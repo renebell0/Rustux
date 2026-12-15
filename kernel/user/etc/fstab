@@ -1,0 +1,8 @@
+# Rustux distro fstab (run-657) — documents the mounts init
+# performs at boot. proc/devtmpfs are kernel-seeded mounts;
+# sysfs is listed for the day the kernel grows a /sys tree
+# (mount currently reports ENODEV and init logs it, not fakes it).
+proc     /proc  proc     nosuid,nodev,noexec  0 0
+devtmpfs /dev   devtmpfs nosuid               0 0
+sysfs    /sys   sysfs    nosuid,nodev,noexec  0 0
+tmpfs    /run   tmpfs    nosuid,nodev         0 0
