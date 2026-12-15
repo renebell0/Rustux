@@ -144,13 +144,14 @@ pub(crate) fn bkl_lock() {
 /// and releases without needing this cpu, so a bounded retry is
 /// deadlock-free; on expiry the caller defers as before.
 pub(crate) fn bkl_try_lock_spin() -> bool {
-    for _ in 0..3_000 {
-        if bkl_try_lock() {
+    // Wait on the plain load (no CAS hammering, no PAUSE: under
+    // TCG a PAUSE-heavy spin crawls), CAS only once it looks free.
+    for _ in 0..2_000_000 {
+        if BKL.load(Ordering::Acquire) == BKL_FREE && bkl_try_lock() {
             return true;
         }
-        core::hint::spin_loop();
     }
-    false
+    bkl_try_lock()
 }
 
 pub(crate) fn bkl_try_lock() -> bool {
