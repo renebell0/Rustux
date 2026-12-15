@@ -486,7 +486,7 @@ fn copy_root_dir(
                     };
                     let ok = ext2::read_file(io, sb, e.ino, dst)
                         .is_some_and(|got| got == sz as usize)
-                        && user::root_copy_up(&path[..end], dst);
+                        && user::root_copy_up(&path[..end], dst, node.mode);
                     // SAFETY: root_copy_up keeps its own copy; the
                     // staging buffer is ours to release.
                     unsafe { crate::kalloc::kfree(buf) };
@@ -2625,6 +2625,22 @@ pub(crate) fn rustux_main(
         // zlib convention (!seed, !result) — matches mkinitrd's
         // zlib.crc32 manifest and livemenu's verify.
         kprintln!(con, "rustux: initrd crc32 = {:#x}", !klib::crc::crc32_le(!0, arc));
+        // Structural gate (run-571): the whole-archive CRC says the
+        // bytes arrived intact, but a truncated archive has a
+        // correct CRC too — validate the cpio structure itself and
+        // say so in the boot log. The boot still continues on the
+        // best-effort walk (a missing member must not brick a
+        // machine whose ESP the firmware just mangled); the log line
+        // is what makes the corruption visible instead of silently
+        // booting fewer tasks.
+        match cpio::validate(arc) {
+            Ok(n) => kprintln!(con, "rustux: initrd: cpio OK ({} entries)", n),
+            Err(e) => kprintln!(
+                con,
+                "rustux: initrd: cpio INVALID: {:?} (best-effort walk continues)",
+                e
+            ),
+        }
     }
     // Firmware resolution needs the initrd/vfile store, so this nvdriver
     // proof runs here rather than in the early adapter cluster above.

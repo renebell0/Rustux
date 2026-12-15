@@ -7051,7 +7051,22 @@ fn vfile(i: usize) -> Option<&'static mut VFile> {
 /// "copy-up": the kernel's path resolution still lives in the RAM fs,
 /// and until a real namespace pivot exists this is what lets an
 /// installed init read /etc/inittab and /etc/init.d/rcS.
-pub fn root_copy_up(path: &[u8], data: &[u8]) -> bool {
+/// `mode` is the ext2 inode's mode: its low 9 permission bits are
+/// preserved (run-571 — the old code forced 0755 on everything, so
+/// a copied-up 0600 /etc/shadow became world-readable+executable);
+/// setuid/setgid/sticky are dropped (no copied-up file should gain
+/// them). The copy is bounded by VFILE_MAX (the caller caps at
+/// MAX_FILE too), an already-copied path is a no-op success rather
+/// than a second VFile leaking the first buffer, and cap is set to
+/// the allocation so later writes grow from a true baseline instead
+/// of reallocating on first touch.
+pub fn root_copy_up(path: &[u8], data: &[u8], mode: u16) -> bool {
+    if data.len() > VFILE_MAX {
+        return false;
+    }
+    if vfile_find(path).is_some() {
+        return true;
+    }
     let r = vfile_create(path);
     if (r as i64) < 0 {
         return false;
@@ -7070,9 +7085,8 @@ pub fn root_copy_up(path: &[u8], data: &[u8]) -> bool {
     }
     v.data = buf;
     v.len = n;
-    // 0755: a copied-up script has to be executable, and a plain
-    // config file is harmless with +x.
-    vfile_stamp(v, 0o100755, 0);
+    v.cap = n;
+    vfile_stamp(v, (0o100000u16 | (mode & 0o777)) as u64, 0);
     true
 }
 
