@@ -78,13 +78,32 @@
 //! reason blocking `synchronize_rcu` upstream counts the waiter
 //! itself as quiescent.
 //!
+//! Consumers (run-645 + run-651): `user::vfile_grow` (old buffer),
+//! `user::pipe_set_size` (old ring, via `free_frames_rcu` — the
+//! ring is buddy frames, not kmalloc) and `user::vfile_free_if_dead`
+//! (last-close inode data, unpublished from its slot first — the
+//! `destroy_inode`/`dentry_free` `call_rcu` shape in fs/inode.c
+//! and fs/dcache.c). Each publishes the removal/replacement before
+//! retiring the old allocation (checklist.rst ordering); upstream
+//! frees the old pipe ring under `pipe->rd_wait.lock` in
+//! `pipe_resize_ring` (fs/pipe.c) because pipe readers there are
+//! lock-covered, and the BKL is that lock here today — deferring
+//! is what keeps a future lockless reader outside the BKL safe,
+//! the same rationale as run-645's first consumer.
+//!
 //! Follow-ups declared, not done here: routing the klib-internal
 //! deferred frees (`ma_free_rcu`, `assoc_array_rcu_cleanup`,
 //! `radix_tree_node_rcu_free`, rhashtable) through this shared
-//! state (they need a shared-state handle threaded through those
-//! ports), per-object `rcu_assign_pointer`/`rcu_dereference`
-//! (publication is a plain store under the BKL today), and more
-//! consumers (pipe-buffer grow, last-close VFile free).
+//! state. Audited run-651 and deliberately NOT routed: those ports
+//! own no real allocation — their nodes live in caller-provided
+//! pools / simulated memory (indices into a fixed node array), the
+//! kernel instantiates them only in boot selftests over stack
+//! pools, and deferring a pool slot's reuse past the pool owner's
+//! lifetime would be a use-after-free, not a grace period. They
+//! get routed when a kernel subsystem owns a real instance with a
+//! lockless reader. Per-object `rcu_assign_pointer`/
+//! `rcu_dereference` likewise remains future work (publication is
+//! a plain store under the BKL today).
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -238,6 +257,37 @@ pub fn kfree_rcu(p: *mut u8) -> bool {
         return true;
     }
     enqueue(0, p as u64, RCU_CB_KFREE)
+}
+
+extern "C" fn free_frames_cb(arg: u64) -> u64 {
+    // arg packs the page-aligned phys block with the buddy order
+    // in the low bits (order < 4096 by the guard in
+    // free_frames_rcu; phys is 4096-aligned by alloc_frames).
+    let order = (arg & 0xfff) as usize;
+    crate::kalloc::free_frames_order(arg & !0xfff, order);
+    0
+}
+
+/// `free_frames_rcu`: defer `free_frames_order(phys, order)` past
+/// a grace period — the buddy-frame analog of `kfree_rcu` for
+/// allocations that never went through kmalloc (the pipe ring).
+/// `phys` must be a live `alloc_frames(order)` block whose removal
+/// from every shared structure is already published. NULL is a
+/// no-op, like `free_frames_order`. An out-of-range order is a
+/// caller bug: the block leaks counted via the queue-full path's
+/// honesty rule rather than freeing the wrong span — here it is
+/// refused outright and printed, never freed early or wrongly.
+pub fn free_frames_rcu(phys: u64, order: usize) -> bool {
+    if phys == 0 {
+        return true;
+    }
+    if phys & 0xfff != 0 || order >= 4096 {
+        crate::log::printk(format_args!(
+            "rustux: rcu: free_frames_rcu refused phys={phys:#x} order={order}"
+        ));
+        return false;
+    }
+    call_rcu(free_frames_cb, phys | order as u64)
 }
 
 fn enqueue(cb: u64, arg: u64, kind: u8) -> bool {
@@ -493,7 +543,9 @@ extern "C" fn selftest_cb(arg: u64) -> u64 {
 /// a `kfree_rcu` of a direct buddy block must NOT return its
 /// frames while a reader is held, and MUST return them after
 /// `synchronize_rcu`; a generic `call_rcu` callback likewise fires
-/// only after the grace period. Zero net frames.
+/// only after the grace period; and a `free_frames_rcu` buddy
+/// block (run-651, the pipe-ring consumer) keeps its frames
+/// under a held reader and returns them after. Zero net frames.
 pub fn selftest() -> bool {
     let f0 = crate::kalloc::free_frames();
     let p = crate::kalloc::kmalloc(8192);
@@ -509,14 +561,30 @@ pub fn selftest() -> bool {
         unsafe { crate::kalloc::kfree(p) };
         return false;
     }
+    // run-651 consumer proof: a buddy-frame block retired via
+    // free_frames_rcu (the pipe-ring path) likewise keeps its
+    // frames while a reader is held.
+    let Some(ring) = crate::kalloc::alloc_frames(2) else {
+        // SAFETY: p is the live allocation above.
+        unsafe { crate::kalloc::kfree(p) };
+        return false;
+    };
+    let f2 = crate::kalloc::free_frames();
+    if f2 != f1 - 4 {
+        crate::kalloc::free_frames_order(ring, 2);
+        // SAFETY: p is the live allocation above.
+        unsafe { crate::kalloc::kfree(p) };
+        return false;
+    }
     SELFTEST_CB.store(0, Ordering::Release);
     read_lock();
     let q1 = kfree_rcu(p);
     let q2 = call_rcu(selftest_cb, 0x1234);
-    // Reader held: no drain may fire either callback, however
+    let q3 = free_frames_rcu(ring, 2);
+    // Reader held: no drain may fire any callback, however
     // many QS the APs report meanwhile.
     drain_try();
-    let held_ok = crate::kalloc::free_frames() == f1
+    let held_ok = crate::kalloc::free_frames() == f2
         && SELFTEST_CB.load(Ordering::Acquire) == 0;
     read_unlock();
     let sync_ok = synchronize_rcu();
@@ -525,7 +593,7 @@ pub fn selftest() -> bool {
         "rustux: rcu: selftest queued={queued} fired={fired} leaked={leaked} pending={pending} gp_rounds={rounds} cpus={}",
         crate::smp::cpu_count()
     ));
-    q1 && q2
+    q1 && q2 && q3
         && held_ok
         && sync_ok
         && crate::kalloc::free_frames() == f0

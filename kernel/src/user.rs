@@ -43494,18 +43494,22 @@ fn vfile_free_if_dead(i: usize) {
     if live || vfile_aliases(i) != 0 {
         return;
     }
-    if !data.is_null() {
-        // SAFETY: data was kmalloc'd at cap; the slot is cleared
-        // right after so nothing can reach it.
-        unsafe { kalloc::kfree(data) };
-    }
     // Inode teardown kills the lock namespace (Linux frees
     // file_locks with the inode): POSIX reqs are tgid-owned, so
     // held records and parked waiters on this tag would outlive
     // the slot and alias its reuser — drop/resolve them first.
     flock_purge_tag(LockTag::Ram(i));
     xattr_purge(i);
+    // Unpublish the slot BEFORE retiring the data (run-651;
+    // checklist.rst ordering — the destroy_inode/dentry_free
+    // call_rcu shape): the old order freed the buffer while the
+    // slot still named it. The slot may be reused immediately;
+    // the deferred free touches only the old allocation, never
+    // the slot, so reuse cannot alias it.
     vs[i] = None;
+    if !data.is_null() {
+        crate::rcu::kfree_rcu(data);
+    }
 }
 
 /// Drop a VFile's name. Storage dies immediately when no OFD still
@@ -45322,11 +45326,18 @@ fn pipe_set_size(t: &mut Task, fd: u64, size: u64) -> u64 {
         }
     }
     let (ob, oc) = (p.buf, p.cap);
+    // Publish the new ring first, then retire the old one past an
+    // RCU grace period (run-651; checklist.rst ordering, the
+    // vfile_grow shape): a reader that loaded the old buf/cap pair
+    // before the publish is covered by its read section / its
+    // CPU's quiescent state. Upstream frees under rd_wait.lock
+    // (fs/pipe.c pipe_resize_ring) — the BKL is that lock today;
+    // deferring keeps a future lockless reader outside it safe.
     p.buf = nb;
     p.cap = cap;
     p.head = 0;
     p.tail = occ;
-    kalloc::free_frames_order(ob, pipe_order(oc));
+    crate::rcu::free_frames_rcu(ob, pipe_order(oc));
     // Capacity is live now — parked writers may fit and POLLOUT
     // interests must re-evaluate (Linux wakes wr_wait here;
     // CVE-2023-52672 class: publish-then-wake).
