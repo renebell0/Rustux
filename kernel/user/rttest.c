@@ -90,10 +90,20 @@ static struct shared *sh;
 /* Child: set policy/prio, wait at the gate, spin `ms`, exit.
    Slot `idx` counts; snap[idx] records cnt[watch] at start. */
 static void spinner_child(int idx, int policy, int prio, int ms,
-                          int gate_rd, int watch)
+                          int gate_rd, int watch, int ready_wr)
 {
     if (policy >= 0 && set_sched(policy, prio) != 0)
         _exit(3);
+    /* Report ready AFTER setting the policy: the parent must
+       not release the gate until both children are RT and
+       about to block on it. A yield-count guess starved the
+       second child behind suite tasks on the pinned cpu — it
+       set RR only after the deadline (count exactly 8192). */
+    if (ready_wr >= 0) {
+        if (write(ready_wr, "r", 1) != 1)
+            _exit(3);
+        close(ready_wr);
+    }
     char b;
     if (read(gate_rd, &b, 1) != 1)
         _exit(3);
@@ -250,7 +260,7 @@ int main(void)
     pid_t fifo = fork();
     if (fifo == 0) {
         close(gate[1]);
-        spinner_child(1, SCHED_FIFO, 10, 500, gate[0], 0);
+        spinner_child(1, SCHED_FIFO, 10, 500, gate[0], 0, -1);
     }
     close(gate[0]);
     /* Let the FIFO child set its policy and block at the gate:
@@ -286,24 +296,34 @@ int main(void)
            blocked readers wakes only one of them per write
            (gate2: the RR peer never woke, count 8192), which
            measures pipe wakeups, not RR rotation. */
-        int ga[2], gb[2];
+        int ga[2], gb[2], ready[2];
         memset((void *)sh, 0, sizeof *sh);
-        check(pipe(ga) == 0 && pipe(gb) == 0, "gate pipes (pair)");
+        check(pipe(ga) == 0 && pipe(gb) == 0 && pipe(ready) == 0,
+              "gate pipes (pair)");
         pid_t a = fork();
         if (a == 0) {
-            close(ga[1]); close(gb[0]); close(gb[1]);
+            close(ga[1]); close(gb[0]); close(gb[1]); close(ready[0]);
             spinner_child(0, cases[c].pol_a, cases[c].pri_a,
-                          cases[c].ms, ga[0], -1);
+                          cases[c].ms, ga[0], -1, ready[1]);
         }
         pid_t b = fork();
         if (b == 0) {
-            close(gb[1]); close(ga[0]); close(ga[1]);
+            close(gb[1]); close(ga[0]); close(ga[1]); close(ready[0]);
             spinner_child(1, cases[c].pol_b, cases[c].pri_b,
-                          cases[c].ms, gb[0], -1);
+                          cases[c].ms, gb[0], -1, ready[1]);
         }
-        close(ga[0]); close(gb[0]);
-        for (int i = 0; i < 50; i++)
-            syscall(SYS_sched_yield);
+        close(ga[0]); close(gb[0]); close(ready[1]);
+        /* Both children RT and heading for their gates. */
+        int got = 0;
+        while (got < 2) {
+            char buf[2];
+            int n = read(ready[0], buf, 2 - got);
+            if (n <= 0)
+                break;
+            got += n;
+        }
+        close(ready[0]);
+        check(got == 2, "both spinners ready (RT set)");
         /* Release both gates from FIFO 50: an OTHER parent
            pinned to cpu0 is preempted by the first woken RT
            child before it can write the second gate, so the
