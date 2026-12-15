@@ -129,6 +129,7 @@ int pi_thread(void *arg) {
     }
     pi_done = 1;
     syscall(60 /* exit: thread only, _exit is exit_group */, 0);
+    __builtin_unreachable();
 }
 
 /* Robust-list section (run-658): rb_entry embeds the futex
@@ -163,7 +164,8 @@ int rb_owner(void *arg) {
     syscall(273 /* set_robust_list */, &rb_h, sizeof(rb_h));
     rb_armed = 1;
     while (!rb_go) usleep(5000);
-    _exit(0);                    /* die holding the lock */
+    syscall(60 /* exit: thread only, _exit is exit_group */, 0);
+    __builtin_unreachable();     /* die holding the lock */
 }
 int rb_waiter(void *arg) {
     (void)arg;
@@ -186,7 +188,8 @@ int rb_waiter(void *arg) {
         syscall(SYS_futex, (void *)&piw, 7 /* UNLOCK_PI */, 0, 0, 0, 0);
     }
     rb_done = 1;
-    _exit(0);
+    syscall(60 /* exit: thread only, _exit is exit_group */, 0);
+    __builtin_unreachable();
 }
 
 int main(void) {
