@@ -291,7 +291,7 @@ int main(void)
           "FIFO 20 starves FIFO 10", 0 },
         { SCHED_FIFO, 10, SCHED_FIFO, 10, 500,
           "equal FIFO does not rotate", 0 },
-        { SCHED_RR, 10, SCHED_RR, 10, 900,
+        { SCHED_RR, 10, SCHED_RR, 10, 6000,
           "equal RR rotates on quantum", 1 },
     };
     for (int c = 0; c < 3; c++) {
@@ -348,7 +348,7 @@ int main(void)
                sh->cnt[0], sh->cnt[1]);
         check(oka && okb, "pair spinners exit");
         if (cases[c].rotate)
-            check(hi > 0 && lo * 4 > hi, cases[c].msg);
+            check(hi > 0 && lo * 3 > hi, cases[c].msg);
         else
             check(hi > 0 && lo * 10 < hi, cases[c].msg);
     }
