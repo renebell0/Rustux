@@ -227,8 +227,11 @@ io_uring, USB, a GPU stack beyond the GOP framebuffer, and swap. Those
 are structural rungs, not syscalls — they are where the work goes next. (A
 first DRM/KMS modesetting layer now exists over the GOP scanout —
 `/dev/dri/card0` with CRTC/encoder/connector and a single framebuffer id,
-run-577 — but there is still no GEM, no dumb buffers and no real GPU
-behind it; that is the remaining GPU work.)
+run-577; run-648 adds GEM dumb buffers (CREATE/MAP/DESTROY_DUMB,
+ADDFB2/GETFB2, MAP_SHARED aliasing) and a real virtio-gpu 2D driver
+behind it — display-info, host resources, transfer/set-scanout/flush
+on SETCRTC. Remaining GPU work: virgl/3D, blob resources, atomic
+modeset, PRIME/dmabuf, per-file GEM handles.)
 
 ## A second personality: native Windows `.exe`, no Wine
 
