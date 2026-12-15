@@ -3796,7 +3796,7 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
         2 => crate::surgeon::arm_mode(2),
         _ => return EINVAL,
     }
-    if ftype > 6 {
+    if ftype > 9 {
         return EINVAL;
     }
     if ftype == 6 && !(crate::elf::USER_VA_LO..crate::elf::USER_VA_HI).contains(&arg) {
@@ -3865,6 +3865,22 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
             let f: extern "C" fn() = core::mem::transmute(p);
             f();
             return 0xbad0_0002; // W^X broken: executed from .data!
+        },
+        // types 7/8/9: run-655 external patch-bytes sites. Three
+        // distinct plain stores (distinct poison address + immediate
+        // so the compiler cannot merge them into one site), each
+        // permanently patched by exactly one proof in surgeontest:
+        // manual op-7 proposal, surgeond local patch-bytes, and the
+        // host-channel verdict. Separate sites keep the type-0
+        // kernel-sled PATCH proof intact at the end of the suite.
+        7 => unsafe {
+            core::ptr::write_volatile(0x0000_dead_beee_0000usize as *mut u32, 0xbeef_dead);
+        },
+        8 => unsafe {
+            core::ptr::write_volatile(0x0000_dead_beed_0000usize as *mut u32, 0x1234_5678);
+        },
+        9 => unsafe {
+            core::ptr::write_volatile(0x0000_dead_beec_0000usize as *mut u32, 0x8765_4321);
         },
         // type 6: SMEP proof — Ring-0 instruction fetch from a mapped Ring-3
         // `PROT_READ | PROT_EXEC` user page (`arg`, validated in `[USER_VA_LO, USER_VA_HI)`).

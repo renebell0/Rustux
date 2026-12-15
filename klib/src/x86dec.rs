@@ -968,6 +968,34 @@ pub fn verify_patch(orig: &DecodedInsn, patch: &[u8]) -> Result<(), PatchError> 
     Ok(())
 }
 
+/// Validate an externally proposed patch (run-655, Phase D): the
+/// untrusted-source gate every daemon/host/model byte must pass
+/// before it may touch `.text`. Stricter than `verify_patch` alone:
+/// `orig` must decode as exactly one instruction consuming every
+/// byte supplied (no trailing bytes a proposer could hide a second
+/// site in), the target class must be exactly `General` (a NOP or
+/// trap target needs no surgery; branch/stack/privileged/LOCK are
+/// refused by `verify_patch`), and the patch must be exactly the
+/// decoded length, tiling completely with NOP / xor-zeroing idioms
+/// only. Returns the decoded target on success. The caller still
+/// owes the site checks this pure function cannot see: single site
+/// at the faulting rip, inside `.text`, skip-safe store class, and
+/// live bytes still equal to `orig` at apply time.
+pub fn validate_patch_proposal(orig: &[u8], patch: &[u8]) -> Result<DecodedInsn, PatchError> {
+    if orig.is_empty() || orig.len() > MAX_INSN_LEN {
+        return Err(PatchError::LengthMismatch);
+    }
+    let dec = decode(orig).map_err(|_| PatchError::InvalidPatchEncoding)?;
+    if dec.len_usize() != orig.len() {
+        return Err(PatchError::LengthMismatch);
+    }
+    if dec.class != InsnClass::General {
+        return Err(PatchError::UnsafeTarget);
+    }
+    verify_patch(&dec, patch)?;
+    Ok(dec)
+}
+
 /// Fill `dst` with Intel SDM recommended canonical multi-byte NOPs
 /// (`1..=9` byte sequences repeated to cover any length cleanly).
 pub fn fill_nops(dst: &mut [u8]) {
@@ -1236,5 +1264,66 @@ mod tests {
             total_checked > 1_000,
             "expected >1000 differential instructions, checked {total_checked}"
         );
+    }
+
+    #[test]
+    fn external_patch_proposal_gate() {
+        // run-655: the untrusted-source gate. Target: the type-0
+        // injection store `mov dword ptr [rax], 0xdeadbeef`
+        // (c7 00 ef be ad de, 6 B, General).
+        let store = [0xC7, 0x00, 0xEF, 0xBE, 0xAD, 0xDE];
+        // xor eax,eax + NOP sled: the deterministic daemon proposal.
+        let good = [0x31, 0xC0, 0x90, 0x90, 0x90, 0x90];
+        let dec = validate_patch_proposal(&store, &good).unwrap();
+        assert_eq!(dec.len, 6);
+        // Pure NOP sled also passes.
+        assert!(validate_patch_proposal(&store, &[0x90; 6]).is_ok());
+        // Hostile patch bytes: ret sled, cli, xor esp,esp,
+        // non-zeroing xor, truncated multi-byte NOP tiling.
+        for bad in [
+            [0xC3, 0x90, 0x90, 0x90, 0x90, 0x90],
+            [0xFA, 0x90, 0x90, 0x90, 0x90, 0x90],
+            [0x31, 0xE4, 0x90, 0x90, 0x90, 0x90],
+            [0x31, 0xC8, 0x90, 0x90, 0x90, 0x90],
+            [0x66, 0x0F, 0x1F, 0x84, 0x00, 0x90], // 9B NOP in a 6B window
+            [0xEB, 0xFE, 0x90, 0x90, 0x90, 0x90], // jmp $
+            [0xE8, 0x00, 0x00, 0x00, 0x00, 0x90],
+        ] {
+            assert!(validate_patch_proposal(&store, &bad).is_err(), "{bad:02x?}");
+        }
+        // Length discipline both ways.
+        assert_eq!(
+            validate_patch_proposal(&store, &good[..5]),
+            Err(PatchError::LengthMismatch)
+        );
+        assert_eq!(
+            validate_patch_proposal(&store, &[0x90; 7]),
+            Err(PatchError::LengthMismatch)
+        );
+        // Trailing bytes after the target instruction: the proposer
+        // may not smuggle a second site past the length check.
+        let trailing = [0xC7, 0x00, 0xEF, 0xBE, 0xAD, 0xDE, 0x90];
+        assert_eq!(
+            validate_patch_proposal(&trailing, &[0x90; 7]),
+            Err(PatchError::LengthMismatch)
+        );
+        // Non-General targets refused even with a clean sled:
+        // call rel32 (Branch), ud2 (Trap), nop (Nop), lock add.
+        assert_eq!(
+            validate_patch_proposal(&[0xE8, 0, 0, 0, 0], &[0x90; 5]),
+            Err(PatchError::UnsafeTarget)
+        );
+        assert_eq!(
+            validate_patch_proposal(&[0x0F, 0x0B], &[0x66, 0x90]),
+            Err(PatchError::UnsafeTarget)
+        );
+        assert_eq!(
+            validate_patch_proposal(&[0x90], &[0x90]),
+            Err(PatchError::UnsafeTarget)
+        );
+        assert!(validate_patch_proposal(&[0xF0, 0x01, 0x00], &[0x90; 3]).is_err());
+        // Empty / oversize originals.
+        assert!(validate_patch_proposal(&[], &[]).is_err());
+        assert!(validate_patch_proposal(&[0x90; 16], &[0x90; 16]).is_err());
     }
 }

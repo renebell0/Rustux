@@ -99,19 +99,115 @@ static int child_dies_sigkill(long mode, long type) {
     return child_dies_sigkill_a(mode, type, 0);
 }
 // Phase A counters: parse /proc/sys/kernel/surgeon into
-// [faults, kills, skips, patches, unsurvivable, dropped].
-static int read_counters(unsigned long long c[6]) {
+// [faults, kills, skips, patches, unsurvivable, dropped,
+//  patch_rejected, patch_external] (last two run-655).
+static int read_counters(unsigned long long c[8]) {
     int fd = open("/proc/sys/kernel/surgeon", O_RDONLY);
     if (fd < 0) return -1;
-    char buf[256];
+    char buf[512];
     long n = read(fd, buf, sizeof buf - 1);
     close(fd);
     if (n <= 0) return -1;
     buf[n] = '\0';
-    if (sscanf(buf, "faults %llu\nkills %llu\nskips %llu\npatches %llu\nunsurvivable %llu\ndropped %llu\n",
-               &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 6) return -1;
+    if (sscanf(buf, "faults %llu\nkills %llu\nskips %llu\npatches %llu\nunsurvivable %llu\ndropped %llu\npatch_rejected %llu\npatch_external %llu\n",
+               &c[0], &c[1], &c[2], &c[3], &c[4], &c[5], &c[6], &c[7]) != 8)
+        return -1;
     return 0;
 }
+
+// run-655 helpers: drain the CrashRecord ring, then recover the
+// freshest record after a victim dies (drain-first makes the next
+// record the victim's). Returns 0 and fills rec on success.
+static void drain_records(int fd) {
+    uint8_t rec[256];
+    while (read(fd, rec, sizeof rec) == 256) {}
+}
+static int next_record(int fd, uint8_t rec[256]) {
+    for (int i = 0; i < 100; i++) {
+        long n = read(fd, rec, 256);
+        if (n == 256) return 0;
+        usleep(10000);
+    }
+    return -1;
+}
+// Build an op-7 patch-bytes command (64 B) into cmd.
+static void patch_cmd(uint8_t cmd[64], long rip, const uint8_t *insn,
+                      int insn_len, const uint8_t *patch, int patch_len) {
+    memset(cmd, 0, 64);
+    cmd[0] = 7;
+    cmd[1] = 2;
+    cmd[2] = (uint8_t)insn_len;
+    cmd[3] = (uint8_t)patch_len;
+    memcpy(cmd + 8, &rip, 8);
+    memcpy(cmd + 16, insn, insn_len <= 15 ? insn_len : 15);
+    memcpy(cmd + 32, patch, patch_len <= 15 ? patch_len : 15);
+}
+// The deterministic proposal: xor eax,eax + 0x90 sled.
+static void xor_patch(uint8_t *patch, int len) {
+    patch[0] = 0x31;
+    patch[1] = 0xC0;
+    for (int i = 2; i < len; i++) patch[i] = 0x90;
+}
+// run-655 host-channel helpers: surgeond with an inherited
+// socketpair fd as its host transport; this process plays the
+// host agent. wait_daemon is bounded so a hung daemon fails the
+// check instead of hanging the suite.
+static pid_t start_host_daemon(int sv[2], const char *action,
+                               const char *timeout_ms) {
+    pid_t d = xfork();
+    if (d == 0) {
+        if (dup2(sv[1], 3) < 0) _exit(46);
+        if (sv[0] > 3) close(sv[0]);
+        if (sv[1] > 3) close(sv[1]);
+        char *args[10];
+        int i = 0;
+        args[i++] = "surgeond";
+        args[i++] = "--once";
+        args[i++] = "1";
+        args[i++] = "--action";
+        args[i++] = (char *)action;
+        args[i++] = "--host-fd";
+        args[i++] = "3";
+        if (timeout_ms) {
+            args[i++] = "--host-timeout-ms";
+            args[i++] = (char *)timeout_ms;
+        }
+        args[i] = 0;
+        execv("/sbin/surgeond", args);
+        _exit(47);
+    }
+    close(sv[1]);
+    return d;
+}
+static int read_exact_timeout(int fd, uint8_t *buf, int len) {
+    int got = 0;
+    while (got < len) {
+        struct pollfd q = {.fd = fd, .events = POLLIN};
+        if (poll(&q, 1, 10000) <= 0) return -1;
+        long n = read(fd, buf + got, len - got);
+        if (n <= 0) return -1;
+        got += (int)n;
+    }
+    return 0;
+}
+static int wait_daemon(pid_t d) {
+    for (int i = 0; i < 1000; i++) {
+        int st = 0;
+        pid_t w = waitpid(d, &st, WNOHANG);
+        if (w == d) return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        usleep(10000);
+    }
+    kill(d, 9);
+    int st;
+    waitpid(d, &st, 0);
+    return 0;
+}
+static void clear_rules(int fd) {
+    uint8_t clr[32] = {0};
+    clr[0] = 2;
+    if (write(fd, clr, sizeof clr) != 32) check(0, "clear rules");
+}
+
 static void cpuid7(uint32_t *ebx, uint32_t *ecx) {
     uint32_t maxl = 0, b = 0, c = 0, d = 0;
     __asm__ volatile("cpuid" : "=a"(maxl), "=b"(b), "=c"(c), "=d"(d) : "a"(0));
@@ -163,7 +259,7 @@ int main(void) {
     // once in kill mode (child) and once in skip mode (self), and
     // require exact deltas — faults +2, kills +1, skips +1 — plus
     // the one-fault-one-bucket invariant on absolute values.
-    unsigned long long c0[6] = {0}, c1[6] = {0};
+    unsigned long long c0[8] = {0}, c1[8] = {0};
     check(read_counters(c0) == 0, "counters: /proc/sys/kernel/surgeon reads");
     check(child_dies_sigkill(0, 0), "counters: kill-mode victim dies");
     check(inject(1) == 0x5396, "counters: skip-mode fault survives");
@@ -467,6 +563,230 @@ int main(void) {
             clr[0] = 2;
             checkw(write(pfd, clr, sizeof clr), "surgeond: scrub rules");
             close(pfd);
+        }
+    }
+
+
+    // Phase D completion (run-655): external patch-bytes validation
+    // + host channel + deterministic daemon proposals. Three extra
+    // injection sites (types 7/8/9) are each permanently patched by
+    // exactly one proof; type 0 stays intact for the kernel-sled
+    // PATCH proof at the end.
+    {
+        int fd = open("/dev/surgeon", O_RDWR);
+        check(fd >= 0, "patch-bytes: channel opens");
+        if (fd >= 0) {
+            // Manual op-7 proposal against the type-7 site.
+            drain_records(fd);
+            check(child_dies_sigkill(0, 7),
+                  "patch-bytes: type-7 victim dies first");
+            uint8_t rec[256] = {0};
+            check(next_record(fd, rec) == 0,
+                  "patch-bytes: victim record recovered");
+            long rip = 0;
+            memcpy(&rip, rec + 32, 8);
+            int ilen = rec[57];
+            check(rip != 0 && ilen >= 6 && ilen <= 15,
+                  "patch-bytes: site rip/insn_len sane");
+            unsigned long long pc0[8] = {0}, pc1[8] = {0};
+            check(read_counters(pc0) == 0, "patch-bytes: counters read");
+            // Hostile/invalid proposals: every one must be refused
+            // EINVAL at install, counted, and install nothing.
+            uint8_t patch[15], cmd[64];
+            int refused = 0, proposals = 0;
+            // ret sled, cli, xor esp,esp, jmp-to-self
+            const uint8_t heads[4][3] = {
+                {0xc3, 0x90, 0x90}, {0xfa, 0x90, 0x90},
+                {0x31, 0xe4, 0x90}, {0xeb, 0xfe, 0x90}};
+            for (int k = 0; k < 4; k++) {
+                memset(patch, 0x90, sizeof patch);
+                memcpy(patch, heads[k], 3);
+                patch_cmd(cmd, rip, rec + 60, ilen, patch, ilen);
+                errno = 0;
+                proposals++;
+                if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            }
+            // patch shorter than the decoded instruction
+            xor_patch(patch, ilen);
+            patch_cmd(cmd, rip, rec + 60, ilen, patch, ilen - 1);
+            errno = 0;
+            proposals++;
+            if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            // unsafe targets: call rel32, load, LOCK store
+            const uint8_t targets[3][5] = {
+                {0xe8, 0, 0, 0, 0}, {0x8b, 0x00, 0, 0, 0},
+                {0xf0, 0x01, 0x00, 0, 0}};
+            const int tlens[3] = {5, 2, 3};
+            for (int k = 0; k < 3; k++) {
+                memset(patch, 0x90, sizeof patch);
+                patch_cmd(cmd, rip, targets[k], tlens[k], patch, tlens[k]);
+                errno = 0;
+                proposals++;
+                if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            }
+            // reserved byte set, site outside .text, wrong action,
+            // trailing byte past the decoded instruction
+            xor_patch(patch, ilen);
+            patch_cmd(cmd, rip, rec + 60, ilen, patch, ilen);
+            cmd[47] = 1;
+            errno = 0;
+            proposals++;
+            if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            patch_cmd(cmd, 0x1000, rec + 60, ilen, patch, ilen);
+            errno = 0;
+            proposals++;
+            if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            patch_cmd(cmd, rip, rec + 60, ilen, patch, ilen);
+            cmd[1] = 1; // action must be patch
+            errno = 0;
+            proposals++;
+            if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            if (ilen < 15) {
+                uint8_t big_insn[15], big_patch[15];
+                memcpy(big_insn, rec + 60, ilen);
+                big_insn[ilen] = 0x90;
+                memset(big_patch, 0x90, sizeof big_patch);
+                patch_cmd(cmd, rip, big_insn, ilen + 1, big_patch,
+                          ilen + 1);
+                errno = 0;
+                proposals++;
+                if (write(fd, cmd, 64) == -1 && errno == EINVAL) refused++;
+            }
+            check(refused == proposals,
+                  "patch-bytes: every invalid proposal refused EINVAL");
+            check(read_counters(pc1) == 0, "patch-bytes: counters re-read");
+            check(pc1[6] - pc0[6] == (unsigned long long)proposals,
+                  "patch-bytes: patch_rejected counts each refusal");
+            check(pc1[7] == pc0[7],
+                  "patch-bytes: nothing external applied yet");
+
+            // Byte-mismatched valid proposal installs but must not
+            // fire; the exact proposal then patches the site.
+            check(read_counters(pc0) == 0, "patch-bytes: snapshot");
+            uint8_t flipped[15];
+            memcpy(flipped, rec + 60, ilen);
+            flipped[ilen - 1] ^= 1;
+            xor_patch(patch, ilen);
+            patch_cmd(cmd, rip, flipped, ilen, patch, ilen);
+            check(write(fd, cmd, 64) == 64,
+                  "patch-bytes: mismatched proposal installs");
+            check(child_dies_sigkill(0, 7),
+                  "patch-bytes: mismatched rule does not fire");
+            patch_cmd(cmd, rip, rec + 60, ilen, patch, ilen);
+            check(write(fd, cmd, 64) == 64,
+                  "patch-bytes: exact proposal installs");
+            errno = 0;
+            check(inject_t(0, 7) == 0x5396,
+                  "patch-bytes: external bytes resumed the fault");
+            check(inject_t(0, 7) == 0x5396,
+                  "patch-bytes: second pass slides through, no fault");
+            check(read_counters(pc1) == 0, "patch-bytes: counters post");
+            check(pc1[3] - pc0[3] == 1 && pc1[7] - pc0[7] == 1 &&
+                      pc1[6] == pc0[6],
+                  "patch-bytes: patches+1 patch_external+1 rejected+0");
+            clear_rules(fd);
+
+            // Deterministic daemon proposal: surgeond
+            // --action patch-bytes patches the type-8 site itself.
+            drain_records(fd);
+            pid_t sd = xfork();
+            if (sd == 0) {
+                char *args[] = {"surgeond", "--once", "1", "--action",
+                                "patch-bytes", 0};
+                execv("/sbin/surgeond", args);
+                _exit(45);
+            }
+            check(sd > 0, "patch-bytes daemon: forked");
+            usleep(200000);
+            check(child_dies_sigkill(0, 8),
+                  "patch-bytes daemon: victim dies first");
+            check(wait_daemon(sd),
+                  "patch-bytes daemon: handled one record, exit 0");
+            errno = 0;
+            check(inject_t(0, 8) == 0x5396,
+                  "patch-bytes daemon: daemon bytes resumed the fault");
+            check(inject_t(0, 8) == 0x5396,
+                  "patch-bytes daemon: second pass slides through");
+            clear_rules(fd);
+
+            // Host channel, invalid proposal: the host agent (this
+            // process, over a socketpair) answers a ret sled; the
+            // kernel refuses it and surgeond falls back to its
+            // local skip policy, which saves the parent.
+            drain_records(fd);
+            int sv[2];
+            check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+                  "host: socketpair");
+            pid_t hd = start_host_daemon(sv, "skip", 0);
+            check(hd > 0, "host invalid: daemon forked");
+            usleep(200000);
+            check(child_dies_sigkill(0, 0), "host invalid: victim dies");
+            uint8_t hrec[256] = {0};
+            check(read_exact_timeout(sv[0], hrec, 256) == 0,
+                  "host invalid: record forwarded to host");
+            uint32_t hmagic = 0;
+            memcpy(&hmagic, hrec, 4);
+            check(hmagic == 0x53555247 && hrec[57] > 0,
+                  "host invalid: forwarded record is CrashRecord v2");
+            char reply[128];
+            int rp = snprintf(reply, sizeof reply, "patch-bytes ");
+            for (int i = 0; i < hrec[57]; i++)
+                rp += snprintf(reply + rp, sizeof reply - rp, "c3");
+            rp += snprintf(reply + rp, sizeof reply - rp, "\n");
+            check(write(sv[0], reply, rp) == rp, "host invalid: replied");
+            check(wait_daemon(hd), "host invalid: daemon exit 0");
+            errno = 0;
+            check(inject(0) == 0x5396,
+                  "host invalid: local fallback skip saved parent");
+            clear_rules(fd);
+            close(sv[0]);
+
+            // Host channel, timeout: silence within the budget
+            // falls back to local policy the same way.
+            drain_records(fd);
+            check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+                  "host timeout: socketpair");
+            hd = start_host_daemon(sv, "skip", "300");
+            check(hd > 0, "host timeout: daemon forked");
+            usleep(200000);
+            check(child_dies_sigkill(0, 0), "host timeout: victim dies");
+            check(read_exact_timeout(sv[0], hrec, 256) == 0,
+                  "host timeout: record forwarded to host");
+            check(wait_daemon(hd),
+                  "host timeout: daemon fell back, exit 0");
+            errno = 0;
+            check(inject(0) == 0x5396,
+                  "host timeout: local fallback skip saved parent");
+            clear_rules(fd);
+            close(sv[0]);
+
+            // Host channel, valid proposal: host answers xor+nops
+            // for the type-9 site; kernel validates and patches.
+            drain_records(fd);
+            check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+                  "host valid: socketpair");
+            hd = start_host_daemon(sv, "skip", 0);
+            check(hd > 0, "host valid: daemon forked");
+            usleep(200000);
+            check(child_dies_sigkill(0, 9), "host valid: victim dies");
+            check(read_exact_timeout(sv[0], hrec, 256) == 0,
+                  "host valid: record forwarded to host");
+            xor_patch(patch, hrec[57]);
+            rp = snprintf(reply, sizeof reply, "patch-bytes ");
+            for (int i = 0; i < hrec[57]; i++)
+                rp += snprintf(reply + rp, sizeof reply - rp, "%02x",
+                               patch[i]);
+            rp += snprintf(reply + rp, sizeof reply - rp, "\n");
+            check(write(sv[0], reply, rp) == rp, "host valid: replied");
+            check(wait_daemon(hd), "host valid: daemon exit 0");
+            errno = 0;
+            check(inject_t(0, 9) == 0x5396,
+                  "host valid: host bytes resumed the fault");
+            check(inject_t(0, 9) == 0x5396,
+                  "host valid: second pass slides through");
+            clear_rules(fd);
+            close(sv[0]);
+            close(fd);
         }
     }
 

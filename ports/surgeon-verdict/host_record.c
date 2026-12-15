@@ -7,6 +7,12 @@ unsigned long surgeon_decide(unsigned long, unsigned long, unsigned long,
                              unsigned long, unsigned long, unsigned long);
 unsigned long surgeon_poll_revents(unsigned long, unsigned long);
 unsigned long surgeond_verdict(unsigned long, unsigned long, unsigned long);
+unsigned long surgeon_patch_validate(unsigned long, unsigned long,
+                                     unsigned long, unsigned long,
+                                     unsigned long, unsigned long,
+                                     unsigned long, unsigned long);
+unsigned long surgeon_host_verdict(unsigned long, unsigned long,
+                                   unsigned long);
 
 int main(void)
 {
@@ -25,12 +31,31 @@ int main(void)
     for (unsigned i = 0; i < sizeof ht / sizeof ht[0]; i++)
         printf("{\"fn\": \"surgeon_poll_revents\", \"args\": [%lu, %lu], \"ok\": %lu}\n",
                ht[i][0], ht[i][1], surgeon_poll_revents(ht[i][0], ht[i][1]));
-    for (unsigned long a = 0; a <= 3; a++) {
+    for (unsigned long a = 0; a <= 4; a++) {
         unsigned long lens[] = {0, 1, 7, 15, 16, 255};
         for (unsigned i = 0; i < 6; i++)
             for (unsigned long f = 0; f <= 3; f++)
                 printf("{\"fn\": \"surgeond_verdict\", \"args\": [%lu, %lu, %lu], \"ok\": %lu}\n",
                        a, lens[i], f, surgeond_verdict(a, lens[i], f));
     }
+    unsigned long lens2[] = {0, 1, 6, 15, 16};
+    for (unsigned i = 0; i < 5; i++)
+        for (unsigned j = 0; j < 5; j++)
+            for (unsigned long bits = 0; bits < 64; bits++)
+                printf("{\"fn\": \"surgeon_patch_validate\", \"args\": [%lu, %lu, %lu, %lu, %lu, %lu, %lu, %lu], \"ok\": %lu}\n",
+                       lens2[i], lens2[j], bits & 1, (bits >> 1) & 1,
+                       (bits >> 2) & 1, (bits >> 3) & 1, (bits >> 4) & 1,
+                       (bits >> 5) & 1,
+                       surgeon_patch_validate(lens2[i], lens2[j], bits & 1,
+                                              (bits >> 1) & 1,
+                                              (bits >> 2) & 1,
+                                              (bits >> 3) & 1,
+                                              (bits >> 4) & 1,
+                                              (bits >> 5) & 1));
+    for (unsigned long hk = 0; hk <= 5; hk++)
+        for (unsigned long ok = 0; ok <= 1; ok++)
+            for (unsigned long la = 0; la <= 4; la++)
+                printf("{\"fn\": \"surgeon_host_verdict\", \"args\": [%lu, %lu, %lu], \"ok\": %lu}\n",
+                       hk, ok, la, surgeon_host_verdict(hk, ok, la));
     return 0;
 }

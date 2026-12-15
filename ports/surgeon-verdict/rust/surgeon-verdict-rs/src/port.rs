@@ -45,13 +45,52 @@ pub fn surgeon_poll_revents(head: u64, tail: u64) -> u64 {
 
 pub fn surgeond_verdict(action: u64, insn_len: u64, flags: u64) -> u64 {
     if insn_len == 0 || insn_len > 15 {
-        return 3;
+        return 4;
     }
     if flags & 1 != 0 {
-        return 3;
+        return 4;
     }
-    if action > 2 {
-        return 3;
+    if action > 3 {
+        return 4;
     }
     action
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn surgeon_patch_validate(
+    insn_len: u64,
+    patch_len: u64,
+    class_general: u64,
+    has_lock: u64,
+    store_safe: u64,
+    verify_ok: u64,
+    rip_in_text: u64,
+    shape_ok: u64,
+) -> u64 {
+    if insn_len == 0 || insn_len > 15 {
+        return 0;
+    }
+    if patch_len != insn_len {
+        return 0;
+    }
+    if class_general == 0 || has_lock != 0 || store_safe == 0 {
+        return 0;
+    }
+    if verify_ok == 0 || rip_in_text == 0 || shape_ok == 0 {
+        return 0;
+    }
+    1
+}
+
+pub fn surgeon_host_verdict(host_kind: u64, install_ok: u64, local_action: u64) -> u64 {
+    if (1..=4).contains(&host_kind) && install_ok != 0 {
+        return host_kind - 1;
+    }
+    if local_action > 3 {
+        return 1;
+    }
+    if local_action == 3 && install_ok == 0 {
+        return 1;
+    }
+    local_action
 }

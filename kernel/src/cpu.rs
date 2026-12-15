@@ -704,6 +704,10 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                                 crate::surgeon::Action::KillTask => 0,
                                 crate::surgeon::Action::Skip => 1,
                                 crate::surgeon::Action::Patch => 2,
+                                // run-655: decided external patch
+                                // (apply-time re-validation may still
+                                // refuse and fall back to KILL_TASK).
+                                crate::surgeon::Action::PatchBytes => 3,
                             },
                             rep.as_ref(),
                             tn,
@@ -742,13 +746,34 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                                 f.rip += r.len as u64;
                                 return;
                             }
-                            crate::surgeon::Action::Patch => {
+                            crate::surgeon::Action::Patch | crate::surgeon::Action::PatchBytes => {
                                 let r = rep.as_ref().unwrap();
-                                if crate::surgeon::patch_nops(f.rip, r.len as usize) {
+                                // PatchBytes re-validates the external
+                                // proposal against the live bytes
+                                // before any write (run-655); refusal
+                                // falls through to KILL_TASK below.
+                                let applied = if action == crate::surgeon::Action::PatchBytes {
+                                    crate::surgeon::apply_patch_bytes(f.rip, r)
+                                } else {
+                                    crate::surgeon::patch_nops(f.rip, r.len as usize)
+                                };
+                                if applied {
                                     let _ = writeln!(
                                         u,
-                                        "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} class={:?} -- PATCH {}B nop sled",
-                                        name, tn, f.rip, cr2, r.len, hexs, r.class, r.len
+                                        "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} class={:?} -- PATCH {}B {}",
+                                        name,
+                                        tn,
+                                        f.rip,
+                                        cr2,
+                                        r.len,
+                                        hexs,
+                                        r.class,
+                                        r.len,
+                                        if action == crate::surgeon::Action::PatchBytes {
+                                            "external validated bytes"
+                                        } else {
+                                            "nop sled"
+                                        }
                                     );
                                     crate::log::printk(format_args!(
                                         "rustux: surgeon: kernel fault {} task={} rip={:#x} cr2={:#x} insn[{}]={} -- PATCH",

@@ -34486,8 +34486,9 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         }
         const ENOSPC_: u64 = (-28i64) as u64;
         return match v.rdev {
-            // /dev/surgeon — policy rule commands, fixed 32-byte
-            // v2 binary protocol (surgeon.rs).
+            // /dev/surgeon — policy rule commands, 32-byte v2
+            // protocol plus the 64-byte op-7 patch-bytes command
+            // (run-655; surgeon.rs validates proposals).
             0xafa => {
                 if len > 0 && !range_ok(buf, len) {
                     return EFAULT;
@@ -39158,10 +39159,18 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // unsurvivable); dropped counts ring overwrites,
                 // not faults.
                 b"surgeon" => {
-                    let (faults, kills, skips, patches, unsurvivable, dropped) =
-                        crate::surgeon::counters();
+                    let (
+                        faults,
+                        kills,
+                        skips,
+                        patches,
+                        unsurvivable,
+                        dropped,
+                        patch_rejected,
+                        patch_external,
+                    ) = crate::surgeon::counters();
                     s.printf(
-                        b"faults %u\nkills %u\nskips %u\npatches %u\nunsurvivable %u\ndropped %u\n",
+                        b"faults %u\nkills %u\nskips %u\npatches %u\nunsurvivable %u\ndropped %u\npatch_rejected %u\npatch_external %u\n",
                         &[
                             Arg::U(faults),
                             Arg::U(kills),
@@ -39169,6 +39178,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                             Arg::U(patches),
                             Arg::U(unsurvivable),
                             Arg::U(dropped),
+                            Arg::U(patch_rejected),
+                            Arg::U(patch_external),
                         ],
                     );
                 }

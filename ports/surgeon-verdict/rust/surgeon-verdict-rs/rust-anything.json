@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "/home/hatch/workspace/rustux-team/surgeon-phases-bd/ports/surgeon-verdict",
+  "root": "/home/hatch/workspace/rustux-team/surgeon-phase-d/ports/surgeon-verdict",
   "unit": "verdict.c",
   "language": "c",
   "kind": "c-abi",
@@ -124,6 +124,111 @@
       "uses_instanceof": false,
       "native_return": "unsigned long",
       "prototype": "unsigned long surgeond_verdict(unsigned long action, unsigned long insn_len, unsigned long flags)"
+    },
+    {
+      "name": "surgeon_patch_validate",
+      "file": "verdict.c",
+      "line": 1,
+      "params": [
+        {
+          "name": "insn_len",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "patch_len",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "class_general",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "has_lock",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "store_safe",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "verify_ok",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "rip_in_text",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "shape_ok",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "unsigned long",
+      "prototype": "unsigned long surgeon_patch_validate(unsigned long insn_len, unsigned long patch_len, unsigned long class_general, unsigned long has_lock, unsigned long store_safe, unsigned long verify_ok, unsigned long rip_in_text, unsigned long shape_ok)"
+    },
+    {
+      "name": "surgeon_host_verdict",
+      "file": "verdict.c",
+      "line": 1,
+      "params": [
+        {
+          "name": "host_kind",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "install_ok",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        },
+        {
+          "name": "local_action",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "unsigned long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "unsigned long",
+      "prototype": "unsigned long surgeon_host_verdict(unsigned long host_kind, unsigned long install_ok, unsigned long local_action)"
     }
   ],
   "classes": [],

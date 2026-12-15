@@ -1,15 +1,15 @@
 {
   "unit": "verdict.c",
   "files": 1,
-  "fingerprint": "0042f5964586fcc5",
+  "fingerprint": "d670394d564d6971",
   "loosened": {
     "float_tolerance": null,
     "ignore_key_order": false,
     "messages": false
   },
-  "cases": 620,
-  "cases_hash": "5bbf1f9be96d00db",
-  "generated": 620,
+  "cases": 1107,
+  "cases_hash": "f4e982ee72dd4005",
+  "generated": 1107,
   "dropped": 0,
   "inapplicable": 0
 }

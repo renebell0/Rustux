@@ -116,6 +116,14 @@ static KILLS: AtomicU64 = AtomicU64::new(0);
 static SKIPS: AtomicU64 = AtomicU64::new(0);
 static PATCHES: AtomicU64 = AtomicU64::new(0);
 static UNSURVIVABLE: AtomicU64 = AtomicU64::new(0);
+/// run-655: externally proposed patch bytes refused by validation
+/// (install-time or fault-time re-validation). Not a fault outcome:
+/// a refused proposal installs nothing / falls back to KILL_TASK.
+static PATCH_REJECTED: AtomicU64 = AtomicU64::new(0);
+/// run-655: externally proposed patches actually written to .text
+/// after passing validation twice (install + apply). Subset of
+/// PATCHES, which counts every patch actually taken.
+static PATCH_EXTERNAL: AtomicU64 = AtomicU64::new(0);
 
 pub fn note_fault() {
     FAULTS.fetch_add(1, Ordering::Relaxed);
@@ -137,10 +145,12 @@ pub fn note_unsurvivable() {
     UNSURVIVABLE.fetch_add(1, Ordering::Relaxed);
 }
 
-/// (faults, kills, skips, patches, unsurvivable, dropped) — the
-/// /proc/sys/kernel/surgeon snapshot. `dropped` is the ring's
-/// overwrite count (REC_DROPPED), not a fault outcome.
-pub fn counters() -> (u64, u64, u64, u64, u64, u64) {
+/// (faults, kills, skips, patches, unsurvivable, dropped,
+/// patch_rejected, patch_external) — the /proc/sys/kernel/surgeon
+/// snapshot. `dropped` is the ring's overwrite count (REC_DROPPED),
+/// not a fault outcome; the patch_* pair (run-655) counts external
+/// patch-byte proposals refused / applied, also not fault outcomes.
+pub fn counters() -> (u64, u64, u64, u64, u64, u64, u64, u64) {
     (
         FAULTS.load(Ordering::Relaxed),
         KILLS.load(Ordering::Relaxed),
@@ -148,6 +158,8 @@ pub fn counters() -> (u64, u64, u64, u64, u64, u64) {
         PATCHES.load(Ordering::Relaxed),
         UNSURVIVABLE.load(Ordering::Relaxed),
         unsafe { *core::ptr::addr_of!(REC_DROPPED) },
+        PATCH_REJECTED.load(Ordering::Relaxed),
+        PATCH_EXTERNAL.load(Ordering::Relaxed),
     )
 }
 
@@ -161,6 +173,11 @@ pub enum Action {
     /// Overwrite the faulting instruction with an exact-length NOP
     /// sled and resume into it — permanent, self-healing.
     Patch,
+    /// Overwrite with externally proposed bytes (run-655) that
+    /// passed validation at install time and are re-validated
+    /// against the live bytes at apply time — NOP/xor-idiom only,
+    /// exact decoded length, single site at the faulting rip.
+    PatchBytes,
 }
 
 /// Surgeon self-surgery mode: 0 = KILL_TASK only (production default),
@@ -282,10 +299,17 @@ pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
         return Action::KillTask;
     };
     let policy = policy_action(rip, r);
-    if policy == Some(0) {
+    if policy == Some((0, false)) {
         return Action::KillTask;
     }
-    let verdict = if mode != 0 { Some(mode as u8) } else { policy };
+    // An armed one-shot mode still wins over a SKIP/PATCH rule
+    // (including a patch-bytes rule: the kernel sled is the more
+    // conservative patch); patch bytes only ever fire unarmed.
+    let verdict = if mode != 0 {
+        Some((mode as u8, false))
+    } else {
+        policy
+    };
     let Some(v) = verdict else {
         return Action::KillTask;
     };
@@ -299,8 +323,9 @@ pub fn decide(rep: Option<&InsnReport>, rip: u64) -> Action {
         return Action::KillTask;
     }
     match v {
-        1 => Action::Skip,
-        2 => Action::Patch,
+        (1, _) => Action::Skip,
+        (2, false) => Action::Patch,
+        (2, true) => Action::PatchBytes,
         _ => Action::KillTask,
     }
 }
@@ -788,6 +813,11 @@ struct Policy {
     /// re-target the rule at whatever instruction now lives at rip.
     insn_len: u8,
     insn: [u8; 15],
+    /// run-655: externally proposed replacement bytes, validated at
+    /// install time (op 7) and re-validated at apply time.
+    /// `patch_len == 0` = legacy rule (kernel-generated NOP sled).
+    patch_len: u8,
+    patch: [u8; 15],
 }
 
 static mut POLICIES: [Option<Policy>; POLICY_SLOTS] = [None; POLICY_SLOTS];
@@ -799,7 +829,95 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
     }
 }
 
-/// Verdict-channel write protocol: fixed 32-byte commands (v2).
+/// True iff [rip, rip+len) lies inside the locked kernel `.text`
+/// span. Fail-closed: before `enforce_wx` locks the bounds (tlo == 0)
+/// nothing is inside — an external patch proposal is never accepted
+/// against an unbounded site.
+fn text_contains(rip: u64, len: usize) -> bool {
+    let tlo = TEXT_LO.load(Ordering::Acquire);
+    let thi = TEXT_HI.load(Ordering::Acquire);
+    if tlo == 0 || len == 0 || len > 15 {
+        return false;
+    }
+    match rip.checked_add(len as u64) {
+        Some(end) => rip >= tlo && end <= thi,
+        None => false,
+    }
+}
+
+/// run-655 install-time validation of an externally proposed patch:
+/// the barrier between untrusted bytes (daemon, host agent, model)
+/// and `.text`. All must hold: single site inside `.text`; expected
+/// instruction decodes exactly (no trailing bytes), General class,
+/// no LOCK; patch length == decoded instruction length, tiling
+/// completely with NOP / xor-zeroing idioms only
+/// (`klib::x86dec::validate_patch_proposal`); and the target is a
+/// skip-safe plain store — the same whitelist every other verdict
+/// passes, so a proposal can never widen the surgery action space.
+fn validate_patch_rule(rip: u64, insn: &[u8], patch: &[u8]) -> bool {
+    if !text_contains(rip, insn.len()) {
+        return false;
+    }
+    if klib::x86dec::validate_patch_proposal(insn, patch).is_err() {
+        return false;
+    }
+    let mut padded = [0u8; 15];
+    padded[..insn.len()].copy_from_slice(insn);
+    is_store_skip_safe(&padded, insn.len())
+}
+
+/// run-655 apply-time re-validation + write, called from the fault
+/// path when decide() returned PatchBytes. Install-time validation
+/// is not trusted here: the live bytes at rip are re-read and must
+/// still equal the rule's expected instruction byte-exactly, the
+/// proposal is re-validated end to end, and only then are the
+/// external bytes poked through the same RW|NX physmap alias as the
+/// kernel sled. Any failure counts patch_rejected and returns
+/// false — the caller falls back to KILL_TASK, .text untouched.
+pub fn apply_patch_bytes(rip: u64, rep: &InsnReport) -> bool {
+    let refuse = || {
+        PATCH_REJECTED.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let Some(p) = policy_lookup(rip) else {
+        return refuse();
+    };
+    let (action, insn_len, insn, patch_len, patch) =
+        (p.action, p.insn_len, p.insn, p.patch_len, p.patch);
+    let n = insn_len as usize;
+    if action != 2 || patch_len == 0 || patch_len != insn_len || rep.len != insn_len {
+        return refuse();
+    }
+    if insn[..n] != rep.bytes[..n] {
+        return refuse();
+    }
+    if !text_contains(rip, n) {
+        return refuse();
+    }
+    // Live bytes, not the fault report's copy: if .text changed
+    // since the rule was installed (another patch, a rebuild), the
+    // proposal no longer names this site and must not fire.
+    let mut live = [0u8; 15];
+    // SAFETY: [rip, rip+n) verified inside loaded kernel .text by
+    // text_contains; the faulting instruction executed from there.
+    unsafe {
+        core::ptr::copy_nonoverlapping(rip as *const u8, live.as_mut_ptr(), n);
+    }
+    if live[..n] != insn[..n] {
+        return refuse();
+    }
+    if !validate_patch_rule(rip, &live[..n], &patch[..n]) {
+        return refuse();
+    }
+    if !poke_text(rip, patch.as_ptr(), n) {
+        return refuse();
+    }
+    PATCH_EXTERNAL.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Verdict-channel write protocol: fixed 32-byte commands (v2), plus
+/// the 64-byte op 7 patch-bytes command (run-655, below).
 ///   [0]  op: 1 = add/replace rule, 2 = clear all, 3 = remove one
 ///   [1]  action (for add: 0 kill, 1 skip, 2 patch)
 ///   [2]  insn_len (for add: decoded length of the expected
@@ -807,7 +925,20 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
 ///        faulting instruction decodes to exactly these bytes)
 ///   [8..16]  rip u64 LE
 ///   [16..31] expected insn bytes
-/// Returns bytes consumed or a negated errno.
+/// Op 7 (run-655, 64 bytes — two v2 slots): add/replace a
+/// patch-bytes rule. The proposer (daemon/host/model) supplies the
+/// replacement bytes; the kernel validates them before installing
+/// anything (validate_patch_rule) and re-validates at apply time.
+///   [0]  op = 7
+///   [1]  action, must be 2 (patch)
+///   [2]  insn_len 1..=15, [3] patch_len, must equal insn_len
+///   [4..8] reserved, must be zero
+///   [8..16]  rip u64 LE — single site, inside kernel .text
+///   [16..31] expected insn bytes (zero past insn_len)
+///   [32..47] proposed patch bytes (zero past patch_len)
+///   [47..64] reserved, must be zero
+/// A refused proposal returns EINVAL and counts patch_rejected;
+/// nothing is installed. Returns bytes consumed or a negated errno.
 pub fn channel_write(src: *const u8, len: usize) -> u64 {
     if crate::user::sys_geteuid() != 0 {
         return (-1i64) as u64; // EPERM — root-only across inherited fds
@@ -817,10 +948,20 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
     }
     let mut off = 0usize;
     while off < len {
-        let mut cmd = [0u8; 32];
+        // Op 7 is the one 64-byte command; peek its op byte first so
+        // a truncated proposal is EINVAL, never a half-read rule.
+        // SAFETY: src validated user-readable by the caller, and
+        // off < len with len a multiple of 32, so 32 bytes remain.
+        let peek = unsafe { *src.add(off) };
+        let cmd_len = if peek == 7 { 64 } else { 32 };
+        if off + cmd_len > len {
+            PATCH_REJECTED.fetch_add(1, Ordering::Relaxed);
+            return (-22i64) as u64; // EINVAL — truncated proposal
+        }
+        let mut cmd = [0u8; 64];
         // SAFETY: src validated user-readable by the caller.
         unsafe {
-            core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), 32);
+            core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), cmd_len);
         }
         let op = cmd[0];
         let action = cmd[1];
@@ -842,8 +983,18 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
                         p.action = action;
                         p.insn_len = insn_len;
                         p.insn = insn;
+                        p.patch_len = 0;
+                        p.patch = [0u8; 15];
                     } else if let Some(slot) = ps.iter_mut().find(|s| s.is_none()) {
-                        *slot = Some(Policy { rip, action, hits: 0, insn_len, insn });
+                        *slot = Some(Policy {
+                            rip,
+                            action,
+                            hits: 0,
+                            insn_len,
+                            insn,
+                            patch_len: 0,
+                            patch: [0u8; 15],
+                        });
                     } else {
                         return (-28i64) as u64; // ENOSPC — table full
                     }
@@ -883,9 +1034,61 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
                     return r as u64;
                 }
             }
+            7 => {
+                // Patch-bytes proposal: strict shape first (every
+                // reserved/padding byte zero, so no field can be
+                // smuggled past the validator), then the semantic
+                // gate. Any refusal: EINVAL + patch_rejected, and
+                // the existing rule at rip (if any) is untouched.
+                let patch_len = cmd[3];
+                let shape_ok = action == 2
+                    && (1..=15).contains(&insn_len)
+                    && patch_len == insn_len
+                    && cmd[4..8].iter().all(|&b| b == 0)
+                    && cmd[16 + insn_len as usize..32].iter().all(|&b| b == 0)
+                    && cmd[32 + patch_len as usize..64].iter().all(|&b| b == 0);
+                let mut insn = [0u8; 15];
+                let mut patch = [0u8; 15];
+                if shape_ok {
+                    insn[..insn_len as usize].copy_from_slice(&cmd[16..16 + insn_len as usize]);
+                    patch[..patch_len as usize].copy_from_slice(&cmd[32..32 + patch_len as usize]);
+                }
+                if !shape_ok
+                    || !validate_patch_rule(
+                        rip,
+                        &insn[..insn_len as usize],
+                        &patch[..patch_len as usize],
+                    )
+                {
+                    PATCH_REJECTED.fetch_add(1, Ordering::Relaxed);
+                    return (-22i64) as u64; // EINVAL — proposal refused
+                }
+                unsafe {
+                    let ps = &mut *core::ptr::addr_of_mut!(POLICIES);
+                    if let Some(p) = ps.iter_mut().flatten().find(|p| p.rip == rip) {
+                        p.action = 2;
+                        p.insn_len = insn_len;
+                        p.insn = insn;
+                        p.patch_len = patch_len;
+                        p.patch = patch;
+                    } else if let Some(slot) = ps.iter_mut().find(|s| s.is_none()) {
+                        *slot = Some(Policy {
+                            rip,
+                            action: 2,
+                            hits: 0,
+                            insn_len,
+                            insn,
+                            patch_len,
+                            patch,
+                        });
+                    } else {
+                        return (-28i64) as u64; // ENOSPC — table full
+                    }
+                }
+            }
             _ => return (-22i64) as u64,
         }
-        off += 32;
+        off += cmd_len;
     }
     len as u64
 }
@@ -897,7 +1100,7 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
 /// silently fails to fire, which is the fail-safe direction. Every
 /// other gate (whitelist, class, LOCK) applies exactly as for
 /// test-armed modes.
-pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
+pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<(u8, bool)> {
     let p = policy_lookup(rip)?;
     if p.insn_len != rep.len {
         return None;
@@ -907,7 +1110,7 @@ pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
         return None;
     }
     p.hits += 1;
-    Some(p.action)
+    Some((p.action, p.patch_len != 0))
 }
 
 // ------------------------------------------------------------------
