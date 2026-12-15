@@ -35,6 +35,10 @@ static mut JBD2_TEST_IMG: [u8; 16384] = [0; 16384];
 /// a minimal 16-block ext2). Static, not stack: the boot stack
 /// already carries an 8 KiB fixture in the same function.
 static mut EXT2W_IMG: [u8; 16384] = [0; 16384];
+/// Scratch image for the ext4 write-path boot self-test (run-595):
+/// a minimal 32-block ext4 built by hand, mutated only by the test.
+/// Single-threaded boot self-test; nothing else touches it.
+static mut EXT4W_IMG: [u8; 32768] = [0; 32768];
 mod apic;
 mod ata;
 mod cpu;
@@ -43,6 +47,7 @@ mod e1000;
 mod ext2;
 mod jbd2;
 mod ext2w;
+mod ext4w;
 mod nvme;
 mod amlparse;
 mod nvdriver;
@@ -496,6 +501,141 @@ fn copy_root_dir(
         }
         *copied < MAX_COPIED
     });
+}
+
+/// ext4 WRITE path boot self-test (run-595), out of line on purpose:
+/// `Ext4Fs` carries an 8-slot x 4 KiB block cache (~33 KiB), and
+/// inlining this block into `rustux_main` inflated its frame past
+/// what the boot stack survives under the nvdriver self-test
+/// cluster (ring_sendrecv alone is ~76 KiB): on base 49907c8e the
+/// rung died with a recursive surgeon fault right after the r620
+/// print, before ring_sendrecv could print, while the pristine
+/// base passed bigfw. Keep this `#[inline(never)]`.
+#[inline(never)]
+fn ext4w_boot_selftest() -> (bool, u32, usize, bool, bool, u32, bool) {
+// ext4 WRITE path (ext4w, run-595): a minimal 32-block ext4
+// built by hand in EXT4W_IMG — sb=1, gdt=2, bitmaps=3/4,
+// itable=5..6, root dir=7, extent-mapped — then create +
+// write a file, grow the tree past the root with scattered
+// writes, preallocate + convert, sync, and read it all back
+// through the read-only driver.
+    // SAFETY: single-threaded boot self-test; nothing else
+    // touches EXT4W_IMG.
+    let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT4W_IMG) };
+    img.fill(0);
+    fn w32(img: &mut [u8], o: usize, v: u32) {
+        img[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w16(img: &mut [u8], o: usize, v: u16) {
+        img[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let sb = 1024;
+    w32(img, sb, 16);
+    w32(img, sb + 4, 32);
+    w32(img, sb + 12, 24); // free blocks
+    w32(img, sb + 16, 5); // free inodes (11 reserved)
+    w32(img, sb + 20, 1); // first_data_block
+    w32(img, sb + 32, 32); // bpg
+    w32(img, sb + 40, 16); // ipg
+    w16(img, sb + 56, ext2::MAGIC);
+    w16(img, sb + 58, 1); // state clean
+    w32(img, sb + 76, 1); // rev
+    w32(img, sb + 84, 11); // first_ino
+    w16(img, sb + 88, 128); // inode_size
+    w32(img, sb + 96, 0x42); // incompat FILETYPE|EXTENTS
+    let g = 2048;
+    w32(img, g, 3);
+    w32(img, g + 4, 4);
+    w32(img, g + 8, 5);
+    w16(img, g + 12, 24);
+    w16(img, g + 14, 5);
+    w16(img, g + 16, 1);
+    // Blocks 1..7 used; inodes 1..11 used. Root inode 2
+    // is a dir, extent-mapped, one extent [0,1,7].
+    img[3 * 1024] = 0x7f;
+    img[4 * 1024] = 0xff;
+    img[4 * 1024 + 1] = 0x07;
+    let i2 = 5 * 1024 + 128;
+    w16(img, i2, 0x41ed);
+    w32(img, i2 + 4, 1024);
+    w16(img, i2 + 26, 2);
+    w32(img, i2 + 28, 2);
+    w32(img, i2 + 32, 0x0008_0000); // EXTENTS_FL
+    w16(img, i2 + 40, 0xf30a); // extent magic
+    w16(img, i2 + 42, 1);
+    w16(img, i2 + 44, 4);
+    w16(img, i2 + 46, 0);
+    w32(img, i2 + 52, 0);
+    w16(img, i2 + 56, 1);
+    w16(img, i2 + 58, 0);
+    w32(img, i2 + 60, 7);
+    let d = 7 * 1024;
+    w32(img, d, 2);
+    w16(img, d + 4, 12);
+    img[d + 6] = 1;
+    img[d + 7] = 2;
+    img[d + 8] = b'.';
+    w32(img, d + 12, 2);
+    w16(img, d + 16, 1012);
+    img[d + 18] = 2;
+    img[d + 19] = 2;
+    img[d + 20] = b'.';
+    img[d + 21] = b'.';
+    let mut opened = false;
+    let mut created = 0u32;
+    let mut wrote = 0usize;
+    let mut synced = false;
+    let mut depth = 0u32;
+    let mut pre_ok = false;
+    if let Some(mut fs) = ext4w::Ext4Fs::open(ext4w::MemIoMut { data: &mut *img }) {
+        opened = true;
+        fs.set_time(1_700_000_000);
+        if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
+            created = ino;
+            wrote = fs.write_file(ino, 0, b"rustux writes ext4").unwrap_or(0);
+            // Scattered writes: 6 extents (block 0 plus
+            // blocks 2,4,6,8,10) > root's 4 slots, so the
+            // tree must grow to depth 1: 1 block for w.txt's
+            // first block + 5 scattered + 2 tree blocks
+            // (leaf + grown-root left half).
+            let mut scattered = true;
+            for lb in 1..6u32 {
+                if fs
+                    .write_file(ino, lb as u64 * 2048, &[lb as u8; 16])
+                    .is_none()
+                {
+                    scattered = false;
+                }
+            }
+            depth = fs.tree_depth(ino).unwrap_or(99);
+            // Preallocate 1 KiB past EOF, then convert it by
+            // writing: unwritten -> written in place.
+            if fs
+                .fallocate(ino, 12 * 1024, 1024, ext4w::FALLOC_FL_KEEP_SIZE)
+                .is_some()
+            {
+                let n = fs.write_file(ino, 12 * 1024, b"pre").unwrap_or(0);
+                pre_ok = scattered && n == 3;
+            }
+            synced = fs.sync();
+        }
+    }
+    // Read it back through the read-only driver.
+    let mut read_ok = false;
+    {
+        let mio = ext2::MemIo { data: &img[..] };
+        if let Some(sb2) = ext2::parse_super(&mio) {
+            if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
+                let mut body = [0u8; 32];
+                let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
+                // read_file returns min(size, buf.len()) = 32
+                // here (the whole first block is mapped); only
+                // the first 18 bytes are the written string.
+                read_ok = n == 32 && &body[..18] == b"rustux writes ext4";
+            }
+        }
+    }
+    (opened, created, wrote, synced, read_ok, depth, pre_ok)
 }
 
 #[cfg(target_os = "uefi")]
@@ -2083,6 +2223,14 @@ pub(crate) fn rustux_main(
         let (d_rmdir, d_trunc) = ext2w_selftest_phase2(img);
         kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read} rmdir {d_rmdir} truncate {d_trunc}");
         assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read && d_rmdir && d_trunc);
+        // ext4 WRITE path (ext4w, run-595): out-of-line self-test,
+        // see ext4w_boot_selftest (boot-stack frame budget).
+        let (w_open, w_ino, w_wrote, w_sync, w_read, w_depth, w_pre) =
+            ext4w_boot_selftest();
+        kprintln!(con, "rustux: ext4w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read} depth {w_depth} prealloc {w_pre}");
+        assert!(
+            w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read && w_depth == 1 && w_pre
+        );
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only
