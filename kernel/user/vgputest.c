@@ -26,28 +26,27 @@ static int fails;
 
 // The boot suite spawns every test ELF concurrently, but card0 has
 // one DRM master: serialize the card0 tests (kmstest/vgputest, any
-// instance) with a blocking flock so mastership is deterministic.
-// (An O_EXCL lockfile with a pid-steal check did not exclude in
-// practice: the two tests interleaved and vgputest lost the master
-// race — run-661 gate makerun1.)
-#include <sys/file.h>
-static int drm_lock_fd = -1;
-static void drm_test_lock(void) {
-    drm_lock_fd = open("/tmp/drm-card0-test.lock",
-                       O_CREAT | O_RDWR, 0644);
-    if (drm_lock_fd >= 0)
-        while (flock(drm_lock_fd, LOCK_EX) == -1 && errno == EINTR) {}
-}
-static void drm_test_unlock(void) {
-    if (drm_lock_fd >= 0) close(drm_lock_fd);
-    drm_lock_fd = -1;
+// instance) on mastership itself — SET_MASTER answers -EBUSY while
+// another file is master (drm_setmaster_ioctl), so retry until it
+// lands; closing the fd at the end hands mastership to the waiter.
+// (Lockfiles did not exclude here: neither an O_EXCL pid-steal file
+// nor a blocking flock kept the two tests apart in gate makeruns.)
+static int drm_acquire_master(int fd) {
+    for (int i = 0; i < 30000; i++) {
+        if (ioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0)
+            return 0;
+        if (errno != EBUSY)
+            return -1;
+        usleep(10000);
+    }
+    return -1;
 }
 
 int main(void) {
-    drm_test_lock();
     int fd = open("/dev/dri/card0", O_RDWR);
     check(fd >= 0, "open /dev/dri/card0");
-    if (fd < 0) { drm_test_unlock(); return 1; }
+    if (fd < 0) return 1;
+    check(drm_acquire_master(fd) == 0, "acquire DRM master");
 
     struct drm_get_cap cap;
     cap.capability = DRM_CAP_DUMB_BUFFER; cap.value = 0;
@@ -114,7 +113,7 @@ int main(void) {
     unsigned *px = mmap(NULL, size, PROT_READ | PROT_WRITE,
                         MAP_SHARED, fd, (off_t)map.offset);
     check(px != MAP_FAILED, "mmap MAP_SHARED dumb");
-    if (px == MAP_FAILED) { drm_test_unlock(); return 1; }
+    if (px == MAP_FAILED) return 1;
     check(px[0] == 0, "dumb buffer zeroed");
     for (unsigned i = 0; i < W * H; i++) px[i] = 0x00204060u;
     px[0] = 0x00aabbccu;
@@ -373,13 +372,13 @@ int main(void) {
     errno = 0;
     check(ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set) == -1 &&
           errno == EACCES, "dropped master SETCRTC EACCES");
-    check(ioctl(fd2, DRM_IOCTL_SET_MASTER, 0) == 0, "client SET_MASTER ok");
+    check(drm_acquire_master(fd2) == 0, "client SET_MASTER ok");
     memset(&set, 0, sizeof set);
     set.crtc_id = 1; set.fb_id = 0;
     check(ioctl(fd2, DRM_IOCTL_MODE_SETCRTC, &set) == 0,
           "new master SETCRTC disable ok");
     check(ioctl(fd2, DRM_IOCTL_DROP_MASTER, 0) == 0, "client DROP_MASTER ok");
-    check(ioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0, "old master re-raise ok");
+    check(drm_acquire_master(fd) == 0, "old master re-raise ok");
     memset(&set, 0, sizeof set);
     set.crtc_id = 1; set.fb_id = 1;
     set.set_connectors_ptr = (unsigned long)sc;
@@ -450,12 +449,11 @@ int main(void) {
     errno = 0;
     check(ioctl(fd2, DRM_IOCTL_MODE_SETCRTC, &set) == -1 &&
           errno == EACCES, "no master after close SETCRTC EACCES");
-    check(ioctl(fd2, DRM_IOCTL_SET_MASTER, 0) == 0,
+    check(drm_acquire_master(fd2) == 0,
           "SET_MASTER after master close ok");
     check(ioctl(fd2, DRM_IOCTL_MODE_SETCRTC, &set) == 0,
           "handover master SETCRTC ok");
     close(fd2);
     printf("vgputest: %d failures\n", fails);
-    drm_test_unlock();
     return fails;
 }

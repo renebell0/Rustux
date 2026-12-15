@@ -614,12 +614,6 @@ fn gem_slot_of(phys: u64) -> Option<usize> {
     })
 }
 
-/// True if `phys` is a frame inside a live GEM object — user.rs
-/// teardown/unmap must never free GEM-owned frames directly.
-pub fn owns_phys(phys: u64) -> bool {
-    gem_slot_of(phys).is_some()
-}
-
 /// Count `pages` new mappings of `slot` (sys_mmap, before the PTEs
 /// land so a rollback unmap decrements symmetrically).
 pub fn map_ref(slot: usize, pages: u32) {

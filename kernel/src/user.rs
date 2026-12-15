@@ -15878,7 +15878,7 @@ fn map_frame(t: &mut Task, va: u64, phys: u64, flags: u64) -> bool {
 /// deep-copying, munmap/exit drop refs, the last ref frees.
 /// MAP_SHARED on /dev/dri/card0 at a MAP_DUMB fake offset: alias
 /// the GEM object's contiguous frames. The object owns the frames
-/// (kms::owns_phys guards unmap/teardown/fork); munmap only drops
+/// (kms::map_page_unref guards unmap/teardown/fork); munmap only drops
 /// the translation. Length must not exceed the object (EINVAL,
 /// like drm_gem_mmap's size check); exec is refused (EACCES, GEM
 /// mappings are never executable upstream).

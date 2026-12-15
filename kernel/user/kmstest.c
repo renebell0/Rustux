@@ -46,21 +46,20 @@ static int get_fb0_xy(int *w, int *h) {
 
 // The boot suite spawns every test ELF concurrently, but card0 has
 // one DRM master: serialize the card0 tests (kmstest/vgputest, any
-// instance) with a blocking flock so mastership is deterministic.
-// (An O_EXCL lockfile with a pid-steal check did not exclude in
-// practice: the two tests interleaved and vgputest lost the master
-// race — run-661 gate makerun1.)
-#include <sys/file.h>
-static int drm_lock_fd = -1;
-static void drm_test_lock(void) {
-    drm_lock_fd = open("/tmp/drm-card0-test.lock",
-                       O_CREAT | O_RDWR, 0644);
-    if (drm_lock_fd >= 0)
-        while (flock(drm_lock_fd, LOCK_EX) == -1 && errno == EINTR) {}
-}
-static void drm_test_unlock(void) {
-    if (drm_lock_fd >= 0) close(drm_lock_fd);
-    drm_lock_fd = -1;
+// instance) on mastership itself — SET_MASTER answers -EBUSY while
+// another file is master (drm_setmaster_ioctl), so retry until it
+// lands; closing the fd at the end hands mastership to the waiter.
+// (Lockfiles did not exclude here: neither an O_EXCL pid-steal file
+// nor a blocking flock kept the two tests apart in gate makeruns.)
+static int drm_acquire_master(int fd) {
+    for (int i = 0; i < 30000; i++) {
+        if (ioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0)
+            return 0;
+        if (errno != EBUSY)
+            return -1;
+        usleep(10000);
+    }
+    return -1;
 }
 
 int main(void) {
@@ -68,10 +67,10 @@ int main(void) {
     check(get_fb0_xy(&w, &h) == 0 && w > 0 && h > 0, "fb0 geometry readable");
     if (w <= 0 || h <= 0) return 1;
 
-    drm_test_lock();
     int fd = open("/dev/dri/card0", O_RDWR);
     check(fd >= 0, "open /dev/dri/card0");
-    if (fd < 0) { drm_test_unlock(); return 1; }
+    if (fd < 0) return 1;
+    check(drm_acquire_master(fd) == 0, "acquire DRM master");
 
     // ---- DRM_IOCTL_VERSION -----------------------------------------
     struct drm_version ver;
@@ -372,6 +371,5 @@ int main(void) {
 
     close(fd);
     printf("kmstest: %d failures\n", fails);
-    drm_test_unlock();
     return fails;
 }
