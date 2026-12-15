@@ -679,6 +679,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2024-38613 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2024-38613 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
+| CVE-2024-38613 | run-598 | fixed in-tree — `pend_one` SIGCONT branch: when CONT arrives with a stop (19-22) still in flight and the task never reached Stopped, run `restart_apply` on the armed ctx right the… |
 | CVE-2024-38636 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2024-39500 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-39510 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
@@ -1406,6 +1407,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-74441 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2026-74441 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
 | CVE-2026-74441 | run-558 | fixed in-tree — Task.cpu_mask (cpus_allowed) + pick_held guard, real sched_set/getaffinity with ESRCH->EPERM->EINVAL ordering + uid/ruid perm check + lazy migration + masked-AP ki… |
+| CVE-2026-74441 | run-598 | fixed in-tree — `pend_one` SIGCONT branch: when CONT arrives with a stop (19-22) still in flight and the task never reached Stopped, run `restart_apply` on the armed ctx right the… |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74481 | virtio-balloon rung: virtio.rs gains the balloon driver — DEV_BALLOON 0x1002 transitional… |  |
 | CVE-2026-74513 | ports-lockutils | verbatim add_unless/dec_and_test fast+slow paths incl. INT_MIN wrap, nr_pcpus<=64 clamp + min(n*mult,max_size) sizing, ENOMEM leaves outputs untouched; selftest covers boundary co… |

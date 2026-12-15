@@ -3303,6 +3303,12 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
     if sig as usize == SIGCONT {
         // CONT dequeues pending stops, resumes a stopped task, and
         // still pends itself — a caught handler wants the event.
+        // Capture the in-flight stop BEFORE clearing it: a stop
+        // pended but never applied (the task never reached
+        // Stopped — its stop transition waits for the next pick)
+        // is cancelled by this CONT, yet the stop's -EINTR deposit
+        // and restart arm are already in the task's ctx (run-598).
+        let stop_in_flight = t.pending & (0xfu32 << (SIGSTOP - 1)) != 0;
         t.pending &= !(0xfu32 << (SIGSTOP - 1)); // sigs 19..22
         for i in SIGSTOP - 1..SIGSTOP + 3 {
             t.pend_src[i] = SIGSRC_NONE;
@@ -3356,6 +3362,33 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
                 t.cont_report = true;
                 contd = Some((t.pid, t.pgid, t.ppid));
             }
+        } else if stop_in_flight
+            && t.state == TaskState::Runnable
+            && t.kf_sp == 0
+            && t.inject == 0
+            && t.restart_nr.iter().any(|&n| n != u64::MAX)
+        {
+            // The stop never took effect — the task never reached
+            // Stopped — but its -EINTR deposit and restart arm are
+            // already in place, and the just-pended CONT is
+            // SIG_DFL-ignored, so the next pick would consume the
+            // CONT as noise and the wait would surface -EINTR
+            // instead of resuming (the run-559/560 stop/cont
+            // nanosleep + poll flakes; the cont+pending-poll
+            // variant replays the full timeout instead of EINTRing
+            // on the pending handler). Cancelled stop, same replay:
+            // rewind the armed ctx onto the syscall insn now, so
+            // the pick re-enters the wait and the stashed deadline
+            // resumes it to the original expiry. Same gates as the
+            // Stopped resume above and the sigreturn path:
+            // restart_apply no-ops unless the ctx still holds the
+            // -EINTR deposit at the armed insn, and a live
+            // kernel-frame ctx (kf_sp) or a ptrace delivery-stop
+            // ctx (inject) is never rewritten here.
+            // No WCONTINUED: no stop ever happened to report.
+            let mut c = t.ctx;
+            restart_apply(t, &mut c, (-4i64) as u64);
+            t.ctx = c;
         }
     } else {
         if sig as usize == SIGSTOP {

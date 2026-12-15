@@ -602,8 +602,12 @@ int main(void) {
             write(mp[1], &rdy, 1);   /* mask installed — parent may post */
             close(mp[1]);
             struct timespec ts = {3, 0}; /* 3s — probe margin is huge */
-            nanosleep(&ts, NULL);
-            _exit(0);
+            long r = nanosleep(&ts, NULL);
+            /* run-598: diagnose the flake instead of re-rolling it —
+               0 = slept the full 3s (parent probe was late),
+               9 = EINTR woken early (a real masked-wake bug),
+               signal = killed mid-sleep (surgeon casualty). */
+            _exit(r == 0 ? 0 : 9);
         }
         close(mp[1]);
         char rb = 0;
@@ -613,7 +617,10 @@ int main(void) {
         kill(mw, SIGUSR1); /* masked in the child -> pends silently */
         nanosleep(&t3, NULL);
         nanosleep(&t3, NULL);
-        check(waitpid(mw, &st, WNOHANG) == 0,
+        int mpr = waitpid(mw, &st, WNOHANG);
+        if (mpr == mw) /* early exit: say how, for the flake record */
+            printf("  masked-post: child exited early status=%d\n", st);
+        check(mpr == 0,
               "masked post to nanosleep pends silently");
         kill(mw, SIGKILL);
         waitpid(mw, &st, 0);
@@ -1060,10 +1067,21 @@ int main(void) {
        runs to the ORIGINAL deadline — total wall ~2s from entry,
        not 2s + stop duration and not a fresh 2s on top. */
     {
+        /* run-598: entry-sync pipe — the old fixed 400ms sleep let
+           SIGSTOP land before the child even entered the wait under
+           SMP load (fresh full-timeout entry on CONT: ~2.6s, exit
+           26). The child signals immediately before the wait; the
+           parent STOPs once the byte proves entry is imminent. */
+        int sp[2];
+        check(pipe(sp) == 0, "stop/cont sync pipe");
         pid_t sk = fork();
         if (sk == 0) {
+            close(sp[0]);
             struct timespec a, b;
             clock_gettime(CLOCK_MONOTONIC, &a);
+            char rdy = 1;
+            write(sp[1], &rdy, 1); /* about to enter poll() */
+            close(sp[1]);
             long r = poll(NULL, 0, 2000);
             clock_gettime(CLOCK_MONOTONIC, &b);
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
@@ -1078,8 +1096,12 @@ int main(void) {
             if (ms >= 2400) _exit(ms / 100 > 90 ? 90 : ms / 100);
             _exit(0);
         }
+        close(sp[1]);
+        char srb = 0;
+        read(sp[0], &srb, 1); /* child is at the wait's door */
+        close(sp[0]);
         {
-            struct timespec ts = {0, 400000000};
+            struct timespec ts = {0, 50000000}; /* let it block */
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGSTOP);
@@ -1089,22 +1111,41 @@ int main(void) {
         }
         kill(sk, SIGCONT);
         int sst = 0;
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        int wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont poll resumes to original deadline");
 
+        int sp2[2];
+        check(pipe(sp2) == 0, "stop/cont nanosleep sync pipe");
         sk = fork();
         if (sk == 0) {
+            close(sp2[0]);
             struct timespec a, b, rq = {2, 0};
             clock_gettime(CLOCK_MONOTONIC, &a);
+            char rdy = 1;
+            write(sp2[1], &rdy, 1); /* about to enter nanosleep() */
+            close(sp2[1]);
             long r = nanosleep(&rq, NULL);
             clock_gettime(CLOCK_MONOTONIC, &b);
             long ms = (b.tv_sec - a.tv_sec) * 1000 +
                       (b.tv_nsec - a.tv_nsec) / 1000000;
-            _exit(r == 0 && ms >= 1900 && ms < 2400 ? 0 : 1);
+            /* run-598 re-gate diagnostic: 3 = EINTR surfaced (the
+               lost wakeup), 4 = returned early, else ms/100 =
+               parent-sleep stretch past the bound. */
+            if (r != 0) _exit(3);
+            if (ms < 1900) _exit(4);
+            if (ms >= 2400) _exit(ms / 100 > 90 ? 90 : ms / 100);
+            _exit(0);
         }
+        close(sp2[1]);
+        char srb2 = 0;
+        read(sp2[0], &srb2, 1);
+        close(sp2[0]);
         {
-            struct timespec ts = {0, 400000000};
+            struct timespec ts = {0, 50000000}; /* let it block */
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGSTOP);
@@ -1113,7 +1154,10 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont nanosleep resumes to original deadline");
 
@@ -1128,8 +1172,11 @@ int main(void) {
         check(sigaction(SIGUSR1, &cs, NULL) == 0,
               "cont-pending arms");
         got_usr1 = 0;
+        int sp3[2];
+        check(pipe(sp3) == 0, "cont+pending sync pipe");
         sk = fork();
         if (sk == 0) {
+            close(sp3[0]);
             struct timespec a, b;
             clock_gettime(CLOCK_MONOTONIC, &a);
             errno = 0;
@@ -1137,6 +1184,9 @@ int main(void) {
                end is ~700ms, but preemption-era wake latency stretches
                the parent's own sleeps — a 2s timeout could expire
                before the CONT lands, masking the EINTR proof. */
+            char rdy = 1;
+            write(sp3[1], &rdy, 1); /* about to enter poll() */
+            close(sp3[1]);
             long r = poll(NULL, 0, 4000);
             int e = errno;
             clock_gettime(CLOCK_MONOTONIC, &b);
@@ -1145,8 +1195,12 @@ int main(void) {
             _exit(r == -1 && e == EINTR && ms < 2000 &&
                   got_usr1 ? 0 : 1);
         }
+        close(sp3[1]);
+        char srb3 = 0;
+        read(sp3[0], &srb3, 1);
+        close(sp3[0]);
         {
-            struct timespec ts = {0, 400000000};
+            struct timespec ts = {0, 50000000}; /* let it block */
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGSTOP);
@@ -1160,19 +1214,28 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "cont+pending-handler poll -> EINTR (restart converted)");
 
         /* Epoll is in signal(7)'s fail-EINTR-on-stop list — no
            resume even with no handler ever running. */
+        int sp4[2];
+        check(pipe(sp4) == 0, "stop/cont epoll sync pipe");
         sk = fork();
         if (sk == 0) {
+            close(sp4[0]);
             struct timespec a, b;
             char evbuf[64]; /* one epoll_event, raw ABI */
             clock_gettime(CLOCK_MONOTONIC, &a);
             errno = 0;
             long efd = syscall(SYS_epoll_create1, 0);
+            char rdy = 1;
+            write(sp4[1], &rdy, 1); /* about to enter epoll_wait() */
+            close(sp4[1]);
             long r = efd >= 0
                 ? syscall(SYS_epoll_wait, efd, evbuf, 8, 2000)
                 : -9;
@@ -1182,8 +1245,12 @@ int main(void) {
                       (b.tv_nsec - a.tv_nsec) / 1000000;
             _exit(r == -1 && e == EINTR && ms < 1500 ? 0 : 1);
         }
+        close(sp4[1]);
+        char srb4 = 0;
+        read(sp4[0], &srb4, 1);
+        close(sp4[0]);
         {
-            struct timespec ts = {0, 400000000};
+            struct timespec ts = {0, 50000000}; /* let it block */
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGSTOP);
@@ -1192,7 +1259,10 @@ int main(void) {
             nanosleep(&ts, NULL);
         }
         kill(sk, SIGCONT);
-        check(waitpid(sk, &sst, 0) == sk && WIFEXITED(sst) &&
+        wr = waitpid(sk, &sst, 0);
+        if (!(wr == sk && WIFEXITED(sst) && WEXITSTATUS(sst) == 0))
+            printf("  stop/cont diag: status=%d\n", sst);
+        check(wr == sk && WIFEXITED(sst) &&
               WEXITSTATUS(sst) == 0,
               "stop/cont epoll_wait -> EINTR (never resumes)");
     }
