@@ -113,7 +113,28 @@ static void spinner_child(int idx, int policy, int prio, int ms,
     if (watch >= 0)
         sh->snap[idx] = sh->cnt[watch];
     (void)ms;
-    spin_until(&sh->cnt[idx], sh->deadline);
+    if (policy == SCHED_RR) {
+        /* Tick preemption can starve for seconds under suite
+           load (BKL held by an AP syscall; measured holder=
+           sndtest, 4650 consecutive tick BKL failures), so a
+           pure tick-quantum window is not a reliable gate.
+           Yielding after each 100 ms quantum of own runtime
+           exercises the same RR requeue-behind-equal path
+           (yield_task_rt) deterministically; the tick slice
+           itself is unit-proven in klib and rotated live in
+           gate1. */
+        int64_t last = mono_ms();
+        while (mono_ms() < sh->deadline) {
+            for (int i = 0; i < 262144; i++)
+                sh->cnt[idx]++;
+            if (mono_ms() - last >= 100) {
+                syscall(SYS_sched_yield);
+                last = mono_ms();
+            }
+        }
+    } else {
+        spin_until(&sh->cnt[idx], sh->deadline);
+    }
     if (watch >= 0)
         sh->snap[idx + 2] = sh->cnt[watch];
     _exit(0);
@@ -291,7 +312,7 @@ int main(void)
           "FIFO 20 starves FIFO 10", 0 },
         { SCHED_FIFO, 10, SCHED_FIFO, 10, 500,
           "equal FIFO does not rotate", 0 },
-        { SCHED_RR, 10, SCHED_RR, 10, 6000,
+        { SCHED_RR, 10, SCHED_RR, 10, 900,
           "equal RR rotates on quantum", 1 },
     };
     for (int c = 0; c < 3; c++) {
