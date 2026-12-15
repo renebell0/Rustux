@@ -38985,7 +38985,7 @@ const PROC_TFILES: [&[u8]; 21] = [
     b"setgroups",
 ];
 /// Synthetic system files under /proc itself.
-const PROC_GFILES: [&[u8]; 20] = [
+const PROC_GFILES: [&[u8]; 21] = [
     b"uptime",
     b"meminfo",
     b"loadavg",
