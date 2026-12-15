@@ -19,6 +19,7 @@ pub mod bitmap_str;
 pub mod bitops;
 pub mod crc;
 pub mod dl_math;
+pub mod drm_mode;
 pub mod fmt;
 pub mod font;
 pub mod genradix;

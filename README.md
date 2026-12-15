@@ -232,6 +232,12 @@ ext2 writer, the VFS or any syscall), mount/user namespaces, cgroups, capabiliti
 io_uring, USB, and a GPU stack beyond the GOP framebuffer. Those
 >>>>>>> prwork-55
 are structural rungs, not syscalls — they are where the work goes next.
+are structural rungs, not syscalls — they are where the work goes next. (A
+first DRM/KMS modesetting layer now exists over the GOP scanout —
+`/dev/dri/card0` with CRTC/encoder/connector and a single framebuffer id,
+run-577 — but there is still no GEM, no dumb buffers and no real GPU
+behind it; that is the remaining GPU work.)
+>>>>>>> prwork-57
 
 ## A second personality: native Windows `.exe`, no Wine
 

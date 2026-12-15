@@ -23139,6 +23139,398 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             }
             0
         }
+        0xC0406400 => {
+            // DRM_IOCTL_VERSION — driver identity. The fd must be a
+            // card0 node (major 226); anything else is ENOTTY like an
+            // ioctl on the wrong device class.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO — node outlived its fb
+            }
+            if !range_ok_w(arg, 64) {
+                return EFAULT;
+            }
+            // SAFETY: validated 64-byte user window; layout matches
+            // uapi/drm/drm.h struct drm_version.
+            let mut v: dm::Version =
+                unsafe { core::ptr::read_unaligned(arg as *const dm::Version) };
+            v.version_major = crate::kms::DRIVER_MAJOR;
+            v.version_minor = crate::kms::DRIVER_MINOR;
+            v.version_patchlevel = crate::kms::DRIVER_PATCH;
+            for (len, ptr, s) in [
+                (&mut v.name_len, v.name, crate::kms::DRIVER_NAME),
+                (&mut v.date_len, v.date, crate::kms::DRIVER_DATE),
+                (&mut v.desc_len, v.desc, crate::kms::DRIVER_DESC),
+            ] {
+                let cap = (*len).min(s.len() as u64);
+                if cap > 0 && ptr != 0 {
+                    if !range_ok_w(ptr, cap) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated window, cap <= string len.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(s.as_ptr(), ptr as *mut u8, cap as usize)
+                    };
+                }
+                *len = s.len() as u64;
+            }
+            // SAFETY: validated 64-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::Version, v) };
+            0
+        }
+        0xC010640C => {
+            // DRM_IOCTL_GET_CAP — {capability, value} in/out.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 16) {
+                return EFAULT;
+            }
+            // SAFETY: validated 16-byte user window.
+            let mut c: dm::GetCap = unsafe { core::ptr::read_unaligned(arg as *const dm::GetCap) };
+            match crate::kms::get_cap(c.capability) {
+                Ok(v) => {
+                    c.value = v;
+                    // SAFETY: validated 16-byte user window.
+                    unsafe { core::ptr::write_unaligned(arg as *mut dm::GetCap, c) };
+                    0
+                }
+                Err(e) => (e as i64) as u64,
+            }
+        }
+        0xC04064A0 => {
+            // DRM_IOCTL_MODE_GETRESOURCES — the input counts are the
+            // caller's array capacities; the output counts are the
+            // real object counts (Linux's two-pass probe shape).
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 64) {
+                return EFAULT;
+            }
+            // SAFETY: validated 64-byte user window.
+            let mut r: dm::CardRes =
+                unsafe { core::ptr::read_unaligned(arg as *const dm::CardRes) };
+            let real = crate::kms::resources();
+            // Each array: copy min(input count, real count) ids. The
+            // fb array is empty once rmfb retired the scanout fb.
+            for (ptr, cap, id, live) in [
+                (
+                    r.fb_id_ptr,
+                    r.count_fbs,
+                    crate::kms::FB_ID,
+                    crate::kms::fb_live(),
+                ),
+                (r.crtc_id_ptr, r.count_crtcs, crate::kms::CRTC_ID, true),
+                (
+                    r.connector_id_ptr,
+                    r.count_connectors,
+                    crate::kms::CONNECTOR_ID,
+                    true,
+                ),
+                (
+                    r.encoder_id_ptr,
+                    r.count_encoders,
+                    crate::kms::ENCODER_ID,
+                    true,
+                ),
+            ] {
+                if ptr != 0 && cap > 0 && live {
+                    if !range_ok_w(ptr, 4) {
+                        return EFAULT;
+                    }
+                    // SAFETY: validated 4-byte user window.
+                    unsafe { (ptr as *mut u32).write_unaligned(id) };
+                }
+            }
+            r.count_fbs = real.count_fbs;
+            r.count_crtcs = real.count_crtcs;
+            r.count_connectors = real.count_connectors;
+            r.count_encoders = real.count_encoders;
+            r.min_width = real.min_width;
+            r.max_width = real.max_width;
+            r.min_height = real.min_height;
+            r.max_height = real.max_height;
+            // SAFETY: validated 64-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::CardRes, r) };
+            0
+        }
+        0xC06864A1 => {
+            // DRM_IOCTL_MODE_GETCRTC — read the id, write the state;
+            // the caller's connector array (if any) gets the one
+            // connector bound to the CRTC.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 104) {
+                return EFAULT;
+            }
+            // SAFETY: validated 104-byte user window.
+            let req: dm::Crtc = unsafe { core::ptr::read_unaligned(arg as *const dm::Crtc) };
+            if req.crtc_id != crate::kms::CRTC_ID {
+                return EINVAL;
+            }
+            if req.set_connectors_ptr != 0 && req.count_connectors > 0 {
+                if !range_ok_w(req.set_connectors_ptr, 4) {
+                    return EFAULT;
+                }
+                // SAFETY: validated 4-byte user window.
+                unsafe {
+                    (req.set_connectors_ptr as *mut u32).write_unaligned(crate::kms::CONNECTOR_ID)
+                };
+            }
+            let mut out = crate::kms::get_crtc();
+            out.set_connectors_ptr = req.set_connectors_ptr;
+            out.count_connectors = if out.fb_id == 0 { 0 } else { 1 };
+            // SAFETY: validated 104-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::Crtc, out) };
+            0
+        }
+        0xC06864A2 => {
+            // DRM_IOCTL_MODE_SETCRTC — bind/unbind the CRTC. The
+            // connector array is read-only input (capped at 16 ids
+            // so a hostile count can't size a read).
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 104) {
+                return EFAULT;
+            }
+            // SAFETY: validated 104-byte user window.
+            let req: dm::Crtc = unsafe { core::ptr::read_unaligned(arg as *const dm::Crtc) };
+            if req.count_connectors > 16 {
+                return EINVAL;
+            }
+            let mut conns = [0u32; 16];
+            let n = req.count_connectors as usize;
+            if n > 0 {
+                if req.set_connectors_ptr == 0 || !range_ok(req.set_connectors_ptr, (n * 4) as u64)
+                {
+                    return EFAULT;
+                }
+                // SAFETY: validated n*4-byte user window.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        req.set_connectors_ptr as *const u32,
+                        conns.as_mut_ptr(),
+                        n,
+                    )
+                };
+            }
+            let e =
+                crate::kms::set_crtc(req.crtc_id, req.fb_id, req.x, req.y, &req.mode, &conns[..n]);
+            if e != 0 {
+                return (e as i64) as u64;
+            }
+            // Write back the new CRTC state, keeping the caller's
+            // connector pointer/count fields as passed.
+            let mut out = crate::kms::get_crtc();
+            out.set_connectors_ptr = req.set_connectors_ptr;
+            out.count_connectors = req.count_connectors;
+            // SAFETY: validated 104-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::Crtc, out) };
+            0
+        }
+        0xC01464A6 => {
+            // DRM_IOCTL_MODE_GETENCODER.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 20) {
+                return EFAULT;
+            }
+            // SAFETY: validated 20-byte user window.
+            let req: dm::GetEncoder =
+                unsafe { core::ptr::read_unaligned(arg as *const dm::GetEncoder) };
+            if req.encoder_id != crate::kms::ENCODER_ID {
+                return EINVAL;
+            }
+            let out = crate::kms::get_encoder();
+            // SAFETY: validated 20-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::GetEncoder, out) };
+            0
+        }
+        0xC05064A7 => {
+            // DRM_IOCTL_MODE_GETCONNECTOR — the input counts are the
+            // caller's array capacities (modes/encoders); props are
+            // always zero on this rung.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 80) {
+                return EFAULT;
+            }
+            // SAFETY: validated 80-byte user window.
+            let req: dm::GetConnector =
+                unsafe { core::ptr::read_unaligned(arg as *const dm::GetConnector) };
+            if req.connector_id != crate::kms::CONNECTOR_ID {
+                return EINVAL;
+            }
+            if req.modes_ptr != 0 && req.count_modes > 0 {
+                if !range_ok_w(req.modes_ptr, 68) {
+                    return EFAULT;
+                }
+                let mode = crate::kms::connector_mode();
+                // SAFETY: validated 68-byte user window (sizeof ModeInfo).
+                unsafe { core::ptr::write_unaligned(req.modes_ptr as *mut dm::ModeInfo, mode) };
+            }
+            if req.encoders_ptr != 0 && req.count_encoders > 0 {
+                if !range_ok_w(req.encoders_ptr, 4) {
+                    return EFAULT;
+                }
+                // SAFETY: validated 4-byte user window.
+                unsafe { (req.encoders_ptr as *mut u32).write_unaligned(crate::kms::ENCODER_ID) };
+            }
+            let mut out = crate::kms::get_connector();
+            // Echo the caller's array pointers back as passed (the
+            // upstream shape: counts updated, pointers preserved).
+            out.encoders_ptr = req.encoders_ptr;
+            out.modes_ptr = req.modes_ptr;
+            out.props_ptr = req.props_ptr;
+            out.prop_values_ptr = req.prop_values_ptr;
+            // SAFETY: validated 80-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::GetConnector, out) };
+            0
+        }
+        0xC01C64AD => {
+            // DRM_IOCTL_MODE_GETFB — the scanout framebuffer.
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 28) {
+                return EFAULT;
+            }
+            // SAFETY: validated 28-byte user window.
+            let req: dm::FbCmd = unsafe { core::ptr::read_unaligned(arg as *const dm::FbCmd) };
+            if req.fb_id != crate::kms::FB_ID {
+                return EINVAL;
+            }
+            let Some(out) = crate::kms::get_fb() else {
+                return EINVAL; // rmfb'd, not yet re-minted
+            };
+            // SAFETY: validated 28-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::FbCmd, out) };
+            0
+        }
+        0xC01C64AE => {
+            // DRM_IOCTL_MODE_ADDFB — validate, then accept only the
+            // exact scanout geometry (see kms::addfb).
+            use klib::drm_mode as dm;
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok_w(arg, 28) {
+                return EFAULT;
+            }
+            // SAFETY: validated 28-byte user window.
+            let mut req: dm::FbCmd = unsafe { core::ptr::read_unaligned(arg as *const dm::FbCmd) };
+            let id = crate::kms::addfb(req.width, req.height, req.pitch, req.bpp, req.depth);
+            if id < 0 {
+                return (id as i64) as u64;
+            }
+            req.fb_id = id as u32;
+            // SAFETY: validated 28-byte user window.
+            unsafe { core::ptr::write_unaligned(arg as *mut dm::FbCmd, req) };
+            0
+        }
+        0xC00464AF => {
+            // DRM_IOCTL_MODE_RMFB — a bare u32 framebuffer id.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            if !range_ok(arg, 4) {
+                return EFAULT;
+            }
+            // SAFETY: validated 4-byte user window.
+            let id = unsafe { (arg as *const u32).read_unaligned() };
+            let e = crate::kms::rmfb(id);
+            if e != 0 {
+                return (e as i64) as u64;
+            }
+            0
+        }
+        0xC02064B2 | 0xC01064B3 | 0xC00464B4 | 0xC06864B8 | 0xC06864CE => {
+            // CREATE_DUMB / MAP_DUMB / DESTROY_DUMB / ADDFB2 / GETFB2
+            // — no GEM backend in this rung: -EOPNOTSUPP, like a
+            // driver whose dumb_create hook is NULL.
+            let FdKind::Dev(i) = &o.kind else {
+                return ENOTTY_;
+            };
+            if !vfile(*i).is_some_and(|v| v.rdev == 0xe200) {
+                return ENOTTY_;
+            }
+            if !crate::kms::ready() {
+                return (-6i64) as u64; // ENXIO
+            }
+            (-95i64) as u64
+        }
         // EVIOCGNAME(n) — _IOC(_IOC_READ,'E',0x06,n): bits 16..29
         // carry the user buffer size, so match on the opcode bits.
         r if r & 0x8000ffff == 0x80004506 => {
@@ -37934,6 +38326,38 @@ pub fn dev_init() {
             ds[i] = Some(d);
         }
     }
+    // /dev/dri — the DRM/KMS tree (major 226): card0 is minted only
+    // when the GOP scanout probed, like the disk/sound nodes above.
+    // kms::init() binds the native mode; a serial-only console has
+    // no modesetting hardware and gets no card0.
+    if crate::kms::init() {
+        if let Some(i) = ds.iter().position(Option::is_none) {
+            let (s, ns) = now();
+            let mut d = VDir {
+                path: [0; 128],
+                nlen: 7,
+                mode: 0o755,
+                uid: cur_mut().map_or(0, |t| t.uid),
+                gid: 0,
+                atime: s,
+                atime_ns: ns,
+                mtime: s,
+                mtime_ns: ns,
+                ctime: s,
+                ctime_ns: ns,
+            };
+            d.path[..7].copy_from_slice(b"dev/dri");
+            ds[i] = Some(d);
+        }
+        let r = vfile_create(b"dev/dri/card0");
+        if (r as i64) >= 0 {
+            if let Some(v) = vfile(r as usize) {
+                vfile_stamp(v, 0o660, 0);
+                v.fmt = 0o20000; // S_IFCHR
+                v.rdev = 226 << 8; // DRM major 226, card0
+            }
+        }
+    }
     // (path, rdev = major<<8|minor, perms) — the classic mem/tty set.
     for (name, rdev, mode) in [
         (b"dev/null" as &[u8], 0x103u32, 0o666u64),
@@ -40084,7 +40508,8 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 // "%3u %s\n" rows per registered major, "Block
                 // devices:" likewise. The table mirrors exactly the
                 // driver families the /dev mint registers — majors
-                // with no implementation (vcs/drm/…) stay out.
+                // with no implementation (vcs/…) stay out. run-577
+                // registers 226 drm (the KMS card0 mint).
                 s.puts(
                     b"Character devices:\n\
                       \x20\x201 mem\n\
@@ -40096,6 +40521,7 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                       \x2029 fb\n\
                       128 ptm\n\
                       136 pts\n\
+                      226 drm\n\
                       229 hvc\n\
                       243 nvme\n\
                       \n\
@@ -44145,6 +44571,13 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                         10 => i,
                         // input core — evdev event nodes.
                         13 => i,
+                        // /dev/dri/card0 — DRM/KMS modesetting
+                        // (run-577): only minor 0, and only while
+                        // the GOP scanout is bound; a crafted node
+                        // on another minor is ENXIO like a driver
+                        // with no such device.
+                        226 if v.rdev & 0xff == 0 && crate::kms::ready() => i,
+                        226 => return ENXIO,
                         _ => return ENODEV,
                     }
                 }
