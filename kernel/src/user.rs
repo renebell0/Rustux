@@ -39008,16 +39008,184 @@ enum ProcEnt {
     SndSubFile(u8, u8, u8, &'static [u8]),
 }
 
+/// /proc/net/netstat TcpExt field names in upstream order
+/// (net/ipv4/proc.c snmp4_net_list) — verified against a live
+/// Linux 7.0.0 host; the v7.4-rc3 list may have grown
+/// (needs_validation).
+const TCPEXT_NAMES: [&[u8]; 135] = [
+    b"SyncookiesSent",
+    b"SyncookiesRecv",
+    b"SyncookiesFailed",
+    b"EmbryonicRsts",
+    b"PruneCalled",
+    b"RcvPruned",
+    b"OfoPruned",
+    b"OutOfWindowIcmps",
+    b"LockDroppedIcmps",
+    b"ArpFilter",
+    b"TW",
+    b"TWRecycled",
+    b"TWKilled",
+    b"PAWSActive",
+    b"PAWSEstab",
+    b"BeyondWindow",
+    b"TSEcrRejected",
+    b"PAWSOldAck",
+    b"PAWSTimewait",
+    b"DelayedACKs",
+    b"DelayedACKLocked",
+    b"DelayedACKLost",
+    b"ListenOverflows",
+    b"ListenDrops",
+    b"TCPHPHits",
+    b"TCPPureAcks",
+    b"TCPHPAcks",
+    b"TCPRenoRecovery",
+    b"TCPSackRecovery",
+    b"TCPSACKReneging",
+    b"TCPSACKReorder",
+    b"TCPRenoReorder",
+    b"TCPTSReorder",
+    b"TCPFullUndo",
+    b"TCPPartialUndo",
+    b"TCPDSACKUndo",
+    b"TCPLossUndo",
+    b"TCPLostRetransmit",
+    b"TCPRenoFailures",
+    b"TCPSackFailures",
+    b"TCPLossFailures",
+    b"TCPFastRetrans",
+    b"TCPSlowStartRetrans",
+    b"TCPTimeouts",
+    b"TCPLossProbes",
+    b"TCPLossProbeRecovery",
+    b"TCPRenoRecoveryFail",
+    b"TCPSackRecoveryFail",
+    b"TCPRcvCollapsed",
+    b"TCPBacklogCoalesce",
+    b"TCPDSACKOldSent",
+    b"TCPDSACKOfoSent",
+    b"TCPDSACKRecv",
+    b"TCPDSACKOfoRecv",
+    b"TCPAbortOnData",
+    b"TCPAbortOnClose",
+    b"TCPAbortOnMemory",
+    b"TCPAbortOnTimeout",
+    b"TCPAbortOnLinger",
+    b"TCPAbortFailed",
+    b"TCPMemoryPressures",
+    b"TCPMemoryPressuresChrono",
+    b"TCPSACKDiscard",
+    b"TCPDSACKIgnoredOld",
+    b"TCPDSACKIgnoredNoUndo",
+    b"TCPSpuriousRTOs",
+    b"TCPMD5NotFound",
+    b"TCPMD5Unexpected",
+    b"TCPMD5Failure",
+    b"TCPSackShifted",
+    b"TCPSackMerged",
+    b"TCPSackShiftFallback",
+    b"TCPBacklogDrop",
+    b"PFMemallocDrop",
+    b"TCPMinTTLDrop",
+    b"TCPDeferAcceptDrop",
+    b"IPReversePathFilter",
+    b"TCPTimeWaitOverflow",
+    b"TCPReqQFullDoCookies",
+    b"TCPReqQFullDrop",
+    b"TCPRetransFail",
+    b"TCPRcvCoalesce",
+    b"TCPOFOQueue",
+    b"TCPOFODrop",
+    b"TCPOFOMerge",
+    b"TCPChallengeACK",
+    b"TCPSYNChallenge",
+    b"TCPFastOpenActive",
+    b"TCPFastOpenActiveFail",
+    b"TCPFastOpenPassive",
+    b"TCPFastOpenPassiveFail",
+    b"TCPFastOpenListenOverflow",
+    b"TCPFastOpenCookieReqd",
+    b"TCPFastOpenBlackhole",
+    b"TCPSpuriousRtxHostQueues",
+    b"BusyPollRxPackets",
+    b"TCPAutoCorking",
+    b"TCPFromZeroWindowAdv",
+    b"TCPToZeroWindowAdv",
+    b"TCPWantZeroWindowAdv",
+    b"TCPSynRetrans",
+    b"TCPOrigDataSent",
+    b"TCPHystartTrainDetect",
+    b"TCPHystartTrainCwnd",
+    b"TCPHystartDelayDetect",
+    b"TCPHystartDelayCwnd",
+    b"TCPACKSkippedSynRecv",
+    b"TCPACKSkippedPAWS",
+    b"TCPACKSkippedSeq",
+    b"TCPACKSkippedFinWait2",
+    b"TCPACKSkippedTimeWait",
+    b"TCPACKSkippedChallenge",
+    b"TCPWinProbe",
+    b"TCPKeepAlive",
+    b"TCPMTUPFail",
+    b"TCPMTUPSuccess",
+    b"TCPDelivered",
+    b"TCPDeliveredCE",
+    b"TCPAckCompressed",
+    b"TCPZeroWindowDrop",
+    b"TCPRcvQDrop",
+    b"TCPWqueueTooBig",
+    b"TCPFastOpenPassiveAltKey",
+    b"TcpTimeoutRehash",
+    b"TcpDuplicateDataRehash",
+    b"TCPDSACKRecvSegs",
+    b"TCPDSACKIgnoredDubious",
+    b"TCPMigrateReqSuccess",
+    b"TCPMigrateReqFailure",
+    b"TCPPLBRehash",
+    b"TCPAORequired",
+    b"TCPAOBad",
+    b"TCPAOKeyNotFound",
+    b"TCPAOGood",
+    b"TCPAODroppedIcmps",
+];
+/// /proc/net/netstat IpExt field names in upstream order
+/// (net/ipv4/proc.c snmp4_ipextstats_list) — same source.
+const IPEXT_NAMES: [&[u8]; 18] = [
+    b"InNoRoutes",
+    b"InTruncatedPkts",
+    b"InMcastPkts",
+    b"OutMcastPkts",
+    b"InBcastPkts",
+    b"OutBcastPkts",
+    b"InOctets",
+    b"OutOctets",
+    b"InMcastOctets",
+    b"OutMcastOctets",
+    b"InBcastOctets",
+    b"OutBcastOctets",
+    b"InCsumErrors",
+    b"InNoECTPkts",
+    b"InECT1Pkts",
+    b"InECT0Pkts",
+    b"InCEPkts",
+    b"ReasmOverlaps",
+];
+
 /// Synthetic files under /proc/net — the subset with real backing
 /// (interface counters, the hardcoded route/addr model, an empty
 /// neigh table). Upstream's full /proc/net/* surface is larger.
-const PROC_NFILES: [&[u8]; 11] = [
+const PROC_NFILES: [&[u8]; 15] = [
     b"arp",
     b"dev",
+    b"icmp",
     b"netlink",
+    b"netstat",
     b"packet",
     b"protocols",
+    b"ptype",
     b"route",
+    b"rt_cache",
     b"snmp",
     b"sockstat",
     b"tcp",
@@ -39648,6 +39816,31 @@ fn load_snapshot() -> LoadSnap {
         imbalance,
         migratable,
     }
+}
+
+/// One /proc/net/netstat section — a header line naming the fields
+/// and a values line in the same order, both rendered from one name
+/// table, so the two lines can never misalign. `live` overrides the
+/// zero default for the few fields this kernel actually counts,
+/// matched by name (not index).
+fn netstat_sec(s: &mut klib::seqbuf::SeqBuf, tag: &[u8], names: &[&[u8]], live: &[(&[u8], u64)]) {
+    s.puts(tag);
+    for n in names {
+        s.putc(b' ');
+        s.puts(n);
+    }
+    s.putc(b'\n');
+    s.puts(tag);
+    for n in names {
+        let mut v = 0u64;
+        for (ln, lv) in live {
+            if *ln == *n {
+                v = *lv;
+            }
+        }
+        s.printf(b" %u", &[klib::fmt::Arg::U(v)]);
+    }
+    s.putc(b'\n');
 }
 
 fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
@@ -40640,11 +40833,65 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 }
             }
             b"arp" => {
-                // No neighbour table exists — the header only,
-                // like an upstream box with an empty ARP cache.
+                // The one learnt neighbour: the gateway MAC cached
+                // from boot ARP (or DHCP) — the only entry this
+                // kernel's neighbour model holds; without it the
+                // header only, like an upstream box with an empty
+                // ARP cache. Flags 0x2 = NTF_COMPLETE, HW type 1
+                // (ether), Mask "*", device eth0. Row columns match
+                // the header (0/17/29/41/63/72).
                 s.puts(
                     b"IP address       HW type     Flags       HW address            Mask     Device\n",
                 );
+                // Per-netns (slice 3): the gateway neighbour lives
+                // on root's eth0 — a non-root namespace sees the
+                // header only, like dev/route hide eth0 there.
+                if net_cur() == 0 {
+                    if let Some(mac) = crate::e1000::gw_mac() {
+                    let gw = crate::e1000::gw_ip();
+                    if gw != [0; 4] {
+                        let mut ipb = [0u8; 24];
+                        let mut ib = klib::seqbuf::SeqBuf::new(&mut ipb);
+                        ib.printf(
+                            b"%u.%u.%u.%u",
+                            &[
+                                klib::fmt::Arg::U(gw[0] as u64),
+                                klib::fmt::Arg::U(gw[1] as u64),
+                                klib::fmt::Arg::U(gw[2] as u64),
+                                klib::fmt::Arg::U(gw[3] as u64),
+                            ],
+                        );
+                        let ip_len = ib.len();
+                        let ip = &ipb[..ip_len];
+                        let mut macb = [0u8; 24];
+                        let mut mb = klib::seqbuf::SeqBuf::new(&mut macb);
+                        mb.printf(
+                            b"%02x:%02x:%02x:%02x:%02x:%02x",
+                            &[
+                                klib::fmt::Arg::U(mac[0] as u64),
+                                klib::fmt::Arg::U(mac[1] as u64),
+                                klib::fmt::Arg::U(mac[2] as u64),
+                                klib::fmt::Arg::U(mac[3] as u64),
+                                klib::fmt::Arg::U(mac[4] as u64),
+                                klib::fmt::Arg::U(mac[5] as u64),
+                            ],
+                        );
+                        let hw_len = mb.len();
+                        let hw = &macb[..hw_len];
+                        s.printf(
+                            b"%-16s %-11s %-11s %-21s %-8s %s\n",
+                            &[
+                                klib::fmt::Arg::S(ip),
+                                klib::fmt::Arg::S(b"0x1"),
+                                klib::fmt::Arg::S(b"0x2"),
+                                klib::fmt::Arg::S(hw),
+                                klib::fmt::Arg::S(b"*"),
+                                klib::fmt::Arg::S(b"eth0"),
+                            ],
+                        );
+                    }
+                    }
+                }
             }
             b"snmp" => {
                 // /proc/net/snmp — upstream net/ipv4/proc.c +
@@ -40704,9 +40951,58 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 s.puts(
                     b"Icmp: InMsgs InErrors InCsumErrors InDestUnreachs InTimeExcds InParmProbs InSrcQuenchs InRedirects InEchos InEchoReps InTimestamps InTimestampReps InAddrMasks InAddrMaskReps OutMsgs OutErrors OutRateLimitGlobal OutRateLimitHost OutDestUnreachs OutTimeExcds OutParmProbs OutSrcQuenchs OutRedirects OutEchos OutEchoReps OutTimestamps OutTimestampReps OutAddrMasks OutAddrMaskReps\n",
                 );
-                s.puts(b"Icmp: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+                // Icmp: the MIB counters bumped at the ICMP choke
+                // points (run-565) — InMsgs/InEchos/InEchoReps from
+                // ip_demux + the ping selftest, Out* from the
+                // selftest's echo request. InCsumErrors stays 0:
+                // parse_icmp does not split checksum from length
+                // failures; the per-type columns we do not count
+                // stay honest 0 like the rest of this file.
+                s.printf(
+                    b"Icmp: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
+                    &[
+                        Arg::U(g(&ICMP_IN_MSGS)),
+                        Arg::U(g(&ICMP_IN_ERRORS)),
+                        Arg::U(0), // InCsumErrors (unmodelled)
+                        Arg::U(0), // InDestUnreachs
+                        Arg::U(0), // InTimeExcds
+                        Arg::U(0), // InParmProbs
+                        Arg::U(0), // InSrcQuenchs
+                        Arg::U(0), // InRedirects
+                        Arg::U(g(&ICMP_IN_ECHOS)),
+                        Arg::U(g(&ICMP_IN_ECHOREPS)),
+                        Arg::U(0), // InTimestamps
+                        Arg::U(0), // InTimestampReps
+                        Arg::U(0), // InAddrMasks
+                        Arg::U(0), // InAddrMaskReps
+                        Arg::U(g(&ICMP_OUT_MSGS)),
+                        Arg::U(0), // OutErrors
+                        Arg::U(0), // OutRateLimitGlobal
+                        Arg::U(0), // OutRateLimitHost
+                        Arg::U(0), // OutDestUnreachs
+                        Arg::U(0), // OutTimeExcds
+                        Arg::U(0), // OutParmProbs
+                        Arg::U(0), // OutSrcQuenchs
+                        Arg::U(0), // OutRedirects
+                        Arg::U(g(&ICMP_OUT_ECHOS)),
+                        Arg::U(g(&ICMP_OUT_ECHOREPS)),
+                        Arg::U(0), // OutTimestamps
+                        Arg::U(0), // OutTimestampReps
+                        Arg::U(0), // OutAddrMasks
+                        Arg::U(0), // OutAddrMaskReps
+                    ],
+                );
                 s.puts(b"IcmpMsg: InType3 InType8 InType9 OutType0 OutType3\n");
-                s.puts(b"IcmpMsg: 0 0 0 0 0\n");
+                s.printf(
+                    b"IcmpMsg: %u %u %u %u %u\n",
+                    &[
+                        Arg::U(0), // InType3
+                        Arg::U(g(&ICMP_IN_ECHOS)),
+                        Arg::U(0), // InType9
+                        Arg::U(g(&ICMP_OUT_ECHOREPS)),
+                        Arg::U(0), // OutType3
+                    ],
+                );
                 s.puts(
                     b"Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts InCsumErrors\n",
                 );
@@ -41062,6 +41358,69 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                     pkt,
                     b" n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n  n",
                 );
+            }
+            b"netstat" => {
+                // /proc/net/netstat — upstream net/ipv4/proc.c
+                // netstat_seq_show: TcpExt + IpExt sections, each a
+                // header line then a values line from the same field
+                // list (no MPTcpExt: no MPTCP here). Live columns:
+                // TCPTimeouts <- TCP_RETRANS (each bump is one RTO
+                // expiry on a control segment — SYN/FIN resend on
+                // the doubling schedule); IpExt InOctets <-
+                // IP_IN_OCTETS, OutOctets <- IP_OUT_OCTETS,
+                // InCsumErrors <- IP_CSUM_BAD. Everything else is
+                // unmodelled and stays honest 0, same discipline
+                // as the snmp arm. The live counters are
+                // device-level aggregates, not per-netns (upstream
+                // keeps them per-netns) — the same documented
+                // divergence as the snmp MIB aggregates.
+                use core::sync::atomic::Ordering::Relaxed;
+                let g = |a: &core::sync::atomic::AtomicU64| a.load(Relaxed);
+                netstat_sec(
+                    s,
+                    b"TcpExt:",
+                    &TCPEXT_NAMES,
+                    &[(b"TCPTimeouts", g(&TCP_RETRANS))],
+                );
+                netstat_sec(
+                    s,
+                    b"IpExt:",
+                    &IPEXT_NAMES,
+                    &[
+                        (b"InOctets", g(&IP_IN_OCTETS)),
+                        (b"OutOctets", g(&IP_OUT_OCTETS)),
+                        (b"InCsumErrors", g(&crate::net::IP_CSUM_BAD)),
+                    ],
+                );
+            }
+            b"icmp" => {
+                // net/ipv4/ping.c ping_seq_show — the SOCK_DGRAM
+                // ICMP (ping) socket table. This kernel has no ping
+                // sockets (socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)
+                // is not implemented), so the header only, like an
+                // upstream box with no ping socket open. The ICMP
+                // MIB itself lives in /proc/net/snmp's Icmp section.
+                s.puts(
+                    b"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops             \n",
+                );
+            }
+            b"ptype" => {
+                // net/core/dev.c dev_ptype_seq_show — one row per
+                // ethertype the live demux handles: IPv4 (ip_demux)
+                // and ARP (the drain_desc/virtio_rx_one reply path).
+                // IPv6 (0x86dd) is parsed by net.rs for the NDP
+                // selftest only — the live ring drops it, so it is
+                // honestly absent here. Device is blank (registered
+                // for all devices); Function names the receive-path
+                // role, as upstream's handler symbols do.
+                s.puts(b"Type Device      Function\n0800          ip_rcv\n0806          arp_rcv\n");
+            }
+            b"rt_cache" => {
+                // net/ipv4/route.c rt_cache_seq_show — the IPv4
+                // route cache was removed in Linux 3.6; upstream
+                // prints the header and no rows. Same here: no
+                // cache exists, so the header only.
+                s.puts(b"Iface\tDestination\tGateway \tFlags\t\tRefCnt\tUse\tMetric\tSource\t\tMTU\tWindow\tIRTT\tTOS\tHHRef\tHHUptod\tSpecDst                          \n");
             }
             b"tcp" => {
                 // net/ipv4/tcp_ipv4.c get_tcp4_sock — one row per
@@ -56001,6 +56360,27 @@ pub static TCP_OUT_RSTS: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 pub static TCP_RETRANS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TCP_ESTAB_RESETS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TCP_CSUM_BAD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// /proc/net/snmp Icmp MIB counters (run-565) — bumped at the ICMP
+/// choke points: ip_demux's proto-1 branch (every ICMP datagram for
+/// us) and the ping selftest (its one echo request out, the reply
+/// in). InCsumErrors stays 0: parse_icmp does not split checksum
+/// from length failures, so there is no exact counter for it.
+pub static ICMP_IN_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_IN_ERRORS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_IN_ECHOS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_IN_ECHOREPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_OUT_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_OUT_ECHOS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static ICMP_OUT_ECHOREPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// /proc/net/netstat IpExt counters (run-565) — IP-layer octets in
+/// and out. InOctets is the IPv4 total length of every valid
+/// datagram ip_demux parses (loopback included); OutOctets the
+/// same for socket-path egress (tx_eth + the loopback enqueue).
+/// Boot selftests drive tx_once directly and are not counted.
+pub static IP_IN_OCTETS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static IP_OUT_OCTETS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// `ins` is the netns the frame arrived in — 0 for wire ingress,
 /// the sender's tag for loopback. Only sockets in it can match.

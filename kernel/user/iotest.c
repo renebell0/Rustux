@@ -62,6 +62,51 @@ static void check(int ok, const char *what) {
     if (!ok) fails++;
 }
 
+/* run-565: count space-separated tokens on one line (no leading or
+ * trailing space); -1 if the line is missing. Used to prove a
+ * /proc/net header line and its values line carry the same field
+ * count, so a misaligned live column cannot hide. */
+static int line_tokens(const char *s) {
+    const char *e;
+    int n = 0, in = 0;
+    if (!s || !(e = strchr(s, '\n'))) return -1;
+    for (const char *p = s; p < e; p++) {
+        if (*p == ' ') in = 0;
+        else if (!in) { in = 1; n++; }
+    }
+    return n;
+}
+
+/* run-565: numeric value of column `name` in a header/values line
+ * pair (`hdr` points at the header line, `val` at the values line).
+ * -1 when the column is missing or unreadable. */
+static long long col_value(const char *hdr, const char *val,
+                           const char *name) {
+    int idx = -1, i = 0;
+    const char *p = hdr;
+    size_t nlen = strlen(name);
+    if (!hdr || !val) return -1;
+    while (*p && *p != '\n') {
+        const char *e = p;
+        while (*e && *e != ' ' && *e != '\n') e++;
+        if ((size_t)(e - p) == nlen && strncmp(p, name, nlen) == 0)
+            idx = i;
+        i++;
+        p = (*e == ' ') ? e + 1 : e;
+    }
+    if (idx < 0) return -1;
+    p = val;
+    i = 0;
+    while (i < idx && *p && *p != '\n') {
+        while (*p && *p != ' ' && *p != '\n') p++;
+        if (*p == ' ') p++;
+        i++;
+    }
+    long long v = -1;
+    if (*p && *p != '\n') (void)sscanf(p, "%lld", &v);
+    return v;
+}
+
 int main(void) {
     char buf[128];
 
@@ -1279,6 +1324,7 @@ int main(void) {
             int sawdev = 0, sawroute = 0, sawarp = 0;
             int sawsock = 0, sawunix = 0;
             int sawnl = 0, sawpkt = 0;
+            int sawicmp = 0, sawnetstat = 0, sawptype = 0, sawrtc = 0;
             for (int o = 0; dl > 0 && o < dl;) {
                 struct {
                     unsigned long ino, off2;
@@ -1293,10 +1339,15 @@ int main(void) {
                 if (!strcmp(de->name, "unix")) sawunix = 1;
                 if (!strcmp(de->name, "netlink")) sawnl = 1;
                 if (!strcmp(de->name, "packet")) sawpkt = 1;
+                if (!strcmp(de->name, "icmp")) sawicmp = 1;
+                if (!strcmp(de->name, "netstat")) sawnetstat = 1;
+                if (!strcmp(de->name, "ptype")) sawptype = 1;
+                if (!strcmp(de->name, "rt_cache")) sawrtc = 1;
                 o += de->rlen;
             }
             check(sawdev && sawroute && sawarp && sawsock && sawunix &&
-                  sawnl && sawpkt, "net dir lists files");
+                  sawnl && sawpkt && sawicmp && sawnetstat && sawptype &&
+                  sawrtc, "net dir lists files");
             close(fd);
         }
         struct stat nst;
@@ -1320,10 +1371,21 @@ int main(void) {
               strstr(gbuf, "0202000A") != NULL), "net/route gw");
         if (fd >= 0) close(fd);
 
+        /* run-565: the learnt gateway neighbour row — the boot ARP
+         * selftest (e1000 + slirp in the gate config) caches the
+         * gateway MAC, so the row is present with the slirp gateway
+         * address, the complete flag and eth0. */
+        int saw_gw = 0;
         fd = open("/proc/net/arp", O_RDONLY);
         n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
               strstr(gbuf, "IP address") != NULL), "net/arp header");
+        if (fd >= 0 && n2 > 0) {
+            saw_gw = strstr(gbuf, "10.0.2.2") != NULL &&
+                     strstr(gbuf, "0x2") != NULL &&
+                     strstr(gbuf, "eth0") != NULL;
+            check(saw_gw, "net/arp gw row");
+        }
         if (fd >= 0) close(fd);
 
         fd = open("/proc/net/sockstat", O_RDONLY);
@@ -1351,6 +1413,89 @@ int main(void) {
         check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
               strstr(gbuf, "sk RefCnt Type Proto") != NULL),
               "net/packet hdr");
+        if (fd >= 0) close(fd);
+
+        /* run-565: /proc/net growth — netstat, icmp, ptype, rt_cache
+         * plus live Icmp MIB values in snmp. */
+        fd = open("/proc/net/icmp", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "local_address") != NULL &&
+              strchr(gbuf, '\n') == gbuf + n2 - 1),
+              "net/icmp hdr only");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/ptype", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "0800") != NULL &&
+              strstr(gbuf, "ip_rcv") != NULL &&
+              strstr(gbuf, "0806") != NULL &&
+              strstr(gbuf, "arp_rcv") != NULL &&
+              strstr(gbuf, "86dd") == NULL), "net/ptype rows");
+        if (fd >= 0) close(fd);
+
+        fd = open("/proc/net/rt_cache", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        check(fd >= 0 && n2 > 0 && (gbuf[n2] = 0,
+              strstr(gbuf, "Destination") != NULL &&
+              strstr(gbuf, "SpecDst") != NULL &&
+              strchr(gbuf, '\n') == gbuf + n2 - 1),
+              "net/rt_cache hdr only");
+        if (fd >= 0) close(fd);
+
+        /* /proc/net/netstat needs a bigger buffer than gbuf: the
+         * TcpExt header alone is ~2 KiB. Header/value token counts
+         * must match per section; IpExt octets are nonzero — the
+         * loopback socket tests (udptest/tcptest, before iotest)
+         * already moved real IP traffic. */
+        {
+            char nbuf[8192];
+            fd = open("/proc/net/netstat", O_RDONLY);
+            n2 = fd >= 0 ? read(fd, nbuf, sizeof(nbuf) - 1) : -1;
+            check(fd >= 0 && n2 > 0 && (nbuf[n2] = 0,
+                  strstr(nbuf, "TcpExt: SyncookiesSent") != NULL &&
+                  strstr(nbuf, "TCPTimeouts") != NULL &&
+                  strstr(nbuf, "IpExt: InNoRoutes") != NULL &&
+                  strstr(nbuf, "InOctets") != NULL), "net/netstat hdrs");
+            if (fd >= 0 && n2 > 0) {
+                char *th = strstr(nbuf, "TcpExt:");
+                char *te = th ? strchr(th, '\n') : NULL;
+                char *tv = te ? strstr(te + 1, "TcpExt:") : NULL;
+                char *ih = strstr(nbuf, "IpExt:");
+                char *ie = ih ? strchr(ih, '\n') : NULL;
+                char *iv = ie ? strstr(ie + 1, "IpExt:") : NULL;
+                check(th && tv && line_tokens(th) == line_tokens(tv) &&
+                      line_tokens(th) > 100, "net/netstat tcpext align");
+                check(ih && iv && line_tokens(ih) == line_tokens(iv) &&
+                      line_tokens(ih) > 10, "net/netstat ipext align");
+                check(ih && iv && col_value(ih, iv, "InOctets") > 0,
+                      "net/netstat inoctets live");
+                check(ih && iv && col_value(ih, iv, "OutOctets") > 0,
+                      "net/netstat outoctets live");
+            }
+            if (fd >= 0) close(fd);
+        }
+
+        /* /proc/net/snmp Icmp section: the boot ping selftest sends
+         * one echo request and receives its reply, so once the
+         * gateway ARP resolved both directions are >= 1. */
+        fd = open("/proc/net/snmp", O_RDONLY);
+        n2 = fd >= 0 ? read(fd, gbuf, sizeof(gbuf) - 1) : -1;
+        if (fd >= 0 && n2 > 0) {
+            gbuf[n2] = 0;
+            char *ih = strstr(gbuf, "\nIcmp:");
+            char *ie = ih ? strchr(ih + 1, '\n') : NULL;
+            char *iv = ie ? strstr(ie + 1, "Icmp:") : NULL;
+            check(ih && iv &&
+                  line_tokens(ih + 1) == line_tokens(iv),
+                  "net/snmp icmp align");
+            if (saw_gw)
+                check(ih && iv &&
+                      col_value(ih + 1, iv, "InMsgs") >= 1 &&
+                      col_value(ih + 1, iv, "OutMsgs") >= 1,
+                      "net/snmp icmp live");
+        }
         if (fd >= 0) close(fd);
 
         fd = open("/proc/self/statm", O_RDONLY);

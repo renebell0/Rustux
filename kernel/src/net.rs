@@ -16,6 +16,11 @@
 //! - No IP options handling — IHL > 5 is accepted as header bytes but
 //!   the options themselves are never interpreted.
 
+/// IPv4 header checksum failures at the wire — IpExt InCsumErrors
+/// for /proc/net/netstat (run-565). Bumped in parse_ipv4 only, so
+/// it counts exactly the datagrams dropped for a bad header sum.
+pub static IP_CSUM_BAD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// Internet checksum (RFC 1071): one's-complement sum of the 16-bit
 /// words, end-around carry, complemented. A buffer whose checksum
 /// field is already correct folds to 0.
@@ -68,6 +73,9 @@ pub fn parse_ipv4(buf: &[u8]) -> Option<Ipv4<'_>> {
     }
     // Correct header incl. its checksum field folds to 0.
     if csum16(&buf[..ihl]) != 0 {
+        // IpExt InCsumErrors for /proc/net/netstat (run-565) —
+        // the IPv4 header checksum failure count at the wire.
+        IP_CSUM_BAD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         return None;
     }
     let mut src = [0u8; 4];
