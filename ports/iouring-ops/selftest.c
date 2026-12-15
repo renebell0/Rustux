@@ -18,14 +18,14 @@ int main(void)
 	int sup = 0;
 	for (int op = 0; op <= 62; op++)
 		sup += uring_op_supported(op);
-	check(sup == 60, "support bitmap: 60 ops");
+	check(sup == 62, "support bitmap: 62 ops");
 	check(uring_op_supported(62) == 1, "PIPE supported");
 	check(uring_op_supported(63) == 0, "63 unsupported");
 	check(uring_op_supported(-1) == 0, "-1 unsupported");
 	check(uring_op_supported(4) == 1, "READ_FIXED supported");
 	check(uring_op_supported(51) == 1, "FUTEX_WAIT supported");
-	check(uring_op_supported(46) == 0, "URING_CMD unsupported");
-	check(uring_op_supported(49) == 0, "READ_MULTISHOT unsupported");
+	check(uring_op_supported(46) == 1, "URING_CMD supported");
+	check(uring_op_supported(49) == 1, "READ_MULTISHOT supported");
 	check(uring_op_supported(58) == 0, "RECV_ZC unsupported");
 	check(C(31, 2, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == 0, "PROVIDE valid");
 	check(C(31, 99, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == -7, "PROVIDE nbufs E2BIG");
@@ -38,6 +38,12 @@ int main(void)
 	check(C(51, 2, 42, 0x1000, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "FUTEX_WAIT mask 0");
 	check(C(53, 0, 0, 0x1000, 9, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "WAITV nr 9 cap");
 	check(C(59, 3, 0, 0x1000, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "EPOLL_WAIT valid");
+	check(C(46, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "URING_CMD SIOCINQ valid");
+	check(C(46, 3, 0, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "URING_CMD bad flags");
+	check(C(46, 3, 4, 0, 0, 2, 0, 7, 0, 0, 1, 0, 0, 0) == -95, "URING_CMD multishot EOPNOTSUPP");
+	check(C(49, 3, 0, 0, 0, 0, 0, 7, 0, 0, 1, 0, 0, 0) == 0, "READ_MULTISHOT valid");
+	check(C(49, 3, 0, 0x1000, 0, 0, 0, 7, 0, 0, 1, 0, 0, 0) == -22, "READ_MULTISHOT addr EINVAL");
+	check(C(58, 3, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0) == -22, "RECV_ZC EINVAL");
 
 	/* timeout family */
 	check(C(11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -62,

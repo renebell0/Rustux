@@ -104,6 +104,9 @@ static uint64_t cqe_ud(void *cq, uint32_t i) {
 static int32_t cqe_res(void *cq, uint32_t i) {
     return *(int32_t *)((char *)cq + 32 + 16 * (i & 15) + 8);
 }
+static uint32_t cqe_flags(void *cq, uint32_t i) {
+    return *(uint32_t *)((char *)cq + 32 + 16 * (i & 15) + 12);
+}
 
 int main(void) {
     printf("urtest: begin\n");
@@ -345,9 +348,10 @@ int main(void) {
         check(probe[8 + 2] == 1 && probe[8 + 22 * 8 + 2] == 1
               && probe[8 + 23 * 8 + 2] == 1 && probe[8 + 5 * 8 + 2] == 1,
               "probe: supported-op flags");
-        // run-596 + run-644: fixed-buffer/file, msg-ring, zc,
-        // waitid/futex/epoll-wait report supported; only URING_CMD,
-        // READ_MULTISHOT and RECV_ZC stay 0 (buffer rings).
+        // run-596 + run-644 + run-650: fixed-buffer/file,
+        // msg-ring, zc, waitid/futex/epoll-wait, URING_CMD and
+        // READ_MULTISHOT report supported; only RECV_ZC stays 0
+        // (zcrx needs a CQE32 ring).
         check(probe[8 + 11 * 8 + 2] == 1 && probe[8 + 12 * 8 + 2] == 1
               && probe[8 + 15 * 8 + 2] == 1 && probe[8 + 21 * 8 + 2] == 1
               && probe[8 + 24 * 8 + 2] == 1 && probe[8 + 25 * 8 + 2] == 1
@@ -359,12 +363,12 @@ int main(void) {
               && probe[8 + 62 * 8 + 2] == 1, "probe: run-596 ops supported");
         check(probe[8 + 4 * 8 + 2] == 1 && probe[8 + 20 * 8 + 2] == 1
               && probe[8 + 31 * 8 + 2] == 1 && probe[8 + 32 * 8 + 2] == 1
-              && probe[8 + 40 * 8 + 2] == 1 && probe[8 + 46 * 8 + 2] == 0
-              && probe[8 + 47 * 8 + 2] == 1 && probe[8 + 49 * 8 + 2] == 0
+              && probe[8 + 40 * 8 + 2] == 1 && probe[8 + 46 * 8 + 2] == 1
+              && probe[8 + 47 * 8 + 2] == 1 && probe[8 + 49 * 8 + 2] == 1
               && probe[8 + 51 * 8 + 2] == 1 && probe[8 + 52 * 8 + 2] == 1
               && probe[8 + 54 * 8 + 2] == 1 && probe[8 + 58 * 8 + 2] == 0
               && probe[8 + 59 * 8 + 2] == 1 && probe[8 + 60 * 8 + 2] == 1
-              && probe[8 + 61 * 8 + 2] == 1, "probe: run-644 ops");
+              && probe[8 + 61 * 8 + 2] == 1, "probe: run-644+650 ops");
         int efd = eventfd(0, 0);
         check(efd >= 0, "eventfd minted");
         check(uring_register(fd, 4, &efd, 1) == 0,
@@ -1162,6 +1166,305 @@ int main(void) {
         check(cqe_res(cq, ct0) == -EINVAL, "644: READ_FIXED unregistered -EINVAL");
         close(rfd);
         wr32((char *)cq + 0, rd32((char *)cq + 4)); // consume all
+    }
+
+    // ---------- run-650: buffer rings, READ_MULTISHOT, URING_CMD ----------
+    {
+        struct bring_ent { uint64_t addr; uint32_t len; uint16_t bid, resv; };
+        struct buf_reg { uint64_t ring_addr; uint32_t ring_entries;
+                         uint16_t bgid, flags; uint32_t min_left;
+                         uint32_t resv[5]; };
+        struct buf_status { uint32_t buf_group, head; uint32_t resv[8]; };
+        static struct bring_ent bring[4];
+        static char mbuf[4][8];
+        uint32_t ct0, t;
+        // register ladder
+        struct buf_reg reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.ring_addr = (uint64_t)bring; reg.ring_entries = 3; reg.bgid = 7;
+        errno = 0;
+        check(uring_register(fd, 22, &reg, 1) == -1 && errno == EINVAL,
+              "650: pbuf ring entries !pow2 -> EINVAL");
+        reg.ring_entries = 4; reg.flags = 4;
+        errno = 0;
+        check(uring_register(fd, 22, &reg, 1) == -1 && errno == EINVAL,
+              "650: pbuf ring bad flags -> EINVAL");
+        reg.flags = 0; reg.min_left = 4;
+        errno = 0;
+        check(uring_register(fd, 22, &reg, 1) == -1 && errno == EINVAL,
+              "650: pbuf ring min_left w/o INC -> EINVAL");
+        reg.min_left = 0;
+        check(uring_register(fd, 22, &reg, 1) == 0, "650: REGISTER_PBUF_RING");
+        errno = 0;
+        check(uring_register(fd, 22, &reg, 1) == -1 && errno == EEXIST,
+              "650: pbuf ring re-register -> EEXIST");
+        struct buf_reg unreg; memset(&unreg, 0, sizeof(unreg));
+        unreg.bgid = 99;
+        errno = 0;
+        check(uring_register(fd, 23, &unreg, 1) == -1 && errno == ENOENT,
+              "650: unregister unknown ring -> ENOENT");
+        struct buf_status bst; memset(&bst, 0, sizeof(bst));
+        bst.buf_group = 7;
+        check(uring_register(fd, 26, &bst, 1) == 0 && bst.head == 0,
+              "650: PBUF_STATUS head 0");
+        // fill ring: 4 buffers, bids 10..13, tail overlaid at +14
+        for (int i = 0; i < 4; i++) {
+            memset(mbuf[i], 0, 8);
+            bring[i].addr = (uint64_t)mbuf[i];
+            bring[i].len = 8;
+            bring[i].bid = 10 + i;
+            bring[i].resv = 0;
+        }
+        *(uint16_t *)((char *)bring + 14) = 4;
+        // PROVIDE_BUFFERS on a ring group -> -EINVAL
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 31, 1, 0, (uint64_t)mbuf[0], 8, 0, 0xd50);
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "650: PROVIDE on ring group -EINVAL");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+
+        // READ_MULTISHOT over a pipe: 2 chunks, re-arm, EOF terminal
+        int mp[2];
+        check(pipe(mp) == 0, "650: mshot pipe");
+        check(write(mp[1], "hello-world-1234", 16) == 16, "650: mshot write 16");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 49, mp[0], 0, 0, 0, 0, 0xd51);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20; // BUFFER_SELECT
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        check(uring_enter(fd, 1, 0, 0) == 1, "650: READ_MULTISHOT enter");
+        check(rd32((char *)cq + 4) == ct0 + 2, "650: mshot 2 chunk CQEs");
+        check(cqe_res(cq, ct0) == 8
+              && cqe_flags(cq, ct0) == (2 | 1 | (10u << 16))
+              && memcmp(mbuf[0], "hello-wo", 8) == 0,
+              "650: mshot chunk0 F_MORE|F_BUFFER bid10");
+        check(cqe_res(cq, ct0 + 1) == 8
+              && cqe_flags(cq, ct0 + 1) == (2 | 1 | (11u << 16))
+              && memcmp(mbuf[1], "rld-1234", 8) == 0,
+              "650: mshot chunk1 bid11");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        check(write(mp[1], "xy", 2) == 2, "650: mshot write xy");
+        uring_enter(fd, 0, 0, 0);
+        ct0 = rd32((char *)cq + 4) - 1;
+        check(cqe_res(cq, ct0) == 2
+              && cqe_flags(cq, ct0) == (2 | 1 | (12u << 16))
+              && memcmp(mbuf[2], "xy", 2) == 0,
+              "650: mshot re-armed chunk bid12");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(mp[1]);
+        uring_enter(fd, 0, 0, 0);
+        ct0 = rd32((char *)cq + 4) - 1;
+        check(cqe_ud(cq, ct0) == 0xd51 && cqe_res(cq, ct0) == 0
+              && cqe_flags(cq, ct0) == 0,
+              "650: mshot EOF terminal, no F_MORE");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        memset(&bst, 0, sizeof(bst)); bst.buf_group = 7;
+        check(uring_register(fd, 26, &bst, 1) == 0 && bst.head == 3,
+              "650: PBUF_STATUS head 3 after 3 chunks");
+        close(mp[0]);
+
+        // prep errors + ENOBUFS + RECV_ZC
+        check(pipe(mp) == 0, "650: pipe2");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 49, mp[0], 0, 0, 0, 0, 0xd52);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL,
+              "650: mshot w/o BUFFER_SELECT -EINVAL");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 49, mp[0], 0, 0x1000, 0, 0, 0xd53);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "650: mshot addr!=0 -EINVAL");
+        int mfd = open("/motd.txt", O_RDONLY);
+        check(mfd >= 0, "650: open motd");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 49, mfd, 0, 0, 0, 0, 0xd54);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 7;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EBADFD, "650: mshot regular file -EBADFD");
+        close(mfd);
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        // ENOBUFS: group 8 does not exist; data arrival terminates
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 49, mp[0], 0, 0, 0, 0, 0xd55);
+        ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+        ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 8;
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cq + 4) == ct0, "650: mshot parks, no CQE yet");
+        check(write(mp[1], "z", 1) == 1, "650: write z");
+        uring_enter(fd, 0, 0, 0);
+        check(cqe_res(cq, ct0) == -ENOBUFS
+              && cqe_flags(cq, ct0) == 0,
+              "650: mshot ENOBUFS terminal");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 58, mp[0], 0, 0, 0, 1, 0xd56);
+        ((struct sqe *)sqes)[(t - 1) & 7].ioprio = 2; // MULTISHOT
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "650: RECV_ZC -EINVAL (no zcrx)");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(mp[0]); close(mp[1]);
+
+        // INC ring: partial consumption with F_BUF_MORE
+        static struct bring_ent iring[2];
+        static char ibuf[16];
+        memset(ibuf, 0, sizeof(ibuf));
+        memset(&reg, 0, sizeof(reg));
+        reg.ring_addr = (uint64_t)iring; reg.ring_entries = 2;
+        reg.bgid = 9; reg.flags = 2; reg.min_left = 4; // INC
+        check(uring_register(fd, 22, &reg, 1) == 0, "650: INC ring register");
+        iring[0].addr = (uint64_t)ibuf; iring[0].len = 16;
+        iring[0].bid = 20; iring[0].resv = 0;
+        *(uint16_t *)((char *)iring + 14) = 1;
+        check(pipe(mp) == 0, "650: inc pipe");
+        const char *chunks[3] = { "abcd", "efghijkl", "mnop" };
+        int clen[3] = { 4, 8, 4 };
+        for (int i = 0; i < 3; i++) {
+            check(write(mp[1], chunks[i], clen[i]) == clen[i],
+                  "650: inc write");
+            ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+            t = push_sqe(sq, sqes, t, 22, mp[0], -1, 0, 0, 0, 0xd57 + i);
+            ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+            ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 9;
+            uring_enter(fd, 1, 0, 0);
+            uint32_t want = 1 | (20u << 16) | (i < 2 ? 0x10 : 0);
+            check(cqe_res(cq, ct0) == clen[i]
+                  && cqe_flags(cq, ct0) == want,
+                  "650: inc READ flags");
+            wr32((char *)cq + 0, rd32((char *)cq + 4));
+        }
+        check(memcmp(ibuf, "abcdefghijklmnop", 16) == 0,
+              "650: inc buffer assembled");
+        memset(&bst, 0, sizeof(bst)); bst.buf_group = 9;
+        check(uring_register(fd, 26, &bst, 1) == 0 && bst.head == 1,
+              "650: inc head 1 after full consumption");
+        close(mp[0]); close(mp[1]);
+
+        // MMAP ring form
+        memset(&reg, 0, sizeof(reg));
+        reg.ring_entries = 4; reg.bgid = 11; reg.flags = 1; // MMAP
+        check(uring_register(fd, 22, &reg, 1) == 0, "650: MMAP ring register");
+        struct bring_ent *mring = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                                       MAP_SHARED, fd,
+                                       0x80000000ULL | (11ULL << 16));
+        check(mring != MAP_FAILED, "650: MMAP ring mmap");
+        static char mmbuf[8];
+        memset(mmbuf, 0, sizeof(mmbuf));
+        if (mring != MAP_FAILED) {
+            mring[0].addr = (uint64_t)mmbuf; mring[0].len = 8;
+            mring[0].bid = 30; mring[0].resv = 0;
+            *(uint16_t *)((char *)mring + 14) = 1;
+            check(pipe(mp) == 0, "650: mmap pipe");
+            check(write(mp[1], "mmap!", 5) == 5, "650: mmap write");
+            ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+            t = push_sqe(sq, sqes, t, 22, mp[0], -1, 0, 0, 0, 0xd5a);
+            ((struct sqe *)sqes)[(t - 1) & 7].flags = 0x20;
+            ((struct sqe *)sqes)[(t - 1) & 7].buf_index = 11;
+            uring_enter(fd, 1, 0, 0);
+            check(cqe_res(cq, ct0) == 5
+                  && cqe_flags(cq, ct0) == (1 | (30u << 16))
+                  && memcmp(mmbuf, "mmap!", 5) == 0,
+                  "650: MMAP ring READ select");
+            wr32((char *)cq + 0, rd32((char *)cq + 4));
+            close(mp[0]); close(mp[1]);
+        }
+        memset(&unreg, 0, sizeof(unreg)); unreg.bgid = 11;
+        check(uring_register(fd, 23, &unreg, 1) == 0,
+              "650: unregister MMAP ring");
+        memset(&bst, 0, sizeof(bst)); bst.buf_group = 11;
+        errno = 0;
+        check(uring_register(fd, 26, &bst, 1) == -1 && errno == ENOENT,
+              "650: status after unregister -> ENOENT");
+
+        // URING_CMD on a socketpair
+        int sv[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0,
+              "650: socketpair");
+        check(write(sv[1], "ping", 4) == 4, "650: sv write");
+        // SIOCINQ (cmd_op 0)
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 0, 0, 0, 0, 0xd60);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 4, "650: URING_CMD SIOCINQ 4");
+        // SIOCOUTQ (cmd_op 1) on the sender
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[1], 1, 0, 0, 0, 0xd61);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 4, "650: URING_CMD SIOCOUTQ 4");
+        // GETSOCKOPT SOL_SOCKET/SO_TYPE: addr=level|optname<<32,
+        // a3=optval, fidx=optlen; result is the optlen
+        int optv = 0;
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 2,
+                     1 | (3ULL << 32), 0, 0, 0xd62);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 4;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = (uint64_t)&optv;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 4 && optv == SOCK_STREAM,
+              "650: URING_CMD GETSOCKOPT SO_TYPE");
+        // non-SOL_SOCKET level -> -EOPNOTSUPP
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 2,
+                     6 | (1ULL << 32), 0, 0, 0xd63);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 4;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = (uint64_t)&optv;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EOPNOTSUPP,
+              "650: URING_CMD GETSOCKOPT level!=SOL_SOCKET");
+        // SETSOCKOPT SO_PASSCRED=1
+        optv = 1;
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 3,
+                     1 | (16ULL << 32), 0, 0, 0xd64);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 4;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = (uint64_t)&optv;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0, "650: URING_CMD SETSOCKOPT");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        // GETSOCKNAME peer=0: addr=uaddr, a3=ulen*, fidx=peer
+        char sa[128]; unsigned salen = sizeof(sa);
+        memset(sa, 0, sizeof(sa));
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 5, (uint64_t)sa, 0, 0, 0xd65);
+        ((struct sqe *)sqes)[(t - 1) & 7].splice_fd_in = 0;
+        ((struct sqe *)sqes)[(t - 1) & 7].__pad2[0] = (uint64_t)&salen;
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == 0
+              && *(uint16_t *)sa == AF_UNIX,
+              "650: URING_CMD GETSOCKNAME");
+        // TX_TIMESTAMP -> -EINVAL (no CQE32); unknown -> -EOPNOTSUPP
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 4, 0, 0, 0, 0xd66);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "650: URING_CMD TX_TIMESTAMP");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 99, 0, 0, 0, 0xd67);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EOPNOTSUPP, "650: URING_CMD unknown op");
+        // bad uring_cmd_flags -> -EINVAL
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, sv[0], 0, 0, 0, 4, 0xd68);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL, "650: URING_CMD bad flags");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        // URING_CMD on a non-socket -> -EOPNOTSUPP
+        check(pipe(mp) == 0, "650: cmd pipe");
+        ct0 = rd32((char *)cq + 4); t = rd32((char *)sq + 4);
+        t = push_sqe(sq, sqes, t, 46, mp[0], 0, 0, 0, 0, 0xd69);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EOPNOTSUPP,
+              "650: URING_CMD non-socket -EOPNOTSUPP");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(mp[0]); close(mp[1]);
+        close(sv[0]); close(sv[1]);
+        memset(&unreg, 0, sizeof(unreg)); unreg.bgid = 7;
+        check(uring_register(fd, 23, &unreg, 1) == 0,
+              "650: unregister ring 7");
+        memset(&unreg, 0, sizeof(unreg)); unreg.bgid = 9;
+        check(uring_register(fd, 23, &unreg, 1) == 0,
+              "650: unregister ring 9");
     }
 
     close(fd);

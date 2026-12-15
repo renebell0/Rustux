@@ -6442,6 +6442,24 @@ fn tcp_info_get(si: usize, vb: &mut [u8]) {
 }
 
 pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64) -> u64 {
+    let mut out = 0u32;
+    fd_getsockopt_core(fd, level, optname, optval, optlen, None, &mut out)
+}
+
+/// getsockopt core shared with URING_CMD SOCKET_URING_OP_GETSOCKOPT
+/// (run-650): the syscall form passes optlen as a user pointer
+/// (optlen_ptr != 0, cap read/written through it); the uring_cmd
+/// form passes the length by value in sqe->optlen and takes the
+/// resulting length as the CQE result (cap_in / out_len).
+fn fd_getsockopt_core(
+    fd: u64,
+    level: u64,
+    optname: u64,
+    optval: u64,
+    optlen: u64,
+    cap_in: Option<u32>,
+    out_len: &mut u32,
+) -> u64 {
     const ENOTSOCK: u64 = (-88i64) as u64;
     const ENOPROTOOPT: u64 = (-92i64) as u64;
     const EINVAL_: u64 = (-22i64) as u64;
@@ -6462,12 +6480,18 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
         None => return EBADF,
     }
     // optlen points at the length word; read it before touching
-    // optval so an unreadable len wins EFAULT like Linux.
-    if !range_ok(optlen, 4) || !range_ok_w(optlen, 4) {
-        return EFAULT;
-    }
-    // SAFETY: validated user word under cur cr3.
-    let cap = unsafe { (optlen as *const u32).read_unaligned() } as u64;
+    // optval so an unreadable len wins EFAULT like Linux. The
+    // uring_cmd form (cap_in Some) carries the cap by value; the
+    // syscall form validates the optlen pointer (NULL EFAULTs).
+    let cap = if cap_in.is_none() {
+        if !range_ok(optlen, 4) || !range_ok_w(optlen, 4) {
+            return EFAULT;
+        }
+        // SAFETY: validated user word under cur cr3.
+        (unsafe { (optlen as *const u32).read_unaligned() }) as u64
+    } else {
+        cap_in.unwrap_or(0) as u64
+    };
     // Linux's len<0 check — a sign-bit optlen is EINVAL, not a
     // huge cap (host-verified).
     if cap & 0x8000_0000 != 0 {
@@ -6506,7 +6530,10 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
         }
         let rl = cap.min(16) as u32;
         // SAFETY: optlen validated writable above.
-        unsafe { (optlen as *mut u32).write_unaligned(rl) };
+        *out_len = rl;
+        if cap_in.is_none() {
+            unsafe { (optlen as *mut u32).write_unaligned(rl) };
+        }
         return 0;
     }
     // SOL_SOCKET SO_PEERCRED(17)/SO_PASSCRED(16): Linux answers
@@ -6541,7 +6568,10 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
                     core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), optval as *mut u8, n)
                 };
             }
-            unsafe { (optlen as *mut u32).write_unaligned(cap.min(4) as u32) };
+            *out_len = cap.min(4) as u32;
+            if cap_in.is_none() {
+                unsafe { (optlen as *mut u32).write_unaligned(*out_len) };
+            }
             return 0;
         }
         let cred = k
@@ -6572,7 +6602,10 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
             // SAFETY: validated writable range.
             unsafe { core::ptr::copy_nonoverlapping(u.as_ptr(), optval as *mut u8, n) };
         }
-        unsafe { (optlen as *mut u32).write_unaligned(cap.min(12) as u32) };
+        *out_len = cap.min(12) as u32;
+        if cap_in.is_none() {
+            unsafe { (optlen as *mut u32).write_unaligned(*out_len) };
+        }
         return 0;
     }
     // Resolve the endpoint once: table tag, slot, and the
@@ -7091,7 +7124,10 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
         unsafe { core::ptr::copy_nonoverlapping(vb.as_ptr(), optval as *mut u8, n) };
     }
     // SAFETY: optlen validated writable above.
-    unsafe { (optlen as *mut u32).write_unaligned(n as u32) };
+    *out_len = n as u32;
+    if cap_in.is_none() {
+        unsafe { (optlen as *mut u32).write_unaligned(n as u32) };
+    }
     0
 }
 
@@ -13569,6 +13605,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     const MAP_SHARED: u64 = 0x01;
     let Some(t) = cur_mut() else { return ENOMEM };
     let mut perf_slot: Option<(usize, u32)> = None;
+    let mut uring_shared_ok = false;
     if flags & MAP_SHARED != 0 {
         // Shared anonymous: real support via SHMSEGS — the frames are
         // segment-owned, so every fork aliases the same pages. Still
@@ -13597,12 +13634,19 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             if o.accmode == 1 {
                 return EACCES; // fd not open for reading
             }
-            let FdKind::Perf(i) = &o.kind else {
-                return ENODEV;
-            };
-            match perf_mmap_validate(*i, len, prot, off, flags) {
-                Ok(pages) => perf_slot = Some((*i, pages)),
-                Err(e) => return e,
+            match &o.kind {
+                FdKind::Perf(i) => match perf_mmap_validate(*i, len, prot, off, flags) {
+                    Ok(pages) => perf_slot = Some((*i, pages)),
+                    Err(e) => return e,
+                },
+                // io_uring rings map MAP_SHARED in liburing; in
+                // the single-mapper model the pages are the
+                // task's own either way (run-650 adds the pbuf
+                // ring offset 0x80000000|bgid<<16).
+                FdKind::Uring(_) => {
+                    uring_shared_ok = true;
+                }
+                _ => return ENODEV,
             }
         } else {
             if mm_is_shared(t.pml4) {
@@ -13611,7 +13655,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             return shm_mmap(t, addr, len, prot, flags);
         }
     }
-    if len == 0 || prot > 7 || (flags & MAP_PRIVATE == 0 && perf_slot.is_none()) {
+    if len == 0 || prot > 7 || (flags & MAP_PRIVATE == 0 && perf_slot.is_none() && !uring_shared_ok) {
         return EINVAL;
     }
     // File-backed MAP_PRIVATE: pages are private copies eager-filled
@@ -13619,6 +13663,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     // file. Past-EOF bytes are zeros (Linux would SIGBUS — divergence).
     let mut backing: Option<(*const u8, usize)> = None;
     let mut uring_slot: Option<usize> = None;
+    let mut uring_pbuf_bgid: Option<u16> = None;
     if flags & MAP_ANON == 0 {
         if off & (PAGE - 1) != 0 {
             return EINVAL;
@@ -13651,6 +13696,26 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                 match off {
                     0 | 0x0800_0000 | 0x1000_0000 => {
                         uring_slot = Some(*i);
+                        (core::ptr::null(), 0)
+                    }
+                    // IORING_OFF_PBUF_RING | bgid<<16: an
+                    // IOU_PBUF_RING_MMAP buffer ring (run-650).
+                    _ if off >= 0x8000_0000
+                        && (off - 0x8000_0000) & 0xffff == 0
+                        && (off - 0x8000_0000) >> 16 <= 0xffff =>
+                    {
+                        let bgid = ((off - 0x8000_0000) >> 16) as u16;
+                        let ok = urings()[*i].as_ref().is_some_and(|u| {
+                            u.brings
+                                .iter()
+                                .flatten()
+                                .any(|b| b.bgid == bgid && b.mmap)
+                        });
+                        if !ok {
+                            return ENODEV;
+                        }
+                        uring_slot = Some(*i);
+                        uring_pbuf_bgid = Some(bgid);
                         (core::ptr::null(), 0)
                     }
                     _ => return ENODEV,
@@ -13753,10 +13818,16 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     };
     if let Some(ui) = uring_slot {
         if let Some(u) = urings()[ui].as_mut() {
-            match off {
-                0 => u.sq_va = va,
-                0x0800_0000 => u.cq_va = va,
-                _ => u.sqes_va = va,
+            if let Some(bgid) = uring_pbuf_bgid {
+                if let Some(b) = u.brings.iter_mut().flatten().find(|b| b.bgid == bgid) {
+                    b.ring_addr = va;
+                }
+            } else {
+                match off {
+                    0 => u.sq_va = va,
+                    0x0800_0000 => u.cq_va = va,
+                    _ => u.sqes_va = va,
+                }
             }
         }
     }
@@ -13792,7 +13863,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             }
         }
     }
-    if let Some(ui) = uring_slot {
+    if let Some(ui) = uring_slot.filter(|_| uring_pbuf_bgid.is_none()) {
         if let Some(u) = urings()[ui].as_mut() {
             match off {
                 // sq ring: ring_mask + ring_entries are kernel-owned
@@ -73401,13 +73472,19 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
 /// IORING_CQE_F_MORE + IORING_CQE_F_NOTIF notification CQE),
 /// WAITID, FUTEX_WAIT/WAKE/WAITV (parked in `pend`, woken by any
 /// futex_wake on the word) and EPOLL_WAIT (parked, retry scans).
-/// Still EINVAL, honestly: URING_CMD (46, no cmd-capable file),
-/// READ_MULTISHOT (49) and RECV_ZC (58) — both need buffer rings
-/// (REGISTER_PBUF_RING/zcrx), which do not exist; NOP128/
-/// URING_CMD128 (63/64) need SQE128 setup flags setup rejects.
+/// run-650: buffer rings land (REGISTER_PBUF_RING/UNREGISTER/
+/// PBUF_STATUS, IOU_PBUF_RING_MMAP + IOU_PBUF_RING_INC with
+/// F_BUF_MORE), READ_MULTISHOT (49) parks on pipes and re-arms per
+/// chunk (F_MORE|F_BUFFER, ENOBUFS/EOF/error terminal), and
+/// URING_CMD (46) runs on sockets (SIOCINQ/SIOCOUTQ, GET/SET-
+/// SOCKOPT SOL_SOCKET, GETSOCKNAME; TX_TIMESTAMP EINVAL — no
+/// CQE32). Still EINVAL, honestly: RECV_ZC (58) — zcrx requires
+/// a CQE32 ring (io_register_zcrx EINVALs without one) and setup
+/// rejects CQE32; NOP128/URING_CMD128 (63/64) need SQE128.
 /// Fixed tables are fixed-size like everything here: 16 buffers,
-/// 16 files, 32 provided buffers per ring (Linux allows far more;
-/// past the cap register/provide answer EINVAL/EOVERFLOW).
+/// 16 files, 32 provided buffers, 4 buffer rings of <=256
+/// entries per ring (Linux allows far more; past the cap
+/// register/provide answer EINVAL/EOVERFLOW).
 /// TIMEOUT (11) never runs inline in uring_run —
 /// uring_submit_one owns it (count rule, deadline, park).
 const MAX_URINGS: usize = 8;
@@ -73444,7 +73521,7 @@ struct UringPend {
     futexv_n: u8,
     /// A consumed provided buffer (addr, len, bid, bgid) — returned
     /// to the pool if the op is cancelled before it completes.
-    pbuf: Option<(u64, u32, u16, u16)>,
+    pbuf: Option<(u64, u32, u16, u16, bool)>,
     /// The pend holds its own OFD ref (fixed-file park: fd is the
     /// -2 sentinel, no fd slot guards it). Released on completion,
     /// cancel, drop and ring teardown — exactly once, by whoever
@@ -73463,6 +73540,26 @@ struct UringPbuf {
 const MAX_URING_BUFS: usize = 16;
 const MAX_URING_FILES: usize = 16;
 const MAX_URING_PBUFS: usize = 32;
+const MAX_URING_BRINGS: usize = 4;
+const MAX_URING_BRING_ENTRIES: u32 = 256;
+
+/// One REGISTER_PBUF_RING group (run-650): the ring entries live
+/// in user memory at `ring_addr` (supplied, or mmap'd off the
+/// ring fd at IORING_OFF_PBUF_RING|bgid<<16 when `mmap`); the
+/// kernel owns `head`, userspace owns the tail word overlaid on
+/// entry 0's resv (ring_addr+14). INC rings mutate the head
+/// entry's addr/len on partial commit, exactly like
+/// io_kbuf_inc_commit.
+#[derive(Clone, Copy)]
+struct UringBring {
+    bgid: u16,
+    ring_addr: u64,
+    entries: u32,
+    head: u16,
+    inc: bool,
+    min_left: u32,
+    mmap: bool,
+}
 struct Uring {
     pml4: u64,    // owning address space
     owner: u64,   // pid of the setup task (retry resolves its fdt)
@@ -73481,6 +73578,7 @@ struct Uring {
     files: [Option<u16>; MAX_URING_FILES],
     nfiles: usize,
     pbufs: [Option<UringPbuf>; MAX_URING_PBUFS],
+    brings: [Option<UringBring>; MAX_URING_BRINGS],
 }
 static mut URINGS: [Option<Uring>; MAX_URINGS] = [const { None }; MAX_URINGS];
 fn urings() -> &'static mut [Option<Uring>; MAX_URINGS] {
@@ -73546,6 +73644,7 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         files: [None; MAX_URING_FILES],
         nfiles: 0,
         pbufs: [None; MAX_URING_PBUFS],
+        brings: [None; MAX_URING_BRINGS],
     });
     let fd = anon_fd(FdKind::Uring(i), false);
     if (fd as i64) < 0 {
@@ -73644,19 +73743,78 @@ fn uring_fixed_vec_ok(ui: usize, idx: u16, addr: u64, len: u32) -> Result<(), i6
     Ok(())
 }
 
-/// Take one provided buffer from group `bgid` (FIFO like Linux's
-/// legacy list). None = ENOBUFS territory.
-fn uring_pbuf_take(ui: usize, bgid: u16) -> Option<UringPbuf> {
+/// A selected provided buffer: (addr, len, bid, bgid, from_ring).
+/// Legacy buffers leave the pool at select time; ring buffers are
+/// only peeked — the head advances at commit (completion), so a
+/// cancelled/errored op consumes nothing, like io_kbuf_recycle.
+type UringSel = (u64, u32, u16, u16, bool);
+
+/// Peek the head entry of buffer ring `bgid` without consuming:
+/// tail==head is empty; the entry is read through the owner's
+/// pml4 (the ring is user memory). None = ENOBUFS territory
+/// (empty, unmapped mmap ring, or a bad entry window).
+fn uring_bring_peek(ui: usize, bgid: u16) -> Option<UringSel> {
+    let (pml4, br) = {
+        let u = urings()[ui].as_ref()?;
+        let br = u.brings.iter().flatten().find(|b| b.bgid == bgid)?;
+        (u.pml4, *br)
+    };
+    if br.ring_addr == 0 {
+        return None; // MMAP ring not mapped yet
+    }
+    let mut tailb = [0u8; 2];
+    if !read_task_bytes(pml4, br.ring_addr + 14, &mut tailb) {
+        return None;
+    }
+    let tail = u16::from_le_bytes(tailb);
+    if tail == br.head {
+        return None;
+    }
+    let eva = br.ring_addr + ((br.head as u32 & (br.entries - 1)) as u64) * 16;
+    let mut e = [0u8; 16];
+    if !read_task_bytes(pml4, eva, &mut e) {
+        return None;
+    }
+    let addr = u64::from_le_bytes(e[0..8].try_into().unwrap());
+    let len = u32::from_le_bytes(e[8..12].try_into().unwrap());
+    let bid = u16::from_le_bytes(e[12..14].try_into().unwrap());
+    if len == 0 || addr.checked_add(len as u64).is_none() {
+        return None;
+    }
+    Some((addr, len, bid, bgid, true))
+}
+
+/// True when group `bgid` is a registered buffer ring (the
+/// PROVIDE/REMOVE legacy ops EINVAL on it, upstream kbuf.c).
+fn uring_bring_exists(ui: usize, bgid: u16) -> bool {
+    urings()[ui]
+        .as_ref()
+        .is_some_and(|u| u.brings.iter().flatten().any(|b| b.bgid == bgid))
+}
+
+/// Take one provided buffer from group `bgid`: a buffer ring
+/// wins over the legacy pool for its group (register refuses to
+/// create a ring over a non-empty legacy group, EEXIST).
+/// None = ENOBUFS territory.
+fn uring_pbuf_take(ui: usize, bgid: u16) -> Option<UringSel> {
+    if uring_bring_exists(ui, bgid) {
+        return uring_bring_peek(ui, bgid);
+    }
     let u = urings()[ui].as_mut()?;
     let slot = u
         .pbufs
         .iter()
         .position(|b| b.is_some_and(|x| x.bgid == bgid))?;
-    u.pbufs[slot].take()
+    let b = u.pbufs[slot].take()?;
+    Some((b.addr, b.len, b.bid, b.bgid, false))
 }
 
-/// Return a consumed provided buffer to the pool (cancel path).
-fn uring_pbuf_return(ui: usize, b: (u64, u32, u16, u16)) {
+/// Return a consumed provided buffer to the pool (cancel/error
+/// path). Ring buffers were never consumed — nothing to return.
+fn uring_pbuf_return(ui: usize, b: UringSel) {
+    if b.4 {
+        return;
+    }
     if let Some(u) = urings()[ui].as_mut() {
         if let Some(slot) = u.pbufs.iter_mut().find(|s| s.is_none()) {
             *slot = Some(UringPbuf {
@@ -73666,6 +73824,67 @@ fn uring_pbuf_return(ui: usize, b: (u64, u32, u16, u16)) {
                 bgid: b.3,
             });
         }
+    }
+}
+
+/// Commit a selected buffer after a successful completion of
+/// `res` bytes: legacy buffers are already out of the pool; a
+/// ring head advances by one, or — INC rings — the head entry's
+/// addr/len shrink by the bytes used and the buffer stays for
+/// more (F_BUF_MORE) while more than min_left remains, exactly
+/// io_kbuf_inc_commit. Returns the extra CQE flags (F_BUF_MORE).
+fn uring_pbuf_commit(ui: usize, b: UringSel, res: i64) -> u32 {
+    if !b.4 || res < 0 {
+        return 0;
+    }
+    let (pml4, br) = {
+        let Some(u) = urings()[ui].as_ref() else {
+            return 0;
+        };
+        let Some(br) = u.brings.iter().flatten().find(|x| x.bgid == b.3) else {
+            return 0;
+        };
+        (u.pml4, *br)
+    };
+    if !br.inc {
+        if let Some(u) = urings()[ui].as_mut() {
+            if let Some(x) = u.brings.iter_mut().flatten().find(|x| x.bgid == b.3) {
+                x.head = x.head.wrapping_add(1);
+            }
+        }
+        return 0;
+    }
+    if res == 0 {
+        return 0x10; // INC: no data consumed, buffer stays whole
+    }
+    // io_kbuf_inc_commit loop over the head entry (one buffer is
+    // selected at a time here, so at most one entry is eaten).
+    let eva = br.ring_addr + ((br.head as u32 & (br.entries - 1)) as u64) * 16;
+    let mut e = [0u8; 16];
+    if !read_task_bytes(pml4, eva, &mut e) {
+        return 0;
+    }
+    let addr = u64::from_le_bytes(e[0..8].try_into().unwrap());
+    let blen = u32::from_le_bytes(e[8..12].try_into().unwrap());
+    let this = (res as u32).min(blen);
+    let left = blen - this;
+    if left > br.min_left.saturating_sub(1) && this != 0 {
+        // Partial: shrink the entry in place, buffer gets more.
+        let mut ne = e;
+        ne[0..8].copy_from_slice(&(addr + this as u64).to_le_bytes());
+        ne[8..12].copy_from_slice(&left.to_le_bytes());
+        write_task_bytes(pml4, eva, &ne);
+        0x10 // IORING_CQE_F_BUF_MORE
+    } else {
+        let mut ne = e;
+        ne[8..12].copy_from_slice(&0u32.to_le_bytes());
+        write_task_bytes(pml4, eva, &ne);
+        if let Some(u) = urings()[ui].as_mut() {
+            if let Some(x) = u.brings.iter_mut().flatten().find(|x| x.bgid == b.3) {
+                x.head = x.head.wrapping_add(1);
+            }
+        }
+        0
     }
 }
 
@@ -73881,6 +74100,200 @@ fn uring_files_update(t: &mut Task, ui: usize, offset: u32, arg: u64, nr: u64) -
 /// Run one SQE through the fd layer — the synchronous model means a
 /// cqe lands immediately with the op's result. `ui` is the ring, for
 /// the cancel/remove ops that reach into its in-flight queue.
+
+/// URING_CMD (46) on a socket — io_uring/cmd_net.c
+/// io_uring_cmd_sock: SIOCINQ/SIOCOUTQ answer the queue length
+/// as the CQE result, GET/SETSOCKOPT are SOL_SOCKET-only
+/// (EOPNOTSUPP otherwise; GET returns the optlen), GETSOCKNAME
+/// (peer in sqe->optlen, ulen pointer in addr3), TX_TIMESTAMP
+/// needs a CQE32 ring (EINVAL here, upstream's answer without
+/// one). A non-socket file has no uring_cmd handler: EOPNOTSUPP,
+/// upstream's answer for a file without f_op->uring_cmd.
+/// SIOCOUTQ is 0 where this model queues nothing unacked
+/// (synchronous sends; no retransmit/write queue) except unix
+/// stream, where it is the bytes queued to the peer.
+#[allow(clippy::too_many_arguments)]
+fn uring_cmd_sock(
+    t: &mut Task,
+    fd: i32,
+    cmd_op: u32,
+    addr: u64,
+    _len: u32,
+    _rwf: u32,
+    fidx: u32,
+    a3: u64,
+) -> i64 {
+    let kind = match ofd(t, fd as u64).map(|o| &o.kind) {
+        Some(k) => k,
+        None => return -9, // EBADF
+    };
+    let is_sock = matches!(
+        kind,
+        FdKind::Udp(_)
+            | FdKind::Tcp(_)
+            | FdKind::Udp6(_)
+            | FdKind::Tcp6(_)
+            | FdKind::Packet(_)
+            | FdKind::Unix(_)
+            | FdKind::Nl(_)
+    );
+    if !is_sock {
+        return -95; // EOPNOTSUPP — no uring_cmd handler
+    }
+    match cmd_op {
+        0 | 1 => {
+            // SIOCINQ / SIOCOUTQ — prot->ioctl queue lengths.
+            let (inq, outq): (i64, i64) = match kind {
+                FdKind::Tcp(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
+                    match socks.get(*i).and_then(|x| x.as_ref()) {
+                        Some(k) if matches!(k.state, TcpState::Listen) => {
+                            return -22; // EINVAL on a listener
+                        }
+                        Some(k) => (k.rxl as i64, 0),
+                        None => (0, 0),
+                    }
+                }
+                FdKind::Tcp6(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
+                    match socks.get(*i).and_then(|x| x.as_ref()) {
+                        Some(k) if matches!(k.state, TcpState::Listen) => {
+                            return -22;
+                        }
+                        Some(k) => (k.rxl as i64, 0),
+                        None => (0, 0),
+                    }
+                }
+                FdKind::Udp(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS) };
+                    (
+                        socks
+                            .get(*i)
+                            .and_then(|x| x.as_ref())
+                            .and_then(|k| k.q.as_ref().map(|d| d.len as i64))
+                            .unwrap_or(0),
+                        0,
+                    )
+                }
+                FdKind::Udp6(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
+                    (
+                        socks
+                            .get(*i)
+                            .and_then(|x| x.as_ref())
+                            .and_then(|k| k.q.as_ref().map(|d| d.len as i64))
+                            .unwrap_or(0),
+                        0,
+                    )
+                }
+                FdKind::Packet(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(PKTSOCKS) };
+                    (
+                        socks
+                            .get(*i)
+                            .and_then(|x| x.as_ref())
+                            .map(|k| {
+                                if k.n == 0 {
+                                    0
+                                } else {
+                                    k.q[k.rd].len as i64
+                                }
+                            })
+                            .unwrap_or(0),
+                        0,
+                    )
+                }
+                FdKind::Nl(i) => (
+                    nl_q(*i)
+                        .iter()
+                        .flatten()
+                        .map(|g| g.len as i64)
+                        .next()
+                        .unwrap_or(0),
+                    0,
+                ),
+                FdKind::Unix(i) => {
+                    let socks = unsafe { &*core::ptr::addr_of!(UNIXSOCKS) };
+                    let Some(k) = socks.get(*i).and_then(|x| x.as_ref()) else {
+                        return -9;
+                    };
+                    match &k.kind {
+                        UnixKind::Listen { .. } => return -22,
+                        UnixKind::Stream { conn, side } => {
+                            let conns = unsafe { &*core::ptr::addr_of!(UNIXCONNS) };
+                            let sd = (*side & 1) as usize;
+                            conns
+                                .get(*conn)
+                                .and_then(|c| c.as_ref())
+                                .map(|c| {
+                                    (
+                                        (c.r[sd].tail - c.r[sd].head) as i64,
+                                        (c.r[1 - sd].tail - c.r[1 - sd].head) as i64,
+                                    )
+                                })
+                                .unwrap_or((0, 0))
+                        }
+                        UnixKind::Dgram { .. } => (
+                            unix_dq(*i)
+                                .iter()
+                                .flatten()
+                                .map(|d| d.len as i64)
+                                .next()
+                                .unwrap_or(0),
+                            0,
+                        ),
+                        UnixKind::Fresh => (0, 0),
+                    }
+                }
+                _ => return -95,
+            };
+            if cmd_op == 0 {
+                inq
+            } else {
+                outq
+            }
+        }
+        2 => {
+            // GETSOCKOPT — level/optname packed in addr, optval in
+            // addr3, optlen value in file_index; result is optlen.
+            let level = addr as u32 as u64;
+            let optname = (addr >> 32) as u32 as u64;
+            if level != 1 {
+                return -95; // SOL_SOCKET only
+            }
+            let mut out = 0u32;
+            let r = fd_getsockopt_core(fd as u64, level, optname, a3, 0, Some(fidx), &mut out);
+            if (r as i64) < 0 {
+                r as i64
+            } else {
+                out as i64
+            }
+        }
+        3 => {
+            // SETSOCKOPT — same packing; result 0/errno.
+            let level = addr as u32 as u64;
+            let optname = (addr >> 32) as u32 as u64;
+            if level != 1 {
+                return -95;
+            }
+            fd_setsockopt(fd as u64, level, optname, a3, fidx as u64) as i64
+        }
+        4 => -22, // TX_TIMESTAMP: no CQE32 ring — EINVAL upstream
+        5 => {
+            // GETSOCKNAME — ioprio/len/rw_flags zero (checked by
+            // caller), addr=uaddr, addr3=ulen*, optlen=peer 0/1.
+            if fidx > 1 {
+                -22
+            } else if fidx == 1 {
+                fd_getpeername(fd as u64, addr, a3) as i64
+            } else {
+                fd_getsockname(fd as u64, addr, a3) as i64
+            }
+        }
+        _ => -95, // unknown socket cmd_op
+    }
+}
+
 /// TIMEOUT (11) has no arm here — uring_submit_one intercepts it
 /// before this runs (count rule, deadline, park); FUTEX_WAIT/
 /// WAITV, WAITID and EPOLL_WAIT likewise park in submit_one and
@@ -73934,7 +74347,7 @@ fn uring_run(
             54 => {} // FIXED_FD_INSTALL consumes the slot itself
             19 => return (-9, 0, None), // CLOSE fixed: EBADF upstream
             1 | 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 13 | 16 | 17 | 22 | 23 | 24 | 26 | 27 | 29
-            | 30 | 33 | 34 | 40 | 41 | 43 | 47 | 48 | 55 | 56 | 57 | 59 | 60 | 61 => {
+            | 30 | 33 | 34 | 40 | 41 | 43 | 46 | 47 | 48 | 55 | 56 | 57 | 59 | 60 | 61 => {
                 let oi = urings()[ui].as_ref().and_then(|u| {
                     if fd >= 0 && (fd as usize) < u.nfiles {
                         u.files[fd as usize]
@@ -74499,8 +74912,8 @@ fn uring_run(
             // run split into nbufs buffers, off=starting bid,
             // bufidx=bgid. Partial adds complete 0 (upstream);
             // a full pool with nothing added is -EOVERFLOW.
-            if rwf != 0 || fidx != 0 || len == 0 {
-                EINVAL as i64
+            if rwf != 0 || fidx != 0 || len == 0 || uring_bring_exists(ui, bufidx) {
+                EINVAL as i64 // legacy ops on a buffer ring: EINVAL
             } else if fd <= 0 || fd > MAX_URING_PBUFS as i32 || !(0..=0xffff).contains(&off) {
                 -7 // E2BIG — nbufs or bid past u16
             } else if off + fd as i64 > 0x10000 {
@@ -74543,6 +74956,7 @@ fn uring_run(
                 || fidx != 0
                 || fd <= 0
                 || fd > MAX_URING_PBUFS as i32
+                || uring_bring_exists(ui, bufidx)
             {
                 EINVAL as i64
             } else {
@@ -74846,6 +75260,22 @@ fn uring_run(
                 }
             }
         }
+        46 => {
+            // URING_CMD — cmd_op@8, __pad1@12, uring_cmd_flags@28.
+            // Prep (io_uring_cmd_prep): pad1 zero, flags subset of
+            // FIXED|MULTISHOT, not both, MULTISHOT iff BUFFER_SELECT.
+            // Multishot cmds (TX_TIMESTAMP) need CQE32: EOPNOTSUPP
+            // declared; the socket ops below are the capable file.
+            if off >> 32 != 0 || rwf & !3 != 0 || rwf == 3 {
+                EINVAL as i64
+            } else if rwf & 2 != 0 {
+                -95 // multishot cmd: no CQE32/buffer-select cmd path
+            } else if (off as u32) == 5 && (ioprio != 0 || len != 0 || rwf != 0) {
+                EINVAL as i64 // GETSOCKNAME prep fields
+            } else {
+                uring_cmd_sock(t, fd, off as u32, addr, len, rwf, fidx, a3)
+            }
+        }
         _ => EINVAL as i64, // unknown opcode completes EINVAL like Linux
     };
     if let Some((slot, oi)) = temp_fd {
@@ -75064,7 +75494,7 @@ fn uring_park_ex(
     aux: i64,
     futexv: [(u64, u64); 8],
     futexv_n: u8,
-    pbuf: Option<(u64, u32, u16, u16)>,
+    pbuf: Option<UringSel>,
     held: bool,
 ) -> bool {
     let Some(u) = urings()[ui].as_mut() else {
@@ -75274,6 +75704,9 @@ fn uring_pipe_write(pml4: u64, id: usize, buf: u64, len: u64) -> i64 {
 enum UringRetry {
     Keep,
     Done(i64),
+    /// READ_MULTISHOT chunk: post (res, flags) with F_MORE and
+    /// keep the pend armed for the next chunk (run-650).
+    More(i64, u32),
     Drop,
 }
 
@@ -75374,6 +75807,61 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
                 _ => UringRetry::Done(r),
             }
         }
+        49 => {
+            // READ_MULTISHOT on a pipe (run-650): select a buffer
+            // only when data is present; each chunk posts
+            // F_MORE|F_BUFFER|bid and re-arms; EOF/error/ENOBUFS
+            // terminate without F_MORE and consume no buffer
+            // (io_read_mshot's recycle paths).
+            let bgid = unsafe { (p.sqe.as_ptr().add(40) as *const u16).read_unaligned() };
+            let pipe_ok = {
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                matches!(
+                    ofds.get(p.oi as usize).and_then(|s| s.as_ref()),
+                    Some(o) if matches!(&o.kind, FdKind::Pipe { id, write }
+                        if *id == p.pipe_id && !*write)
+                )
+            };
+            if !pipe_ok {
+                return UringRetry::Done(-9); // EBADF
+            }
+            // Data probe first: an empty live pipe keeps waiting
+            // even with no buffers (ENOBUFS fires on data, like
+            // the poll-armed upstream request).
+            let (avail, writers) = {
+                let pipes = unsafe { &*core::ptr::addr_of!(PIPES) };
+                pipes
+                    .get(p.pipe_id)
+                    .and_then(|x| x.as_ref())
+                    .map(|x| (x.tail - x.head, x.writers))
+                    .unwrap_or((0, 0))
+            };
+            if avail == 0 {
+                if writers == 0 {
+                    return UringRetry::Done(0); // EOF, terminal
+                }
+                return UringRetry::Keep;
+            }
+            // Buffer ring or legacy group — peek/take via the
+            // ring index recovered from the pend's owner ring:
+            // aux carries ui (set at park time).
+            let ui = p.aux as usize;
+            let Some(b) = uring_pbuf_take(ui, bgid) else {
+                return UringRetry::Done(-105); // ENOBUFS, terminal
+            };
+            let r = uring_pipe_read(pml4, p.pipe_id, b.0, b.1 as u64);
+            if r > 0 {
+                let cf = uring_pbuf_commit(ui, b, r);
+                UringRetry::More(r, 2 | 1 | ((b.2 as u32) << 16) | cf)
+            } else {
+                uring_pbuf_return(ui, b);
+                if r == -11 {
+                    UringRetry::Keep
+                } else {
+                    UringRetry::Done(r)
+                }
+            }
+        }
         50 => {
             // WAITID — collect exactly like waitid(2); the exit
             // path's wake_pollers (fd teardown) and the owner's
@@ -75464,11 +75952,30 @@ fn uring_retry_pass() -> bool {
                     }
                     uring_pend_release(&p);
                 }
+                UringRetry::More(res, flags) => {
+                    // CQ overflow terminates a multishot upstream.
+                    if uring_post_cqe_flags(ui, p.ud, res, flags) {
+                        progress = true;
+                    } else {
+                        if let Some(u) = urings()[ui].as_mut() {
+                            u.pend[slot] = None;
+                        }
+                        uring_pend_release(&p);
+                    }
+                }
                 UringRetry::Done(res) => {
                     if let Some(u) = urings()[ui].as_mut() {
                         u.pend[slot] = None;
                     }
-                    uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags);
+                    let cf = match p.pbuf {
+                        Some(b) if res >= 0 => uring_pbuf_commit(ui, b, res),
+                        Some(b) => {
+                            uring_pbuf_return(ui, b);
+                            0
+                        }
+                        None => 0,
+                    };
+                    uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags | cf);
                     uring_pend_release(&p);
                     progress = true;
                 }
@@ -75555,11 +76062,30 @@ fn uring_retry_ring_pass(ui: usize) -> bool {
                 }
                 uring_pend_release(&p);
             }
+            UringRetry::More(res, flags) => {
+                // CQ overflow terminates a multishot upstream.
+                if uring_post_cqe_flags(ui, p.ud, res, flags) {
+                    progress = true;
+                } else {
+                    if let Some(u) = urings()[ui].as_mut() {
+                        u.pend[slot] = None;
+                    }
+                    uring_pend_release(&p);
+                }
+            }
             UringRetry::Done(res) => {
                 if let Some(u) = urings()[ui].as_mut() {
                     u.pend[slot] = None;
                 }
-                uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags);
+                let cf = match p.pbuf {
+                    Some(b) if res >= 0 => uring_pbuf_commit(ui, b, res),
+                    Some(b) => {
+                        uring_pbuf_return(ui, b);
+                        0
+                    }
+                    None => 0,
+                };
+                uring_post_cqe_flags(ui, p.ud, res, p.cqe_flags | cf);
                 uring_pend_release(&p);
                 progress = true;
             }
@@ -75638,13 +76164,13 @@ fn uring_submit_one(
         match uring_pbuf_take(ui, bufidx) {
             None => return Some((-105, 0, None)), // ENOBUFS
             Some(b) => {
-                let n = if len == 0 { b.len } else { len.min(b.len) };
+                let n = if len == 0 { b.1 } else { len.min(b.1) };
                 sqe_owned[1] &= !0x20;
-                sqe_owned[16..24].copy_from_slice(&b.addr.to_le_bytes());
+                sqe_owned[16..24].copy_from_slice(&b.0.to_le_bytes());
                 sqe_owned[24..28].copy_from_slice(&n.to_le_bytes());
                 sqe_owned[40..42].copy_from_slice(&0u16.to_le_bytes());
-                sel_flags = 1 | ((b.bid as u32) << 16); // F_BUFFER
-                sel_pbuf = Some((b.addr, b.len, b.bid, b.bgid));
+                sel_flags = 1 | ((b.2 as u32) << 16); // F_BUFFER
+                sel_pbuf = Some(b);
             }
         }
     }
@@ -75904,6 +76430,93 @@ fn uring_submit_one(
         }
         return Some((-11, 0, None));
     }
+    if op == 58 {
+        // RECV_ZC — prep (io_recvzc_prep): addr/addr2/addr3 and
+        // msg_flags zero, ioprio subset of POLL_FIRST|MULTISHOT
+        // with MULTISHOT required, and a registered zcrx ifq.
+        // No ifq can exist: REGISTER_ZCRX_IFQ requires a CQE32
+        // ring and setup rejects CQE32 — so every RECV_ZC
+        // completes -EINVAL, upstream's answer with no ifq.
+        return Some((-22, 0, None));
+    }
+    if op == 49 {
+        // READ_MULTISHOT (io_read_mshot_prep): BUFFER_SELECT is
+        // mandatory, addr/len must be zero. Pollable-file rule:
+        // a regular file answers -EBADFD. This engine parks
+        // pipe reads cross-task, so pipes are the multishot
+        // substrate; other pollable kinds answer -EOPNOTSUPP
+        // (declared residual — no cross-task socket/tty read).
+        if sqflags & 0x20 == 0 || addr != 0 || len != 0 || rwf != 0 || fidx != 0 || a3 != 0 {
+            return Some((-22, 0, None));
+        }
+        let (oi, held, park_fd) = if sqflags & 1 != 0 {
+            let oi = urings()[ui].as_ref().and_then(|u| {
+                if fd >= 0 && (fd as usize) < u.nfiles {
+                    u.files[fd as usize]
+                } else {
+                    None
+                }
+            });
+            match oi {
+                Some(oi) => (oi, true, -2),
+                None => return Some((-9, 0, None)),
+            }
+        } else if (0..MAX_FDS as i32).contains(&fd) {
+            match fdt(t).fds[fd as usize] {
+                Some(oi) => (oi, false, fd),
+                None => return Some((-9, 0, None)),
+            }
+        } else {
+            return Some((-9, 0, None));
+        };
+        let (pipe_id, verdict) = {
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
+                Some(o) => match &o.kind {
+                    FdKind::Pipe { id, write } => {
+                        if *write {
+                            (usize::MAX, -9) // read on the write end
+                        } else {
+                            (*id, 0)
+                        }
+                    }
+                    // Non-pollable: regular files and friends.
+                    FdKind::File(_)
+                    | FdKind::Ram(_)
+                    | FdKind::Dir(_)
+                    | FdKind::Proc { .. }
+                    | FdKind::Console
+                    | FdKind::Path { .. } => (usize::MAX, -77), // EBADFD
+                    _ => (usize::MAX, -95), // pollable, not parkable here
+                },
+                None => (usize::MAX, -9),
+            }
+        };
+        if verdict != 0 {
+            return Some((verdict, 0, None));
+        }
+        let ext = ofd_revives_externally(oi);
+        if uring_park_ex(
+            ui,
+            sqe,
+            ud,
+            op,
+            park_fd,
+            oi,
+            ext,
+            pipe_id,
+            u64::MAX,
+            0,
+            ui as i64, // aux: ring index for buffer select
+            [(0, 0); 8],
+            0,
+            None,
+            held,
+        ) {
+            return None;
+        }
+        return Some((-11, 0, None)); // in-flight queue full
+    }
     // Parkable ops: probe first; a not-ready op parks instead of
     // parking the submitting task inside the fd layer.
     if op == 6 || op == 22 || op == 23 {
@@ -76016,7 +76629,10 @@ fn uring_submit_one(
         }
         return Some((res, flags, notif));
     }
-    Some((res, flags | sel_flags, notif))
+    // Success commits the selected buffer (ring head advance /
+    // INC shrink + F_BUF_MORE — run-650).
+    let cf = sel_pbuf.map(|b| uring_pbuf_commit(ui, b, res)).unwrap_or(0);
+    Some((res, flags | sel_flags | cf, notif))
 }
 
 
@@ -76413,12 +77029,12 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 (arg as *mut u8).write(62); // last_op=62 (PIPE)
                 (arg as *mut u8).add(1).write(ops_len as u8); // ops_len
             }
-            // Supported-op bitmap, index == opcode: 60 of 0..=62
-            // (run-644; only URING_CMD 46, READ_MULTISHOT 49 and
-            // RECV_ZC 58 stay unsupported — buffer rings).
+            // Supported-op bitmap, index == opcode: 62 of 0..=62
+            // (run-650; only RECV_ZC 58 stays unsupported — zcrx
+            // needs a CQE32 ring setup rejects).
             let sup: [u8; 63] = [
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                 1, 1, 0, 1, 1, 1, 1,
             ];
             for (i, s) in sup.iter().enumerate().take(ops_len) {
@@ -76429,6 +77045,161 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 };
             }
             0
+        }
+        22 | 23 | 26 => {
+            // REGISTER_PBUF_RING / UNREGISTER_PBUF_RING /
+            // REGISTER_PBUF_STATUS (run-650): arg is the
+            // io_uring_buf_reg / io_uring_buf_status struct,
+            // nr_args must be 1 (register.c).
+            if arg == 0 || nr_args != 1 {
+                return EINVAL;
+            }
+            if opcode == 26 {
+                // io_uring_buf_status {buf_group, head, resv[8]}
+                if !range_ok(arg, 40) || !range_ok_w(arg, 40) {
+                    return EFAULT;
+                }
+                // SAFETY: status struct window validated.
+                let (bgid, resv_ok) = unsafe {
+                    let bgid = (arg as *const u32).read_unaligned();
+                    let mut ok = true;
+                    for i in 0..8u64 {
+                        if ((arg + 8 + i * 4) as *const u32).read_unaligned() != 0 {
+                            ok = false;
+                        }
+                    }
+                    (bgid, ok)
+                };
+                if !resv_ok || bgid > 0xffff {
+                    return EINVAL;
+                }
+                let head = urings()[ui].as_ref().and_then(|u| {
+                    u.brings
+                        .iter()
+                        .flatten()
+                        .find(|b| b.bgid == bgid as u16)
+                        .map(|b| b.head)
+                });
+                return match head {
+                    Some(h) => {
+                        unsafe {
+                            ((arg + 4) as *mut u32).write_unaligned(h as u32);
+                        }
+                        0
+                    }
+                    None => {
+                        // No ring group: ENOENT when nothing is
+                        // registered under bgid, EINVAL when a
+                        // legacy group lives there (upstream).
+                        let legacy = urings()[ui].as_ref().is_some_and(|u| {
+                            u.pbufs.iter().flatten().any(|b| b.bgid == bgid as u16)
+                        });
+                        if legacy {
+                            EINVAL
+                        } else {
+                            (-2i64) as u64 // ENOENT
+                        }
+                    }
+                };
+            }
+            // io_uring_buf_reg {ring_addr, ring_entries, bgid,
+            // flags, min_left, resv[5]} — 40 bytes.
+            if !range_ok(arg, 40) {
+                return EFAULT;
+            }
+            // SAFETY: buf_reg window validated readable.
+            let (ring_addr, entries, bgid, flags, min_left, resv_ok) = unsafe {
+                let mut ok = true;
+                for i in 0..5u64 {
+                    if ((arg + 20 + i * 4) as *const u32).read_unaligned() != 0 {
+                        ok = false;
+                    }
+                }
+                (
+                    (arg as *const u64).read_unaligned(),
+                    ((arg + 8) as *const u32).read_unaligned(),
+                    ((arg + 12) as *const u16).read_unaligned(),
+                    ((arg + 14) as *const u16).read_unaligned(),
+                    ((arg + 16) as *const u32).read_unaligned(),
+                    ok,
+                )
+            };
+            if opcode == 23 {
+                // UNREGISTER: resv and flags zero; ENOENT when no
+                // group, EINVAL when the group is legacy.
+                if !resv_ok || flags != 0 {
+                    return EINVAL;
+                }
+                let mut found = false;
+                if let Some(u) = urings()[ui].as_mut() {
+                    for slot in u.brings.iter_mut() {
+                        if slot.is_some_and(|b| b.bgid == bgid) {
+                            *slot = None;
+                            found = true;
+                        }
+                    }
+                }
+                if found {
+                    return 0;
+                }
+                let legacy = urings()[ui]
+                    .as_ref()
+                    .is_some_and(|u| u.pbufs.iter().flatten().any(|b| b.bgid == bgid));
+                return if legacy { EINVAL } else { (-2i64) as u64 };
+            }
+            // REGISTER_PBUF_RING validation ladder (kbuf.c):
+            // resv zero, flags subset of MMAP|INC, entries a
+            // power of two < 65536 (here also <= 256, the fixed
+            // cap), min_left only with INC, EEXIST over a live
+            // ring or non-empty legacy group.
+            if !resv_ok || flags & !3 != 0 {
+                return EINVAL;
+            }
+            if entries == 0 || !entries.is_power_of_two() || entries >= 65536 {
+                return EINVAL;
+            }
+            if entries > MAX_URING_BRING_ENTRIES {
+                return EINVAL; // fixed-table cap, declared
+            }
+            if flags & 2 == 0 && min_left != 0 {
+                return EINVAL;
+            }
+            let mmap = flags & 1 != 0;
+            if mmap && ring_addr != 0 {
+                return EINVAL; // MMAP form: kernel allocates
+            }
+            if !mmap && !range_ok_w(ring_addr, entries as u64 * 16) {
+                return EFAULT;
+            }
+            let conflict = urings()[ui].as_ref().is_some_and(|u| {
+                u.brings.iter().flatten().any(|b| b.bgid == bgid)
+                    || u.pbufs.iter().flatten().any(|b| b.bgid == bgid)
+            });
+            if conflict {
+                return (-17i64) as u64; // EEXIST
+            }
+            let Some(u) = urings()[ui].as_mut() else {
+                return EBADF_;
+            };
+            let Some(slot) = u.brings.iter_mut().find(|s| s.is_none()) else {
+                return (-12i64) as u64; // ENOMEM — group cap
+            };
+            *slot = Some(UringBring {
+                bgid,
+                ring_addr: if mmap { 0 } else { ring_addr },
+                entries,
+                head: 0,
+                inc: flags & 2 != 0,
+                min_left,
+                mmap,
+            });
+            0
+        }
+        32 | 36 => {
+            // REGISTER_ZCRX_IFQ / ZCRX_CTRL: zcrx needs a CQE32
+            // ring (io_register_zcrx EINVALs without one) and
+            // setup rejects CQE32 — EINVAL, upstream's answer.
+            EINVAL
         }
         9 | 10 => ENXIO_, // personality n/a
         _ => EINVAL,
