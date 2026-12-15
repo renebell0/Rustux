@@ -681,6 +681,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-38613 | run-593 | fixed in-tree — tick/ap_tick resume cur only when affine (klib::mig::affine), else park loop so an allowed cpu steals it; tick() idle loop releases the BKL across hlt like ap_tick… |
 | CVE-2024-38613 | run-598 | fixed in-tree — `pend_one` SIGCONT branch: when CONT arrives with a stop (19-22) still in flight and the task never reached Stopped, run `restart_apply` on the armed ctx right the… |
 | CVE-2024-38636 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
+| CVE-2024-38661 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2024-38661 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
 | CVE-2024-39500 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-39510 | real Debian apt-get update over slirp: aptprobe solo-initrd stages /etc/apt+/var layout +… |  |
 | CVE-2024-40927 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
@@ -777,6 +779,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-56664 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2024-56695 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
 | CVE-2024-56695 | run-404 | CVE-2009-0835 (Linux x86_64 `seccomp` 32/64-bit syscall architecture bypass), CVE-2022-50661 & CVE-2025-21834 (`seccomp` filter lifecycle), CVE-2024-56695 (kernel stack overflow) |
+| CVE-2024-56763 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2024-56763 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
 | CVE-2024-57897 | nvdriver-m2-dma | implemented in-tree — dma::Backend/CpuAccessBackend/SystemMemoryBackend over buddy frames; Backend token generation checked, mapped backing refuses release, CPU copies bounds-chec… |
 | CVE-2024-57921 | run-399 | fixed in-tree — clamped `map_gib` to `[4, 131_072]` GiB, rounded `reserved` spans outward to `PAGE` across `32` segments, added `BUDDY_FREE_MAGIC ^ order` free-canaries + `+0`/`+8… |
 | CVE-2024-57974 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
@@ -909,6 +913,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-39770 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2025-39813 | real shell + oversized-read clamp: rsh static-pie binary (prompt/parse/fork/execve/waitpi… | CONFIRMED-BY-TEST userspace-visible divergence, not a ref bug: rshtest read(out[0], buf, 8191) crossed the 4096 MAX_COPY gate and got EINVAL -> break -> close(out[0]) -> the out-p… |
 | CVE-2025-39881 | epoll: create(213)/create1(291)/ctl(233)/wait(232)/pwait(281) — interest pins OFD index (… | all n/a by construction: single-threaded kernel so no refcount-under-lock; interests pin OFD indices validated per scan and purged at OFD teardown (no dangling epitem); fixed-slot… |
+| CVE-2025-39887 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2025-39887 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
 | CVE-2025-39898 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2025-39898 | run-585 | fixed in-tree — TCTL.EN cleared before TDH reprogram; RX base programmed once (RX_ARMED, cleared by reset()); RCTL + SECRC; IVAR + Other entry (0x80008); TXDCTL bit 22; rx_repost… |
 | CVE-2025-39944 | run-546 | fixed in-tree — IRQ_APTIMER 0xf7 + stub/gate + irq_dispatch arm -> smp::ap_timer_tick (bounded AP_TICKS count, no scheduler touch); apic::ap_timer_arm on the AP post-load_ap_table… |
@@ -996,6 +1002,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-139011 | run-587 | fixed in-tree — best-effort GHC.HR reset + BOHC handoff (OOS, wait BOS clear) before programming ports; CAP.SSS sets PxCMD.SUD + bounded link-up wait; DISK_SECTORS u64 + saturatin… |
+| CVE-2026-139201 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2026-139201 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
@@ -1717,6 +1725,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99566 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
 | CVE-2026-99567 | ports-assoc-array | both fixes verified present: extraction byte-identical to torvalds/master (post-revert final form); v7.4-rc3 refactor reintroduces CVE-2026-99566 window — correctly NOT tracked |
+| CVE-2026-99568 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2026-99568 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
 | CVE-2026-99571 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2026-99579 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-99579 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |

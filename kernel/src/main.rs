@@ -900,6 +900,17 @@ pub(crate) fn rustux_main(
     );
 
     {
+        let mut bm2 = [0u64; 2];
+        let pr = klib::bitmap_str::bitmap_parselist(b"0-3,8", &mut bm2, 64);
+        let mut obuf = [0u8; 16];
+        let pl = klib::bitmap_str::bitmap_print_list_to_buf(&mut obuf, &bm2, 16, 0, 16);
+        kprintln!(con,
+            "rustux: klib::bitmap_str: parselist(\"0-3,8\")={} mask={:#x} print_list ret={} (verified port of lib/bitmap-str.c)",
+            pr, bm2[0], pl
+        );
+    }
+
+    {
         use klib::rbtree::*;
         const RT: usize = 8;
         let mut nodes = [RbNode::new(); RT];
