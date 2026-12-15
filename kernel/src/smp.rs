@@ -93,6 +93,11 @@ static RESCHED_HITS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MA
 const BKL_FREE: usize = usize::MAX;
 /// Owning cpu's dense index, or BKL_FREE.
 static BKL: AtomicUsize = AtomicUsize::new(BKL_FREE);
+/// Tick waiters (run-654): process-context acquirers yield the
+/// free lock to a spinning timer tick, else AP syscall spinners
+/// starve tick preemption for hundreds of ms and RR rotation
+/// (and any tick-driven timeshare) never happens under load.
+static BKL_TICK_WAIT: AtomicUsize = AtomicUsize::new(0);
 /// Per-cpu recursion depth — only the owning cpu ever writes its slot.
 static mut BKL_DEPTH: [usize; WORK_SLOTS] = [0; WORK_SLOTS];
 
@@ -116,6 +121,12 @@ pub(crate) fn bkl_lock() {
         return;
     }
     loop {
+        // Yield a free lock to a waiting tick (run-654).
+        while BKL_TICK_WAIT.load(Ordering::Acquire) > 0
+            && BKL.load(Ordering::Acquire) == BKL_FREE
+        {
+            core::hint::spin_loop();
+        }
         // SAFETY: masking IF around the claim attempt.
         unsafe { core::arch::asm!("cli", options(nostack, nomem)) };
         if BKL
@@ -144,14 +155,21 @@ pub(crate) fn bkl_lock() {
 /// and releases without needing this cpu, so a bounded retry is
 /// deadlock-free; on expiry the caller defers as before.
 pub(crate) fn bkl_try_lock_spin() -> bool {
+    if bkl_try_lock() {
+        return true;
+    }
+    BKL_TICK_WAIT.fetch_add(1, Ordering::AcqRel);
     // Wait on the plain load (no CAS hammering, no PAUSE: under
     // TCG a PAUSE-heavy spin crawls), CAS only once it looks free.
+    let mut got = false;
     for _ in 0..2_000_000 {
         if BKL.load(Ordering::Acquire) == BKL_FREE && bkl_try_lock() {
-            return true;
+            got = true;
+            break;
         }
     }
-    bkl_try_lock()
+    BKL_TICK_WAIT.fetch_sub(1, Ordering::AcqRel);
+    got || bkl_try_lock()
 }
 
 pub(crate) fn bkl_try_lock() -> bool {
