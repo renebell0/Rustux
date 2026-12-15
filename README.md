@@ -191,40 +191,23 @@ Every rung is also security-reviewed: a scoped audit of the diff plus a
 check of that subsystem's published kernel CVEs — each gets a written
 verdict in [docs/cve-matrix.md](docs/cve-matrix.md) (structurally
 absent, explicitly mitigated, or a documented divergence), gathered
-into a flat ledger of 846 unique CVEs so far.
-into a flat ledger of 844 unique CVEs so far.
-into a flat ledger of 847 unique CVEs so far.
-into a flat ledger of 843 unique CVEs so far.
-into a flat ledger of 850 unique CVEs so far.
-into a flat ledger of 845 unique CVEs so far.
-into a flat ledger of 848 unique CVEs so far.
+into a flat ledger of 928 unique CVEs so far.
 
-into a flat ledger of 849 unique CVEs so far.
-into a flat ledger of 889 unique CVEs so far.
-**The pace, and what is still missing.** ~600 commits and 341 audited
-rungs landed in ten days — the git log is the honest measure of that.
-Still absent, deliberately: `AF_INET6` sockets are no longer absent — rungs 01/12/13 (run-640, Dec 12) land them: loopback-only sockets, the TCPv6 wire path, and the UDPv6 wire path with link-local multicast; an nginx `listen [::]` still has no userspace nginx to serve it, but the family is wired and gated (udp6test/inet6test exit 0). Dual-stack (run-641) adds v4-mapped addresses (`::ffff:a.b.c.d`) with `IPV6_V6ONLY` (default 0, Linux default) over the IPv4 transport, proved by `dual6test`. Still missing: automatic SMP load
-balancing (run-561: tasks now carry a balancer-owned home CPU with
-spawn placement to the least-loaded allowed CPU, a periodic 100 ms
-balance pass, and home-preferring picks with work stealing) and
-per-CPU run queues (one FIFO ring per CPU, least-loaded placement
-at spawn, a reconcile repair pass, and work stealing from len>=2
-victims — rung 15, prerequisite of the balancer), in-kernel
-balance pass, and home-preferring picks with work stealing — the
-single global run queue remains, but imbalance is now corrected
-automatically; run-584 now measures the imbalance — real `/proc/loadavg`,
-`sysinfo` loads, and a `/proc/sched_load` feed with the busiest/idle cpus
-and a migratable count — so the balancer has numbers to consume;
-per-CPU runqueues are still absent), in-kernel
-filesystem writes
-(ext2/ext3/ext4 are read paths; installs write disk from a userspace
-mke2, and the installed root rehydrates into a RAM overlay — nothing
-writes back yet; the JBD2 journal motor itself exists
-(`kernel/src/jbd2.rs`: transactions, commit, recovery, verified
-against Linux's own `e2fsck`/`debugfs`) but is not yet wired to the
-ext2 writer, the VFS or any syscall), mount/user namespaces, cgroups, capabilities,
-io_uring, USB, a GPU stack beyond the GOP framebuffer, and swap. Those
-are structural rungs, not syscalls — they are where the work goes next.
+**The pace, and what is still missing.** The git log is the honest
+measure of the pace — well over a thousand commits and hundreds of
+audited rungs. Much of what earlier drafts of this section listed as
+absent has since landed on `main`: `AF_INET6` sockets with the TCPv6
+and UDPv6 wire paths and dual-stack v4-mapped addresses (run-640/641),
+automatic SMP load balancing with home-CPU placement and work stealing
+(run-561) plus per-CPU run queues, mount/user/pid/net/ipc/uts
+namespaces, capabilities, io_uring, and USB (xHCI).
+Still missing on `main` today: in-kernel ext2/ext3/ext4 filesystem
+writes with writeback (the JBD2 journal motor exists in
+`kernel/src/jbd2.rs` and is verified against Linux's own
+`e2fsck`/`debugfs`, but the ext writer/VFS wiring is not on `main`
+yet — it is in flight in open PRs, as are cgroups v2, swap,
+and KMS/virtio-gpu beyond the GOP framebuffer). Those are structural rungs, not syscalls — they
+are where the work goes next.
 
 ## A second personality: native Windows `.exe`, no Wine
 
@@ -403,6 +386,7 @@ works of GPL-2.0-only kernel code.
 | **Dec 10** | **SCHED_DEADLINE math lands — admission, CBS math, and the syscall ABI (run-599).** The deadline math is ported (`ports/sched-deadline/`: distilled C reference, Rust translation, 82/82 C selftest, directed-scenario digests) and the kernel stores real scheduling state: `Task` carries policy/flags plus the admitted runtime/deadline/period triple and its bandwidth share, admitted against a global ledger capped at 95% per CPU with release on leave and on exit. `sched_setattr` now admits SCHED_DEADLINE with upstream's validation (`__checkparam_dl`), error order (EINVAL shape, CAP_SYS_NICE EPERM, affinity-span EPERM, admission EBUSY), and fork rules (EAGAIN without RESET_ON_FORK, child reset to OTHER); `sched_getattr`/`sched_getscheduler` report the stored state and `sched_setscheduler` takes OTHER/BATCH/IDLE but still refuses DEADLINE/FIFO/RR. `dltest.c` proves the ABI end to end — validation table, admission loop to EBUSY, fork and permission cases. The Desnoyers Nov–Dec 2026 bandwidth-accounting fixes are folded in as forward-fixes, and the audit clears CVE-2026-143259's double-release class by design (dead tasks unresolvable, idempotent exit release). EDF pick order, live throttle enforcement, and PI boosting stay as follow-ups. Gate pending: build lock held by another rung and RAM below the `make run` window; C selftest 82/82 and host compile clean. |
 | **Dec 14** | **SCHED_DEADLINE goes live — EDF pick, CBS throttle and replenishment.** On top of run-599's admission/ABI, the class now schedules: live CBS state on `Task`, `dl_service` firing replenishments/activations/constrained-wakeup throttle/elapsed charging with SIGXCPU on `DL_OVERRUN`, `dl_pick_edf` ahead of every normal queue, throttled tasks excluded from every pick path, `sched_yield` to the next period, and a yield-parked task woken at replenishment. Fork/clone/NT children carrying policy+params without admission do not enter EDF until they re-admit. Port gains `dl_constrained_throttle`/`dl_replenish_forward` (C selftest 96/96, record/diff 444/444 exact, gate passed); `dltest` live section proves EDF set order, calibrated throttle rate, constrained-wakeup delay, overrun SIGXCPU and yield delay. Gate: klib 405/405, build exit 0, clippy 0 on touched lines, `make run` **PASS (qemu exit 33)**, 176 tasks, frames zero leak, `dltest` 0 failures; `lstest.S` floor stays 110. PI boosting, GRUB reclaim accounting and dl_server deferral remain follow-ups (no PI futex exists yet). |
 | **Dec 14** | **PI futex lands, and SCHED_DEADLINE donors boost their owners (run-653).** Stacked on the live deadline class: `FUTEX_LOCK_PI`/`UNLOCK_PI`/`TRYLOCK_PI`/`LOCK_PI2` over the (mm, va) futex key — owner TID + WAITERS/OWNER_DIED in the word, kernel-recorded owner graph, bounded transitive deadlock detection (`EDEADLK`), bogus-owner `ESRCH`, foreign-mm `EPERM`, handoff to the top waiter (DL donor first). `dl_pick_edf` lends a blocked DL donor's deadline to the terminal owner of its chain, recomputed per pick so deboost is immediate. `klib::pi_chain` port-proven (`ports/pi-futex`, record/diff 447/447 exact, gate passed); `ft2test` PI section and `dltest` boost-share section (owner share 0.50 -> 1.00 under a DL donor) prove it in-guest. Gate: klib 408/408, build exit 0, clippy 0 on touched lines; `make run` wedged at the suite tail (boot-hang family, PR #59) — no boot PASS claimed, surface checks green inside the wedged boots. |
+| **Dec 15** | **Robust futex lists wake their waiters on owner death (run-658).** Stacked on PI futex: `set_robust_list`/`get_robust_list` now record and report the per-thread head (native + compat), and at exit the kernel walks the list exactly like upstream `exit_robust_list` — held words are marked `FUTEX_OWNER_DIED`, one plain waiter wakes per held futex, PI futexes hand off to the top waiter preserving `OWNER_DIED`, the pending-op lost-wakeup guard is honored, and PI waiters attached to a dying owner with no robust entry are handed off too (`exit_pi_state_list` equivalent). The walk is bounded (`ROBUST_LIST_LIMIT`) and every fetch is validated against the dying task's page tables. `ft2test` proves plain + PI death wake end to end. Folded into the same PR, per the no-docs-only rule: the stale still-missing section above is rewritten against current `main`, the lost run-611 HANDOVER/cve-matrix records are restored from git history, and three AF_INET6 CVE verdicts missing from the ledger are restored (928 unique CVEs). |
 | **Dec 12** | **RCU grows a real grace period.** **run-580** lands `klib::rcu`: read-side critical sections, `call_rcu`/`kfree_rcu` deferred free, pollable `synchronize_rcu`, `rcu_barrier`, `get_state`/`cond_synchronize` — the first grace period in the tree (every RCU variant in klib was an alias of the plain path before). The port (`ports/rcu/`) is a from-spec model of the documented semantics, gated 467/467 by rust-anything, and the klib suite is 356/356 with `make run` green (exit 33, zero frame leak). Wiring the data-structure frees through it is the follow-up. |
 | **Dec 10** | **run-588 virtio-snd PCM streaming engine (rung 93).** On top of run-541's ALSA skeleton, the full PCM streaming engine lands: a pure klib model (`klib/src/snd_pcm.rs` — hw/sw_params refine, state machine, saturating ring accounting, 10 unit tests) driving a kernel ring engine with virtio TX period submit and 2-slot RX capture, the whole `A` ioctl family wired through `user.rs`, and an extended `sndtest` streaming block. The differential port (`ports/virtio-snd`) diffs the real klib module against a spec-derived C reference — 452/452 cases exact, gate passed. The scoped audit caught and fixed a real frame leak (repeat HW_PARAMS without HW_FREE). Kernel gate still pending on the build lock (held by ptrace-opts all rung). |
 
