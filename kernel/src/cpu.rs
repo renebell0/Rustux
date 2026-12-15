@@ -620,6 +620,20 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                         f.rflags &= !0x100;
                         ctx.rflags &= !0x100;
                     }
+                    // Swap-in: a #PF on a swap entry resolves here
+                    // (Linux's do_swap_page) — the page is copied
+                    // back from its slot and the faulting instruction
+                    // re-executes. The BKL is still held (the
+                    // signal-delivery path below unlocks it), so
+                    // this unlocks and returns the same way. Runs
+                    // before fault_signal so a userfaultfd monitor
+                    // never sees a swapped page as missing, and a
+                    // traced task never takes a delivery-stop for a
+                    // fault that resolves cleanly.
+                    if v == 14 && crate::user::try_swap_fault(cr2, f.err) {
+                        crate::smp::bkl_unlock();
+                        return;
+                    }
                     let (rip, rsp, rdi) = crate::user::fault_signal(
                         signo,
                         code,
