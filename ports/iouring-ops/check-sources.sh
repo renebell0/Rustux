@@ -49,7 +49,7 @@ LINKAT — fd=old_dfd, addr=oldpath, off=newpath,
 55 => {
 FTRUNCATE — fd, off=new length
 last_op=62 (PIPE)
-Supported-op bitmap, index == opcode: 62 of 0..=62
+Supported-op bitmap, index == opcode: 63 of 0..=62
 crate::syscall::sys_statx(
 crate::syscall::sys_openat2((fd as u32) as u64, addr, off as u64, len as u64)
 fd_epoll_ctl(fd as u64, len as u64, off as u64, addr)
@@ -72,6 +72,7 @@ FIXED_FD_INSTALL — fd=fixed slot (FIXED_FILE flag
 FUTEX_WAIT — fd=futex2 flags, addr=uaddr, off=val,
 WAITID — len=idtype, fd=upid, off=infop, fidx=options.
 EPOLL_WAIT — fd=epfd (or fixed slot), addr=events,
+RECV_ZC (io_recvzc_prep + io_recvzc, run-656)
 SENTINELS
 if [ "$fail" = 0 ]; then
   echo "iouring-ops sentinels all present in kernel/src/user.rs"

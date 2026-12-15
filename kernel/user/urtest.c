@@ -23,6 +23,8 @@
 #include <sys/stat.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/uio.h>
 #include <time.h>
 
@@ -107,6 +109,55 @@ static int32_t cqe_res(void *cq, uint32_t i) {
 static uint32_t cqe_flags(void *cq, uint32_t i) {
     return *(uint32_t *)((char *)cq + 32 + 16 * (i & 15) + 12);
 }
+
+// CQE32 ring readers: 32B stride, cap 16.
+static uint64_t cqe32_ud(void *cq, uint32_t i) {
+    return *(uint64_t *)((char *)cq + 32 + 32 * (i & 15));
+}
+static int32_t cqe32_res(void *cq, uint32_t i) {
+    return *(int32_t *)((char *)cq + 32 + 32 * (i & 15) + 8);
+}
+static uint64_t cqe32_extra(void *cq, uint32_t i, int w) {
+    return *(uint64_t *)((char *)cq + 32 + 32 * (i & 15) + 16 + 8 * w);
+}
+
+// zcrx uapi shapes (linux/io_uring/zcrx.h, v7.4-rc3)
+struct z_area_reg {
+    uint64_t addr, len, rq_area_token;
+    uint32_t flags, dmabuf_fd;
+    uint64_t __resv2[2];
+};
+struct z_region_desc {
+    uint64_t user_addr, size;
+    uint32_t flags, id;
+    uint64_t mmap_offset;
+    uint64_t __resv[4];
+};
+struct z_event_desc {
+    uint64_t user_data;
+    uint32_t type_mask, flags;
+    uint64_t stats_offset;
+    uint64_t __resv2[9];
+};
+struct z_ifq_reg {
+    uint32_t if_idx, if_rxq, rq_entries, flags;
+    uint64_t area_ptr, region_ptr;
+    uint32_t offsets[4];
+    uint64_t offsets_resv[2];
+    uint32_t zcrx_id, rx_buf_len;
+    uint64_t event_desc;
+    uint64_t __resv[2];
+};
+struct z_ctrl {
+    uint32_t zcrx_id, op;
+    uint64_t __resv[2];
+    uint64_t uni[6];
+};
+_Static_assert(sizeof(struct z_area_reg) == 48, "area_reg 48");
+_Static_assert(sizeof(struct z_region_desc) == 64, "region_desc 64");
+_Static_assert(sizeof(struct z_event_desc) == 96, "event_desc 96");
+_Static_assert(sizeof(struct z_ifq_reg) == 96, "ifq_reg 96");
+_Static_assert(sizeof(struct z_ctrl) == 72, "ctrl 72");
 
 int main(void) {
     printf("urtest: begin\n");
@@ -350,8 +401,8 @@ int main(void) {
               "probe: supported-op flags");
         // run-596 + run-644 + run-650: fixed-buffer/file,
         // msg-ring, zc, waitid/futex/epoll-wait, URING_CMD and
-        // READ_MULTISHOT report supported; only RECV_ZC stays 0
-        // (zcrx needs a CQE32 ring).
+        // READ_MULTISHOT + RECV_ZC report supported (run-656:
+        // CQE32/MIXED + NODEV zcrx lands RECV_ZC).
         check(probe[8 + 11 * 8 + 2] == 1 && probe[8 + 12 * 8 + 2] == 1
               && probe[8 + 15 * 8 + 2] == 1 && probe[8 + 21 * 8 + 2] == 1
               && probe[8 + 24 * 8 + 2] == 1 && probe[8 + 25 * 8 + 2] == 1
@@ -366,7 +417,7 @@ int main(void) {
               && probe[8 + 40 * 8 + 2] == 1 && probe[8 + 46 * 8 + 2] == 1
               && probe[8 + 47 * 8 + 2] == 1 && probe[8 + 49 * 8 + 2] == 1
               && probe[8 + 51 * 8 + 2] == 1 && probe[8 + 52 * 8 + 2] == 1
-              && probe[8 + 54 * 8 + 2] == 1 && probe[8 + 58 * 8 + 2] == 0
+              && probe[8 + 54 * 8 + 2] == 1 && probe[8 + 58 * 8 + 2] == 1
               && probe[8 + 59 * 8 + 2] == 1 && probe[8 + 60 * 8 + 2] == 1
               && probe[8 + 61 * 8 + 2] == 1, "probe: run-644+650 ops");
         int efd = eventfd(0, 0);
@@ -1465,6 +1516,415 @@ int main(void) {
         memset(&unreg, 0, sizeof(unreg)); unreg.bgid = 9;
         check(uring_register(fd, 23, &unreg, 1) == 0,
               "650: unregister ring 9");
+    }
+
+    // ---------- run-656: CQE32/CQE_MIXED + zcrx RECV_ZC ----------
+    {
+        // setup flag ladder (io_uring_sanitise_params)
+        memset(&p, 0, sizeof(p)); p.flags = (1u << 11) | (1u << 18);
+        errno = 0;
+        check(uring_setup(8, &p) == -1 && errno == EINVAL,
+              "656: CQE32|CQE_MIXED -> EINVAL");
+        memset(&p, 0, sizeof(p)); p.flags = (1u << 13);
+        errno = 0;
+        check(uring_setup(8, &p) == -1 && errno == EINVAL,
+              "656: DEFER w/o SINGLE_ISSUER -> EINVAL");
+        memset(&p, 0, sizeof(p)); p.flags = 2; // SQPOLL
+        errno = 0;
+        check(uring_setup(8, &p) == -1 && errno == EINVAL,
+              "656: SQPOLL still EINVAL");
+
+        // --- CQE32 ring: every CQE is 32B ---
+        memset(&p, 0, sizeof(p)); p.flags = (1u << 11);
+        int fdA = (int)uring_setup(8, &p);
+        check(fdA >= 0 && p.flags == (1u << 11), "656: CQE32 setup");
+        void *sqA = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdA, 0);
+        void *cqA = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdA, 0x8000000);
+        void *sqesA = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdA, 0x10000000);
+        check(sqA != MAP_FAILED && cqA != MAP_FAILED && sqesA != MAP_FAILED,
+              "656: CQE32 mmaps");
+        uint32_t tA = 0;
+        tA = push_sqe(sqA, sqesA, tA, 0, -1, 0, 0, 0, 0, 0xe10);
+        check(uring_enter(fdA, 1, 0, 0) == 1, "656: CQE32 NOP enter");
+        check(rd32((char *)cqA + 4) == 1 && cqe32_ud(cqA, 0) == 0xe10
+              && cqe32_res(cqA, 0) == 0 && cqe32_extra(cqA, 0, 0) == 0
+              && cqe32_extra(cqA, 0, 1) == 0,
+              "656: CQE32 plain NOP 32B zero extra");
+        // NOP INJECT_RESULT|CQE32: res=len, extra = off/addr
+        tA = push_sqe(sqA, sqesA, tA, 0, -1, 0x1122334455667788ULL,
+                      0x99, 0xfffffff9u, 0x21, 0xe11);
+        uring_enter(fdA, 1, 0, 0);
+        check(cqe32_res(cqA, 1) == -7
+              && cqe32_extra(cqA, 1, 0) == 0x1122334455667788ULL
+              && cqe32_extra(cqA, 1, 1) == 0x99,
+              "656: NOP_CQE32 inject+extra");
+        // NOP bad flag bit
+        tA = push_sqe(sqA, sqesA, tA, 0, -1, 0, 0, 0, 0x40, 0xe12);
+        uring_enter(fdA, 1, 0, 0);
+        check(cqe32_res(cqA, 2) == -EINVAL, "656: NOP bad flags -EINVAL");
+        // MSG_RING F_32 from the plain ring into the CQE32 ring
+        uint32_t t0 = rd32((char *)sq + 4);
+        t0 = push_sqe(sq, sqes, t0, 40, fdA, 0xe13, 0, 5, 2, 0xe14);
+        ((struct sqe *)sqes)[(t0 - 1) & 7].splice_fd_in = 0x8000;
+        uring_enter(fd, 1, 0, 0);
+        check(rd32((char *)cqA + 4) == 4 && cqe32_ud(cqA, 3) == 0xe13
+              && cqe32_res(cqA, 3) == 5,
+              "656: MSG_RING F_32 into CQE32 ring");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        // NOP_CQE32 on the plain main ring -> -EINVAL
+        t0 = rd32((char *)sq + 4);
+        uint32_t ct0 = rd32((char *)cq + 4);
+        t0 = push_sqe(sq, sqes, t0, 0, -1, 1, 2, 0, 0x20, 0xe15);
+        uring_enter(fd, 1, 0, 0);
+        check(cqe_res(cq, ct0) == -EINVAL,
+              "656: NOP_CQE32 plain ring -EINVAL");
+        wr32((char *)cq + 0, rd32((char *)cq + 4));
+        close(fdA);
+
+        // --- CQE_MIXED + SINGLE_ISSUER + DEFER_TASKRUN ring ---
+        memset(&p, 0, sizeof(p));
+        p.flags = (1u << 18) | (1u << 12) | (1u << 13);
+        int fdB = (int)uring_setup(8, &p);
+        check(fdB >= 0, "656: MIXED setup");
+        void *sqB = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdB, 0);
+        void *cqB = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdB, 0x8000000);
+        void *sqesB = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fdB, 0x10000000);
+        check(sqB != MAP_FAILED && cqB != MAP_FAILED && sqesB != MAP_FAILED,
+              "656: MIXED mmaps");
+        uint32_t tB = 0;
+        tB = push_sqe(sqB, sqesB, tB, 0, -1, 0, 0, 0, 0, 0xe20);
+        uring_enter(fdB, 1, 0, 0);
+        check(rd32((char *)cqB + 4) == 1 && cqe_ud(cqB, 0) == 0xe20
+              && cqe_flags(cqB, 0) == 0,
+              "656: MIXED plain NOP 16B");
+        tB = push_sqe(sqB, sqesB, tB, 0, -1, 0xaa, 0xbb, 3, 0x21, 0xe21);
+        uring_enter(fdB, 1, 0, 0);
+        check(rd32((char *)cqB + 4) == 3 && cqe_res(cqB, 1) == 3
+              && cqe_flags(cqB, 1) == 0x8000
+              && *(uint64_t *)((char *)cqB + 32 + 16 * 2) == 0xaa
+              && *(uint64_t *)((char *)cqB + 32 + 16 * 2 + 8) == 0xbb,
+              "656: MIXED NOP_CQE32 F_32 two slots");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // F_SKIP wrap filler: walk tail to slot 15, post big
+        while ((rd32((char *)cqB + 4) & 15) != 15) {
+            tB = push_sqe(sqB, sqesB, tB, 0, -1, 0, 0, 0, 0, 0xe22);
+            uring_enter(fdB, 1, 0, 0);
+            wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        }
+        uint32_t tailB = rd32((char *)cqB + 4);
+        tB = push_sqe(sqB, sqesB, tB, 0, -1, 0xcc, 0xdd, 0, 0x20, 0xe23);
+        uring_enter(fdB, 1, 0, 0);
+        check(rd32((char *)cqB + 4) == tailB + 3
+              && cqe_flags(cqB, 15) == 0x20 && cqe_ud(cqB, 15) == 0
+              && cqe_ud(cqB, 0) == 0xe23 && cqe_flags(cqB, 0) == 0x8000
+              && *(uint64_t *)((char *)cqB + 32 + 16) == 0xcc,
+              "656: MIXED F_SKIP filler at wrap");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+
+        // --- zcrx registration ladder ---
+        char *area = mmap(0, 8192, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        char *region = mmap(0, 8192, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(area != MAP_FAILED && region != MAP_FAILED, "656: area/region mmap");
+        struct z_area_reg areg; struct z_region_desc rdesc;
+        struct z_ifq_reg ireg; struct z_event_desc edesc;
+        memset(&areg, 0, sizeof(areg));
+        areg.addr = (uint64_t)area; areg.len = 8192;
+        memset(&rdesc, 0, sizeof(rdesc));
+        rdesc.user_addr = (uint64_t)region; rdesc.size = 8192; rdesc.flags = 1;
+        memset(&edesc, 0, sizeof(edesc));
+        edesc.user_data = 0xeff0; edesc.type_mask = 2; // COPY
+        edesc.flags = 1; edesc.stats_offset = 4096;
+        memset(&ireg, 0, sizeof(ireg));
+        ireg.rq_entries = 4; ireg.flags = 2; // NODEV
+        ireg.area_ptr = (uint64_t)&areg;
+        ireg.region_ptr = (uint64_t)&rdesc;
+        ireg.event_desc = (uint64_t)&edesc;
+        errno = 0;
+        check(uring_register(fd, 32, &ireg, 1) == -1 && errno == EINVAL,
+              "656: zcrx on plain ring EINVAL");
+        errno = 0;
+        check(uring_register(fdB, 32, &ireg, 0) == -1 && errno == EINVAL,
+              "656: zcrx nr_args 0 EINVAL");
+        struct z_ifq_reg bad = ireg; bad.__resv[0] = 1;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EINVAL,
+              "656: zcrx resv EINVAL");
+        bad = ireg; bad.flags = 4;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EINVAL,
+              "656: zcrx bad reg flags EINVAL");
+        bad = ireg; bad.rq_entries = 0;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EINVAL,
+              "656: zcrx rq_entries 0 EINVAL");
+        bad = ireg; bad.if_idx = 1;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EINVAL,
+              "656: NODEV with if_idx EINVAL");
+        bad = ireg; bad.rx_buf_len = 8192;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EOPNOTSUPP,
+              "656: rx_buf_len 8192 NODEV EOPNOTSUPP");
+        bad = ireg; bad.rx_buf_len = 3;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EINVAL,
+              "656: rx_buf_len 3 EINVAL");
+        ireg.flags = 0; ireg.if_idx = 99;
+        errno = 0;
+        long zr = uring_register(fdB, 32, &ireg, 1);
+        { int ze = errno;
+          if (!(zr == -1 && ze == ENODEV))
+              printf("656 diag ENODEV: ret=%ld errno=%d flags=%u if=%u rq=%u\n", zr, ze, ireg.flags, ireg.if_idx, ireg.rq_entries);
+          check(zr == -1 && ze == ENODEV,
+              "656: device ifq unknown if ENODEV");
+        }
+        ireg.if_idx = 1;
+        errno = 0;
+        zr = uring_register(fdB, 32, &ireg, 1);
+        { int ze = errno;
+          if (!(zr == -1 && ze == EOPNOTSUPP))
+              printf("656 diag EOPNOTSUPP: ret=%ld errno=%d\n", zr, ze);
+          check(zr == -1 && ze == EOPNOTSUPP,
+              "656: device ifq lo EOPNOTSUPP");
+        }
+        ireg.flags = 2; ireg.if_idx = 0;
+        bad = ireg; bad.flags = 1; bad.rq_entries = 0;
+        bad.area_ptr = 0; bad.region_ptr = 0; bad.event_desc = 0;
+        errno = 0;
+        check(uring_register(fdB, 32, &bad, 1) == -1 && errno == EOPNOTSUPP,
+              "656: IMPORT EOPNOTSUPP");
+        edesc.stats_offset = 64;
+        errno = 0;
+        zr = uring_register(fdB, 32, &ireg, 1);
+        edesc.stats_offset = 4096;
+        { int ze = errno;
+          if (!(zr == -1 && ze == ERANGE))
+              printf("656 diag ERANGE: ret=%ld errno=%d\n", zr, ze);
+          check(zr == -1 && ze == ERANGE,
+              "656: stats_offset in rqes ERANGE");
+        }
+        // valid registration
+        check(uring_register(fdB, 32, &ireg, 1) == 0, "656: zcrx register ok");
+        check(ireg.zcrx_id == 0 && ireg.rx_buf_len == 4096
+              && ireg.offsets[0] == 0 && ireg.offsets[1] == 64
+              && ireg.offsets[2] == 128 && areg.rq_area_token == 0,
+              "656: zcrx writeback id/offsets/token");
+        // ADD_AREA + ctrl ladder
+        char *area2 = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        struct z_area_reg areg2; memset(&areg2, 0, sizeof(areg2));
+        areg2.addr = (uint64_t)area2; areg2.len = 4096;
+        struct z_ctrl ctrl; memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.zcrx_id = 0; ctrl.op = 3; ctrl.uni[0] = (uint64_t)&areg2;
+        check(uring_register(fdB, 36, &ctrl, 0) == 0
+              && areg2.rq_area_token == (1ULL << 48),
+              "656: ADD_AREA token 1<<48");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 9; ctrl.op = 0;
+        errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == -1 && errno == ENXIO,
+              "656: ctrl unknown id ENXIO");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 0;
+        errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 1) == -1 && errno == EINVAL,
+              "656: ctrl nr_args EINVAL");
+        ctrl.__resv[0] = 1; errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == -1 && errno == EFAULT,
+              "656: ctrl resv EFAULT");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 99;
+        errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == -1 && errno == EOPNOTSUPP,
+              "656: ctrl unknown op EOPNOTSUPP");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 2;
+        ctrl.uni[0] = 1; // ARM_EVENT COPY, not fired yet
+        errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == -1 && errno == EINVAL,
+              "656: ARM_EVENT unfired EINVAL");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 1;
+        errno = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == -1 && errno == EOPNOTSUPP,
+              "656: EXPORT EOPNOTSUPP");
+
+        // --- RECV_ZC over TCP loopback ---
+        int tl = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in ta; memset(&ta, 0, sizeof(ta));
+        ta.sin_family = AF_INET; ta.sin_port = htons(45701);
+        ta.sin_addr.s_addr = htonl(INADDR_ANY);
+        check(tl >= 0 && bind(tl, (struct sockaddr *)&ta, sizeof(ta)) == 0
+              && listen(tl, 4) == 0, "656: tcp listen");
+        int tc = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in td; memset(&td, 0, sizeof(td));
+        td.sin_family = AF_INET; td.sin_port = htons(45701);
+        td.sin_addr.s_addr = htonl(0x7f000001);
+        check(tc >= 0 && connect(tc, (struct sockaddr *)&td, sizeof(td)) == 0,
+              "656: tcp connect");
+        int acc = accept(tl, 0, 0);
+        check(acc >= 0, "656: tcp accept");
+        check(write(tc, "hello-zcrx", 10) == 10, "656: tcp write 10");
+        ct0 = rd32((char *)cqB + 4);
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 0, 0, 0xe00);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2; // MULTISHOT
+        ((struct sqe *)sqesB)[(tB - 1) & 7].splice_fd_in = 0; // ifq 0
+        check(uring_enter(fdB, 1, 0, 0) == 1, "656: RECV_ZC enter");
+        check(cqe_ud(cqB, ct0) == 0xe00 && cqe_res(cqB, ct0) == 10
+              && cqe_flags(cqB, ct0) == (2 | 0x8000)
+              && *(uint64_t *)((char *)cqB + 32 + 16 * ((ct0 + 1) & 15)) == 0
+              && memcmp(area, "hello-zcrx", 10) == 0,
+              "656: RECV_ZC chunk0 big CQE off0 data");
+        check(cqe_ud(cqB, ct0 + 2) == 0xeff0 && cqe_res(cqB, ct0 + 2) == 1,
+              "656: COPY event notif");
+        check(*(uint64_t *)(region + 4096) == 1
+              && *(uint64_t *)(region + 4104) == 10,
+              "656: copy stats 1/10");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        check(write(tc, "second!", 7) == 7, "656: tcp write 7");
+        uring_enter(fdB, 0, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 2;
+        check(cqe_res(cqB, ct0) == 7
+              && *(uint64_t *)((char *)cqB + 32 + 16 * ((ct0 + 1) & 15)) == 4096
+              && memcmp(area + 4096, "second!", 7) == 0,
+              "656: RECV_ZC chunk1 niov1, no 2nd notif");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // re-arm COPY, third chunk lands in area 1
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 2;
+        ctrl.uni[0] = 1;
+        check(uring_register(fdB, 36, &ctrl, 0) == 0, "656: ARM_EVENT ok");
+        check(write(tc, "third", 5) == 5, "656: tcp write 5");
+        uring_enter(fdB, 0, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 3;
+        check(cqe_res(cqB, ct0) == 5
+              && *(uint64_t *)((char *)cqB + 32 + 16 * ((ct0 + 1) & 15)) == (1ULL << 48)
+              && memcmp(area2, "third", 5) == 0
+              && cqe_ud(cqB, ct0 + 2) == 0xeff0,
+              "656: RECV_ZC chunk2 area1 + notif again");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // refill niov0+niov1 of area0, FLUSH_RQ, reuse niov0
+        uint64_t *rqes = (uint64_t *)(region + 128);
+        rqes[0] = 0; rqes[1] = 0; rqes[2] = 4096; rqes[3] = 0;
+        wr32(region + 64, 2); // rq tail
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == 0
+              && rd32(region + 0) == 2,
+              "656: FLUSH_RQ head 2");
+        check(write(tc, "fourth", 6) == 6, "656: tcp write 6");
+        uring_enter(fdB, 0, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 2;
+        check(cqe_res(cqB, ct0) == 6
+              && *(uint64_t *)((char *)cqB + 32 + 16 * ((ct0 + 1) & 15)) == 0
+              && memcmp(area, "fourth", 6) == 0,
+              "656: RECV_ZC refilled niov0 reused");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // cancel the multishot
+        tB = push_sqe(sqB, sqesB, tB, 14, -1, 0, 0xe00, 0, 0, 0xe01);
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 2;
+        check(cqe_ud(cqB, ct0) == 0xe00 && cqe_res(cqB, ct0) == -ECANCELED
+              && cqe_res(cqB, ct0 + 1) == 0,
+              "656: RECV_ZC cancel ECANCELED");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // byte budget: len=5 over 10 bytes -> chunk + terminal 0
+        check(write(tc, "0123456789", 10) == 10, "656: tcp write 10b");
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 5, 0, 0xe02);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 3;
+        check(cqe_res(cqB, ct0) == 5 && cqe_flags(cqB, ct0) == (2 | 0x8000)
+              && cqe_ud(cqB, ct0 + 2) == 0xe02 && cqe_res(cqB, ct0 + 2) == 0
+              && cqe_flags(cqB, ct0 + 2) == 0,
+              "656: RECV_ZC budget chunk+terminal");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // all 3 niovs out (fourth, third, budget) + data left -> ENOMEM
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 0, 0, 0xe03);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_ud(cqB, ct0) == 0xe03 && cqe_res(cqB, ct0) == -ENOMEM,
+              "656: RECV_ZC no niov -ENOMEM terminal");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // refill everything, drain the remaining 5, then EOF
+        rqes[4] = 0; rqes[5] = 0;
+        rqes[6] = (1ULL << 48); rqes[7] = 0;
+        rqes[8] = 4096; rqes[9] = 0;
+        wr32(region + 64, 5);
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 0; ctrl.op = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == 0
+              && rd32(region + 0) == 5,
+              "656: FLUSH_RQ head 5");
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 0, 0, 0xe04);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 2;
+        check(cqe_res(cqB, ct0) == 5
+              && memcmp(area, "56789", 5) == 0,
+              "656: RECV_ZC remaining bytes after refill");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        close(tc);
+        uring_enter(fdB, 0, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_ud(cqB, ct0) == 0xe04 && cqe_res(cqB, ct0) == 0
+              && cqe_flags(cqB, ct0) == 0,
+              "656: RECV_ZC EOF terminal");
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // prep + substrate errors
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 0, 0, 0xe05);
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_res(cqB, ct0) == -EINVAL,
+              "656: RECV_ZC w/o MULTISHOT -EINVAL");
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0x1000, 0, 0, 0xe06);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_res(cqB, ct0) == -EINVAL, "656: RECV_ZC addr!=0 -EINVAL");
+        tB = push_sqe(sqB, sqesB, tB, 58, acc, 0, 0, 0, 0, 0xe07);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        ((struct sqe *)sqesB)[(tB - 1) & 7].splice_fd_in = 9;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_res(cqB, ct0) == -EINVAL, "656: RECV_ZC bad ifq -EINVAL");
+        int mp2[2];
+        check(pipe(mp2) == 0, "656: pipe");
+        tB = push_sqe(sqB, sqesB, tB, 58, mp2[0], 0, 0, 0, 0, 0xe08);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_res(cqB, ct0) == -ENOTSOCK, "656: RECV_ZC pipe -ENOTSOCK");
+        close(mp2[0]); close(mp2[1]);
+        int sv2[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv2) == 0, "656: socketpair");
+        tB = push_sqe(sqB, sqesB, tB, 58, sv2[0], 0, 0, 0, 0, 0xe09);
+        ((struct sqe *)sqesB)[(tB - 1) & 7].ioprio = 2;
+        uring_enter(fdB, 1, 0, 0);
+        ct0 = rd32((char *)cqB + 4) - 1;
+        check(cqe_res(cqB, ct0) == -EPROTONOSUPPORT,
+              "656: RECV_ZC unix -EPROTONOSUPPORT");
+        close(sv2[0]); close(sv2[1]);
+        wr32((char *)cqB + 0, rd32((char *)cqB + 4));
+        // kernel-allocated region form: mmap_offset + mmap
+        struct z_area_reg areg3; memset(&areg3, 0, sizeof(areg3));
+        areg3.addr = (uint64_t)area2; areg3.len = 4096;
+        struct z_region_desc rdesc2; memset(&rdesc2, 0, sizeof(rdesc2));
+        rdesc2.size = 4096;
+        struct z_ifq_reg ireg2; memset(&ireg2, 0, sizeof(ireg2));
+        ireg2.rq_entries = 4; ireg2.flags = 2;
+        ireg2.area_ptr = (uint64_t)&areg3;
+        ireg2.region_ptr = (uint64_t)&rdesc2;
+        check(uring_register(fdB, 32, &ireg2, 1) == 0 && ireg2.zcrx_id == 1
+              && rdesc2.mmap_offset == (0x30000000ULL | (1ULL << 16)),
+              "656: kernel region mmap_offset");
+        void *rqm = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                         fdB, (off_t)rdesc2.mmap_offset);
+        check(rqm != MAP_FAILED, "656: zcrx region mmap");
+        memset(&ctrl, 0, sizeof(ctrl)); ctrl.zcrx_id = 1; ctrl.op = 0;
+        check(uring_register(fdB, 36, &ctrl, 0) == 0,
+              "656: FLUSH_RQ kernel region");
+        errno = 0;
+        check(mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fdB,
+                   0x30000000) == MAP_FAILED && errno == EINVAL,
+              "656: mmap user region EINVAL");
+        close(acc); close(tl);
+        close(fdB);
     }
 
     close(fd);

@@ -1,7 +1,7 @@
 /* C reference for the Rustux io_uring sync-engine dispatch table.
  *
  * Mirrors kernel/src/user.rs: uring_run's per-op field validation and
- * the REGISTER_PROBE support bitmap (run-650, 62 ops in 0..=62).
+ * the REGISTER_PROBE support bitmap (run-656, 63 ops in 0..=62).
  * This is the PURE part only: it answers what the dispatcher would do
  * without the fd layer — 0 means "fields OK, the op would proceed to
  * the fd layer"; -EINVAL/-EFAULT mean the arm rejects the SQE; the
@@ -29,12 +29,12 @@
 #define UR_ETIME (-62)
 #define UR_ECANCELED (-125)
 
-/* Supported-op bitmap, index == opcode: 62 of 0..=62. Same table as
- * the kernel's REGISTER_PROBE arm (run-650). */
+/* Supported-op bitmap, index == opcode: 63 of 0..=62. Same table as
+ * the kernel's REGISTER_PROBE arm (run-656). */
 static const uint8_t UR_SUP[63] = {
 	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-	1, 1, 0, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1,
 };
 #define UR_E2BIG (-7)
 #define UR_EOPNOTSUPP (-95)
@@ -68,7 +68,10 @@ int uring_op_classify(int op, int fd, long long off, unsigned long long addr,
 {
 	int e;
 	switch (op) {
-	case 0: /* NOP */
+	case 0: /* NOP — nop_flags@28 subset (run-656) */
+		if ((rwf & ~0x3fu) != 0)
+			return UR_EINVAL;
+		return 0;
 	case 1: /* READV */
 	case 2: /* WRITEV */
 	case 3: /* FSYNC */
@@ -92,8 +95,13 @@ int uring_op_classify(int op, int fd, long long off, unsigned long long addr,
 		if (addr != 0 || len != 0 || rwf != 0 || fidx != 0 || a3 != 0)
 			return UR_EINVAL;
 		return 0;
-	case 58: /* RECV_ZC — zcrx needs a CQE32 ring */
-		return UR_EINVAL;
+	case 58: /* RECV_ZC — io_recvzc_prep fields (run-656); ifq
+	 * existence and the TCP substrate are kernel-only */
+		if (off != 0 || addr != 0 || a3 != 0 || rwf != 0)
+			return UR_EINVAL;
+		if ((ioprio & ~3u) != 0 || (ioprio & 2u) == 0)
+			return UR_EINVAL;
+		return 0;
 	case 4: /* READ_FIXED */
 	case 5: /* WRITE_FIXED */
 		return 0;

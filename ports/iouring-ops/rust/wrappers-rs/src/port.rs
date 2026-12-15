@@ -12,10 +12,10 @@ pub const ECANCELED: i32 = -125;
 pub const E2BIG: i32 = -7;
 pub const EOPNOTSUPP: i32 = -95;
 
-/// Supported-op bitmap, index == opcode: 62 of 0..=62 (run-650).
+/// Supported-op bitmap, index == opcode: 63 of 0..=62 (run-656).
 pub const SUP: [u8; 63] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 ];
 
 /// 1 if the sync engine implements `op`, 0 otherwise.
@@ -62,7 +62,14 @@ pub fn uring_op_classify(
     posted: u32,
 ) -> i32 {
     match op {
-        0 | 1 | 2 | 3 | 6 | 9 | 10 | 22 | 23 => 0,
+        0 => {
+            if rwf & !0x3f != 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
+        1 | 2 | 3 | 6 | 9 | 10 | 22 | 23 => 0,
         46 => {
             if off >> 32 != 0 || rwf & !3 != 0 || rwf == 3 {
                 EINVAL
@@ -81,7 +88,13 @@ pub fn uring_op_classify(
                 0
             }
         }
-        58 => EINVAL,
+        58 => {
+            if off != 0 || addr != 0 || a3 != 0 || rwf != 0 || ioprio & !3 != 0 || ioprio & 2 == 0 {
+                EINVAL
+            } else {
+                0
+            }
+        }
         4 | 5 => 0,
         60 | 61 => {
             if len > 1024 {

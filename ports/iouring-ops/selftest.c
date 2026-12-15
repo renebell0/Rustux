@@ -18,7 +18,7 @@ int main(void)
 	int sup = 0;
 	for (int op = 0; op <= 62; op++)
 		sup += uring_op_supported(op);
-	check(sup == 62, "support bitmap: 62 ops");
+	check(sup == 63, "support bitmap: 63 ops");
 	check(uring_op_supported(62) == 1, "PIPE supported");
 	check(uring_op_supported(63) == 0, "63 unsupported");
 	check(uring_op_supported(-1) == 0, "-1 unsupported");
@@ -26,7 +26,7 @@ int main(void)
 	check(uring_op_supported(51) == 1, "FUTEX_WAIT supported");
 	check(uring_op_supported(46) == 1, "URING_CMD supported");
 	check(uring_op_supported(49) == 1, "READ_MULTISHOT supported");
-	check(uring_op_supported(58) == 0, "RECV_ZC unsupported");
+	check(uring_op_supported(58) == 1, "RECV_ZC supported");
 	check(C(31, 2, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == 0, "PROVIDE valid");
 	check(C(31, 99, 10, 0x1000, 32, 0, 0, 7, 0, 0, 1, 0, 0, 0) == -7, "PROVIDE nbufs E2BIG");
 	check(C(40, 4, 0xd01, 0, 123, 0, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "MSG_DATA valid");
@@ -43,7 +43,11 @@ int main(void)
 	check(C(46, 3, 4, 0, 0, 2, 0, 7, 0, 0, 1, 0, 0, 0) == -95, "URING_CMD multishot EOPNOTSUPP");
 	check(C(49, 3, 0, 0, 0, 0, 0, 7, 0, 0, 1, 0, 0, 0) == 0, "READ_MULTISHOT valid");
 	check(C(49, 3, 0, 0x1000, 0, 0, 0, 7, 0, 0, 1, 0, 0, 0) == -22, "READ_MULTISHOT addr EINVAL");
-	check(C(58, 3, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0) == -22, "RECV_ZC EINVAL");
+	check(C(58, 3, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0) == 0, "RECV_ZC valid");
+	check(C(58, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "RECV_ZC no multishot");
+	check(C(58, 3, 0, 0x1000, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0) == -22, "RECV_ZC addr");
+	check(C(0, -1, 0, 0, 0, 0x40, 0, 0, 0, 0, 1, 0, 0, 0) == -22, "NOP bad flags");
+	check(C(0, -1, 1, 2, 0, 0x21, 0, 0, 0, 0, 1, 0, 0, 0) == 0, "NOP_CQE32 fields");
 
 	/* timeout family */
 	check(C(11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -62,

@@ -13664,6 +13664,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     let mut backing: Option<(*const u8, usize)> = None;
     let mut uring_slot: Option<usize> = None;
     let mut uring_pbuf_bgid: Option<u16> = None;
+    let mut uring_zcrx_id: Option<u32> = None;
     if flags & MAP_ANON == 0 {
         if off & (PAGE - 1) != 0 {
             return EINVAL;
@@ -13696,6 +13697,27 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                 match off {
                     0 | 0x0800_0000 | 0x1000_0000 => {
                         uring_slot = Some(*i);
+                        (core::ptr::null(), 0)
+                    }
+                    // IORING_MAP_OFF_ZCRX_REGION | id<<16: a zcrx
+                    // refill region (run-656). Kernel-allocated
+                    // regions only — a user-provided region
+                    // EINVALs upstream (IO_REGION_F_USER_PROVIDED).
+                    _ if (0x3000_0000..0x8000_0000).contains(&off)
+                        && (off - 0x3000_0000) & 0xffff == 0 =>
+                    {
+                        let id = ((off - 0x3000_0000) >> 16) as u32;
+                        let ok = urings()[*i].as_ref().is_some_and(|u| {
+                            u.zcrxs
+                                .iter()
+                                .flatten()
+                                .any(|z| z.id == id && z.rq_va == 0)
+                        });
+                        if !ok {
+                            return EINVAL;
+                        }
+                        uring_slot = Some(*i);
+                        uring_zcrx_id = Some(id);
                         (core::ptr::null(), 0)
                     }
                     // IORING_OFF_PBUF_RING | bgid<<16: an
@@ -13818,7 +13840,11 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     };
     if let Some(ui) = uring_slot {
         if let Some(u) = urings()[ui].as_mut() {
-            if let Some(bgid) = uring_pbuf_bgid {
+            if let Some(zid) = uring_zcrx_id {
+                if let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == zid) {
+                    z.rq_va = va;
+                }
+            } else if let Some(bgid) = uring_pbuf_bgid {
                 if let Some(b) = u.brings.iter_mut().flatten().find(|b| b.bgid == bgid) {
                     b.ring_addr = va;
                 }
@@ -13863,7 +13889,7 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             }
         }
     }
-    if let Some(ui) = uring_slot.filter(|_| uring_pbuf_bgid.is_none()) {
+    if let Some(ui) = uring_slot.filter(|_| uring_pbuf_bgid.is_none() && uring_zcrx_id.is_none()) {
         if let Some(u) = urings()[ui].as_mut() {
             match off {
                 // sq ring: ring_mask + ring_entries are kernel-owned
@@ -73478,9 +73504,18 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
 /// chunk (F_MORE|F_BUFFER, ENOBUFS/EOF/error terminal), and
 /// URING_CMD (46) runs on sockets (SIOCINQ/SIOCOUTQ, GET/SET-
 /// SOCKOPT SOL_SOCKET, GETSOCKNAME; TX_TIMESTAMP EINVAL — no
-/// CQE32). Still EINVAL, honestly: RECV_ZC (58) — zcrx requires
-/// a CQE32 ring (io_register_zcrx EINVALs without one) and setup
-/// rejects CQE32; NOP128/URING_CMD128 (63/64) need SQE128.
+/// CQE32). run-656: CQE32/CQE_MIXED rings land (32-byte CQEs,
+/// F_32 + F_SKIP wrap filler on mixed, NOP_CQE32 extra words,
+/// MSG_RING F_32), with SINGLE_ISSUER/DEFER_TASKRUN setup flags,
+/// and zcrx on top: REGISTER_ZCRX_IFQ (ZCRX_REG_NODEV copy
+/// fallback — no netdev page-pool provider exists here, so a
+/// device ifq answers ENODEV/EOPNOTSUPP) + ZCRX_CTRL
+/// FLUSH_RQ/ARM_EVENT/ADD_AREA and RECV_ZC (58) multishot parked
+/// on TCP sockets posting big CQEs {res, F_MORE, zcrx off} per
+/// 4 KiB niov chunk, refill via the rq ring + FLUSH_RQ, COPY
+/// event + stats. 63/63 opcodes. Still EINVAL: NOP128/
+/// URING_CMD128 (63/64) need SQE128; zcrx EXPORT/IMPORT and
+/// DMABUF areas EOPNOTSUPP (declared).
 /// Fixed tables are fixed-size like everything here: 16 buffers,
 /// 16 files, 32 provided buffers, 4 buffer rings of <=256
 /// entries per ring (Linux allows far more; past the cap
@@ -73527,6 +73562,10 @@ struct UringPend {
     /// cancel, drop and ring teardown — exactly once, by whoever
     /// removes the pend.
     held: bool,
+    /// RECV_ZC's remaining byte budget (sqe->len; 0 with a nonzero
+    /// sqe len = exhausted, terminal). Written back to the stored
+    /// pend by the retry after each chunk (run-656).
+    zc_left: u32,
 }
 
 /// One PROVIDE_BUFFERS entry awaiting IOSQE_BUFFER_SELECT.
@@ -73560,10 +73599,59 @@ struct UringBring {
     min_left: u32,
     mmap: bool,
 }
+const MAX_URING_ZCRX: usize = 2;
+const MAX_ZCRX_AREAS: usize = 4;
+const MAX_ZCRX_NIOVS: u32 = 64;
+
+/// One zcrx area (run-656): user memory split into 4 KiB niovs
+/// (rx_buf_len is PAGE_SIZE on the NODEV path, upstream's rule
+/// without a device). `free_mask` bit i = niov i on the freelist;
+/// `uref[i]` counts CQEs handed to userspace not yet returned
+/// through the refill ring — a niov only rejoins the freelist
+/// when its uref reaches 0 (io_zcrx_put_niov_uref). The area is
+/// NOT page-pinned (declared divergence): copies go through the
+/// owner's pml4 translate like every ring write here, and an
+/// unmapped area completes the op -EFAULT instead of landing in
+/// pinned pages.
+#[derive(Clone, Copy)]
+struct UringZcrxArea {
+    addr: u64,
+    niovs: u32,
+    free_mask: u64,
+    uref: [u16; MAX_ZCRX_NIOVS as usize],
+}
+
+/// One registered zcrx ifq (run-656), ZCRX_REG_NODEV form: the
+/// refill ring lives in the region memory (user-provided, or
+/// mmap'd off the ring fd at 0x30000000|id<<16 — `rq_va` 0 until
+/// mapped), head@+0 / tail@+64 / rqes@+128 (zcrx_rq_hdr's two
+/// cachelines). `rq_head` is the kernel's cached head; FLUSH_RQ
+/// is what consumes refill entries on NODEV (upstream: they
+/// "might not be automatically consumed"). Event state mirrors
+/// zcrx_event_desc: COPY fires once until ARM_EVENT re-arms it.
+#[derive(Clone, Copy)]
+struct UringZcrx {
+    id: u32,
+    rq_entries: u32,
+    rq_va: u64,
+    rq_head: u32,
+    areas: [Option<UringZcrxArea>; MAX_ZCRX_AREAS],
+    notif_ud: u64,
+    notif_mask: u32,
+    fired: u32,
+    stats_off: u64, // 0 = no stats (validated > rqes end otherwise)
+    copy_count: u64,
+    copy_bytes: u64,
+}
+
 struct Uring {
     pml4: u64,    // owning address space
     owner: u64,   // pid of the setup task (retry resolves its fdt)
     entries: u32, // sq entries (cq is 2x like Linux)
+    /// Accepted IORING_SETUP_* subset (run-656): SINGLE_ISSUER,
+    /// DEFER_TASKRUN, CQE32, CQE_MIXED. Everything else EINVALs
+    /// at setup like before.
+    flags: u32,
     sq_va: u64,
     cq_va: u64,
     sqes_va: u64,
@@ -73579,6 +73667,7 @@ struct Uring {
     nfiles: usize,
     pbufs: [Option<UringPbuf>; MAX_URING_PBUFS],
     brings: [Option<UringBring>; MAX_URING_BRINGS],
+    zcrxs: [Option<UringZcrx>; MAX_URING_ZCRX],
 }
 static mut URINGS: [Option<Uring>; MAX_URINGS] = [const { None }; MAX_URINGS];
 fn urings() -> &'static mut [Option<Uring>; MAX_URINGS] {
@@ -73602,9 +73691,16 @@ fn urg_wr32(u: &Uring, va: u64, v: u32) {
 
 /// io_uring_setup(entries, params): mint the fd + fill the ABI
 /// params block. entries must be a power of two <= 256 (Linux's
-/// IORING_MAX_ENTRIES discipline at our fixed-table scale); any
-/// setup flag (SQPOLL/IOPOLL/SHARED_WQ/...) EINVALs — nothing
-/// asynchronous exists to configure.
+/// IORING_MAX_ENTRIES discipline at our fixed-table scale).
+/// Setup flags (run-656): SINGLE_ISSUER / DEFER_TASKRUN / CQE32
+/// / CQE_MIXED are accepted (the zcrx prerequisite set);
+/// CQE32|CQE_MIXED together and DEFER_TASKRUN without
+/// SINGLE_ISSUER EINVAL exactly like io_uring_sanitise_params.
+/// Every other flag (SQPOLL/IOPOLL/...) still EINVALs — nothing
+/// asynchronous exists to configure. DEFER_TASKRUN's task-work
+/// deferral is not modelled: parked completions post from the
+/// waker/enter retry like every ring here (declared); the flag
+/// gates zcrx registration, which is its load-bearing use.
 pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
     const ENFILE_: u64 = (-23i64) as u64;
     if entries == 0 || entries > 256 || !entries.is_power_of_two() {
@@ -73613,14 +73709,25 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
     if !range_ok_w(params, 120) {
         return EFAULT;
     }
-    // flags (params+8) and resv[3] (params+28..40) must be zero.
+    // resv[3] (params+28..40) must be zero; flags (params+8)
+    // must stay inside the accepted subset (run-656).
+    const SETUP_OK: u32 = (1 << 11) | (1 << 12) | (1 << 13) | (1 << 18);
+    // SAFETY: params window validated writable above.
+    let sflags = unsafe { ((params + 8) as *const u32).read_unaligned() };
     let bad_hdr = unsafe {
-        ((params + 8) as *const u32).read_unaligned() != 0
-            || ((params + 28) as *const u32).read_unaligned() != 0
+        ((params + 28) as *const u32).read_unaligned() != 0
             || ((params + 32) as *const u32).read_unaligned() != 0
             || ((params + 36) as *const u32).read_unaligned() != 0
     };
-    if bad_hdr {
+    if bad_hdr || sflags & !SETUP_OK != 0 {
+        return EINVAL;
+    }
+    // io_uring_sanitise_params: CQE32+CQE_MIXED is nonsensical;
+    // DEFER_TASKRUN requires SINGLE_ISSUER.
+    if sflags & ((1 << 11) | (1 << 18)) == (1 << 11) | (1 << 18) {
+        return EINVAL;
+    }
+    if sflags & (1 << 13) != 0 && sflags & (1 << 12) == 0 {
         return EINVAL;
     }
     let us = urings();
@@ -73633,6 +73740,7 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         pml4: t_pml4,
         owner,
         entries: entries as u32,
+        flags: sflags,
         sq_va: 0,
         cq_va: 0,
         sqes_va: 0,
@@ -73645,6 +73753,7 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
         nfiles: 0,
         pbufs: [None; MAX_URING_PBUFS],
         brings: [None; MAX_URING_BRINGS],
+        zcrxs: [None; MAX_URING_ZCRX],
     });
     let fd = anon_fd(FdKind::Uring(i), false);
     if (fd as i64) < 0 {
@@ -73656,6 +73765,7 @@ pub fn sys_io_uring_setup(entries: u64, params: u64) -> u64 {
     let mut p = [0u8; 120];
     p[0..4].copy_from_slice(&(entries as u32).to_le_bytes());
     p[4..8].copy_from_slice(&(entries as u32 * 2).to_le_bytes());
+    p[8..12].copy_from_slice(&sflags.to_le_bytes());
     // sq_off @ 40: head,tail,ring_mask,ring_entries,flags,dropped,array
     let sqoff: [u32; 7] = [0, 4, 8, 12, 16, 20, 32];
     for (j, v) in sqoff.iter().enumerate() {
@@ -74115,6 +74225,7 @@ fn uring_files_update(t: &mut Task, ui: usize, offset: u32, arg: u64, nr: u64) -
 #[allow(clippy::too_many_arguments)]
 fn uring_cmd_sock(
     t: &mut Task,
+    ring_flags: u32,
     fd: i32,
     cmd_op: u32,
     addr: u64,
@@ -74278,7 +74389,16 @@ fn uring_cmd_sock(
             }
             fd_setsockopt(fd as u64, level, optname, a3, fidx as u64) as i64
         }
-        4 => -22, // TX_TIMESTAMP: no CQE32 ring — EINVAL upstream
+        4 => {
+            // TX_TIMESTAMP: EINVAL without CQE32/CQE_MIXED
+            // (io_uring_cmd_timestamp); with one, EOPNOTSUPP —
+            // no errqueue TX timestamps are modelled (declared).
+            if ring_flags & ((1 << 11) | (1 << 18)) == 0 {
+                -22
+            } else {
+                -95
+            }
+        }
         5 => {
             // GETSOCKNAME — ioprio/len/rw_flags zero (checked by
             // caller), addr=uaddr, addr3=ulen*, optlen=peer 0/1.
@@ -74327,13 +74447,13 @@ fn uring_run(
     // against upstream io_uring/{net,openclose,sync}.c *_prep.
     let sqflags = s[1];
     if sqflags & !0x7f != 0 {
-        return (-22, 0, None); // undefined IOSQE flag bit
+        return (-22, 0, None, None); // undefined IOSQE flag bit
     }
     if sqflags & 0x20 != 0 {
         // IOSQE_BUFFER_SELECT: submit_one consumed a provided
         // buffer for READ/RECV and cleared the flag; anything
         // else reaching here does not support selection.
-        return (-95, 0, None); // EOPNOTSUPP, upstream's answer
+        return (-95, 0, None, None); // EOPNOTSUPP, upstream's answer
     }
     let mut cqe_flags = 0u32;
     let mut notif = None;
@@ -74345,7 +74465,7 @@ fn uring_run(
         // fd layer runs unchanged; the slot dies with the op.
         match op {
             54 => {} // FIXED_FD_INSTALL consumes the slot itself
-            19 => return (-9, 0, None), // CLOSE fixed: EBADF upstream
+            19 => return (-9, 0, None, None), // CLOSE fixed: EBADF upstream
             1 | 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 13 | 16 | 17 | 22 | 23 | 24 | 26 | 27 | 29
             | 30 | 33 | 34 | 40 | 41 | 43 | 46 | 47 | 48 | 55 | 56 | 57 | 59 | 60 | 61 => {
                 let oi = urings()[ui].as_ref().and_then(|u| {
@@ -74356,10 +74476,10 @@ fn uring_run(
                     }
                 });
                 let Some(oi) = oi else {
-                    return (-9, 0, None); // EBADF — empty/absent slot
+                    return (-9, 0, None, None); // EBADF — empty/absent slot
                 };
                 let Some(slot) = fdt(t).fds.iter().position(Option::is_none) else {
-                    return (-24, 0, None); // EMFILE
+                    return (-24, 0, None, None); // EMFILE
                 };
                 fdt(t).fds[slot] = Some(oi);
                 cloexec_set(t, slot, true);
@@ -74370,7 +74490,7 @@ fn uring_run(
                 temp_fd = Some((slot as i32, oi));
                 fd = slot as i32;
             }
-            _ => return (-22, 0, None),
+            _ => return (-22, 0, None, None),
         }
     }
     let res = match op {
@@ -75012,10 +75132,26 @@ fn uring_run(
                                 EINVAL as i64
                             } else {
                                 let flags = if rwf & 2 != 0 { fidx } else { 0 };
-                                if flags & 0x8000 != 0 {
-                                    EINVAL as i64 // F_32 on a non-CQE32 ring
-                                } else if uring_post_cqe_flags(tui, off as u64, len as i64, flags)
-                                {
+                                // F_32 needs a CQE32/CQE_MIXED target
+                                // (io_msg_ring_cqe_flags); the big CQE
+                                // carries zeroed extra words.
+                                let tflags = urings()[tui]
+                                    .as_ref()
+                                    .map(|u| u.flags)
+                                    .unwrap_or(0);
+                                if flags & 0x8000 != 0 && tflags & ((1 << 11) | (1 << 18)) == 0 {
+                                    EINVAL as i64
+                                } else if uring_post_cqe_big(
+                                    tui,
+                                    off as u64,
+                                    len as i64,
+                                    flags,
+                                    if flags & 0x8000 != 0 {
+                                        Some((0, 0))
+                                    } else {
+                                        None
+                                    },
+                                ) {
                                     0
                                 } else {
                                     -75 // EOVERFLOW — target CQ full/unmapped
@@ -75264,16 +75400,27 @@ fn uring_run(
             // URING_CMD — cmd_op@8, __pad1@12, uring_cmd_flags@28.
             // Prep (io_uring_cmd_prep): pad1 zero, flags subset of
             // FIXED|MULTISHOT, not both, MULTISHOT iff BUFFER_SELECT.
-            // Multishot cmds (TX_TIMESTAMP) need CQE32: EOPNOTSUPP
-            // declared; the socket ops below are the capable file.
+            // Multishot cmds: EOPNOTSUPP declared (no buffer-select
+            // cmd path); TX_TIMESTAMP single-shot answers in
+            // uring_cmd_sock by ring flags.
             if off >> 32 != 0 || rwf & !3 != 0 || rwf == 3 {
                 EINVAL as i64
             } else if rwf & 2 != 0 {
-                -95 // multishot cmd: no CQE32/buffer-select cmd path
+                -95 // multishot cmd: no buffer-select cmd path (declared)
             } else if (off as u32) == 5 && (ioprio != 0 || len != 0 || rwf != 0) {
                 EINVAL as i64 // GETSOCKNAME prep fields
             } else {
-                uring_cmd_sock(t, fd, off as u32, addr, len, rwf, fidx, a3)
+                uring_cmd_sock(
+                    t,
+                    urings()[ui].as_ref().map(|u| u.flags).unwrap_or(0),
+                    fd,
+                    off as u32,
+                    addr,
+                    len,
+                    rwf,
+                    fidx,
+                    a3,
+                )
             }
         }
         _ => EINVAL as i64, // unknown opcode completes EINVAL like Linux
@@ -75286,7 +75433,7 @@ fn uring_run(
             ofd_release(oi as usize);
         }
     }
-    (res, cqe_flags, notif)
+    (res, cqe_flags, notif, None)
 }
 
 /// Wake every GETEVENTS waiter on ring `ui` whose owed minimum is
@@ -75338,10 +75485,77 @@ fn uring_post_cqe(ui: usize, ud: u64, res: i64) -> bool {
 /// F_BUFFER|bid<<16 — run-644). The flags word rides the high
 /// half of the res qword slot.
 fn uring_post_cqe_flags(ui: usize, ud: u64, res: i64, flags: u32) -> bool {
-    let (pml4, cq_va, entries, efd, efd_gen) = match urings()[ui].as_ref() {
-        Some(u) if u.cq_va != 0 => (u.pml4, u.cq_va, u.entries, u.efd, u.efd_gen),
+    uring_post_cqe_big(ui, ud, res, flags, None)
+}
+
+/// Slots a CQE of the given shape consumes on ring `u` at `tail`,
+/// counting the F_SKIP wrap filler a mixed ring needs when a 32B
+/// CQE would straddle the ring end (io_cqe_cache_refill: dummy
+/// SKIP CQE, then the big CQE at offset 0). None = the shape is
+/// illegal on this ring (big/F_32 without CQE32/CQE_MIXED).
+fn uring_cq_slots(u: &Uring, tail: u32, big: bool) -> Option<u32> {
+    let cqe32 = u.flags & (1 << 11) != 0;
+    let mixed = u.flags & (1 << 18) != 0;
+    if big && !cqe32 && !mixed {
+        return None;
+    }
+    if cqe32 {
+        return Some(1); // cq_entries counts 32B entries
+    }
+    if mixed && big {
+        let cap = u.entries * 2;
+        // Last 16B slot before wrap: SKIP filler + 2 slots.
+        return Some(if tail & (cap - 1) == cap - 1 { 3 } else { 2 });
+    }
+    Some(1)
+}
+
+/// Would a big (32B) CQE fit on ring `ui` right now? RECV_ZC
+/// checks before consuming socket data or a niov, so a full CQ
+/// parks the multishot instead of dropping data (declared
+/// divergence from upstream's overflow-terminate: no CQE is
+/// lost and cancel still works).
+fn uring_cq_space_big(ui: usize) -> bool {
+    let Some(u) = urings()[ui].as_ref() else {
+        return false;
+    };
+    if u.cq_va == 0 {
+        return false;
+    }
+    let head = urg_rd32(u, u.cq_va);
+    let tail = urg_rd32(u, u.cq_va + 4);
+    match uring_cq_slots(u, tail, true) {
+        Some(need) => tail.wrapping_sub(head) + need <= u.entries * 2,
+        None => false,
+    }
+}
+
+/// The posting core (run-656): `extra` Some((w0, w1)) posts a
+/// 32-byte CQE with those big_cqe words (NOP_CQE32, RECV_ZC's
+/// zcrx_cqe, MSG_RING F_32). On a CQE32 ring EVERY CQE is 32B
+/// (extra zeroed when None, stride 32, tail +1); on a CQE_MIXED
+/// ring a big CQE takes two 16B slots with IORING_CQE_F_32 set
+/// (plus an F_SKIP filler at the wrap); a plain ring refuses
+/// big/F_32 shapes. Overflow bumps cq.overflow and posts
+/// nothing — the SKIP filler is only written when the whole
+/// big CQE fits, exactly io_cqe_cache_refill's <3-free rule.
+fn uring_post_cqe_big(
+    ui: usize,
+    ud: u64,
+    res: i64,
+    flags: u32,
+    extra: Option<(u64, u64)>,
+) -> bool {
+    let (pml4, cq_va, entries, efd, efd_gen, sflags) = match urings()[ui].as_ref() {
+        Some(u) if u.cq_va != 0 => (u.pml4, u.cq_va, u.entries, u.efd, u.efd_gen, u.flags),
         _ => return false,
     };
+    let cqe32 = sflags & (1 << 11) != 0;
+    let mixed = sflags & (1 << 18) != 0;
+    let big = cqe32 || extra.is_some() || (mixed && flags & 0x8000 != 0);
+    if (extra.is_some() || flags & 0x8000 != 0) && !cqe32 && !mixed {
+        return false; // F_32/big on a plain ring: caller EINVALs
+    }
     let rd32 = |va: u64| -> u32 {
         read_task_u64(pml4, va & !7)
             .map(|w| (w >> ((va & 7) * 8)) as u32)
@@ -75359,15 +75573,42 @@ fn uring_post_cqe_flags(ui: usize, ud: u64, res: i64, flags: u32) -> bool {
     let cq_cap = entries * 2;
     let cq_mask = cq_cap - 1;
     let cq_head = rd32(cq_va);
-    let cq_tail = rd32(cq_va + 4);
-    if cq_tail.wrapping_sub(cq_head) >= cq_cap {
+    let mut cq_tail = rd32(cq_va + 4);
+    let need = {
+        let Some(u) = urings()[ui].as_ref() else {
+            return false;
+        };
+        match uring_cq_slots(u, cq_tail, big) {
+            Some(n) => n,
+            None => return false,
+        }
+    };
+    if cq_tail.wrapping_sub(cq_head) + need > cq_cap {
         wr32(cq_va + 16, rd32(cq_va + 16).wrapping_add(1));
         return false;
     }
-    let cva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
+    // Mixed wrap filler: F_SKIP dummy in the last slot.
+    if mixed && big && cq_tail & cq_mask == cq_cap - 1 {
+        let sva = cq_va + 32 + 16 * (cq_tail & cq_mask) as u64;
+        write_task_u64(pml4, sva, 0);
+        write_task_u64(pml4, sva + 8, 0x20u64 << 32); // res 0, F_SKIP
+        cq_tail = cq_tail.wrapping_add(1);
+    }
+    let stride: u64 = if cqe32 { 32 } else { 16 };
+    let cva = cq_va + 32 + stride * (cq_tail & cq_mask) as u64;
+    let out_flags = if mixed && big { flags | 0x8000 } else { flags };
     write_task_u64(pml4, cva, ud);
-    write_task_u64(pml4, cva + 8, (res as i32 as u32) as u64 | ((flags as u64) << 32));
-    wr32(cq_va + 4, cq_tail.wrapping_add(1));
+    write_task_u64(
+        pml4,
+        cva + 8,
+        (res as i32 as u32) as u64 | ((out_flags as u64) << 32),
+    );
+    if big {
+        let (w0, w1) = extra.unwrap_or((0, 0));
+        write_task_u64(pml4, cva + 16, w0);
+        write_task_u64(pml4, cva + 24, w1);
+    }
+    wr32(cq_va + 4, cq_tail.wrapping_add(if cqe32 { 1 } else if big { 2 } else { 1 }));
     if efd >= 0 {
         let evs = unsafe { &mut *core::ptr::addr_of_mut!(EVENTFDS) };
         if let Some(e) = evs.get_mut(efd as usize).and_then(|s| s.as_mut()) {
@@ -75524,6 +75765,7 @@ fn uring_park_ex(
         futexv_n,
         pbuf,
         held,
+        zc_left: 0,
     });
     true
 }
@@ -75704,9 +75946,11 @@ fn uring_pipe_write(pml4: u64, id: usize, buf: u64, len: u64) -> i64 {
 enum UringRetry {
     Keep,
     Done(i64),
-    /// READ_MULTISHOT chunk: post (res, flags) with F_MORE and
-    /// keep the pend armed for the next chunk (run-650).
-    More(i64, u32),
+    /// Multishot chunk: post (res, flags) with F_MORE and keep
+    /// the pend armed for the next chunk (READ_MULTISHOT run-650;
+    /// RECV_ZC run-656 adds the big-CQE extra words and an
+    /// optional event notification CQE posted after the chunk).
+    More(i64, u32, Option<(u64, u64)>, Option<(u64, i64, u32)>),
     Drop,
 }
 
@@ -75715,7 +75959,7 @@ enum UringRetry {
 /// completes -EBADF instead of running against a different file.
 /// TIMEOUT carries no fd, so it skips the guard (only the
 /// owner-liveness check applies).
-fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
+fn uring_retry_one(ui: usize, slot: usize, pml4: u64, owner: u64, p: UringPend) -> UringRetry {
     // Owner liveness + fd->OFD guard (brief borrows only).
     let owner_task = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -75852,7 +76096,7 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
             let r = uring_pipe_read(pml4, p.pipe_id, b.0, b.1 as u64);
             if r > 0 {
                 let cf = uring_pbuf_commit(ui, b, r);
-                UringRetry::More(r, 2 | 1 | ((b.2 as u32) << 16) | cf)
+                UringRetry::More(r, 2 | 1 | ((b.2 as u32) << 16) | cf, None, None)
             } else {
                 uring_pbuf_return(ui, b);
                 if r == -11 {
@@ -75861,6 +76105,236 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
                     UringRetry::Done(r)
                 }
             }
+        }
+        58 => {
+            // RECV_ZC multishot on TCP (run-656, NODEV copy
+            // fallback): one chunk per pass into a free niov,
+            // posted as a big CQE {res=n, F_MORE, off=niov<<12 |
+            // area<<48}; uref++ until refill+FLUSH_RQ returns it.
+            // EOF/error/budget-exhausted terminate without
+            // F_MORE; data with no free niov terminates -ENOMEM
+            // (io_zcrx_copy_chunk's answer); a full CQ parks
+            // instead of dropping (declared). COPY event fires
+            // once per arming; stats accumulate in the region.
+            let (sq_len, ifq_id) = unsafe {
+                (
+                    (p.sqe.as_ptr().add(24) as *const u32).read_unaligned(),
+                    (p.sqe.as_ptr().add(44) as *const u32).read_unaligned(),
+                )
+            };
+            if sq_len != 0 && p.zc_left == 0 {
+                return UringRetry::Done(0); // budget spent
+            }
+            crate::e1000::rx_drain();
+            // Resolve the socket (fd guard already ran; held
+            // fixed-file parks skip it but pin the OFD).
+            let (si, is6) = {
+                let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+                match ofds.get(p.oi as usize).and_then(|s| s.as_ref()) {
+                    Some(o) => match &o.kind {
+                        FdKind::Tcp(i) => (*i, false),
+                        FdKind::Tcp6(i) => (*i, true),
+                        FdKind::Udp(_)
+                        | FdKind::Udp6(_)
+                        | FdKind::Unix(_)
+                        | FdKind::Packet(_)
+                        | FdKind::Nl(_) => return UringRetry::Done(-93),
+                        _ => return UringRetry::Done(-88),
+                    },
+                    None => return UringRetry::Done(-9),
+                }
+            };
+            // Peek stream state: (avail, terminal) where terminal
+            // is Some(res) for EOF/error/not-connected.
+            let (avail, terminal): (usize, Option<i64>) = if is6 {
+                match tcp6_socks().get(si).and_then(|s| s.as_ref()) {
+                    Some(k) => {
+                        if k.dead {
+                            (k.rxl, Some(if k.err != 0 { -(k.err as i64) } else { 0 }))
+                        } else {
+                            match k.state {
+                                TcpState::Estab
+                                | TcpState::CloseWait
+                                | TcpState::FinWait
+                                | TcpState::LastAck => (
+                                    k.rxl,
+                                    if k.rxl == 0 && (k.fin_rx || k.shut & 1 != 0) {
+                                        Some(0)
+                                    } else {
+                                        None
+                                    },
+                                ),
+                                TcpState::Closed => (k.rxl, Some(0)),
+                                _ => (0, Some(-107)), // ENOTCONN
+                            }
+                        }
+                    }
+                    None => (0, Some(-9)),
+                }
+            } else {
+                match tcp_socks().get(si).and_then(|s| s.as_ref()) {
+                    Some(k) => {
+                        if k.dead {
+                            (k.rxl, Some(if k.err != 0 { -(k.err as i64) } else { 0 }))
+                        } else {
+                            match k.state {
+                                TcpState::Estab
+                                | TcpState::CloseWait
+                                | TcpState::FinWait
+                                | TcpState::LastAck => (
+                                    k.rxl,
+                                    if k.rxl == 0 && (k.fin_rx || k.shut & 1 != 0) {
+                                        Some(0)
+                                    } else {
+                                        None
+                                    },
+                                ),
+                                TcpState::Closed => (k.rxl, Some(0)),
+                                _ => (0, Some(-107)),
+                            }
+                        }
+                    }
+                    None => (0, Some(-9)),
+                }
+            };
+            if avail == 0 {
+                return match terminal {
+                    Some(r) => {
+                        // Consume a latched sk_err exactly once,
+                        // like tcp_recv_or_block's dead arm.
+                        if r < 0 {
+                            if is6 {
+                                if let Some(k) = tcp6_socks().get_mut(si).and_then(|s| s.as_mut()) {
+                                    k.err = 0;
+                                }
+                            } else if let Some(k) =
+                                tcp_socks().get_mut(si).and_then(|s| s.as_mut())
+                            {
+                                k.err = 0;
+                            }
+                        }
+                        UringRetry::Done(r)
+                    }
+                    None => UringRetry::Keep,
+                };
+            }
+            let budget = if sq_len == 0 {
+                avail
+            } else {
+                (p.zc_left as usize).min(avail)
+            };
+            let n = budget.min(4096);
+            // Peek a free niov (area, niov, area_addr).
+            let peek = urings()[ui].as_ref().and_then(|u| {
+                let z = u.zcrxs.iter().flatten().find(|z| z.id == ifq_id)?;
+                for (ai, a) in z.areas.iter().enumerate() {
+                    if let Some(a) = a {
+                        if a.free_mask != 0 {
+                            let ni = a.free_mask.trailing_zeros() as usize;
+                            return Some((ai, ni, a.addr));
+                        }
+                    }
+                }
+                None
+            });
+            let Some((area_idx, niov_idx, area_addr)) = peek else {
+                // Data present, no buffer: io_zcrx_copy_chunk
+                // answers -ENOMEM and the multishot terminates.
+                let ifq_gone = urings()[ui].as_ref().is_none_or(|u| {
+                    !u.zcrxs.iter().flatten().any(|z| z.id == ifq_id)
+                });
+                return UringRetry::Done(if ifq_gone { -22 } else { -12 });
+            };
+            if !uring_cq_space_big(ui) {
+                return UringRetry::Keep; // CQ full: park, don't drop
+            }
+            // Copy socket -> area through the owner's pml4. The
+            // rxb slice is copied out first (kernel stack chunk
+            // via a static-free path: write_task_bytes per byte
+            // translate, source is the rxb static).
+            let dst = area_addr + (niov_idx as u64) * 4096;
+            let copied = if is6 {
+                // SAFETY: rxb holds avail >= n received bytes;
+                // write_task_bytes translates dst per byte.
+                let src = unsafe {
+                    core::slice::from_raw_parts(tcp6_rxb(si).as_ptr(), n)
+                };
+                write_task_bytes(pml4, dst, src)
+            } else {
+                // SAFETY: same, v4 rxb.
+                let src = unsafe {
+                    core::slice::from_raw_parts(tcp_rxb(si).as_ptr(), n)
+                };
+                write_task_bytes(pml4, dst, src)
+            };
+            if !copied {
+                return UringRetry::Done(-14); // area unmapped (unpinned)
+            }
+            // Consume from the socket queue.
+            if is6 {
+                tcp6_rxb(si).copy_within(n..avail, 0);
+                if let Some(k) = tcp6_socks().get_mut(si).and_then(|s| s.as_mut()) {
+                    k.rxl -= n;
+                }
+            } else {
+                tcp_rxb(si).copy_within(n..avail, 0);
+                let mut ack = false;
+                if let Some(k) = tcp_socks().get_mut(si).and_then(|s| s.as_mut()) {
+                    k.rxl -= n;
+                    ack = true;
+                }
+                if ack {
+                    if let Some(k) = tcp_socks().get(si).and_then(|s| s.as_ref()) {
+                        // Window update, tcp_recv_or_block's rule.
+                        // The retry guard is held: nested retry
+                        // sweeps from the loopback drain no-op.
+                        let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                    }
+                }
+            }
+            // Commit the niov + stats + COPY event arming.
+            let mut notif = None;
+            let mut stats_write: Option<(u64, u64, u64)> = None;
+            if let Some(u) = urings()[ui].as_mut() {
+                if let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == ifq_id) {
+                    if let Some(a) = z.areas[area_idx].as_mut() {
+                        a.free_mask &= !(1u64 << niov_idx);
+                        a.uref[niov_idx] = a.uref[niov_idx].saturating_add(1);
+                    }
+                    z.copy_count += 1;
+                    z.copy_bytes += n as u64;
+                    if z.stats_off != 0 && z.rq_va != 0 {
+                        stats_write = Some((z.rq_va + z.stats_off, z.copy_count, z.copy_bytes));
+                    }
+                    // ZCRX_EVENT_COPY = 1: fire once until re-armed.
+                    if z.notif_mask & 2 != 0 && z.fired & 2 == 0 {
+                        z.fired |= 2;
+                        notif = Some((z.notif_ud, 1i64, 0u32));
+                    }
+                }
+            }
+            if let Some((va, cc, cb)) = stats_write {
+                write_task_bytes(pml4, va, &cc.to_le_bytes());
+                write_task_bytes(pml4, va + 8, &cb.to_le_bytes());
+            }
+            // Persist the spent budget on the stored pend.
+            if sq_len != 0 {
+                if let Some(u) = urings()[ui].as_mut() {
+                    if let Some(pd) = u.pend[slot].as_mut() {
+                        pd.zc_left = pd.zc_left.saturating_sub(n as u32);
+                    }
+                }
+            }
+            let mixed = urings()[ui]
+                .as_ref()
+                .is_some_and(|u| u.flags & (1 << 18) != 0);
+            let off = ((area_idx as u64) << 48) | ((niov_idx as u64) << 12);
+            UringRetry::More(
+                n as i64,
+                2 | if mixed { 0x8000 } else { 0 }, // F_MORE (+F_32)
+                Some((off, 0)),
+                notif,
+            )
         }
         50 => {
             // WAITID — collect exactly like waitid(2); the exit
@@ -75944,7 +76418,7 @@ fn uring_retry_pass() -> bool {
             let Some(p) = urings()[ui].as_ref().and_then(|u| u.pend[slot]) else {
                 continue;
             };
-            match uring_retry_one(pml4, owner, p) {
+            match uring_retry_one(ui, slot, pml4, owner, p) {
                 UringRetry::Keep => {}
                 UringRetry::Drop => {
                     if let Some(u) = urings()[ui].as_mut() {
@@ -75952,9 +76426,12 @@ fn uring_retry_pass() -> bool {
                     }
                     uring_pend_release(&p);
                 }
-                UringRetry::More(res, flags) => {
+                UringRetry::More(res, flags, extra, notif) => {
                     // CQ overflow terminates a multishot upstream.
-                    if uring_post_cqe_flags(ui, p.ud, res, flags) {
+                    if uring_post_cqe_big(ui, p.ud, res, flags, extra) {
+                        if let Some((nud, nres, nflags)) = notif {
+                            uring_post_cqe_flags(ui, nud, nres, nflags);
+                        }
                         progress = true;
                     } else {
                         if let Some(u) = urings()[ui].as_mut() {
@@ -76054,7 +76531,7 @@ fn uring_retry_ring_pass(ui: usize) -> bool {
         let Some(p) = urings()[ui].as_ref().and_then(|u| u.pend[slot]) else {
             continue;
         };
-        match uring_retry_one(pml4, owner, p) {
+        match uring_retry_one(ui, slot, pml4, owner, p) {
             UringRetry::Keep => {}
             UringRetry::Drop => {
                 if let Some(u) = urings()[ui].as_mut() {
@@ -76062,9 +76539,12 @@ fn uring_retry_ring_pass(ui: usize) -> bool {
                 }
                 uring_pend_release(&p);
             }
-            UringRetry::More(res, flags) => {
+            UringRetry::More(res, flags, extra, notif) => {
                 // CQ overflow terminates a multishot upstream.
-                if uring_post_cqe_flags(ui, p.ud, res, flags) {
+                if uring_post_cqe_big(ui, p.ud, res, flags, extra) {
+                    if let Some((nud, nres, nflags)) = notif {
+                        uring_post_cqe_flags(ui, nud, nres, nflags);
+                    }
                     progress = true;
                 } else {
                     if let Some(u) = urings()[ui].as_mut() {
@@ -76127,8 +76607,9 @@ fn uring_tick() {
 /// the tick posts it). `t` is the submitting task, `ui` its ring.
 /// `posted` is how many CQEs this enter drain already posted
 /// inline (TIMEOUT's count>0 rule, run-596).
-/// (res, cqe_flags, SEND_ZC notification (user_data, res, flags)).
-type UringDone = (i64, u32, Option<(u64, i64, u32)>);
+/// (res, cqe_flags, SEND_ZC notification (user_data, res, flags),
+/// big-CQE extra words for NOP_CQE32 — run-656).
+type UringDone = (i64, u32, Option<(u64, i64, u32)>, Option<(u64, u64)>);
 
 fn uring_submit_one(
     t: &mut Task,
@@ -76162,7 +76643,7 @@ fn uring_submit_one(
     let mut sel_pbuf = None;
     if sqflags & 0x20 != 0 && matches!(op, 22 | 27) {
         match uring_pbuf_take(ui, bufidx) {
-            None => return Some((-105, 0, None)), // ENOBUFS
+            None => return Some((-105, 0, None, None)), // ENOBUFS
             Some(b) => {
                 let n = if len == 0 { b.1 } else { len.min(b.1) };
                 sqe_owned[1] &= !0x20;
@@ -76176,6 +76657,55 @@ fn uring_submit_one(
     }
     let sqe = &sqe_owned;
     let len = unsafe { (sqe.as_ptr().add(24) as *const u32).read_unaligned() };
+    if op == 0 {
+        // NOP (io_nop_prep/io_nop, run-656): nop_flags@28 subset
+        // of INJECT_RESULT|FILE|FIXED_FILE|FIXED_BUFFER|TW|CQE32;
+        // CQE32 needs a CQE32/CQE_MIXED ring and posts off/addr as
+        // the big-CQE extra words; INJECT_RESULT answers len.
+        if sqflags & 0x20 != 0 {
+            return Some((-95, 0, None, None)); // BUFFER_SELECT
+        }
+        let nop_flags = rwf;
+        if nop_flags & !0x3f != 0 {
+            return Some((-22, 0, None, None));
+        }
+        let ring_flags = urings()[ui].as_ref().map(|u| u.flags).unwrap_or(0);
+        if nop_flags & 0x20 != 0 && ring_flags & ((1 << 11) | (1 << 18)) == 0 {
+            return Some((-22, 0, None, None)); // NOP_CQE32, plain ring
+        }
+        let mut res: i64 = if nop_flags & 1 != 0 { len as i32 as i64 } else { 0 };
+        let mut file_failed = false;
+        if nop_flags & 2 != 0 {
+            // NOP_FILE: fd must resolve (fixed slot when
+            // FIXED_FILE/IOSQE_FIXED_FILE, else the fd table).
+            let ok = if nop_flags & 4 != 0 || sqflags & 1 != 0 {
+                urings()[ui].as_ref().is_some_and(|u| {
+                    fd >= 0 && (fd as usize) < u.nfiles && u.files[fd as usize].is_some()
+                })
+            } else {
+                (0..MAX_FDS as i32).contains(&fd) && fdt(t).fds[fd as usize].is_some()
+            };
+            if !ok {
+                res = -9; // EBADF (io_nop goto done: buffer unchecked)
+                file_failed = true;
+            }
+        }
+        if nop_flags & 8 != 0 && !file_failed {
+            // NOP_FIXED_BUFFER: buf_index must name a buffer.
+            let ok = urings()[ui]
+                .as_ref()
+                .is_some_and(|u| (bufidx as usize) < u.nbufs && u.bufs[bufidx as usize].is_some());
+            if !ok {
+                res = -14; // EFAULT
+            }
+        }
+        let extra = if nop_flags & 0x20 != 0 {
+            Some((off as u64, addr))
+        } else {
+            None
+        };
+        return Some((res, 0, None, extra));
+    }
     // TIMEOUT never runs inline: zero/expired fires -ETIME at once,
     // anything else parks until the tick (or a cancel). With count>0
     // (sqe->len) it completes 0 at once once that many CQEs are
@@ -76187,19 +76717,19 @@ fn uring_submit_one(
     // -ETIME at its deadline instead of 0 on the count.
     if op == 11 {
         return match uring_timeout_deadline(t, sqe) {
-            Err(e) => Some((e, 0, None)),
+            Err(e) => Some((e, 0, None, None)),
             Ok(dl) => {
                 if len > 0 && posted >= len {
-                    Some((0, 0, None))
+                    Some((0, 0, None, None))
                 } else {
                     let now =
                         crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
                     if dl <= now {
-                        Some((-62, 0, None)) // -ETIME
+                        Some((-62, 0, None, None)) // -ETIME
                     } else if uring_park(ui, sqe, ud, op, fd, 0, false, usize::MAX, dl) {
                         None
                     } else {
-                        Some((-11, 0, None)) // -EAGAIN: in-flight queue full
+                        Some((-11, 0, None, None)) // -EAGAIN: in-flight queue full
                     }
                 }
             }
@@ -76210,34 +76740,34 @@ fn uring_submit_one(
         // a3=mask. Mismatch completes -EAGAIN at once; a match
         // parks until futex_wake (any wake path) or cancel.
         if len != 0 || rwf != 0 || bufidx != 0 || fidx != 0 || !futex2_flags_ok(fd as u64) {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if a3 == 0 || off < 0 || off > u32::MAX as i64 || a3 > u32::MAX as u64 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if !range_ok(addr, 4) {
-            return Some((-14, 0, None));
+            return Some((-14, 0, None, None));
         }
         // SAFETY: uaddr validated readable under cur cr3.
         if unsafe { (addr as *const u32).read_unaligned() } != off as u32 {
-            return Some((-11, 0, None)); // EAGAIN
+            return Some((-11, 0, None, None)); // EAGAIN
         }
         if uring_park(ui, sqe, ud, op, -1, 0, false, usize::MAX, u64::MAX) {
             return None;
         }
-        return Some((-11, 0, None));
+        return Some((-11, 0, None, None));
     }
     if op == 53 {
         // FUTEX_WAITV — addr=waiter array, len=nr (capped at 8,
         // the pend's copy size; Linux allows 128).
         if fd != 0 || bufidx != 0 || fidx != 0 || off != 0 || rwf != 0 || a3 != 0 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if len == 0 || len > 8 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if !range_ok(addr, len as u64 * 24) {
-            return Some((-14, 0, None));
+            return Some((-14, 0, None, None));
         }
         let mut waiters = [(0u64, 0u64); 8];
         for i in 0..len as u64 {
@@ -76252,17 +76782,17 @@ fn uring_submit_one(
                 )
             };
             if res != 0 || !futex2_flags_ok(wf) || val > u32::MAX as u64 {
-                return Some((-22, 0, None));
+                return Some((-22, 0, None, None));
             }
             if !range_ok(uaddr, 4) {
-                return Some((-14, 0, None));
+                return Some((-14, 0, None, None));
             }
             waiters[i as usize] = (val, uaddr);
         }
         for (val, uaddr) in waiters.iter().take(len as usize) {
             // SAFETY: each uaddr validated readable above.
             if unsafe { (*uaddr as *const u32).read_unaligned() } != *val as u32 {
-                return Some((-11, 0, None)); // EAGAIN
+                return Some((-11, 0, None, None)); // EAGAIN
             }
         }
         if uring_park_ex(
@@ -76284,12 +76814,12 @@ fn uring_submit_one(
         ) {
             return None;
         }
-        return Some((-11, 0, None));
+        return Some((-11, 0, None, None));
     }
     if op == 50 {
         // WAITID — len=idtype, fd=upid, off=infop, fidx=options.
         if addr != 0 || bufidx != 0 || a3 != 0 || rwf != 0 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         let options = fidx as u64;
         if options
@@ -76298,7 +76828,7 @@ fn uring_submit_one(
             != 0
             || options & (WUNTRACED | WEXITED | WCONTINUED) == 0
         {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         let sel: i64 = match len {
             0 => -1,
@@ -76306,23 +76836,23 @@ fn uring_submit_one(
             2 if fd > 0 => -(fd as i64),
             3 => {
                 let Some(o) = ofd(t, fd as u64) else {
-                    return Some((-9, 0, None));
+                    return Some((-9, 0, None, None));
                 };
                 let FdKind::Pidfd(pid) = o.kind else {
-                    return Some((-22, 0, None));
+                    return Some((-22, 0, None, None));
                 };
                 pid as i64
             }
-            _ => return Some((-22, 0, None)),
+            _ => return Some((-22, 0, None, None)),
         };
         let infop = off as u64;
         if infop != 0 && !range_ok_w(infop, 128) {
-            return Some((-14, 0, None));
+            return Some((-14, 0, None, None));
         }
         let (tgid, pml4) = (t.tgid, t.pml4);
         let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
         if let Some(r) = waitid_collect(tasks, tgid, sel, infop, pml4, options, false) {
-            return Some((r as i64, 0, None));
+            return Some((r as i64, 0, None, None));
         }
         let mut gset = [0u64; MAX_TASKS];
         let ng = wait_group_set(tasks, tgid, &mut gset);
@@ -76333,13 +76863,13 @@ fn uring_submit_one(
                     || (sel < -1 && x.pgid == (-sel) as u64))
         });
         if !any {
-            return Some((-10, 0, None)); // ECHILD
+            return Some((-10, 0, None, None)); // ECHILD
         }
         if options & WNOHANG != 0 {
             if infop != 0 {
                 write_task_bytes(pml4, infop, &[0u8; 128]);
             }
-            return Some((0, 0, None));
+            return Some((0, 0, None, None));
         }
         if uring_park_ex(
             ui,
@@ -76360,19 +76890,19 @@ fn uring_submit_one(
         ) {
             return None;
         }
-        return Some((-11, 0, None));
+        return Some((-11, 0, None, None));
     }
     if op == 59 {
         // EPOLL_WAIT — fd=epfd (or fixed slot), addr=events,
         // len=maxevents. Ready completes at once; else parks.
         if off != 0 || rwf != 0 || bufidx != 0 || fidx != 0 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if len == 0 || len > MAX_EPOLL_FDS as u32 {
-            return Some((-22, 0, None));
+            return Some((-22, 0, None, None));
         }
         if !range_ok_w(addr, len as u64 * 12) {
-            return Some((-14, 0, None));
+            return Some((-14, 0, None, None));
         }
         let (oi, held, park_fd) = if sqflags & 1 != 0 {
             let oi = urings()[ui].as_ref().and_then(|u| {
@@ -76384,29 +76914,29 @@ fn uring_submit_one(
             });
             match oi {
                 Some(oi) => (oi, true, -2),
-                None => return Some((-9, 0, None)),
+                None => return Some((-9, 0, None, None)),
             }
         } else if (0..MAX_FDS as i32).contains(&fd) {
             match fdt(t).fds[fd as usize] {
                 Some(oi) => (oi, false, fd),
-                None => return Some((-9, 0, None)),
+                None => return Some((-9, 0, None, None)),
             }
         } else {
-            return Some((-9, 0, None));
+            return Some((-9, 0, None, None));
         };
         let ei = {
             let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
             match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
                 Some(o) => match &o.kind {
                     FdKind::Epoll(i) => *i,
-                    _ => return Some((-22, 0, None)), // valid fd, not epoll
+                    _ => return Some((-22, 0, None, None)), // valid fd, not epoll
                 },
-                None => return Some((-9, 0, None)),
+                None => return Some((-9, 0, None, None)),
             }
         };
         let n = epoll_scan(t, ei, addr, len as u64);
         if n > 0 {
-            return Some((n as i64, 0, None));
+            return Some((n as i64, 0, None, None));
         }
         let ext = ofd_revives_externally(oi);
         if uring_park_ex(
@@ -76428,26 +76958,31 @@ fn uring_submit_one(
         ) {
             return None;
         }
-        return Some((-11, 0, None));
+        return Some((-11, 0, None, None));
     }
     if op == 58 {
-        // RECV_ZC — prep (io_recvzc_prep): addr/addr2/addr3 and
-        // msg_flags zero, ioprio subset of POLL_FIRST|MULTISHOT
-        // with MULTISHOT required, and a registered zcrx ifq.
-        // No ifq can exist: REGISTER_ZCRX_IFQ requires a CQE32
-        // ring and setup rejects CQE32 — so every RECV_ZC
-        // completes -EINVAL, upstream's answer with no ifq.
-        return Some((-22, 0, None));
-    }
-    if op == 49 {
-        // READ_MULTISHOT (io_read_mshot_prep): BUFFER_SELECT is
-        // mandatory, addr/len must be zero. Pollable-file rule:
-        // a regular file answers -EBADFD. This engine parks
-        // pipe reads cross-task, so pipes are the multishot
-        // substrate; other pollable kinds answer -EOPNOTSUPP
-        // (declared residual — no cross-task socket/tty read).
-        if sqflags & 0x20 == 0 || addr != 0 || len != 0 || rwf != 0 || fidx != 0 || a3 != 0 {
-            return Some((-22, 0, None));
+        // RECV_ZC (io_recvzc_prep + io_recvzc, run-656): addr2/
+        // addr/addr3 and msg_flags zero, ioprio subset of
+        // POLL_FIRST|MULTISHOT with MULTISHOT required, and a
+        // registered zcrx ifq (zcrx_ifq_idx@44). Issue: non-socket
+        // -ENOTSOCK, non-TCP -EPROTONOSUPPORT (io_zcrx_recv is
+        // tcp_recvmsg-only). The multishot parks; the retry posts
+        // one big CQE per niov chunk (NODEV copy fallback).
+        let ioprio = unsafe { (sqe.as_ptr().add(2) as *const u16).read_unaligned() };
+        if off != 0 || addr != 0 || a3 != 0 {
+            return Some((-22, 0, None, None));
+        }
+        let ifq_ok = urings()[ui]
+            .as_ref()
+            .is_some_and(|u| u.zcrxs.iter().flatten().any(|z| z.id == fidx));
+        if !ifq_ok {
+            return Some((-22, 0, None, None)); // no such ifq
+        }
+        if rwf != 0 || ioprio & !3 != 0 || ioprio & 2 == 0 {
+            return Some((-22, 0, None, None));
+        }
+        if sqflags & 0x20 != 0 {
+            return Some((-95, 0, None, None)); // BUFFER_SELECT
         }
         let (oi, held, park_fd) = if sqflags & 1 != 0 {
             let oi = urings()[ui].as_ref().and_then(|u| {
@@ -76459,15 +76994,95 @@ fn uring_submit_one(
             });
             match oi {
                 Some(oi) => (oi, true, -2),
-                None => return Some((-9, 0, None)),
+                None => return Some((-9, 0, None, None)),
             }
         } else if (0..MAX_FDS as i32).contains(&fd) {
             match fdt(t).fds[fd as usize] {
                 Some(oi) => (oi, false, fd),
-                None => return Some((-9, 0, None)),
+                None => return Some((-9, 0, None, None)),
             }
         } else {
-            return Some((-9, 0, None));
+            return Some((-9, 0, None, None));
+        };
+        let verdict = {
+            let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+            match ofds.get(oi as usize).and_then(|s| s.as_ref()) {
+                Some(o) => match &o.kind {
+                    FdKind::Tcp(_) | FdKind::Tcp6(_) => 0,
+                    FdKind::Udp(_)
+                    | FdKind::Udp6(_)
+                    | FdKind::Unix(_)
+                    | FdKind::Packet(_)
+                    | FdKind::Nl(_) => -93, // EPROTONOSUPPORT
+                    _ => -88,               // ENOTSOCK
+                },
+                None => -9,
+            }
+        };
+        if verdict != 0 {
+            return Some((verdict, 0, None, None));
+        }
+        let ext = ofd_revives_externally(oi);
+        let slot = urings()[ui]
+            .as_ref()
+            .and_then(|u| u.pend.iter().position(Option::is_none));
+        if uring_park_ex(
+            ui,
+            sqe,
+            ud,
+            op,
+            park_fd,
+            oi,
+            ext,
+            usize::MAX,
+            u64::MAX,
+            0,
+            ui as i64, // aux: ring index (ifq id rides the SQE)
+            [(0, 0); 8],
+            0,
+            None,
+            held,
+        ) {
+            if let Some(slot) = slot {
+                if let Some(u) = urings()[ui].as_mut() {
+                    if let Some(pd) = u.pend[slot].as_mut() {
+                        pd.zc_left = len; // byte budget (0 = unlimited)
+                    }
+                }
+            }
+            return None;
+        }
+        return Some((-11, 0, None, None)); // in-flight queue full
+    }
+    if op == 49 {
+        // READ_MULTISHOT (io_read_mshot_prep): BUFFER_SELECT is
+        // mandatory, addr/len must be zero. Pollable-file rule:
+        // a regular file answers -EBADFD. This engine parks
+        // pipe reads cross-task, so pipes are the multishot
+        // substrate; other pollable kinds answer -EOPNOTSUPP
+        // (declared residual — no cross-task socket/tty read).
+        if sqflags & 0x20 == 0 || addr != 0 || len != 0 || rwf != 0 || fidx != 0 || a3 != 0 {
+            return Some((-22, 0, None, None));
+        }
+        let (oi, held, park_fd) = if sqflags & 1 != 0 {
+            let oi = urings()[ui].as_ref().and_then(|u| {
+                if fd >= 0 && (fd as usize) < u.nfiles {
+                    u.files[fd as usize]
+                } else {
+                    None
+                }
+            });
+            match oi {
+                Some(oi) => (oi, true, -2),
+                None => return Some((-9, 0, None, None)),
+            }
+        } else if (0..MAX_FDS as i32).contains(&fd) {
+            match fdt(t).fds[fd as usize] {
+                Some(oi) => (oi, false, fd),
+                None => return Some((-9, 0, None, None)),
+            }
+        } else {
+            return Some((-9, 0, None, None));
         };
         let (pipe_id, verdict) = {
             let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
@@ -76493,7 +77108,7 @@ fn uring_submit_one(
             }
         };
         if verdict != 0 {
-            return Some((verdict, 0, None));
+            return Some((verdict, 0, None, None));
         }
         let ext = ofd_revives_externally(oi);
         if uring_park_ex(
@@ -76515,7 +77130,7 @@ fn uring_submit_one(
         ) {
             return None;
         }
-        return Some((-11, 0, None)); // in-flight queue full
+        return Some((-11, 0, None, None)); // in-flight queue full
     }
     // Parkable ops: probe first; a not-ready op parks instead of
     // parking the submitting task inside the fd layer.
@@ -76578,7 +77193,7 @@ fn uring_submit_one(
                     if let Some(b) = sel_pbuf {
                         uring_pbuf_return(ui, b);
                     }
-                    return Some((-11, 0, None));
+                    return Some((-11, 0, None, None));
                 }
             }
         } else {
@@ -76617,22 +77232,22 @@ fn uring_submit_one(
                         if let Some(b) = sel_pbuf {
                             uring_pbuf_return(ui, b);
                         }
-                        return Some((-11, 0, None));
+                        return Some((-11, 0, None, None));
                 } // resolve failed: fall through to sync run
             }
         }
     }
-    let (res, flags, notif) = uring_run(t, ctx, ui, sqe);
+    let (res, flags, notif, extra) = uring_run(t, ctx, ui, sqe);
     if res < 0 {
         if let Some(b) = sel_pbuf {
             uring_pbuf_return(ui, b); // error recycles the buffer
         }
-        return Some((res, flags, notif));
+        return Some((res, flags, notif, extra));
     }
     // Success commits the selected buffer (ring head advance /
     // INC shrink + F_BUF_MORE — run-650).
     let cf = sel_pbuf.map(|b| uring_pbuf_commit(ui, b, res)).unwrap_or(0);
-    Some((res, flags | sel_flags | cf, notif))
+    Some((res, flags | sel_flags | cf, notif, extra))
 }
 
 
@@ -76714,8 +77329,8 @@ pub fn sys_io_uring_enter(
         read_task_bytes(upml4, sqes_va + idx as u64 * 64, &mut sqe);
         let ud = unsafe { (sqe.as_ptr().add(32) as *const u64).read_unaligned() };
         let Some(t_cur) = cur_mut() else { break };
-        if let Some((res, cflags, notif)) = uring_submit_one(t_cur, ctx, ui, &sqe, posted) {
-            if uring_post_cqe_flags(ui, ud, res, cflags) {
+        if let Some((res, cflags, notif, extra)) = uring_submit_one(t_cur, ctx, ui, &sqe, posted) {
+            if uring_post_cqe_big(ui, ud, res, cflags, extra) {
                 posted += 1;
             }
             if let Some((nud, nres, nflags)) = notif {
@@ -76768,6 +77383,492 @@ pub fn sys_io_uring_enter(
         }
     }
     n as u64
+}
+
+/// Validate one zcrx area_reg's fields and build the area
+/// (io_import_area + __zcrx_create_area, NODEV form): flags
+/// subset of DMABUF, token/resv zero, addr/len page-aligned and
+/// inside a writable user range, rx_buf_len PAGE_SIZE without a
+/// device. DMABUF areas answer EOPNOTSUPP (no dmabuf import
+/// here, declared). Caps: <= 64 niovs (256 KiB) per area.
+fn uring_zcrx_area_build(
+    addr: u64,
+    len: u64,
+    token: u64,
+    aflags: u32,
+    dmabuf_fd: u32,
+    resv_ok: bool,
+    rx_buf_len: u32,
+) -> Result<UringZcrxArea, i64> {
+    if aflags & !1 != 0 || token != 0 || !resv_ok {
+        return Err(-22); // EINVAL
+    }
+    if rx_buf_len != 0 {
+        if !rx_buf_len.is_power_of_two() || rx_buf_len < 4096 {
+            return Err(-22);
+        }
+        if rx_buf_len != 4096 {
+            return Err(-95); // EOPNOTSUPP: no device, PAGE_SIZE only
+        }
+    }
+    if addr & 0xfff != 0 || len & 0xfff != 0 {
+        return Err(-22);
+    }
+    if addr == 0 {
+        return Err(-14); // EFAULT — io_import_umem's !addr rule
+    }
+    if len == 0 || !range_ok_w(addr, len) {
+        return Err(-14);
+    }
+    if aflags & 1 != 0 {
+        return Err(-95); // DMABUF area: declared residual
+    }
+    if dmabuf_fd != 0 {
+        return Err(-22);
+    }
+    let niovs = (len / 4096) as u32;
+    if niovs > MAX_ZCRX_NIOVS {
+        return Err(-22); // fixed-table cap, declared
+    }
+    Ok(UringZcrxArea {
+        addr,
+        niovs,
+        free_mask: if niovs == 64 { u64::MAX } else { (1u64 << niovs) - 1 },
+        uref: [0; MAX_ZCRX_NIOVS as usize],
+    })
+}
+
+/// Read an io_uring_zcrx_area_reg (48B) at `ptr` in the caller's
+/// space: (addr, len, token, flags, dmabuf_fd, resv_ok).
+fn uring_zcrx_area_read(ptr: u64) -> Option<(u64, u64, u64, u32, u32, bool)> {
+    if ptr == 0 || !range_ok(ptr, 48) {
+        return None;
+    }
+    // SAFETY: area_reg window validated readable.
+    unsafe {
+        Some((
+            (ptr as *const u64).read_unaligned(),
+            ((ptr + 8) as *const u64).read_unaligned(),
+            ((ptr + 16) as *const u64).read_unaligned(),
+            ((ptr + 24) as *const u32).read_unaligned(),
+            ((ptr + 28) as *const u32).read_unaligned(),
+            ((ptr + 32) as *const u64).read_unaligned() == 0
+                && ((ptr + 40) as *const u64).read_unaligned() == 0,
+        ))
+    }
+}
+
+/// REGISTER_ZCRX_IFQ (32) — io_register_zcrx's ladder (run-656):
+/// CAP_NET_ADMIN first (EPERM), then DEFER_TASKRUN + CQE32/
+/// CQE_MIXED (EINVAL), struct validation, region validation
+/// (io_create_region), stats validation (ERANGE), area creation.
+/// Only ZCRX_REG_NODEV completes: this kernel has no netdev
+/// page-pool provider, so a device ifq answers ENODEV for an
+/// unknown if_idx and EOPNOTSUPP for lo (no hw rx queue) —
+/// declared, never simulated zero-copy. IMPORT answers
+/// EOPNOTSUPP after its field ladder (no export fd kind).
+fn uring_register_zcrx(t: &mut Task, ui: usize, arg: u64, nr_args: u64) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const ENODEV_: u64 = (-19i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    const ERANGE_: u64 = (-34i64) as u64;
+    const ENOMEM_: u64 = (-12i64) as u64;
+    if arg == 0 || nr_args != 1 {
+        return EINVAL;
+    }
+    if t.uid != 0 || !ll_cap_allow(t, CAP_NET_ADMIN) {
+        return EPERM_;
+    }
+    let sflags = urings()[ui].as_ref().map(|u| u.flags).unwrap_or(0);
+    if sflags & (1 << 13) == 0 {
+        return EINVAL; // DEFER_TASKRUN mandatory
+    }
+    if sflags & ((1 << 11) | (1 << 18)) == 0 {
+        return EINVAL; // CQE32/CQE_MIXED mandatory
+    }
+    if !range_ok(arg, 96) || !range_ok_w(arg, 96) {
+        return EFAULT;
+    }
+    // io_uring_zcrx_ifq_reg (96B): if_idx, if_rxq, rq_entries,
+    // flags, area_ptr, region_ptr, offsets[32], zcrx_id,
+    // rx_buf_len, event_desc, __resv[2].
+    // SAFETY: ifq_reg window validated readable+writable.
+    let (if_idx, if_rxq, rq_entries_in, rflags, area_ptr, region_ptr, zcrx_id_in, rx_buf_len, event_desc, resv_ok) = unsafe {
+        (
+            (arg as *const u32).read_unaligned(),
+            ((arg + 4) as *const u32).read_unaligned(),
+            ((arg + 8) as *const u32).read_unaligned(),
+            ((arg + 12) as *const u32).read_unaligned(),
+            ((arg + 16) as *const u64).read_unaligned(),
+            ((arg + 24) as *const u64).read_unaligned(),
+            ((arg + 64) as *const u32).read_unaligned(),
+            ((arg + 68) as *const u32).read_unaligned(),
+            ((arg + 72) as *const u64).read_unaligned(),
+            ((arg + 80) as *const u64).read_unaligned() == 0
+                && ((arg + 88) as *const u64).read_unaligned() == 0,
+        )
+    };
+    if !resv_ok || zcrx_id_in != 0 {
+        return EINVAL;
+    }
+    if rflags & !3 != 0 {
+        return EINVAL; // subset of IMPORT|NODEV
+    }
+    if rflags & 1 != 0 {
+        // IMPORT ladder (import_zcrx): no queue/area/region/event.
+        if if_rxq != 0 || rq_entries_in != 0 || area_ptr != 0 || region_ptr != 0 || event_desc != 0 {
+            return EINVAL;
+        }
+        if rflags & !1 != 0 {
+            return EINVAL;
+        }
+        return EOPNOTSUPP_; // no zcrx export fd kind (declared)
+    }
+    // io_uring_region_desc (64B) at region_ptr.
+    if region_ptr == 0 || !range_ok(region_ptr, 64) || !range_ok_w(region_ptr, 64) {
+        return EFAULT;
+    }
+    // SAFETY: region_desc window validated.
+    let (rd_user_addr, rd_size, rd_flags, rd_id, rd_mmap_off, rd_resv_ok) = unsafe {
+        let mut ok = true;
+        for i in 0..4u64 {
+            if ((region_ptr + 32 + i * 8) as *const u64).read_unaligned() != 0 {
+                ok = false;
+            }
+        }
+        (
+            (region_ptr as *const u64).read_unaligned(),
+            ((region_ptr + 8) as *const u64).read_unaligned(),
+            ((region_ptr + 16) as *const u32).read_unaligned(),
+            ((region_ptr + 20) as *const u32).read_unaligned(),
+            ((region_ptr + 24) as *const u64).read_unaligned(),
+            ok,
+        )
+    };
+    if if_rxq == u32::MAX || rq_entries_in == 0 {
+        return EINVAL;
+    }
+    if (if_rxq != 0 || if_idx != 0) && rflags & 2 != 0 {
+        return EINVAL; // NODEV with a device named
+    }
+    if rq_entries_in > 32768 {
+        return EINVAL; // IO_RQ_MAX_ENTRIES (no CLAMP setup flag)
+    }
+    let rq_entries = rq_entries_in.next_power_of_two();
+    let Some((a_addr, a_len, a_token, a_flags, a_dmabuf, a_resv_ok)) =
+        uring_zcrx_area_read(area_ptr)
+    else {
+        return EFAULT;
+    };
+    if a_token != 0 {
+        return EINVAL;
+    }
+    // zcrx_event_desc (96B) at event_desc, when present.
+    let (mut notif_ud, mut notif_mask, mut stats_off) = (0u64, 0u32, 0u64);
+    if event_desc != 0 {
+        if !range_ok(event_desc, 96) {
+            return EFAULT;
+        }
+        // SAFETY: event_desc window validated readable.
+        let (ud, tmask, eflags, soff, eresv_ok) = unsafe {
+            let mut ok = true;
+            for i in 0..9u64 {
+                if ((event_desc + 32 + i * 8) as *const u64).read_unaligned() != 0 {
+                    ok = false;
+                }
+            }
+            (
+                (event_desc as *const u64).read_unaligned(),
+                ((event_desc + 8) as *const u32).read_unaligned(),
+                ((event_desc + 12) as *const u32).read_unaligned(),
+                ((event_desc + 16) as *const u64).read_unaligned(),
+                ok,
+            )
+        };
+        if tmask & !3 != 0 || eflags & !1 != 0 || !eresv_ok {
+            return EINVAL;
+        }
+        if eflags & 1 == 0 && soff != 0 {
+            return EINVAL;
+        }
+        notif_ud = ud;
+        notif_mask = tmask;
+        if eflags & 1 != 0 {
+            stats_off = soff;
+        }
+    }
+    // Region: io_allocate_rbuf_ring size rule, then
+    // io_create_region's ladder.
+    let rq_used = 128u64 + 16 * rq_entries as u64;
+    if rd_size < rq_used {
+        return EINVAL;
+    }
+    if !rd_resv_ok || rd_flags & !1 != 0 {
+        return EINVAL;
+    }
+    if (rd_flags & 1 != 0) != (rd_user_addr != 0) {
+        return EFAULT; // user_addr IFF TYPE_USER
+    }
+    if rd_size == 0 || rd_mmap_off != 0 || rd_id != 0 {
+        return EINVAL;
+    }
+    if (rd_user_addr | rd_size) & 0xfff != 0 {
+        return EINVAL;
+    }
+    if rd_size > 8 * 1024 * 1024 {
+        return EINVAL; // fixed-table cap, declared
+    }
+    if rd_user_addr != 0 && !range_ok_w(rd_user_addr, rd_size) {
+        return EFAULT;
+    }
+    if stats_off != 0 {
+        // zcrx_validate_notif_stats: aligned, past the rqes,
+        // inside the region — ERANGE otherwise.
+        if stats_off & 7 != 0 || stats_off < rq_used || stats_off + 16 > rd_size {
+            return ERANGE_;
+        }
+    }
+    if rflags & 2 == 0 {
+        // Device ifq: no page-pool provider in this kernel.
+        return if if_idx == 1 { EOPNOTSUPP_ } else { ENODEV_ };
+    }
+    let area = match uring_zcrx_area_build(a_addr, a_len, a_token, a_flags, a_dmabuf, a_resv_ok, rx_buf_len) {
+        Ok(a) => a,
+        Err(e) => return e as u64,
+    };
+    // Allocate the smallest free zcrx_id on this ring (xa_alloc).
+    let Some(u) = urings()[ui].as_mut() else {
+        return EBADF;
+    };
+    let Some(slot) = u.zcrxs.iter().position(Option::is_none) else {
+        return ENOMEM_;
+    };
+    let id = slot as u32;
+    let mut ifq = UringZcrx {
+        id,
+        rq_entries,
+        rq_va: rd_user_addr,
+        rq_head: 0,
+        areas: [None; MAX_ZCRX_AREAS],
+        notif_ud,
+        notif_mask,
+        fired: 0,
+        stats_off,
+        copy_count: 0,
+        copy_bytes: 0,
+    };
+    ifq.areas[0] = Some(area);
+    u.zcrxs[slot] = Some(ifq);
+    // Zero the refill header (io_allocate_rbuf_ring memsets it)
+    // and the stats block when the region is user memory.
+    if rd_user_addr != 0 {
+        let pml4 = urings()[ui].as_ref().map(|u| u.pml4).unwrap_or(0);
+        write_task_bytes(pml4, rd_user_addr, &[0u8; 128]);
+        if stats_off != 0 {
+            write_task_bytes(pml4, rd_user_addr + stats_off, &[0u8; 16]);
+        }
+    }
+    // Write back: offsets {0, 64, 128}, zcrx_id, rx_buf_len,
+    // region mmap_offset, area rq_area_token (area 0).
+    // SAFETY: all three windows validated writable above.
+    unsafe {
+        ((arg + 32) as *mut u32).write_unaligned(0);
+        ((arg + 36) as *mut u32).write_unaligned(64);
+        ((arg + 40) as *mut u32).write_unaligned(128);
+        ((arg + 44) as *mut u32).write_unaligned(0);
+        ((arg + 48) as *mut u64).write_unaligned(0);
+        ((arg + 56) as *mut u64).write_unaligned(0);
+        ((arg + 64) as *mut u32).write_unaligned(id);
+        ((arg + 68) as *mut u32).write_unaligned(4096);
+        if rd_user_addr == 0 {
+            ((region_ptr + 24) as *mut u64)
+                .write_unaligned(0x3000_0000u64 | ((id as u64) << 16));
+        }
+        ((area_ptr + 16) as *mut u64).write_unaligned(0); // token area 0
+    }
+    0
+}
+
+/// Consume refill-ring entries for ifq `id` on ring `ui`
+/// (zcrx_flush_rq / zcrx_parse_rq): each valid RQE returns one
+/// uref of its niov; at uref 0 the niov rejoins the freelist.
+/// An invalid RQE (pad nonzero, area/niov out of range) stops
+/// the parse — head still advances past it, upstream's shape.
+/// Returns entries consumed.
+fn uring_zcrx_flush(ui: usize, id: u32) -> u32 {
+    let (pml4, rq_va, rq_entries, mut head) = match urings()[ui].as_ref() {
+        Some(u) => match u.zcrxs.iter().flatten().find(|z| z.id == id) {
+            Some(z) if z.rq_va != 0 => (u.pml4, z.rq_va, z.rq_entries, z.rq_head),
+            _ => return 0,
+        },
+        None => return 0,
+    };
+    let mut tailb = [0u8; 4];
+    if !read_task_bytes(pml4, rq_va + 64, &mut tailb) {
+        return 0;
+    }
+    let tail = u32::from_le_bytes(tailb);
+    let avail = tail.wrapping_sub(head).min(rq_entries);
+    let mut done = 0u32;
+    while done < avail {
+        let eva = rq_va + 128 + 16 * ((head & (rq_entries - 1)) as u64);
+        let mut e = [0u8; 16];
+        if !read_task_bytes(pml4, eva, &mut e) {
+            break;
+        }
+        head = head.wrapping_add(1);
+        done += 1;
+        let off = u64::from_le_bytes(e[0..8].try_into().unwrap());
+        let pad = u32::from_le_bytes(e[12..16].try_into().unwrap());
+        let area_idx = (off >> 48) as usize;
+        let niov_idx = ((off & ((1u64 << 48) - 1)) >> 12) as usize;
+        if pad != 0 || area_idx >= MAX_ZCRX_AREAS {
+            break; // io_parse_rqe refuses; parse stops
+        }
+        if let Some(u) = urings()[ui].as_mut() {
+            if let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == id) {
+                if let Some(a) = z.areas[area_idx].as_mut() {
+                    if niov_idx < a.niovs as usize && a.uref[niov_idx] > 0 {
+                        a.uref[niov_idx] -= 1;
+                        if a.uref[niov_idx] == 0 {
+                            a.free_mask |= 1u64 << niov_idx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(u) = urings()[ui].as_mut() {
+        if let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == id) {
+            z.rq_head = head;
+        }
+    }
+    // Publish head (smp_store_release(&rq->ring->head)).
+    let pml4 = urings()[ui].as_ref().map(|u| u.pml4).unwrap_or(0);
+    write_task_bytes(pml4, rq_va, &head.to_le_bytes());
+    done
+}
+
+/// REGISTER_ZCRX_CTRL (36) — io_zcrx_ctrl (run-656): nr_args
+/// must be 0, resv nonzero is EFAULT (upstream quirk), unknown
+/// id ENXIO, unknown op EOPNOTSUPP. FLUSH_RQ / ARM_EVENT /
+/// ADD_AREA are real; EXPORT answers EOPNOTSUPP after its
+/// zero-check (no export fd kind, declared).
+fn uring_zcrx_ctrl(ui: usize, arg: u64, nr_args: u64) -> u64 {
+    const ENXIO_: u64 = (-6i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    if nr_args != 0 {
+        return EINVAL;
+    }
+    if arg == 0 || !range_ok(arg, 72) {
+        return EFAULT;
+    }
+    // zcrx_ctrl (72B): zcrx_id, op, __resv[2], union[48].
+    // SAFETY: ctrl window validated readable.
+    let (id, op, resv_ok) = unsafe {
+        (
+            (arg as *const u32).read_unaligned(),
+            ((arg + 4) as *const u32).read_unaligned(),
+            ((arg + 8) as *const u64).read_unaligned() == 0
+                && ((arg + 16) as *const u64).read_unaligned() == 0,
+        )
+    };
+    if !resv_ok {
+        return EFAULT;
+    }
+    let exists = urings()[ui]
+        .as_ref()
+        .is_some_and(|u| u.zcrxs.iter().flatten().any(|z| z.id == id));
+    if !exists {
+        return ENXIO_;
+    }
+    // Union words at arg+24..72.
+    // SAFETY: ctrl window validated readable.
+    let mut uni = [0u64; 6];
+    for (i, w) in uni.iter_mut().enumerate() {
+        *w = unsafe { ((arg + 24 + i as u64 * 8) as *const u64).read_unaligned() };
+    }
+    match op {
+        0 => {
+            // FLUSH_RQ: resv[6] zero.
+            if uni.iter().any(|w| *w != 0) {
+                return EINVAL;
+            }
+            uring_zcrx_flush(ui, id);
+            0
+        }
+        1 => {
+            // EXPORT: export struct zero, then declared residual.
+            if uni.iter().any(|w| *w != 0) {
+                return EINVAL;
+            }
+            EOPNOTSUPP_
+        }
+        2 => {
+            // ARM_EVENT: event_type@24, resv after it zero.
+            let event_type = uni[0] as u32;
+            if event_type >= 2 || uni[0] >> 32 != 0 || uni[1..].iter().any(|w| *w != 0) {
+                return EINVAL;
+            }
+            let mask = 1u32 << event_type;
+            let Some(u) = urings()[ui].as_mut() else {
+                return EBADF;
+            };
+            let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == id) else {
+                return ENXIO_;
+            };
+            if mask & !z.fired != 0 {
+                return EINVAL; // not fired: nothing to re-arm
+            }
+            z.fired &= !mask;
+            0
+        }
+        3 => {
+            // ADD_AREA: area_ptr@24, resv[5] zero.
+            let area_ptr = uni[0];
+            if uni[1..].iter().any(|w| *w != 0) {
+                return EINVAL;
+            }
+            let Some((a_addr, a_len, a_token, a_flags, a_dmabuf, a_resv_ok)) =
+                uring_zcrx_area_read(area_ptr)
+            else {
+                return EFAULT;
+            };
+            if a_token != 0 {
+                return EINVAL;
+            }
+            // Token is copied out before creation upstream (no
+            // safe rollback); mirror: write token, then create.
+            let area_id = match urings()[ui].as_ref() {
+                Some(u) => match u.zcrxs.iter().flatten().find(|z| z.id == id) {
+                    Some(z) => z.areas.iter().position(Option::is_none),
+                    None => None,
+                },
+                None => None,
+            };
+            let Some(area_id) = area_id else {
+                return EINVAL; // area cap (declared; upstream 1024)
+            };
+            if !range_ok_w(area_ptr, 48) {
+                return EFAULT;
+            }
+            // SAFETY: area_reg window validated writable.
+            unsafe {
+                ((area_ptr + 16) as *mut u64).write_unaligned((area_id as u64) << 48);
+            }
+            let area = match uring_zcrx_area_build(a_addr, a_len, 0, a_flags, a_dmabuf, a_resv_ok, 4096) {
+                Ok(a) => a,
+                Err(e) => return e as u64,
+            };
+            if let Some(u) = urings()[ui].as_mut() {
+                if let Some(z) = u.zcrxs.iter_mut().flatten().find(|z| z.id == id) {
+                    z.areas[area_id] = Some(area);
+                }
+            }
+            0
+        }
+        _ => EOPNOTSUPP_,
+    }
 }
 
 /// io_uring_register(fd, opcode, arg, nr_args): fixed buffer/file
@@ -77029,13 +78130,12 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
                 (arg as *mut u8).write(62); // last_op=62 (PIPE)
                 (arg as *mut u8).add(1).write(ops_len as u8); // ops_len
             }
-            // Supported-op bitmap, index == opcode: 62 of 0..=62
-            // (run-650; only RECV_ZC 58 stays unsupported — zcrx
-            // needs a CQE32 ring setup rejects).
+            // Supported-op bitmap, index == opcode: 63 of 0..=62
+            // (run-656: RECV_ZC lands on CQE32/MIXED + NODEV zcrx).
             let sup: [u8; 63] = [
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 0, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1, 1,
             ];
             for (i, s) in sup.iter().enumerate().take(ops_len) {
                 let f: u16 = if *s != 0 { 1 } else { 0 };
@@ -77195,12 +78295,8 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
             });
             0
         }
-        32 | 36 => {
-            // REGISTER_ZCRX_IFQ / ZCRX_CTRL: zcrx needs a CQE32
-            // ring (io_register_zcrx EINVALs without one) and
-            // setup rejects CQE32 — EINVAL, upstream's answer.
-            EINVAL
-        }
+        32 => uring_register_zcrx(t, ui, arg, nr_args),
+        36 => uring_zcrx_ctrl(ui, arg, nr_args),
         9 | 10 => ENXIO_, // personality n/a
         _ => EINVAL,
     }
