@@ -1,17 +1,46 @@
 //! Rust port of wrappers.c — identical decision logic + digest.
-fn parse_ext_opts(data: &[u8]) -> (bool, bool) {
+fn parse_ext_opts(data: &[u8]) -> (bool, bool, u32, bool) {
     let mut norecovery = false;
+    let mut mode: u32 = 0x0800; // ordered default
+    let mut mode_given = false;
     if data.is_empty() {
-        return (true, false);
+        return (true, false, mode, false);
     }
     for opt in data.split(|&c| c == b',') {
         match opt {
-            b"data=ordered" | b"data=journal" | b"data=writeback" => {}
+            b"data=ordered" => {
+                mode = 0x0800;
+                mode_given = true;
+            }
+            b"data=journal" => {
+                mode = 0x0400;
+                mode_given = true;
+            }
+            b"data=writeback" => {
+                mode = 0x0c00;
+                mode_given = true;
+            }
             b"norecovery" => norecovery = true,
-            _ => return (false, norecovery),
+            _ => return (false, norecovery, mode, mode_given),
         }
     }
-    (true, norecovery)
+    (true, norecovery, mode, mode_given)
+}
+
+fn effective_mode(mode: u32, inode_flags: u32) -> u32 {
+    if inode_flags & 0x4000 != 0 {
+        0x0400
+    } else {
+        mode
+    }
+}
+
+fn data_disposition(eff_mode: u32) -> u64 {
+    match eff_mode {
+        0x0400 => 0,
+        0x0800 => 1,
+        _ => 2,
+    }
 }
 
 fn recovery_needed(has_journal: bool, incompat: u32, journal_start: u32, norecovery: bool) -> bool {
@@ -83,7 +112,7 @@ pub fn wrap_jbd2_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
         xs ^= xs << 17;
         let r = xs;
         let opt = CORPUS[(r % 16) as usize];
-        let (okb, norecb) = parse_ext_opts(opt);
+        let (okb, norecb, mode, mode_given) = parse_ext_opts(opt);
         let ok = okb as u64;
         let norec = norecb as i64;
         let has_j = (r >> 8) & 1 != 0;
@@ -95,6 +124,13 @@ pub fn wrap_jbd2_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
         };
         fold(ok, &mut fnv);
         fold((norec + 1) as u64, &mut fnv);
+        fold(mode as u64, &mut fnv);
+        fold((mode_given as i64 + 1) as u64, &mut fnv);
+        fold(effective_mode(mode, (r >> 36) as u32) as u64, &mut fnv);
+        fold(
+            data_disposition(effective_mode(mode, (r >> 36) as u32)),
+            &mut fnv,
+        );
         fold(
             recovery_needed(has_j, incompat, start, norec == 1) as u64,
             &mut fnv,

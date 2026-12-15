@@ -2004,10 +2004,64 @@ pub fn orphan_cleanup<D: BlockIoMut>(
     info
 }
 
-/// Commit one metadata block through the journal WITHOUT writing it
-/// home or checkpointing (the deferred half: durable in the log,
-/// replayed by the next mount if the machine dies now). Sets
-/// INCOMPAT_RECOVER first, like a RW mount does.
+/// Commit blocks through the journal in ONE transaction WITHOUT
+/// writing them home or checkpointing (the deferred half: durable
+/// in the log, replayed by the next mount if the machine dies now).
+/// Sets INCOMPAT_RECOVER first, like a RW mount does. The journal
+/// must be clean (no uncheckpointed transaction): the motor refuses
+/// `begin` on a dirty log, so callers checkpoint the previous
+/// transaction first — conservative checkpointing, the same crash
+/// shapes Linux allows, just earlier.
+pub fn journal_commit_blocks<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    blocks: &[(u64, &[u8])],
+    sec: u64,
+) -> bool {
+    let Some(m) = mount(&*dev, base, size) else { return false };
+    if blocks.is_empty() || !m.sb.has_journal() {
+        return false;
+    }
+    let bs = m.sb.block_size() as usize;
+    for (i, &(phys, data)) in blocks.iter().enumerate() {
+        if data.len() != bs || phys >= m.sb.blocks as u64 {
+            return false;
+        }
+        if blocks[..i].iter().any(|&(p, _)| p == phys) {
+            return false; // one image per home block per transaction
+        }
+    }
+    let Some(io) = open_ext_journal(dev, base, size, m.sb) else {
+        return false;
+    };
+    if blocks.iter().any(|&(phys, _)| io.is_journal_block(phys)) {
+        return false;
+    }
+    let _ = io; // adapter borrow ends; dev is reused below
+    if !set_recover_flag(dev, base, size, &m.sb, true) {
+        return false;
+    }
+    let Some(mut io) = open_ext_journal(dev, base, size, m.sb) else {
+        return false;
+    };
+    let Some(mut j) = crate::jbd2::Journal::open(&mut io) else {
+        return false;
+    };
+    let mut scratch = [0u8; MAX_BLOCK];
+    if !j.begin() {
+        return false;
+    }
+    for &(phys, data) in blocks {
+        if !j.append(phys, data, &mut scratch) {
+            return false;
+        }
+    }
+    j.commit(sec, 0, &mut scratch)
+}
+
+/// Commit one metadata block through the journal (single-block
+/// wrapper over [`journal_commit_blocks`]).
 pub fn journal_commit_block<D: BlockIoMut>(
     dev: &mut D,
     base: u64,
@@ -2016,45 +2070,39 @@ pub fn journal_commit_block<D: BlockIoMut>(
     data: &[u8],
     sec: u64,
 ) -> bool {
-    let Some(m) = mount(&*dev, base, size) else { return false };
-    if data.len() != m.sb.block_size() as usize || !m.sb.has_journal() {
-        return false;
-    }
-    if !set_recover_flag(dev, base, size, &m.sb, true) {
-        return false;
-    }
-    let Some(mut io) = open_ext_journal(dev, base, size, m.sb) else {
-        return false;
-    };
-    if io.is_journal_block(phys) {
-        return false;
-    }
-    let Some(mut j) = crate::jbd2::Journal::open(&mut io) else {
-        return false;
-    };
-    let mut scratch = [0u8; MAX_BLOCK];
-    j.begin() && j.append(phys, data, &mut scratch) && j.commit(sec, 0, &mut scratch)
+    journal_commit_blocks(dev, base, size, &[(phys, data)], sec)
 }
 
-/// Checkpoint a previously committed block: write it home, mark the
-/// log clean, clear INCOMPAT_RECOVER (clean-unmount half).
-pub fn journal_checkpoint_block<D: BlockIoMut>(
+/// Checkpoint previously committed/held blocks: write every block
+/// home, mark the log clean, clear INCOMPAT_RECOVER (the
+/// sync/clean-unmount half). Held writeback data blocks ride the
+/// same list; writing them home here, before the checkpoint, is
+/// what makes sync() durable in data=writeback mode.
+pub fn journal_checkpoint_blocks<D: BlockIoMut>(
     dev: &mut D,
     base: u64,
     size: u64,
-    phys: u64,
-    data: &[u8],
+    blocks: &[(u64, &[u8])],
 ) -> bool {
     let Some(m) = mount(&*dev, base, size) else { return false };
-    if data.len() != m.sb.block_size() as usize || !m.sb.has_journal() {
+    if !m.sb.has_journal() {
+        return false;
+    }
+    let bs = m.sb.block_size() as usize;
+    if blocks
+        .iter()
+        .any(|&(phys, data)| data.len() != bs || phys >= m.sb.blocks as u64)
+    {
         return false;
     }
     let Some(mut io) = open_ext_journal(dev, base, size, m.sb) else {
         return false;
     };
     use crate::jbd2::JournalIo as _;
-    if !io.write_home(phys, data) {
-        return false;
+    for &(phys, data) in blocks {
+        if !io.write_home(phys, data) {
+            return false;
+        }
     }
     let Some(mut j) = crate::jbd2::Journal::open(&mut io) else {
         return false;
@@ -2067,6 +2115,17 @@ pub fn journal_checkpoint_block<D: BlockIoMut>(
     let _ = j;
     let _ = io;
     set_recover_flag(dev, base, size, &m.sb, false)
+}
+
+/// Checkpoint a previously committed block (single-block wrapper).
+pub fn journal_checkpoint_block<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    phys: u64,
+    data: &[u8],
+) -> bool {
+    journal_checkpoint_blocks(dev, base, size, &[(phys, data)])
 }
 
 /// Full journaled metadata update — the entry point the ext writer
@@ -2086,6 +2145,375 @@ pub fn journaled_update<D: BlockIoMut>(
     }
     journal_commit_block(dev, base, size, phys, data, sec)
         && journal_checkpoint_block(dev, base, size, phys, data)
+}
+
+
+// ---- data= modes + journaled file-data write (run-680) ----
+//
+// Linux contract (Documentation/filesystems/ext4/journal.rst +
+// fs/ext4/super.c/inode.c, v7.4-rc3): metadata always goes through
+// the journal. The mount option picks what happens to file DATA
+// relative to the metadata commit:
+//   data=ordered (default): data blocks are flushed home BEFORE
+//     the metadata transaction commits — after a crash the file
+//     may be shorter/older, never pointing at unwritten data.
+//   data=journal: data and metadata are written through the
+//     journal in the same transaction — both replay or neither.
+//   data=writeback: no ordering — metadata may commit (and
+//     replay) before the data reaches home; a crash can expose
+//     stale data under fresh metadata.
+// A per-inode EXT4_JOURNAL_DATA_FL forces journal mode for that
+// file regardless of the mount mode (ext4_should_journal_data).
+// Option parsing is last-wins (super.c Opt_data clears
+// EXT4_MOUNT_DATA_FLAGS then sets the new value).
+//
+// This rung's writer overwrites/extends within already-allocated
+// blocks of an existing regular file (allocation, create, unlink
+// and truncate-freeing stay with the ext2w writer rungs #53/#56,
+// which refuse journal filesystems today). The commit half is
+// deferred exactly like the mount transaction: pending blocks are
+// written home + checkpointed at sync/clean umount; a forced
+// umount (crash shape) drops them and the next mount replays the
+// journaled half. In writeback mode the data blocks are HELD in
+// the pending list (not in the journal, not home) until
+// checkpoint — that is the mode's real hazard, preserved.
+
+/// Mount data-journaling mode (EXT4_MOUNT_*_DATA values).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DataMode {
+    Journal,
+    Ordered,
+    Writeback,
+}
+
+impl DataMode {
+    /// EXT4_MOUNT_JOURNAL_DATA / _ORDERED_DATA / _WRITEBACK_DATA.
+    /// (host-oracle surface; the kernel keeps the enum)
+    #[allow(dead_code)]
+    pub fn mount_flag(self) -> u32 {
+        match self {
+            DataMode::Journal => 0x0400,
+            DataMode::Ordered => 0x0800,
+            DataMode::Writeback => 0x0c00,
+        }
+    }
+    /// The `data=` value as /proc/mounts prints it.
+    pub fn name(self) -> &'static [u8] {
+        match self {
+            DataMode::Journal => b"journal",
+            DataMode::Ordered => b"ordered",
+            DataMode::Writeback => b"writeback",
+        }
+    }
+    /// Effective mode for one inode: EXT4_JOURNAL_DATA_FL wins
+    /// over the mount mode (fs/ext4/ext4_jbd2.h).
+    pub fn effective(self, inode_flags: u32) -> DataMode {
+        const EXT4_JOURNAL_DATA_FL: u32 = 0x0000_4000;
+        if inode_flags & EXT4_JOURNAL_DATA_FL != 0 {
+            DataMode::Journal
+        } else {
+            self
+        }
+    }
+}
+
+/// Parsed ext mount options.
+#[derive(Clone, Copy)]
+pub struct ExtOpts {
+    pub norecovery: bool,
+    pub mode: DataMode,
+    /// A `data=` option was present (remount overlay: absent
+    /// keeps the live mode, like Linux remount).
+    pub mode_given: bool,
+}
+
+/// One block of a deferred transaction. `journaled` blocks are
+/// durable in the log and replay after a crash; held blocks
+/// (writeback data) exist only here until checkpoint writes them
+/// home — a crash loses them, by design of the mode.
+#[derive(Clone, Copy)]
+pub struct PendingBlock {
+    pub phys: u64,
+    pub blen: u16,
+    /// In the log (replays after crash) vs held (writeback data).
+    /// Read by the host oracle; checkpoint writes both home.
+    #[allow(dead_code)]
+    pub journaled: bool,
+    pub data: [u8; MAX_BLOCK],
+}
+
+/// Pending-list bound: one file-write transaction spans at most
+/// 6 data blocks + the inode-table block (+1 spare for the mount
+/// superblock block when lists are merged by the caller).
+pub const MAX_PENDING_BLOCKS: usize = 8;
+/// Data blocks one [`journaled_file_write`] call may span; the
+/// syscall layer chunks larger writes.
+pub const MAX_WRITE_BLOCKS: u64 = 6;
+
+/// Outcome of a committed file write: the pending blocks the
+/// caller must checkpoint at sync/umount (or drop on crash), the
+/// effective mode that ran, and the file size after the write.
+pub struct FileWriteTxn {
+    pub blocks: [Option<PendingBlock>; MAX_PENDING_BLOCKS],
+    pub n: usize,
+    /// Effective mode that ran (host-oracle surface).
+    #[allow(dead_code)]
+    pub mode: DataMode,
+    pub new_size: u64,
+}
+
+impl FileWriteTxn {
+    /// Zeroed transaction for static scratch storage — the struct
+    /// is ~33 KiB (8 pending block images) and must never live on
+    /// the 48 KiB kernel stack.
+    pub const EMPTY: Self = Self {
+        blocks: [const { None }; MAX_PENDING_BLOCKS],
+        n: 0,
+        mode: DataMode::Ordered,
+        new_size: 0,
+    };
+}
+
+/// Why a file write was refused (errno mapping lives upstream).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileWriteErr {
+    /// Bad inode/offset/span (EINVAL).
+    Inval,
+    /// Hole, unallocated tail, inline-data/encrypted inode, or a
+    /// checksum flavour we cannot maintain (EOPNOTSUPP; allocation
+    /// is the writer rungs' surface).
+    Unsupported,
+    /// Device/journal failure (EIO).
+    Io,
+}
+
+/// Resolve a slash-separated relative path from the fs root
+/// (inode 2) to an inode number. `.`/`..`/empty components are
+/// refused rather than resolved — the caller canonicalizes.
+pub fn lookup_path(io: &dyn BlockIo, sb: &Super, rel: &[u8]) -> Option<u32> {
+    if rel.is_empty() {
+        return Some(2);
+    }
+    let mut dir = 2u32;
+    for comp in rel.split(|&c| c == b'/') {
+        if comp.is_empty() || comp == b"." || comp == b".." {
+            return None;
+        }
+        dir = lookup(io, sb, dir, comp)?;
+    }
+    Some(dir)
+}
+
+/// Write `data` at `off` in regular file `ino` under `mode`,
+/// committing per the mode's ordering and returning the pending
+/// blocks (see section comment). The journal must be clean on
+/// entry (checkpoint any previous transaction first). Extending
+/// within allocated blocks updates i_size in the journaled inode
+/// block; the gap between old EOF and `off` reads as zeroes.
+#[allow(clippy::too_many_arguments)]
+pub fn journaled_file_write<D: BlockIoMut>(
+    dev: &mut D,
+    base: u64,
+    size: u64,
+    ino: u32,
+    off: u64,
+    data: &[u8],
+    mode: DataMode,
+    sec: u64,
+    txn: &mut FileWriteTxn,
+) -> Result<(), FileWriteErr> {
+    let m = mount(&*dev, base, size).ok_or(FileWriteErr::Io)?;
+    let sb = m.sb;
+    if !sb.has_journal() {
+        return Err(FileWriteErr::Unsupported);
+    }
+    if ino < sb.first_ino || ino > sb.inodes {
+        return Err(FileWriteErr::Inval);
+    }
+    let node = {
+        let part = PartIo { dev: &*dev, base, size };
+        inode(&part, &sb, ino).ok_or(FileWriteErr::Inval)?
+    };
+    if !node.is_file() {
+        return Err(FileWriteErr::Inval);
+    }
+    if node.flags & (EXT4_INLINE_DATA_FL | EXT4_ENCRYPT_FL) != 0 {
+        return Err(FileWriteErr::Unsupported);
+    }
+    let eff = mode.effective(node.flags);
+    *txn = FileWriteTxn {
+        blocks: [const { None }; MAX_PENDING_BLOCKS],
+        n: 0,
+        mode: eff,
+        new_size: node.size,
+    };
+    if data.is_empty() {
+        return Ok(()); // Linux: zero-byte write touches nothing
+    }
+    let bs = sb.block_size() as u64;
+    let end = off.checked_add(data.len() as u64).ok_or(FileWriteErr::Inval)?;
+    let first_l = off / bs;
+    let last_l = (end - 1) / bs;
+    if last_l - first_l + 1 > MAX_WRITE_BLOCKS || last_l > u32::MAX as u64 {
+        return Err(FileWriteErr::Inval);
+    }
+    // Resolve + validate every data block before touching disk:
+    // allocated, in-fs, not metadata, not a journal block, unique.
+    let mut phys = [0u64; MAX_WRITE_BLOCKS as usize];
+    let ndata = (last_l - first_l + 1) as usize;
+    {
+        let part = PartIo { dev: &*dev, base, size };
+        for (i, l) in (first_l..=last_l).enumerate() {
+            let p = block_map(&part, &sb, &node, l as u32).ok_or(FileWriteErr::Inval)?;
+            if p == 0 {
+                return Err(FileWriteErr::Unsupported); // hole: allocation is #53/#56
+            }
+            if p >= sb.blocks as u64 || is_metadata_block(&part, &sb, p) {
+                return Err(FileWriteErr::Inval);
+            }
+            if phys[..i].contains(&p) {
+                return Err(FileWriteErr::Inval);
+            }
+            phys[i] = p;
+        }
+    }
+    {
+        let io = open_ext_journal(dev, base, size, sb).ok_or(FileWriteErr::Io)?;
+        if phys[..ndata].iter().any(|&p| io.is_journal_block(p)) {
+            return Err(FileWriteErr::Inval);
+        }
+    }
+    // Build the new data-block images (read-modify-write).
+    for (i, &p) in phys[..ndata].iter().enumerate() {
+        let l = first_l + i as u64;
+        let mut img = [0u8; MAX_BLOCK];
+        let byte_off = base
+            .checked_add(p * bs)
+            .ok_or(FileWriteErr::Inval)?;
+        if !dev.read(byte_off, &mut img[..bs as usize]) {
+            return Err(FileWriteErr::Io);
+        }
+        let blk_start = l * bs;
+        let blk_end = blk_start + bs;
+        // Zero the EOF..off gap and, when extending, the tail past
+        // the new EOF inside the last block (no stale-data leak).
+        if node.size < off {
+            let g0 = node.size.max(blk_start);
+            let g1 = off.min(blk_end);
+            if g0 < g1 {
+                img[(g0 - blk_start) as usize..(g1 - blk_start) as usize].fill(0);
+            }
+        }
+        let w0 = off.max(blk_start);
+        let w1 = end.min(blk_end);
+        img[(w0 - blk_start) as usize..(w1 - blk_start) as usize]
+            .copy_from_slice(&data[(w0 - off) as usize..(w1 - off) as usize]);
+        if end > node.size && end < blk_end && blk_start < end {
+            img[(end - blk_start) as usize..bs as usize].fill(0);
+        }
+        txn.blocks[txn.n] = Some(PendingBlock {
+            phys: p,
+            blen: bs as u16,
+            journaled: eff == DataMode::Journal,
+            data: img,
+        });
+        txn.n += 1;
+    }
+    txn.new_size = node.size.max(end);
+    // Inode-table block image with size/mtime/ctime updated.
+    let seed = csum_seed(dev, base, size, &sb).ok_or(FileWriteErr::Unsupported)?;
+    let (mut raw, ioff) = inode_raw(dev, base, size, &sb, ino).ok_or(FileWriteErr::Io)?;
+    let creator_os = {
+        let block = sb_block_read(dev, base, size, &sb).ok_or(FileWriteErr::Io)?;
+        rd32(&block, (1024 % bs as usize) + 72).unwrap_or(0)
+    };
+    raw[4..8].copy_from_slice(&((txn.new_size & 0xffff_ffff) as u32).to_le_bytes());
+    raw[108..112].copy_from_slice(&((txn.new_size >> 32) as u32).to_le_bytes());
+    raw[12..16].copy_from_slice(&(sec as u32).to_le_bytes()); // i_ctime
+    raw[16..20].copy_from_slice(&(sec as u32).to_le_bytes()); // i_mtime
+    if sb.inode_size >= 140 {
+        let extra = rd16(&raw, 128).unwrap_or(0) as usize;
+        let epoch = ((sec >> 32) & 0x3) as u32;
+        if extra >= 8 {
+            raw[132..136].copy_from_slice(&epoch.to_le_bytes()); // ctime_extra
+        }
+        if extra >= 12 {
+            raw[136..140].copy_from_slice(&epoch.to_le_bytes()); // mtime_extra
+        }
+    }
+    fix_inode_csum(&sb, seed, creator_os, ino, &mut raw[..sb.inode_size as usize]);
+    let itable_phys = ioff / bs;
+    if phys[..ndata].contains(&itable_phys) {
+        return Err(FileWriteErr::Inval);
+    }
+    let mut iimg = [0u8; MAX_BLOCK];
+    let ibyte = base.checked_add(itable_phys * bs).ok_or(FileWriteErr::Inval)?;
+    if !dev.read(ibyte, &mut iimg[..bs as usize]) {
+        return Err(FileWriteErr::Io);
+    }
+    let within = (ioff % bs) as usize;
+    iimg[within..within + sb.inode_size as usize]
+        .copy_from_slice(&raw[..sb.inode_size as usize]);
+    let inode_block = PendingBlock {
+        phys: itable_phys,
+        blen: bs as u16,
+        journaled: true,
+        data: iimg,
+    };
+    // Mode ordering. Journal: data+metadata one transaction.
+    // Ordered: data home first, then metadata commit. Writeback:
+    // metadata commit first, data held in the pending list.
+    match eff {
+        DataMode::Journal => {
+            txn.blocks[txn.n] = Some(inode_block);
+            txn.n += 1;
+            let mut list: [(u64, &[u8]); MAX_PENDING_BLOCKS] =
+                [(0, &[]); MAX_PENDING_BLOCKS];
+            for (i, b) in txn.blocks[..txn.n].iter().enumerate() {
+                let b = b.as_ref().unwrap();
+                list[i] = (b.phys, &b.data[..b.blen as usize]);
+            }
+            if !journal_commit_blocks(dev, base, size, &list[..txn.n], sec) {
+                return Err(FileWriteErr::Io);
+            }
+        }
+        DataMode::Ordered => {
+            for b in txn.blocks[..txn.n].iter().flatten() {
+                let o = base + b.phys * bs;
+                if !dev.write(o, &b.data[..b.blen as usize]) {
+                    return Err(FileWriteErr::Io);
+                }
+            }
+            // Data is home; only the metadata block stays pending.
+            txn.blocks = [const { None }; MAX_PENDING_BLOCKS];
+            txn.blocks[0] = Some(inode_block);
+            txn.n = 1;
+            let b = txn.blocks[0].as_ref().unwrap();
+            if !journal_commit_blocks(
+                dev,
+                base,
+                size,
+                &[(b.phys, &b.data[..b.blen as usize])],
+                sec,
+            ) {
+                return Err(FileWriteErr::Io);
+            }
+        }
+        DataMode::Writeback => {
+            if !journal_commit_blocks(
+                dev,
+                base,
+                size,
+                &[(inode_block.phys, &inode_block.data[..inode_block.blen as usize])],
+                sec,
+            ) {
+                return Err(FileWriteErr::Io);
+            }
+            txn.blocks[txn.n] = Some(inode_block);
+            txn.n += 1;
+        }
+    }
+    Ok(())
 }
 
 /// True iff `[first, first + count)` (`count > 0`) overlaps any live
@@ -2338,23 +2766,40 @@ pub fn find_partition<D: BlockIoMut>(dev: &D, n: u32) -> Option<(u64, u64)> {
     Some((lba * 512, secs * 512))
 }
 
-/// Parse ext mount options (run-644): `data=ordered|journal|
-/// writeback`, `norecovery`, comma-separated. Returns the
-/// norecovery flag, None on an unknown option (EINVAL upstream).
-/// Mirrored by ports/jbd2-wiring (record/diff).
-pub fn parse_ext_opts(data: &[u8]) -> Option<bool> {
-    let mut norecovery = false;
+/// Parse ext mount options (run-644, mode retained run-680):
+/// `data=ordered|journal|writeback` (last one wins, super.c
+/// Opt_data), `norecovery`, comma-separated. Default mode is
+/// ordered (ext4_load_journal when no mode was given and the
+/// journal supports revoke). None on an unknown option (EINVAL
+/// upstream). Mirrored by ports/jbd2-wiring (record/diff).
+pub fn parse_ext_opts(data: &[u8]) -> Option<ExtOpts> {
+    let mut opts = ExtOpts {
+        norecovery: false,
+        mode: DataMode::Ordered,
+        mode_given: false,
+    };
     if data.is_empty() {
-        return Some(false);
+        return Some(opts);
     }
     for opt in data.split(|&c| c == b',') {
         match opt {
-            b"data=ordered" | b"data=journal" | b"data=writeback" => {}
-            b"norecovery" => norecovery = true,
+            b"data=ordered" => {
+                opts.mode = DataMode::Ordered;
+                opts.mode_given = true;
+            }
+            b"data=journal" => {
+                opts.mode = DataMode::Journal;
+                opts.mode_given = true;
+            }
+            b"data=writeback" => {
+                opts.mode = DataMode::Writeback;
+                opts.mode_given = true;
+            }
+            b"norecovery" => opts.norecovery = true,
             _ => return None,
         }
     }
-    Some(norecovery)
+    Some(opts)
 }
 
 /// Recovery decision (Linux ext4_load_journal): replay iff the fs

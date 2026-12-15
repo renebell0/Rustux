@@ -9,17 +9,26 @@
 #include <stddef.h>
 #include <string.h>
 
-static int parse_ext_opts(const char *data, int *norecovery)
+/* run-680: mode retained, last data= wins (super.c Opt_data
+ * clears EXT4_MOUNT_DATA_FLAGS then sets); default ordered.
+ * Mode values are the EXT4_MOUNT_*_DATA flags. */
+static int parse_ext_opts(const char *data, int *norecovery,
+                          uint32_t *mode, int *mode_given)
 {
     *norecovery = 0;
+    *mode = 0x0800; /* EXT4_MOUNT_ORDERED_DATA */
+    *mode_given = 0;
     if (!data[0]) return 1;
     const char *p = data;
     for (;;) {
         const char *comma = strchr(p, ',');
         size_t n = comma ? (size_t)(comma - p) : strlen(p);
-        if ((n == 12 && !strncmp(p, "data=ordered", n)) ||
-            (n == 12 && !strncmp(p, "data=journal", n)) ||
-            (n == 14 && !strncmp(p, "data=writeback", n))) {
+        if (n == 12 && !strncmp(p, "data=ordered", n)) {
+            *mode = 0x0800; *mode_given = 1;
+        } else if (n == 12 && !strncmp(p, "data=journal", n)) {
+            *mode = 0x0400; *mode_given = 1;
+        } else if (n == 14 && !strncmp(p, "data=writeback", n)) {
+            *mode = 0x0c00; *mode_given = 1;
         } else if (n == 10 && !strncmp(p, "norecovery", n)) {
             *norecovery = 1;
         } else {
@@ -28,6 +37,24 @@ static int parse_ext_opts(const char *data, int *norecovery)
         if (!comma) return 1;
         p = comma + 1;
     }
+}
+
+/* Effective mode: EXT4_JOURNAL_DATA_FL (0x4000) on the inode
+ * forces journal mode (ext4_should_journal_data). */
+static uint32_t effective_mode(uint32_t mode, uint32_t inode_flags)
+{
+    return (inode_flags & 0x4000u) ? 0x0400u : mode;
+}
+
+/* Where file data sits relative to the metadata commit
+ * (journal.rst): 0 = in the journal with the metadata,
+ * 1 = home before the commit (ordered), 2 = held until
+ * checkpoint, lost on crash (writeback). */
+static int data_disposition(uint32_t eff_mode)
+{
+    if (eff_mode == 0x0400) return 0;
+    if (eff_mode == 0x0800) return 1;
+    return 2;
 }
 
 static int recovery_needed(int has_journal, uint32_t incompat,
@@ -96,12 +123,18 @@ uint64_t wrap_jbd2_seq(int64_t seed, int64_t nops_i, int64_t seed2)
         uint64_t r = xnext();
         const char *opt = corpus[r % NCORPUS];
         int norec = -1;
-        int ok = parse_ext_opts(opt, &norec);
+        uint32_t mode = 0;
+        int mode_given = -1;
+        int ok = parse_ext_opts(opt, &norec, &mode, &mode_given);
         int has_j = (r >> 8) & 1;
         uint32_t incompat = (uint32_t)(r >> 16) & 0xff;
         uint32_t start = ((r >> 24) & 3) ? (uint32_t)(r >> 32) : 0;
         fold((uint64_t)ok);
         fold((uint64_t)(norec + 1));
+        fold((uint64_t)mode);
+        fold((uint64_t)(mode_given + 1));
+        fold((uint64_t)effective_mode(mode, (uint32_t)(r >> 36)));
+        fold((uint64_t)data_disposition(effective_mode(mode, (uint32_t)(r >> 36))));
         fold((uint64_t)recovery_needed(has_j, incompat, start, norec == 1));
         uint32_t ino = (uint32_t)(r >> 40) % 2100;
         fold((uint64_t)orphan_action(ino, 11, 2048,

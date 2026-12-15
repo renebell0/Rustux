@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "/home/hatch/workspace/rustux-team/jbd2-wiring/ports/jbd2-wiring",
+  "root": "/home/hatch/workspace/rustux-team/data-journal-writeback/ports/jbd2-wiring",
   "unit": "wrappers.c",
   "language": "c",
   "kind": "c-abi",
