@@ -31,6 +31,10 @@ static mut ROOT_EXE: Option<(*const u8, usize)> = None;
 /// Scratch image for the jbd2 boot self-test (12-block journal +
 /// home blocks). BSS, only touched by that test.
 static mut JBD2_TEST_IMG: [u8; 16384] = [0; 16384];
+/// Scratch image for the ext2 write-path boot self-test (16 KiB:
+/// a minimal 16-block ext2). Static, not stack: the boot stack
+/// already carries an 8 KiB fixture in the same function.
+static mut EXT2W_IMG: [u8; 16384] = [0; 16384];
 mod apic;
 mod ata;
 mod cpu;
@@ -38,6 +42,7 @@ mod cpio;
 mod e1000;
 mod ext2;
 mod jbd2;
+mod ext2w;
 mod nvme;
 mod amlparse;
 mod nvdriver;
@@ -605,6 +610,144 @@ fn main() -> Status {
         );
     }
     rustux_main(con, boot_map(), initrd, &[])
+}
+
+// ext2 WRITE path (ext2w): a minimal 16-block ext2 built by
+// hand in EXT2W_IMG — sb=1, gdt=2, bitmaps=3/4, itable=5..6,
+// root dir=7 — then create + write a file, sync, and read it
+// back through the read-only driver.
+/// Phase 1 lives in its own frame on purpose (run-597c): an
+/// `Ext2Fs` is ~32.3 KiB (8-slot x 4 KiB writeback cache), and
+/// keeping both phases inline in `rustux_main` grew its frame by
+/// ~57 KiB (30,392 -> 87,688 B measured), which pushed
+/// main + ring_sendrecv_selftest (~76 KiB frame) past the UEFI
+/// boot stack: silent triple fault inside ring_sendrecv, 2/2.
+/// Gate 4a (ring stubbed) passed the whole nvdriver cluster and
+/// reached the suite, confirming boot-stack depth. One Ext2Fs
+/// per #[inline(never)] frame keeps main at its base size.
+#[inline(never)]
+fn ext2w_selftest_phase1(img: &mut [u8]) -> (bool, u32, usize, bool, bool) {
+    img.fill(0);
+    fn w32(img: &mut [u8], o: usize, v: u32) {
+        img[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w16(img: &mut [u8], o: usize, v: u16) {
+        img[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let sb = 1024;
+    w32(img, sb, 16);
+    w32(img, sb + 4, 16);
+    w32(img, sb + 12, 8); // free blocks
+    w32(img, sb + 16, 5); // free inodes (11 reserved)
+    w32(img, sb + 20, 1); // first_data_block
+    w32(img, sb + 32, 16); // bpg
+    w32(img, sb + 40, 16); // ipg
+    w16(img, sb + 56, ext2::MAGIC);
+    w16(img, sb + 58, 1); // state clean
+    w32(img, sb + 76, 1); // rev
+    w32(img, sb + 84, 11); // first_ino
+    w16(img, sb + 88, 128); // inode_size
+    w32(img, sb + 96, 0x2); // incompat FILETYPE
+    let g = 2048;
+    w32(img, g, 3);
+    w32(img, g + 4, 4);
+    w32(img, g + 8, 5);
+    w16(img, g + 12, 8);
+    w16(img, g + 14, 5);
+    w16(img, g + 16, 1);
+    img[3 * 1024] = 0x7f; // blocks 1..7 used
+    img[4 * 1024] = 0xff; // inodes 1..8 used
+    img[4 * 1024 + 1] = 0x07; // inodes 9..11 used
+    let i2 = 5 * 1024 + 128;
+    w16(img, i2, 0x41ed);
+    w32(img, i2 + 4, 1024);
+    w16(img, i2 + 26, 2);
+    w32(img, i2 + 28, 2);
+    w32(img, i2 + 40, 7);
+    let d = 7 * 1024;
+    w32(img, d, 2);
+    w16(img, d + 4, 12);
+    img[d + 6] = 1;
+    img[d + 7] = 2;
+    img[d + 8] = b'.';
+    w32(img, d + 12, 2);
+    w16(img, d + 16, 1012);
+    img[d + 18] = 2;
+    img[d + 19] = 2;
+    img[d + 20] = b'.';
+    img[d + 21] = b'.';
+    let mut opened = false;
+    let mut created = 0u32;
+    let mut wrote = 0usize;
+    let mut synced = false;
+    if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+        opened = true;
+        fs.set_time(1_700_000_000);
+        if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
+            created = ino;
+            wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
+            synced = fs.sync();
+        }
+    }
+    // Read it back through the read-only driver.
+    let mut read_ok = false;
+    {
+        let mio = ext2::MemIo { data: &img[..] };
+        if let Some(sb2) = ext2::parse_super(&mio) {
+            if let Some(ino) = ext2::lookup(&mio, &sb2, 2, b"w.txt") {
+                let mut body = [0u8; 32];
+                let n = ext2::read_file(&mio, &sb2, ino, &mut body).unwrap_or(0);
+                read_ok = n == 18 && &body[..18] == b"rustux writes ext2";
+            }
+        }
+    }
+    (opened, created, wrote, synced, read_ok)
+}
+
+/// Phase 2 (run-597): rmdir + truncate on the same image.
+/// Reads use a 1 KiB scratch so the boot stack stays small.
+/// Separate frame for the same reason as phase 1 (run-597c).
+#[inline(never)]
+fn ext2w_selftest_phase2(img: &mut [u8]) -> (bool, bool) {
+    let mut rmdir_ok = false;
+    let mut trunc_ok = false;
+    if let Some(mut fs) = ext2w::Ext2Fs::open(ext2w::MemIoMut { data: &mut *img }) {
+        fs.set_time(1_700_000_000);
+        if let Some(d) = fs.mkdir(2, b"d", 0o755) {
+            if let Some(f) = fs.create_file(d, b"i.txt", 0o644) {
+                fs.write_file(f, 0, b"inside");
+                let refused = fs.rmdir(2, b"d").is_none();
+                fs.unlink(d, b"i.txt");
+                rmdir_ok =
+                    refused && fs.rmdir(2, b"d").is_some() && fs.dir_lookup(2, b"d").is_none();
+            }
+        }
+        if let Some(t) = fs.create_file(2, b"t.bin", 0o644) {
+            let mut ok = fs.write_file(t, 0, &[b'A'; 2500]).unwrap_or(0) == 2500;
+            ok = ok && fs.truncate(t, 1500).is_some();
+            ok = ok && fs.truncate(t, 2500).is_some();
+            // Head still 'A', tail zeroed by the shrink.
+            let mut buf = [0u8; 1024];
+            let n = fs.read_file_cached(t, 0, &mut buf).unwrap_or(0);
+            ok = ok && n == 1024 && buf.iter().all(|&b| b == b'A');
+            let n = fs.read_file_cached(t, 1024, &mut buf[..476]).unwrap_or(0);
+            ok = ok && n == 476 && buf[..476].iter().all(|&b| b == b'A');
+            let n = fs.read_file_cached(t, 1500, &mut buf[..1000]).unwrap_or(0);
+            ok = ok && n == 1000 && buf[..1000].iter().all(|&b| b == 0);
+            // Sparse extend: the hole reads as zeros.
+            ok = ok && fs.truncate(t, 9000).is_some();
+            let mut off = 2500u64;
+            while off < 9000 && ok {
+                let take = (9000 - off).min(1024) as usize;
+                let n = fs.read_file_cached(t, off, &mut buf[..take]).unwrap_or(0);
+                ok = n == take && buf[..take].iter().all(|&b| b == 0);
+                off += take as u64;
+            }
+            ok = ok && fs.truncate(t, 0).is_some() && fs.sync();
+            trunc_ok = ok;
+        }
+    }
+    (rmdir_ok, trunc_ok)
 }
 
 /// Firmware-agnostic kernel main: each boot front end (UEFI `main`,
@@ -1919,6 +2062,16 @@ pub(crate) fn rustux_main(
         let ext_adv = ext2::hostile_selftest(e4);
         kprintln!(con, "rustux: ext4: hostile-image bounds selftest {ext_adv}");
         assert!(ext_adv);
+        // ext2 WRITE path (ext2w) self-test: phases run in their
+        // own frames so the ~32.3 KiB Ext2Fs values never inflate
+        // rustux_main's frame (run-597c boot-stack overflow).
+        // SAFETY: single-threaded boot self-test; nothing else
+        // touches EXT2W_IMG.
+        let img = unsafe { &mut *core::ptr::addr_of_mut!(EXT2W_IMG) };
+        let (w_open, w_ino, w_wrote, w_sync, w_read) = ext2w_selftest_phase1(img);
+        let (d_rmdir, d_trunc) = ext2w_selftest_phase2(img);
+        kprintln!(con, "rustux: ext2w: open {w_open} ino {w_ino} wrote {w_wrote} sync {w_sync} readback {w_read} rmdir {d_rmdir} truncate {d_trunc}");
+        assert!(w_open && w_ino >= 11 && w_wrote == 18 && w_sync && w_read && d_rmdir && d_trunc);
     }
     // Driver binding step 2: the primary-channel ATA disk, when the
     // machine has one (-drive if=ide). Pure PIO — the probe only
