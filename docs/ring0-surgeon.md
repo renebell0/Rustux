@@ -1,7 +1,7 @@
 # Ring 0 Surgeon — kernel self-recovery
 
-Status: **Phases A–C complete; Phase D deterministic cut complete
-as of run-647.** Phase A (run-607): fault-context capture,
+Status: **Phases A–D complete as of run-655** (deterministic cut
+run-647; patch-byte validation + host channel run-655). Phase A (run-607): fault-context capture,
 CrashRecord v2, counters at `/proc/sys/kernel/surgeon`. Phases B
 and C landed earlier than this doc's schedule (runs 88–90 plus the
 cross-site fuzz harness): the x86-64 length decoder
@@ -12,10 +12,17 @@ readiness on the channel (POLLIN iff a record is unread, deferred
 wake from the exception path), the explicit KILL deny verdict
 (action 0, overrides even an armed one-shot mode), and the real
 dumb policy daemon `/sbin/surgeond` (poll + CrashRecord v2 +
-`--action`/`--policy`/`--once`). What remains of Phase D is only
-the model/serial host-agent answering verdicts — deliberately not
-faked: it needs a host channel design and patch-byte validation
-before any model output touches `.text`. This doc references
+`--action`/`--policy`/`--once`). Run-655 closed the rest of Phase D without faking a model:
+externally proposed patch bytes are validated in kernel before
+they may touch `.text` (op-7 channel command, install-time +
+apply-time re-validation), `surgeond` proposes deterministic
+patch bytes itself (`--action patch-bytes`) and can forward each
+CrashRecord to a host agent over a serial/virtio-console transport
+(`--host /dev/hvc0`, verdict line back with timeout and local
+fallback). A quantized model remains a possible future verdict
+source behind the same validated channel — it is now safe to
+plug one in, because its bytes are untrusted input like any
+other proposer's. This doc references
 external work we are adapting the *idea* from, not the code.
 
 Inspired by **Ring -1 Kernel Surgeon**
@@ -165,12 +172,31 @@ needed at all.
   daemon's verdict is deny.
 - **D — the fun part:** a quantized model or serial host-agent
   daemon answering verdicts — the llm.asm end-state, Rustux-shaped.
-  Status: **deterministic cut complete (run-647)** — `surgeond`
-  is the dumb policy daemon the channel was designed for. The
-  model/serial variant remains open follow-up: same protocol, but
-  patch bytes from a model stay forbidden until validation
-  (length == decoded insn length, NOP/`xor`-idiom class only,
-  single site at the faulting rip) is implemented and gated.
+  Status: **complete (run-647 deterministic cut + run-655)**.
+  Patch-byte validation is implemented and gated: op 7 on
+  `/dev/surgeon` carries a proposal (expected insn bytes +
+  replacement bytes, strict 64-byte shape); the kernel refuses
+  (EINVAL, `patch_rejected` counter) anything that is not a
+  single site inside `.text`, a General-class skip-safe store
+  decoding exactly with no trailing bytes, and a replacement of
+  exactly the decoded length tiling completely with NOP /
+  xor-zeroing idioms only (`klib::x86dec::validate_patch_proposal`).
+  At fault time the live bytes are re-read and the whole proposal
+  re-validated before any write; refusal falls back to
+  `KILL_TASK` with `.text` untouched (`patch_external` counts
+  applied external patches). `surgeond --action patch-bytes`
+  proposes `xor eax,eax` + NOP sled deterministically;
+  `surgeond --host /dev/hvc0` (or `--host-fd N`) forwards each
+  CrashRecord v2 verbatim to a host agent and reads one verdict
+  line (`kill|skip|patch|patch-bytes <hex>`) within
+  `--host-timeout-ms` — timeout, EOF, malformed replies, and
+  kernel-refused proposals all fall back to the local `--action`
+  policy, so host silence or hostility never blocks recovery and
+  never widens the action space. The kernel still never blocks a
+  faulting task on userspace or the host: first fault kills, the
+  verdict installs a rule, the next fault at the site is
+  skipped/patched/killed. A model daemon is now just another
+  proposer behind this channel.
 
 Each phase is a normal rung: compiled-proof test, `make run` gate,
 scoped audit + cve.now sweep (the CVE class here is kernel

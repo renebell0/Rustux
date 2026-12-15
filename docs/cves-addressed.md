@@ -340,6 +340,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-20175 | AHCI command-header/PRDTL hardening — Command Header DW0 OR'd 1<<31 (a PRDT-DW3 bit) inst… |  |
 | CVE-2019-20175 | run-607 | N/A / closed by construction — counters leaf is 0444 aggregate counts only (no rip/regs/comm; full context stays root-only on /dev/surgeon 0600 with euid re-checks on read/write a… |
 | CVE-2019-20175 | run-647 | closed by construction — whitelist unchanged (plain non-frame-relative store, General class, no LOCK) gates every SKIP/PATCH verdict from any source; KILL rule is byte-exact and o… |
+| CVE-2019-20175 | run-655 | closed by construction — validation is a conjunction (any gate failure = EINVAL + patch_rejected, nothing installed, existing rule untouched; apply-time failure = KILL_TASK with .… |
 | CVE-2019-3901 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2019-5094 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
 | CVE-2019-5188 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
