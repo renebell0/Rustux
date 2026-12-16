@@ -276,6 +276,16 @@ struct Tss {
 #[repr(align(16))]
 struct DfStack(#[allow(dead_code)] [u8; 8192]);
 
+/// CPL3->CPL0 interrupt entry stack. 8192 bytes proved too small:
+/// the LAPIC timer firing on userland runs the whole tick machinery
+/// (scheduler, work-queue drain, network RX drain incl. TCP
+/// reassembly) on this stack, and the overflow descended into the bss
+/// statics below — the long-running "ring-index statics corruption"
+/// family (smp workq / uart / kbd / loopback casualties, boot wedges,
+/// garbage-register userland crashes). 64 KiB per cpu.
+#[repr(align(16))]
+struct IntrStack(#[allow(dead_code)] [u8; 65536]);
+
 /// The TSS plus the space ioperm needs: the I/O permission bitmap is
 /// addressed as an OFFSET from the TSS base, so it must sit in the
 /// same static to stay contiguous. A set bit denies its port at
@@ -327,8 +337,8 @@ pub fn load_iomap(src: *const u8) {
 // stack would corrupt the other cpu's in-flight frame.
 static mut DF_STACK: [DfStack; crate::smp::WORK_SLOTS] =
     [const { DfStack([0; 8192]) }; crate::smp::WORK_SLOTS];
-static mut INTR_STACK: [DfStack; crate::smp::WORK_SLOTS] =
-    [const { DfStack([0; 8192]) }; crate::smp::WORK_SLOTS];
+static mut INTR_STACK: [IntrStack; crate::smp::WORK_SLOTS] =
+    [const { IntrStack([0; 65536]) }; crate::smp::WORK_SLOTS];
 
 /// Selector of the LDT descriptor (GDT slots 12-13).
 pub const LDT_SEL: u16 = 12 << 3;
@@ -1138,8 +1148,10 @@ unsafe fn fill_tss(slot: usize) {
         core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(DF_STACK))[slot]) as u64 + 8192;
     // CPL3->CPL0 interrupt entries (e.g. the LAPIC timer firing
     // while user code runs) get a dedicated kernel stack.
-    (*tss)._rsp[0] =
-        core::ptr::addr_of_mut!((*core::ptr::addr_of_mut!(INTR_STACK))[slot]) as u64 + 8192;
+    (*tss)._rsp[0] = core::ptr::addr_of_mut!(
+        (*core::ptr::addr_of_mut!(INTR_STACK))[slot]
+    ) as u64
+        + core::mem::size_of::<IntrStack>() as u64;
     let (lo, hi) = tss_descriptor(tss as u64, core::mem::size_of::<TssBlock>() as u64 - 1);
     let g = &mut (*core::ptr::addr_of_mut!(GDT))[slot];
     g[3] = lo;
