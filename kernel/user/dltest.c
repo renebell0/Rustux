@@ -54,7 +54,12 @@ static int fails;
 
 #define MS(x) ((uint64_t)(x) * 1000000ULL)
 
-struct sched_attr {
+/* Local ABI copy, deliberately not named struct sched_attr:
+   newer glibc <sched.h> already defines that via
+   <linux/sched/types.h>, and redefining it is a hard error
+   there (fork CI boot failure). Layout is the fixed 48-byte
+   sched_setattr/getattr ABI this test exercises. */
+struct dl_sched_attr {
     uint32_t size, policy;
     uint64_t flags;
     int32_t  nice;
@@ -62,7 +67,7 @@ struct sched_attr {
     uint64_t runtime, deadline, period;
 };
 
-static void mk_attr(struct sched_attr *sa, uint32_t policy,
+static void mk_attr(struct dl_sched_attr *sa, uint32_t policy,
                     uint64_t flags, uint64_t rt, uint64_t dl,
                     uint64_t per)
 {
@@ -75,12 +80,12 @@ static void mk_attr(struct sched_attr *sa, uint32_t policy,
     sa->period = per;
 }
 
-static long set_attr(struct sched_attr *sa)
+static long set_attr(struct dl_sched_attr *sa)
 {
     return syscall(SYS_sched_setattr, 0, sa, sizeof *sa, 0);
 }
 
-static long get_attr(struct sched_attr *sa)
+static long get_attr(struct dl_sched_attr *sa)
 {
     memset(sa, 0, sizeof *sa);
     return syscall(SYS_sched_getattr, 0, sa, sizeof *sa, 0);
@@ -88,14 +93,14 @@ static long get_attr(struct sched_attr *sa)
 
 static int set_other(void)
 {
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     mk_attr(&sa, SCHED_OTHER, 0, 0, 0, 0);
     return set_attr(&sa) == 0;
 }
 
 static int set_dl(uint64_t rt, uint64_t dl, uint64_t per, uint64_t flags)
 {
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     mk_attr(&sa, SCHED_DEADLINE, flags, rt, dl, per);
     return set_attr(&sa);
 }
@@ -177,7 +182,7 @@ int pi_spinner_fn(void *x) {
 }
 int pi_donor_fn(void *x) {
     (void)x;
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     mk_attr(&sa, SCHED_DEADLINE, 0, MS(100), MS(500), MS(500));
     if (set_attr(&sa) != 0) {
         pi_donor_done = 1;
@@ -201,7 +206,7 @@ int main(void)
        installs its own handler. */
     signal(SIGXCPU, SIG_IGN);
     printf("dltest: SCHED_DEADLINE syscall checks\n");
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     int ncpu = ncpus();
     printf("dltest: online cpus=%d\n", ncpu);
 
@@ -340,7 +345,7 @@ int main(void)
     {
         unsigned char buf[56];
         memset(buf, 0, sizeof buf);
-        struct sched_attr *b = (struct sched_attr *)buf;
+        struct dl_sched_attr *b = (struct dl_sched_attr *)buf;
         b->size = 48;
         b->policy = SCHED_OTHER;
         buf[50] = 1;
@@ -457,7 +462,7 @@ int main(void)
     pid_t fc = fork();
     if (fc == 0) {
         // Child: must be OTHER with no flags.
-        struct sched_attr csa;
+        struct dl_sched_attr csa;
         if (get_attr(&csa) != 0 || csa.policy != SCHED_OTHER
             || csa.flags != 0)
             _exit(1);
