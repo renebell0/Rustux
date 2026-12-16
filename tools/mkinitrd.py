@@ -169,12 +169,17 @@ def load_gz(path, cap=None):
         cap = MAX_FILE_SIZE
     try:
         with gzip.open(path, "rb") as f:
-            data = f.read(cap + 1)
+            data = bytearray()
+            while len(data) <= cap:
+                chunk = f.read(min(64 * 1024, cap + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
     except (OSError, EOFError, zlib.error) as e:
         _fail("cannot decompress %s: %s" % (path, e))
     if len(data) > cap:
         _fail("%s: decompressed size exceeds cap %d" % (path, cap))
-    return data
+    return bytes(data)
 
 
 def entry(name, data, ino, mode=0o100644):

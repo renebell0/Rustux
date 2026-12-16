@@ -164,6 +164,17 @@ class BuilderTest(unittest.TestCase):
             # the size pre-check, not after a 4 GiB read.
         self.assertRejects(big, "big")
 
+    def test_archive_size_cap_includes_manifest_and_trailer(self):
+        archive = self.build(self.a, "payload")
+        old = mk.MAX_ARCHIVE_SIZE
+        try:
+            mk.MAX_ARCHIVE_SIZE = len(archive)
+            self.assertEqual(self.build(self.a, "payload"), archive)
+            mk.MAX_ARCHIVE_SIZE = len(archive) - 1
+            self.assertRejects(self.a, "payload")
+        finally:
+            mk.MAX_ARCHIVE_SIZE = old
+
     def test_gzip_bomb_capped(self):
         bomb = os.path.join(self.tmp, "bomb.gz")
         with gzip.open(bomb, "wb") as f:
