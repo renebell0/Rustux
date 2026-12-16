@@ -8267,11 +8267,16 @@ fn mm_share(pml4: u64) -> bool {
     false
 }
 
-/// Is `pml4` a shared mm? (peek — used where the decrement must
-/// happen after a fallible allocation.)
+/// Is `pml4` a shared mm — more than one live user? (peek — used
+/// where the decrement must happen after a fallible allocation.)
+/// The entry outlives the last sharer (count 1 = the owner alone,
+/// freed at its reap), so existence alone is not sharing: after
+/// CLONE_VM threads exit, the owner is singly owned again and
+/// e.g. shared-anon mmap must stop answering ENODEV (dltest's
+/// throttle counters after its PI threads, run-653).
 fn mm_is_shared(pml4: u64) -> bool {
     let t = unsafe { &*core::ptr::addr_of!(MM_REFS) };
-    t.iter().any(|e| e.0 == pml4)
+    t.iter().any(|e| e.0 == pml4 && e.1 > 1)
 }
 
 /// One user of `pml4` is gone. True when the caller must free the
