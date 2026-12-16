@@ -154,7 +154,12 @@ impl<'a> Out<'a> {
     /// (the C literal-run copy and `string_escape_mem` accounting).
     pub fn put_counted(&mut self, s: &[u8]) {
         let n = s.len().min(self.remaining());
-        self.buf[self.pos..self.pos + n].copy_from_slice(&s[..n]);
+        // pos advances past the end by design (printf counting
+        // semantics) — once it does, even the empty slice
+        // buf[pos..pos] is out of range, so gate on n outright.
+        if n != 0 {
+            self.buf[self.pos..self.pos + n].copy_from_slice(&s[..n]);
+        }
         self.pos += s.len();
     }
     /// C `move_right(buf, end, len, spaces)` with `buf` at `start`.
