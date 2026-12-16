@@ -34,6 +34,7 @@ pub mod maple_tree;
 pub mod math;
 pub mod mig;
 pub mod percpu_counter;
+pub mod pi_chain;
 pub mod prb;
 pub mod rbtree;
 pub mod rcu;

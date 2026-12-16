@@ -1,8 +1,14 @@
-// dltest — SCHED_DEADLINE math at the syscall boundary (run-599):
-// sched_setattr/getattr round-trip, __checkparam_dl validation,
-// admission control (EBUSY), fork EAGAIN / reset-on-fork,
-// CAP_SYS_NICE EPERM, affinity-span EPERM, legacy setscheduler
-// rules. The task ends in SCHED_OTHER with no reservation held.
+// dltest — SCHED_DEADLINE at the syscall boundary (run-599) and
+// live in the scheduler (sched-deadline-live): sched_setattr/
+// getattr round-trip, __checkparam_dl validation, admission
+// control (EBUSY), fork EAGAIN / reset-on-fork, CAP_SYS_NICE
+// EPERM, affinity-span EPERM, legacy setscheduler rules, then
+// the live class: EDF completion order, throttle vs an OTHER
+// spinner, constrained-wakeup throttle, DL_OVERRUN SIGXCPU and
+// sched_yield-to-next-period. Synchronization is by pipes and
+// shared counters, never fixed sleeps alone: every timed window
+// is a ratio/set assertion with wide margins (TCG load varies).
+// The task ends in SCHED_OTHER with no reservation held.
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +17,11 @@
 #include <errno.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sched.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -43,7 +54,12 @@ static int fails;
 
 #define MS(x) ((uint64_t)(x) * 1000000ULL)
 
-struct sched_attr {
+/* Local ABI copy, deliberately not named struct sched_attr:
+   newer glibc <sched.h> already defines that via
+   <linux/sched/types.h>, and redefining it is a hard error
+   there (fork CI boot failure). Layout is the fixed 48-byte
+   sched_setattr/getattr ABI this test exercises. */
+struct dl_sched_attr {
     uint32_t size, policy;
     uint64_t flags;
     int32_t  nice;
@@ -51,7 +67,7 @@ struct sched_attr {
     uint64_t runtime, deadline, period;
 };
 
-static void mk_attr(struct sched_attr *sa, uint32_t policy,
+static void mk_attr(struct dl_sched_attr *sa, uint32_t policy,
                     uint64_t flags, uint64_t rt, uint64_t dl,
                     uint64_t per)
 {
@@ -64,12 +80,12 @@ static void mk_attr(struct sched_attr *sa, uint32_t policy,
     sa->period = per;
 }
 
-static long set_attr(struct sched_attr *sa)
+static long set_attr(struct dl_sched_attr *sa)
 {
     return syscall(SYS_sched_setattr, 0, sa, sizeof *sa, 0);
 }
 
-static long get_attr(struct sched_attr *sa)
+static long get_attr(struct dl_sched_attr *sa)
 {
     memset(sa, 0, sizeof *sa);
     return syscall(SYS_sched_getattr, 0, sa, sizeof *sa, 0);
@@ -77,14 +93,14 @@ static long get_attr(struct sched_attr *sa)
 
 static int set_other(void)
 {
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     mk_attr(&sa, SCHED_OTHER, 0, 0, 0, 0);
     return set_attr(&sa) == 0;
 }
 
 static int set_dl(uint64_t rt, uint64_t dl, uint64_t per, uint64_t flags)
 {
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     mk_attr(&sa, SCHED_DEADLINE, flags, rt, dl, per);
     return set_attr(&sa);
 }
@@ -99,10 +115,98 @@ static int ncpus(void)
     return __builtin_popcountl(mask);
 }
 
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static uint64_t cpu_ms(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000
+        + (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000;
+}
+
+static void sleep_ms(int ms)
+{
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+}
+
+static volatile sig_atomic_t xcpu_seen;
+static void on_xcpu(int sig) { (void)sig; xcpu_seen = 1; }
+
+/* PI boosting section (run-653) threads. Thread exits use
+   syscall(60): glibc _exit is exit_group(231) and zaps the
+   whole thread group (dltest died silently at pi_stop).
+   Owner + spinners pin
+   to cpu0; the donor keeps the full mask (DL admission rule),
+   admits 50/100/100, then blocks in LOCK_PI on pi_word. */
+volatile unsigned int pi_word;
+volatile uint64_t pi_owner_ctr, pi_spin_ctr;
+volatile int pi_locked, pi_release, pi_stop;
+volatile int pi_donor_done, pi_donor_ok;
+volatile int pi_owner_done, pi_spin_done;
+static void pi_pin_cpu0(void) {
+    unsigned long m = 1;
+    syscall(SYS_sched_setaffinity, 0, sizeof m, &m);
+}
+int pi_owner_fn(void *x) {
+    (void)x;
+    pi_pin_cpu0();
+    if (syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0) != 0)
+        syscall(60, 1);
+    pi_locked = 1;
+    while (!pi_release) {
+        pi_owner_ctr++;
+        if ((pi_owner_ctr & 0xffff) == 0)
+            syscall(24); /* sched_yield: never monopolize cpu0 */
+    }
+    syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
+    pi_owner_done = 1;
+    syscall(60, 0);
+}
+int pi_spinner_fn(void *x) {
+    (void)x;
+    pi_pin_cpu0();
+    while (!pi_stop) {
+        pi_spin_ctr++;
+        if ((pi_spin_ctr & 0xffff) == 0)
+            syscall(24); /* sched_yield */
+    }
+    __sync_fetch_and_add(&pi_spin_done, 1);
+    syscall(60, 0);
+}
+int pi_donor_fn(void *x) {
+    (void)x;
+    struct dl_sched_attr sa;
+    mk_attr(&sa, SCHED_DEADLINE, 0, MS(100), MS(500), MS(500));
+    if (set_attr(&sa) != 0) {
+        pi_donor_done = 1;
+        syscall(60, 1);
+    }
+    long r = syscall(202, (void *)&pi_word, 6, 0, 0, 0, 0);
+    pi_donor_ok = (r == 0
+        && (pi_word & 0x3fffffffu) == (unsigned)syscall(186));
+    if (r == 0)
+        syscall(202, (void *)&pi_word, 7, 0, 0, 0, 0);
+    set_other();
+    pi_donor_done = 1;
+    syscall(60, 0);
+}
+
 int main(void)
 {
+    /* A DL task crossing a tick with a small runtime throttles;
+       with DL_OVERRUN that also pends SIGXCPU. The parent must
+       never die from a probe's overrun — the overrun child below
+       installs its own handler. */
+    signal(SIGXCPU, SIG_IGN);
     printf("dltest: SCHED_DEADLINE syscall checks\n");
-    struct sched_attr sa;
+    struct dl_sched_attr sa;
     int ncpu = ncpus();
     printf("dltest: online cpus=%d\n", ncpu);
 
@@ -154,6 +258,76 @@ int main(void)
         check(set_dl(bad[i].rt, bad[i].dl, bad[i].per, 0) < 0
               && errno == EINVAL, bad[i].msg);
     }
+
+    // ---- PI boosting (run-653): a DL donor blocked on a PI
+    // futex lends its deadline to the OTHER owner, which then
+    // outranks OTHER spinners pinned to the same cpu. Share
+    // assertion with wide margins: owner+2 spinners on cpu0,
+    // owner share ~1/3 unboosted, dominant once boosted.
+    // Threads (shared mm) because the PI key is (mm, va).
+    {
+        extern int pi_owner_fn(void *), pi_spinner_fn(void *);
+        extern int pi_donor_fn(void *);
+        extern volatile unsigned int pi_word;
+        extern volatile uint64_t pi_owner_ctr, pi_spin_ctr;
+        extern volatile int pi_locked, pi_release, pi_stop;
+        extern volatile int pi_donor_done, pi_donor_ok;
+        extern volatile int pi_owner_done, pi_spin_done;
+        static char ostk[16384] __attribute__((aligned(16)));
+        static char sstk1[16384] __attribute__((aligned(16)));
+        static char sstk2[16384] __attribute__((aligned(16)));
+        static char dstk[16384] __attribute__((aligned(16)));
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        pi_word = 0; pi_owner_ctr = 0; pi_spin_ctr = 0;
+        pi_locked = 0; pi_release = 0; pi_stop = 0;
+        pi_donor_done = 0; pi_donor_ok = 0;
+        pi_owner_done = 0; pi_spin_done = 0;
+        long ot = clone(pi_owner_fn, ostk + sizeof(ostk),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        long s1 = clone(pi_spinner_fn, sstk1 + sizeof(sstk1),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        long s2 = clone(pi_spinner_fn, sstk2 + sizeof(sstk2),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        check(ot > 0 && s1 > 0 && s2 > 0, "PI boost threads cloned");
+        for (int i = 0; i < 200 && !pi_locked; i++) sleep_ms(10);
+        check(pi_locked, "PI owner holds the futex");
+        sleep_ms(200);
+        uint64_t o0 = pi_owner_ctr, p0 = pi_spin_ctr;
+        /* 1200ms windows (diag3): 600ms quantized the share
+           to 0/.33/.5/1 under TCG tick dilation and flaked
+           both ways; doubling averages several quanta in
+           TCG and is still short under KVM. */
+        sleep_ms(1200);
+        uint64_t o1 = pi_owner_ctr, p1 = pi_spin_ctr;
+        double share1 = (o1 > o0 && (o1 - o0) + (p1 - p0) > 0)
+            ? (double)(o1 - o0) / (double)((o1 - o0) + (p1 - p0))
+            : 0;
+        long dt = clone(pi_donor_fn, dstk + sizeof(dstk),
+                        0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
+        check(dt > 0, "PI donor thread cloned");
+        sleep_ms(800); /* donor admits + blocks on the futex */
+        uint64_t o2 = pi_owner_ctr, p2 = pi_spin_ctr;
+        sleep_ms(1200);
+        uint64_t o3 = pi_owner_ctr, p3 = pi_spin_ctr;
+        double share2 = (o3 > o2 && (o3 - o2) + (p3 - p2) > 0)
+            ? (double)(o3 - o2) / (double)((o3 - o2) + (p3 - p2))
+            : 0;
+        printf("dltest: PI boost owner share %.2f -> %.2f\n",
+               share1, share2);
+        check(share2 > 0.55 && share2 > share1 + 0.2,
+              "DL donor boosts PI owner over OTHER");
+        pi_stop = 1;    /* spinners out before handoff */
+        pi_release = 1;
+        for (int i = 0; i < 300 && !pi_donor_done; i++) sleep_ms(10);
+        check(pi_donor_done && pi_donor_ok && pi_word == 0,
+              "donor acquired at handoff, word clear");
+        for (int i = 0; i < 500
+             && !(pi_owner_done && pi_spin_done >= 2); i++)
+            sleep_ms(10);
+        check(pi_owner_done && pi_spin_done >= 2,
+              "PI threads exited before return");
+    }
+
     check(get_attr(&sa) == 0 && sa.policy == SCHED_OTHER,
           "policy still OTHER after rejects");
     // DL flags outside the mask EINVAL; priority must be 0.
@@ -171,7 +345,7 @@ int main(void)
     {
         unsigned char buf[56];
         memset(buf, 0, sizeof buf);
-        struct sched_attr *b = (struct sched_attr *)buf;
+        struct dl_sched_attr *b = (struct dl_sched_attr *)buf;
         b->size = 48;
         b->policy = SCHED_OTHER;
         buf[50] = 1;
@@ -288,7 +462,7 @@ int main(void)
     pid_t fc = fork();
     if (fc == 0) {
         // Child: must be OTHER with no flags.
-        struct sched_attr csa;
+        struct dl_sched_attr csa;
         if (get_attr(&csa) != 0 || csa.policy != SCHED_OTHER
             || csa.flags != 0)
             _exit(1);
@@ -332,6 +506,205 @@ int main(void)
     } else {
         printf("dltest: affinity-span test skipped (1 cpu)\n");
     }
+
+
+    // ---- live class: EDF completion order ----
+    // ncpu+2 children, equal CPU need, implicit deadlines
+    // 3000,6000,...ms (runtime 80ms each). Periods are scaled
+    // x10 vs the work so the staggered fork/admit/gate wait
+    // (seconds of guest time under TCG) cannot trip the CBS
+    // constrained-wakeup throttle on the short-deadline
+    // children — with 300ms periods the earliest children
+    // woke throttled and a latest-deadline child finished
+    // first (order 3 0 2 4 1 5, diag3). Released together
+    // from a gate pipe, the ncpu earliest-deadline children
+    // must be the first ncpu to finish: on every cpu the EDF
+    // pick runs an earliest-deadline task, so a
+    // latest-deadline child cannot complete before an
+    // earliest one has had its CPU.
+    {
+        int n = ncpu + 2;
+        if (n > 8) n = 8;
+        int ready[2], gate[2], done[2];
+        check(pipe(ready) == 0 && pipe(gate) == 0 && pipe(done) == 0,
+              "EDF pipes minted");
+        for (int i = 0; i < n; i++) {
+            pid_t c = fork();
+            if (c == 0) {
+                close(ready[0]); close(gate[1]); close(done[0]);
+                uint64_t per = MS(3000) * (uint64_t)(i + 1);
+                if (set_dl(MS(80), per, per, 0) != 0) _exit(3);
+                char b = 'R';
+                if (write(ready[1], &b, 1) != 1) _exit(3);
+                char g;
+                if (read(gate[0], &g, 1) < 0) _exit(3);
+                uint64_t start = cpu_ms();
+                volatile uint64_t sink = 0;
+                while (cpu_ms() - start < 40)
+                    for (int k = 0; k < 20000; k++) sink += k;
+                (void)sink;
+                b = (char)('0' + i);
+                if (write(done[1], &b, 1) != 1) _exit(3);
+                _exit(0);
+            }
+        }
+        close(ready[1]); close(gate[0]); close(done[1]);
+        int got = 0;
+        char b;
+        while (got < n && read(ready[0], &b, 1) == 1) got++;
+        check(got == n, "EDF children admitted and ready");
+        close(gate[1]); /* release all at once */
+        int order[8], nord = 0;
+        while (nord < n && read(done[0], &b, 1) == 1)
+            order[nord++] = b - '0';
+        while (waitpid(-1, NULL, 0) > 0) { }
+        int first_ok = nord == n, last_ok = nord == n;
+        for (int i = 0; i < ncpu && i < nord; i++)
+            if (order[i] >= ncpu) first_ok = 0;
+        for (int i = ncpu; i < nord; i++)
+            if (order[i] < ncpu) last_ok = 0;
+        printf("dltest: EDF order:");
+        for (int i = 0; i < nord; i++) printf(" %d", order[i]);
+        printf(" (ncpu=%d)\n", ncpu);
+        check(first_ok, "EDF earliest deadlines finish first");
+        check(last_ok, "EDF latest deadlines finish last");
+        close(ready[0]); close(done[0]);
+    }
+
+    // ---- live class: throttle bounds CPU share ----
+    // A 10ms/200ms DL spinner (5% bandwidth) increments a
+    // shared counter over a wall window; its rate must be
+    // under a quarter of a calibrated OTHER rate measured
+    // immediately before under the same suite load (the
+    // parent spins 300ms of monotonic time counting), and
+    // nonzero (replenishment works). A counter race against
+    // a concurrent OTHER spinner measured suite contention,
+    // not CBS (gate ratios 2.48/0.68/0.70/0, same kernel);
+    // wait4 rusage of a SIGKILLed spinner reads 0 here.
+    {
+        volatile uint64_t *ctr = mmap(NULL, 4096,
+            PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        check(ctr != MAP_FAILED, "throttle counters mapped");
+        if (ctr != MAP_FAILED) {
+            uint64_t ref = 0;
+            uint64_t r0 = mono_ms();
+            // mono_ms() is a syscall: check it every 100k
+            // increments or the calibration measures syscall
+            // rate, not increment rate (gate-caught).
+            while (mono_ms() - r0 < 300) {
+                for (int i = 0; i < 100000; i++) ref++;
+            }
+            uint64_t ref_ms = mono_ms() - r0;
+            ctr[0] = 0;
+            pid_t dl = fork();
+            if (dl == 0) {
+                if (set_dl(MS(10), MS(200), MS(200), 0) != 0) _exit(3);
+                for (;;) ctr[0]++;
+            }
+            sleep_ms(500);
+            uint64_t d0 = ctr[0];
+            uint64_t w0 = mono_ms();
+            sleep_ms(2000);
+            // Suite load can starve the child (or its admission
+            // syscall) for a whole window: extend while the
+            // counter has not moved, up to ~9s total.
+            while (ctr[0] == d0 && mono_ms() - w0 < 9000)
+                sleep_ms(1000);
+            uint64_t wall = mono_ms() - w0;
+            uint64_t dd = ctr[0] - d0;
+            kill(dl, SIGKILL);
+            while (waitpid(-1, NULL, 0) > 0) { }
+            printf("dltest: throttle window dl=%llu wall=%llums ref=%llu/%llums\n",
+                   (unsigned long long)dd,
+                   (unsigned long long)wall,
+                   (unsigned long long)ref,
+                   (unsigned long long)ref_ms);
+            check(dd > 0, "throttled DL still replenishes");
+            // dd/wall < (ref/ref_ms)/4, cross-multiplied.
+            check(ref > 0 && wall > 0 &&
+                  dd * ref_ms * 4 < ref * wall,
+                  "DL rate throttled under quarter OTHER rate");
+            munmap((void *)ctr, 4096);
+        }
+    }
+
+    // ---- live class: constrained wakeup throttle ----
+    // 20/50/500: the child sleeps 200ms, waking after its
+    // deadline but before the next period, so activation
+    // throttles it until ~500ms from admission. The done byte
+    // must arrive well after the 200ms sleep ends.
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "constrained pipe minted");
+        pid_t c = fork();
+        if (c == 0) {
+            close(pfd[0]);
+            if (set_dl(MS(20), MS(50), MS(500), 0) != 0) _exit(3);
+            // Child-side timestamps: the parent can be starved
+            // by the suite and read both bytes late, which
+            // would fake a short delay (gate-caught: 10ms).
+            uint64_t t = mono_ms();
+            if (write(pfd[1], &t, sizeof t) != (ssize_t)sizeof t)
+                _exit(3);
+            sleep_ms(200);
+            t = mono_ms();
+            if (write(pfd[1], &t, sizeof t) != (ssize_t)sizeof t)
+                _exit(3);
+            _exit(0);
+        }
+        close(pfd[1]);
+        uint64_t t0 = 0, t1 = 0;
+        if (read(pfd[0], &t0, sizeof t0) != (ssize_t)sizeof t0) t0 = 0;
+        if (read(pfd[0], &t1, sizeof t1) != (ssize_t)sizeof t1) t1 = 0;
+        close(pfd[0]);
+        while (waitpid(-1, NULL, 0) > 0) { }
+        printf("dltest: constrained wakeup delay %llums\n",
+               (unsigned long long)(t1 - t0));
+        check(t0 != 0 && t1 - t0 >= 350,
+              "constrained wakeup throttled to period");
+    }
+
+    // ---- live class: DL_OVERRUN delivers SIGXCPU ----
+    {
+        int pfd[2];
+        check(pipe(pfd) == 0, "overrun pipe minted");
+        pid_t c = fork();
+        if (c == 0) {
+            close(pfd[0]);
+            signal(SIGXCPU, on_xcpu);
+            if (set_dl(MS(20), MS(100), MS(100),
+                       SCHED_FLAG_DL_OVERRUN) != 0)
+                _exit(3);
+            uint64_t end = mono_ms() + 3000;
+            volatile uint64_t sink = 0;
+            while (!xcpu_seen && mono_ms() < end)
+                for (int k = 0; k < 20000; k++) sink += k;
+            (void)sink;
+            char b = xcpu_seen ? 'X' : 'N';
+            if (write(pfd[1], &b, 1) != 1) _exit(3);
+            _exit(0);
+        }
+        close(pfd[1]);
+        char b = 0;
+        int ok = read(pfd[0], &b, 1) == 1 && b == 'X';
+        close(pfd[0]);
+        while (waitpid(-1, NULL, 0) > 0) { }
+        check(ok, "DL_OVERRUN SIGXCPU delivered");
+    }
+
+    // ---- live class: sched_yield goes to the next period ----
+    // 50/100/500: yield right after admission must not return
+    // until the next period (~400ms later), not immediately.
+    check(set_dl(MS(50), MS(100), MS(500), 0) == 0,
+          "DL set for yield test");
+    {
+        uint64_t t0 = mono_ms();
+        syscall(24); /* sched_yield */
+        uint64_t el = mono_ms() - t0;
+        printf("dltest: yield delay %llums\n", (unsigned long long)el);
+        check(el >= 200 && el < 5000, "sched_yield to next period");
+    }
+    check(set_other(), "leave DL after yield test");
 
     check(get_attr(&sa) == 0 && sa.policy == SCHED_OTHER,
           "final policy OTHER, ledger clean");

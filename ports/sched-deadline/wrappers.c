@@ -180,6 +180,8 @@ static void op_wake(int slot)
 {
 	if (!W.present[slot] || W.ents[slot].throttled)
 		return;
+	if (dl_constrained_throttle(&W.ents[slot], W.now))
+		return;
 	dl_update_entity(&W.ents[slot], W.now);
 }
 
@@ -187,7 +189,7 @@ static void op_timer(int slot)
 {
 	if (!W.present[slot] || !W.ents[slot].throttled)
 		return;
-	dl_replenish_entity(&W.ents[slot], W.now);
+	dl_replenish_forward(&W.ents[slot], W.now);
 }
 
 static void op_pick(void)

@@ -7,6 +7,7 @@ by hand; append to the matrix and regenerate.
 
 **927 unique CVEs recorded.**
 **925 unique CVEs recorded.**
+**928 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1009,7 +1010,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-138922 | run-576 | fixed-in-Rustux by construction — export writes into a caller-sized statesize blob with bounds-checked indexing (panic, not overflow); HMAC long keys hashed per spec (k131 case, d… |
 | CVE-2026-139011 | run-587 | fixed in-tree — best-effort GHC.HR reset + BOHC handoff (OOS, wait BOS clear) before programming ports; CAP.SSS sets PxCMD.SUD + bounded link-up wait; DISK_SECTORS u64 + saturatin… |
 | CVE-2026-139201 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
-| CVE-2026-139201 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
+| CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-139218 | ports-timer-wheel | wheel algorithm CVE-free per cve-now; shutdown-blocks-rearm + function==NULL-discard contracts preserved verbatim and selftested; digest corpus 664/664 exact |
 | CVE-2026-139240 | run-529 | fixed in-tree — ProcEnt::Kmsg + FdKind::Kmsg; kmsg_syslog_read extracted verbatim from sys_syslog's READ/READ_ALL/READ_CLEAR arm so /proc/kmsg and syslog(2) share syslog_seq posit… |
 | CVE-2026-139273 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
@@ -1026,10 +1027,14 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-142843 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-142897 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2026-142897 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
 | CVE-2026-142947 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
@@ -1055,6 +1060,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143196 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
+| CVE-2026-143202 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
@@ -1067,6 +1073,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143262 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-143276 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
@@ -1087,8 +1096,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-143493 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
 | CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
-| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
-| CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-143532 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1126,6 +1134,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23371 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-23371 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-23371 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-23374 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2026-23394 | unix conn teardown order: unix_wake BEFORE the conn take() in unix_sock_close (a dead-slo… |  |
 | CVE-2026-23415 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
@@ -1244,6 +1258,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52923 | SysV message queues (msgget 68 / msgsnd 69 / msgrcv 70 / msgctl 71): gen<<16\ | ), E2BIG consumes like Linux, MSG_NOERROR truncates, ENOMSG NOWAIT, buffer range_ok_w'd up-front. msgctl — IPC_STAT writes msqid_ds fields into range_ok_w'd buf, IPC_SET accepts m… |
 | CVE-2026-52923 | SysV semaphores (semget 64 / semop 65 / semctl 66 / semtimedop 220): (gen<<16)\ | semop seq-wraparound OOB (CVE-2026-58098 — n/a: waiters die EIDRM before slot reuse); SysV id truncation (CVE-2026-52923 — gen-bounded slots, still n/a); blocked-waiter staged-buf… |
 | CVE-2026-52923 | run-402 | fixed in-tree — `sem_id_resolve_ns(a.semid, ns)` + `sem_undo_all(cpid, cipci)` in `exit_bookkeeping_body` before `release_ipc` & `wait4` wake; `ipcns_purge(i)` reclaiming `SHMSEGS… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-52928 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-52928 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2026-52928 | unix-seqpacket + recvmmsg rung: SOCK_SEQPACKET (5) for AF_UNIX — socketpair + bind/listen… |  |
@@ -1352,6 +1368,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64542 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-64560 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2026-64560 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… |  |
+| CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-66484 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… |  |
 | CVE-2026-68120 | ipv6/ndp/icmpv6 | no direct CVEs; frag-header CVEs reinforce the no-extension-headers/no-fragments design; hop==255 + solicited-dst + target==us enforced; pseudo-header csum validated (neg-zero res… |
 | CVE-2026-68124 | terminal ABI: ioctl(16) dispatch — TCGETS/TCSETS-family on the console pair, TIOCGWINSZ r… | every ioctl arg extent is range_ok(_w)-gated with the exact struct size BEFORE any copy (36/8/4B) — the run-68 translate bound already confines arg to the user window; termios is… |
@@ -1505,6 +1523,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89560 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
 | CVE-2026-89560 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
 | CVE-2026-89560 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
+| CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-89595 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2026-89595 | inotify: init/init1/add_watch/rm_watch + path-keyed watch table, dir vs self event routin… |  |
 | CVE-2026-89596 | `pci` | **n/a to mechanism** — our CF8/CFC access has no save/restore arrays; reminder: all config ops must stay IRQ-safe (they are — port I/O only) |
@@ -1694,6 +1714,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99170 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-99186 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2026-99201 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |

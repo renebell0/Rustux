@@ -551,6 +551,14 @@ enum WaitOn {
     /// matches the sleeper's pml4 so same-VA waits in different
     /// address spaces stay distinct.
     Futex(u64),
+    /// futex(FUTEX_LOCK_PI) blocked on the PI futex word at this
+    /// VA (run-653); `wait_ptr` records the owner pid the waiter
+    /// attached to (rewritten at unlock handoff), so the
+    /// wait-for graph and the DL boost chain need no pi_state
+    /// table and never re-read the untrusted user word. Plain
+    /// FUTEX_WAKE does not wake these — only FUTEX_UNLOCK_PI
+    /// handoff, timeout, or a signal (Linux's separate queues).
+    FutexPi(u64),
     /// futex_waitv(): multi-wait — `wait_ptr` is the sleeper's own
     /// futex_waitv array (24B entries, uaddr at +8), `wait_len`
     /// the count. futex_wake scans it under the sleeper's pml4
@@ -1950,6 +1958,7 @@ fn wait_stop_resumable(w: &WaitOn) -> bool {
             | WaitOn::Poll
             | WaitOn::Pselect
             | WaitOn::Futex(_)
+            | WaitOn::FutexPi(_)
             | WaitOn::MsgRcv(_)
             | WaitOn::MsgSnd(_)
     )
@@ -3521,7 +3530,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             // foreign same-nr apply (untimed futex shares nr 202
             // with the timed kind) must not consume its deadline.
             match t.wait_on {
-                WaitOn::Timer | WaitOn::Futex(_) => {
+                WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexPi(_) => {
                     t.restart_at = t.wait_deadline;
                     t.restart_rt = t.wait_rt;
                     t.restart_knr = t.ctx.rax;
@@ -4248,16 +4257,42 @@ pub struct Task {
     /// parameters (period 0 stored as dl_deadline, the implicit
     /// case); dl_bw is the admitted bandwidth in 2^20 units and the
     /// task's share of the DL_TOTAL_BW ledger, released on exit.
-    /// The live CBS state (absolute deadline, runtime left) is NOT
-    /// stored: the pick order is still round-robin, so this rung
-    /// lands the math + admission + ABI state and a follow-up rung
-    /// wires the live state into the EDF pick.
+    /// Live CBS state (sched-deadline-live): dl_admitted marks a
+    /// task that passed admission (a fork/clone/NT child may carry
+    /// the policy + params with no reservation — it is NOT in the
+    /// EDF class until it re-admits itself). dl_abs_deadline is
+    /// the scheduling deadline and dl_runtime_left the remaining
+    /// runtime, both on the tick clock in ns (0 abs = not yet
+    /// activated; CBS assigns on first service). dl_throttled
+    /// excludes the task from every pick path until
+    /// dl_replenish_at (the dl_next_period instant).
+    /// dl_blocked_seen records that the task was observed Blocked,
+    /// so the CBS wakeup rules run once when it is Runnable again
+    /// (the ~70 wake sites set state directly; service is lazy).
     sched_policy: u32,
     sched_flags: u64,
     dl_runtime: u64,
     dl_deadline: u64,
     dl_period: u64,
     dl_bw: u64,
+    dl_admitted: bool,
+    dl_abs_deadline: u64,
+    dl_runtime_left: i64,
+    dl_throttled: bool,
+    dl_replenish_at: u64,
+    dl_blocked_seen: bool,
+    /// Parked by DL yield waiting for replenishment: service
+    /// wakes it when the replenishment fires (a Blocked task
+    /// is otherwise only woken by its wait channel).
+    dl_parked: bool,
+    /// Last dl_service stamp (ns) for elapsed-time accounting:
+    /// service charges a current DL task the interval since the
+    /// previous stamp. Tick-only charging is not enough — a tick
+    /// that loses the BKL neither charges nor preempts, so a
+    /// spinner could run uncharged through contended ticks
+    /// (gate-caught: dltest throttle/overrun). Service runs on
+    /// every pick and tick-service under the BKL, on any cpu.
+    dl_last_ns: u64,
     /// [lo, hi) address ranges user pointers may legally reference,
     /// with access bits (RNG_R=1 / RNG_W=2). The syscall layer's
     /// user-pointer gate walks exactly this table — PROT_NONE entries
@@ -4504,6 +4539,14 @@ pub struct Task {
     /// CLONE_CHILD_CLEARTID address in this task's address space —
     /// zeroed at exit with a futex wake on it (pthread_join's wait).
     clear_ctid: u64,
+    /// Registered robust-futex list head VA (run-658;
+    /// set_robust_list, 0 = none). Per-task like Linux:
+    /// children start empty (glibc re-registers per thread),
+    /// exec drops it with the old mm, exit walks it
+    /// (exit_robust_list) before the mm is reaped.
+    robust_list: u64,
+    /// The registered head is the 12-byte compat shape.
+    robust_compat: bool,
     /// Process-group id (pid of the group's leader). Fork/clone
     /// inherit; setpgid moves a task within its own session.
     pgid: u64,
@@ -8483,6 +8526,316 @@ static mut TASKS: [Option<Task>; MAX_TASKS] = [const { None }; MAX_TASKS];
 /// BKL like the other global ledgers; AtomicU64 so the exit path
 /// can release without taking the task table lock.
 static DL_TOTAL_BW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// SCHED_DEADLINE live class (sched-deadline-live): EDF pick +
+/// CBS throttle/replenishment over the run-599 admission state.
+/// The rq clock is the 100 Hz tick in ns — the same granularity
+/// every other deadline in this kernel uses, so a runtime below
+/// one tick is charged a whole tick (documented divergence from
+/// upstream's hrtimer precision; admission math is unaffected).
+/// Class order: an eligible (admitted, unthrottled) DL task
+/// affine to this cpu outranks every normal-class task — there
+/// are no RT FIFO/RR classes to sit between them (setscheduler
+/// FIFO/RR EINVAL, run-599), so DL > OTHER/BATCH/IDLE is the
+/// whole order. PI boosting landed in run-653 (PI futex +
+/// donor-deadline lending in dl_pick_edf). GRUB reclaim accounting and
+/// dl_server deferral are likewise follow-ups; RECLAIM is
+/// accepted at the ABI but accounting stays plain CBS.
+const DL_TICK_NS: u64 = 10_000_000;
+const SIGXCPU_: u64 = 24;
+
+fn dl_now_ns() -> u64 {
+    crate::apic::TICKS
+        .load(core::sync::atomic::Ordering::Relaxed)
+        .wrapping_mul(DL_TICK_NS)
+}
+
+fn dl_ent_of(t: &Task) -> klib::dl_math::DlEnt {
+    klib::dl_math::DlEnt {
+        dl_runtime: t.dl_runtime,
+        dl_deadline: t.dl_deadline,
+        dl_period: t.dl_period,
+        dl_bw: t.dl_bw,
+        dl_density: klib::dl_math::dl_density_of(t.dl_deadline, t.dl_runtime),
+        deadline: t.dl_abs_deadline,
+        runtime: t.dl_runtime_left,
+        throttled: t.dl_throttled,
+    }
+}
+
+fn dl_ent_store(t: &mut Task, e: &klib::dl_math::DlEnt) {
+    t.dl_abs_deadline = e.deadline;
+    t.dl_runtime_left = e.runtime;
+    t.dl_throttled = e.throttled;
+}
+
+/// True while the task is throttled out of every pick path.
+fn dl_is_throttled(t: &Task) -> bool {
+    t.dl_admitted && t.dl_throttled
+}
+
+/// Drop the live CBS state (leaving the class / dying). The
+/// static triple and the bandwidth ledger are the caller's.
+fn dl_clear_live(t: &mut Task) {
+    t.dl_admitted = false;
+    t.dl_abs_deadline = 0;
+    t.dl_runtime_left = 0;
+    t.dl_throttled = false;
+    t.dl_replenish_at = 0;
+    t.dl_blocked_seen = false;
+    t.dl_last_ns = 0;
+}
+
+/// CBS service, run from tick_services and at the head of
+/// pick_next (both under the BKL): fire due replenishments,
+/// activate fresh entities, and apply the wakeup rules
+/// (dl_check_constrained_dl, then update_dl_entity) once to a
+/// task observed Blocked and now Runnable again. A task that
+/// never blocked keeps its deadline/runtime across picks —
+/// running past the deadline with runtime left is a deadline
+/// miss, not a throttle (upstream throttles on runtime
+/// exhaustion or at the next activation, not mid-instance).
+fn dl_service() {
+    let now = dl_now_ns();
+    // SIGXCPU pends collected during the scan, delivered after
+    // it (pend_one re-walks the table; do not call it mid-scan).
+    let mut xcpu = [0u64; 8];
+    let mut nxcpu = 0usize;
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for (i, s) in tasks.iter_mut().enumerate() {
+        let Some(t) = s.as_mut() else { continue };
+        if !t.dl_admitted || t.state == TaskState::Exited {
+            continue;
+        }
+        // Elapsed accounting (update_curr_dl): a DL task current
+        // on some cpu since the last stamp is charged the whole
+        // interval, whatever frame it ran in. The stamp moves
+        // every service for every admitted task, so blocked,
+        // throttled or queued intervals are never charged.
+        let is_cur = unsafe { (*core::ptr::addr_of!(CUR_I)).contains(&i) };
+        if is_cur
+            && !t.dl_throttled
+            && t.state == TaskState::Runnable
+            && t.dl_abs_deadline != 0
+            && t.dl_last_ns != 0
+            && now > t.dl_last_ns
+        {
+            t.dl_runtime_left -= (now - t.dl_last_ns) as i64;
+            if t.dl_runtime_left <= 0 {
+                t.dl_throttled = true;
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    t.dl_abs_deadline,
+                    t.dl_deadline,
+                    t.dl_period,
+                );
+                if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                    // The replenishment instant already passed:
+                    // upstream's hrtimer would have throttled at
+                    // runtime expiry, so a large negative runtime
+                    // here means service granularity let the task
+                    // overrun whole periods. Forward replenishment
+                    // alone would unthrottle it immediately and
+                    // repeat every service gap (gate-caught:
+                    // 5% DL task at 68% of an OTHER spinner).
+                    // Park it for the debt instead: overrun
+                    // periods x period (capped at 4, so a huge
+                    // service gap cannot starve it for seconds), so long-run
+                    // bandwidth stays runtime/period. The forward
+                    // replenishment at wake carries the negative
+                    // runtime exactly as upstream does.
+                    let debt = ((-t.dl_runtime_left) as u64)
+                        .checked_div(t.dl_runtime)
+                        .unwrap_or(0)
+                        .min(4);
+                    if debt == 0 {
+                        let mut e = dl_ent_of(t);
+                        if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                            dl_ent_store(t, &e);
+                            t.dl_replenish_at = 0;
+                        }
+                    } else {
+                        t.dl_replenish_at =
+                            now.saturating_add(debt.saturating_mul(t.dl_period));
+                    }
+                }
+                if t.dl_throttled
+                    && t.sched_flags & SCHED_FLAG_DL_OVERRUN != 0
+                    && nxcpu < xcpu.len()
+                {
+                    xcpu[nxcpu] = t.pid;
+                    nxcpu += 1;
+                }
+            }
+        }
+        t.dl_last_ns = now;
+        if t.state == TaskState::Blocked {
+            t.dl_blocked_seen = true;
+        }
+        if t.dl_throttled {
+            if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                let mut e = dl_ent_of(t);
+                if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                    dl_ent_store(t, &e);
+                    t.dl_replenish_at = 0;
+                    if t.dl_parked && t.state == TaskState::Blocked {
+                        // Replenishment is the activation: wake
+                        // the yield-parked task, no CBS wakeup
+                        // rule on top of the fresh runtime.
+                        t.state = TaskState::Runnable;
+                        t.dl_parked = false;
+                        t.dl_blocked_seen = false;
+                    }
+                }
+            }
+            continue;
+        }
+        if t.state != TaskState::Runnable {
+            continue;
+        }
+        if t.dl_abs_deadline == 0 {
+            // setup_new_dl_entity: first activation.
+            let mut e = dl_ent_of(t);
+            klib::dl_math::dl_replenish_new_period(&mut e, now);
+            dl_ent_store(t, &e);
+            t.dl_blocked_seen = false;
+            continue;
+        }
+        if t.dl_blocked_seen {
+            t.dl_blocked_seen = false;
+            let mut e = dl_ent_of(t);
+            if klib::dl_math::dl_constrained_throttle(&mut e, now) {
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    e.deadline,
+                    e.dl_deadline,
+                    e.dl_period,
+                );
+                dl_ent_store(t, &e);
+                continue;
+            }
+            klib::dl_math::dl_update_entity(&mut e, now);
+            dl_ent_store(t, &e);
+        }
+    }
+    if nxcpu > 0 {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for s in tasks.iter_mut() {
+            if let Some(t) = s.as_mut() {
+                if xcpu[..nxcpu].contains(&t.pid) && t.state != TaskState::Exited {
+                    let _ = pend_one(t, SIGXCPU_, SIGSRC_NONE);
+                }
+            }
+        }
+    }
+}
+
+/// EDF pick for this cpu: the eligible DL task with the earliest
+/// absolute scheduling deadline (dl_time_before, wraparound-safe;
+/// ties keep the lower slot). Global across homes — DL affinity
+/// is the full online mask by admission rule, and pick_held
+/// keeps a task running on another cpu out of the scan.
+///
+/// PI boosting (run-653): a DL task blocked on a PI futex lends
+/// its scheduling deadline to the terminal owner of its wait-for
+/// chain (rt_mutex_setprio's pi_se lending, distilled): the
+/// owner — DL or not, even throttled on its own entity — is
+/// EDF-eligible with the donor's deadline while the donor
+/// blocks, and deboosts the instant the donor leaves the wait
+/// (unlock handoff, timeout, signal), because the boost is
+/// recomputed from the live wait graph at every pick and no
+/// boost state is stored. The donor's runtime is not charged
+/// for the owner's execution (upstream charges pi_se; here the
+/// owner's own entity is charged if it has one) — bounded by
+/// the critical section, documented residual. With no DL PI
+/// waiter the scan is exactly the pre-PI one.
+fn dl_pick_edf(cpu: usize) -> Option<usize> {
+    let bit = 1u64 << cpu;
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    // Donor scan first: admitted, unthrottled DL tasks blocked
+    // on a PI futex. Their chains' terminal owners collect the
+    // earliest donor deadline per owner pid.
+    let mut boosted = [(0u64, 0u64); 16]; // (owner pid, donor abs deadline)
+    let mut nboosted = 0usize;
+    let any_donor = tasks.iter().flatten().any(|t| {
+        t.state == TaskState::Blocked
+            && matches!(t.wait_on, WaitOn::FutexPi(_))
+            && t.dl_admitted
+            && !t.dl_throttled
+            && t.dl_abs_deadline != 0
+    });
+    if any_donor {
+        let mut edges = [(0u64, 0u64); MAX_TASKS];
+        let mut nedges = 0usize;
+        for s in tasks.iter() {
+            if let Some(t) = s.as_ref() {
+                if t.state == TaskState::Blocked && matches!(t.wait_on, WaitOn::FutexPi(_)) {
+                    edges[nedges] = (t.pid, t.wait_ptr);
+                    nedges += 1;
+                }
+            }
+        }
+        for s in tasks.iter() {
+            let Some(t) = s.as_ref() else { continue };
+            if t.state != TaskState::Blocked
+                || !matches!(t.wait_on, WaitOn::FutexPi(_))
+                || !t.dl_admitted
+                || t.dl_throttled
+                || t.dl_abs_deadline == 0
+            {
+                continue;
+            }
+            let (verdict, terminal, _) =
+                klib::pi_chain::pi_chain_walk(&edges[..nedges], t.wait_ptr, t.pid);
+            if verdict != klib::pi_chain::PI_OK || terminal == 0 {
+                continue;
+            }
+            let room = nboosted < boosted.len();
+            match boosted[..nboosted].iter_mut().find(|b| b.0 == terminal) {
+                Some(b) => {
+                    b.1 = klib::pi_chain::pi_boost_deadline(b.1, true, t.dl_abs_deadline)
+                }
+                None if room => {
+                    boosted[nboosted] = (terminal, t.dl_abs_deadline);
+                    nboosted += 1;
+                }
+                None => {}
+            }
+        }
+    }
+    let mut best: Option<usize> = None;
+    let mut best_abs = 0u64;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if t.state != TaskState::Runnable || t.cpu_mask & bit == 0 || pick_held(i) {
+            continue;
+        }
+        let donor_abs = boosted[..nboosted]
+            .iter()
+            .find(|b| b.0 == t.pid)
+            .map_or(0, |b| b.1);
+        // Own entity counts only unthrottled; a boost makes the
+        // owner eligible even throttled/non-DL (donor's entity).
+        let own_abs = if t.dl_admitted && !t.dl_throttled {
+            t.dl_abs_deadline
+        } else {
+            0
+        };
+        let eff = klib::pi_chain::pi_boost_deadline(own_abs, own_abs != 0, donor_abs);
+        if eff == 0 {
+            continue;
+        }
+        let better = best.is_none() || klib::dl_math::dl_time_before(eff, best_abs);
+        if better {
+            best = Some(i);
+            best_abs = eff;
+        }
+    }
+    best
+}
+
+// update_curr_dl accounting lives in dl_service (elapsed-time
+// charge of the current task), not in the tick: a tick that
+// loses the BKL neither charges nor preempts, so tick-only
+// accounting let a DL spinner run uncharged under contention.
 /// A non-leader thread exited — its slot waits for the sweep; the
 /// exit path must not free the kstack/cr3 it still runs on.
 static mut DEAD_THREADS: bool = false;
@@ -8697,6 +9050,11 @@ fn runq_reconcile(cpu: usize) {
         if t.state != TaskState::Runnable || t.on_runq || pick_held(i) {
             continue;
         }
+        // A throttled DL task stays off every ring until its
+        // replenishment; reconcile re-adds it once unthrottled.
+        if dl_is_throttled(t) {
+            continue;
+        }
         if t.home_cpu as usize >= crate::smp::WORK_SLOTS
             || t.cpu_mask & (1u64 << t.home_cpu) == 0
         {
@@ -8724,6 +9082,7 @@ fn runq_pop_valid(cpu: usize) -> Option<usize> {
             tasks.get(n).and_then(|s| s.as_ref()).is_some_and(|t| {
                 t.on_runq
                     && t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && t.home_cpu as usize == cpu
                     && t.cpu_mask & (1u64 << cpu) != 0
                     && !pick_held(n)
@@ -8791,7 +9150,7 @@ fn runq_steal(cpu: usize) -> Option<usize> {
             let Some(t) = tasks.get(n).and_then(|s| s.as_ref()) else {
                 continue;
             };
-            if !t.on_runq || t.state != TaskState::Runnable {
+            if !t.on_runq || t.state != TaskState::Runnable || dl_is_throttled(t) {
                 continue;
             }
             // A ring entry for a task homed elsewhere is stale (a
@@ -8886,11 +9245,16 @@ fn mm_share(pml4: u64) -> bool {
     false
 }
 
-/// Is `pml4` a shared mm? (peek — used where the decrement must
-/// happen after a fallible allocation.)
+/// Is `pml4` a shared mm — more than one live user? (peek — used
+/// where the decrement must happen after a fallible allocation.)
+/// The entry outlives the last sharer (count 1 = the owner alone,
+/// freed at its reap), so existence alone is not sharing: after
+/// CLONE_VM threads exit, the owner is singly owned again and
+/// e.g. shared-anon mmap must stop answering ENODEV (dltest's
+/// throttle counters after its PI threads, run-653).
 fn mm_is_shared(pml4: u64) -> bool {
     let t = unsafe { &*core::ptr::addr_of!(MM_REFS) };
-    t.iter().any(|e| e.0 == pml4)
+    t.iter().any(|e| e.0 == pml4 && e.1 > 1)
 }
 
 /// One user of `pml4` is gone. True when the caller must free the
@@ -13883,6 +14247,14 @@ fn load(img: &[u8]) -> Option<Task> {
         dl_deadline: 0,
         dl_period: 0,
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
+        dl_parked: false,
+        dl_last_ns: 0,
         ranges: [(0, 0, 0); MAX_RANGES],
         nranges: 0,
         shms: [(0, 0, 0); MAX_SHM_VMAS],
@@ -13947,6 +14319,8 @@ fn load(img: &[u8]) -> Option<Task> {
         fs_base: 0,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         // Boot session: every spawned task is its own group leader
         // inside session 1 — the console's owning session.
         pgid: 0,
@@ -18608,28 +18982,47 @@ pub fn sys_pkey(_a1: u64, _a2: u64, _a3: u64, _a4: u64) -> u64 {
     EINVAL
 }
 
-/// get_robust_list(pid, head_ptr, len_ptr): peer read of the
-/// robust-futex list — the kernel records nothing (see
-/// sys_set_robust_list), so the honest answer is an empty list at
-/// NULL/0. pid==0 is self like Linux.
+/// get_robust_list(pid, head_ptr, len_ptr): report the
+/// registered robust-futex list head (run-658). pid==0 is
+/// self; a peer is resolved in the caller's pid namespace
+/// (missing = -ESRCH, upstream futex_get_robust_list_common).
+/// *len is the head size for the caller's ABI (24 native,
+/// 12 compat) even when no list is registered and *head is
+/// NULL — upstream put_user(sizeof(*head)) unconditionally.
+/// ptrace_may_access (-EPERM for a foreign peer) is not
+/// modeled separately: pid-ns visibility is the gate here,
+/// the same collapse other peer reads in this file use.
 pub fn sys_get_robust_list(pid: u64, head: u64, len: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
+    let Some(gpid) = vpid_resolve(pid) else {
+        return ESRCH_;
+    };
+    let (rhead, _rcompat) = if gpid == 0 {
+        match cur_mut() {
+            Some(t) => (t.robust_list, t.robust_compat),
+            None => (0, false),
+        }
+    } else {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        match tasks.iter().flatten().find(|t| t.pid == gpid) {
+            Some(t) => (t.robust_list, t.robust_compat),
+            None => return ESRCH_,
+        }
+    };
     // head is void** and len is size_t* — 4B each on i386.
     let w = if compat { 4 } else { 8 };
     if !range_ok_w(head, w) || !range_ok_w(len, w) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
+    let hlen: u64 = if compat { 12 } else { 24 };
     // SAFETY: both pointers validated writable above.
     unsafe {
         if compat {
-            (head as *mut u32).write_unaligned(0);
-            (len as *mut u32).write_unaligned(0);
+            (len as *mut u32).write_unaligned(hlen as u32);
+            (head as *mut u32).write_unaligned(rhead as u32);
         } else {
-            (head as *mut u64).write_unaligned(0);
-            (len as *mut u64).write_unaligned(0);
+            (len as *mut u64).write_unaligned(hlen);
+            (head as *mut u64).write_unaligned(rhead);
         }
     }
     0
@@ -19429,6 +19822,7 @@ pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
     t.dl_deadline = 0;
     t.dl_period = 0;
     t.dl_bw = 0;
+    dl_clear_live(t);
     0
 }
 
@@ -25960,10 +26354,39 @@ pub fn sys_clock_getres(_clk: u64, res: u64, ts32: bool) -> u64 {
 pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
     ctx.rax = 0;
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
-    let mask = match cur_mut() {
+    let (mask, dl_yielded) = match cur_mut() {
         Some(t) => {
             t.ctx = *ctx;
-            t.cpu_mask
+            // yield_task_dl: a DL task yields to its next period
+            // — runtime discarded, throttled until dl_next_period
+            // (immediate replenishment if that instant passed).
+            let mut yielded = false;
+            if t.dl_admitted && !t.dl_throttled {
+                let now = dl_now_ns();
+                if t.dl_abs_deadline == 0 {
+                    let mut e = dl_ent_of(t);
+                    klib::dl_math::dl_replenish_new_period(&mut e, now);
+                    dl_ent_store(t, &e);
+                }
+                if t.dl_runtime_left > 0 {
+                    t.dl_runtime_left = 0;
+                }
+                t.dl_throttled = true;
+                t.dl_replenish_at = klib::dl_math::dl_next_period(
+                    t.dl_abs_deadline,
+                    t.dl_deadline,
+                    t.dl_period,
+                );
+                if !klib::dl_math::dl_time_before(now, t.dl_replenish_at) {
+                    let mut e = dl_ent_of(t);
+                    if klib::dl_math::dl_replenish_forward(&mut e, now) == 0 {
+                        dl_ent_store(t, &e);
+                        t.dl_replenish_at = 0;
+                    }
+                }
+                yielded = t.dl_throttled;
+            }
+            (t.cpu_mask, yielded)
         }
         None => return 0,
     };
@@ -25971,6 +26394,14 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
         if n != cur {
             switch_to(n)
         }
+    }
+    if dl_yielded {
+        // Nothing else to run and we are throttled: park until
+        // the replenishment (or another wake) makes a pick.
+        if let Some(t) = cur_mut() {
+            t.dl_parked = true;
+        }
+        block_switch()
     }
     if klib::mig::must_park(mask, cpu::cpu_slot() as u32) {
         block_switch()
@@ -26310,11 +26741,18 @@ pub fn sys_set_tid_address() -> u64 {
         .unwrap_or(t.pid)
 }
 
-/// set_robust_list(head, len): record nothing — robust futex wake on
-/// death needs futexes first. Linux EINVALs a wrong struct size.
-pub fn sys_set_robust_list(_head: u64, len: u64) -> u64 {
+/// set_robust_list(head, len): register the per-thread
+/// robust-futex list head (run-658; upstream
+/// sys_set_robust_list stores the pointer unchecked — the
+/// walk at exit validates every fetch). Wrong struct size
+/// is -EINVAL. head == NULL unregisters.
+pub fn sys_set_robust_list(head: u64, len: u64) -> u64 {
     if len != 24 {
         return EINVAL;
+    }
+    if let Some(t) = cur_mut() {
+        t.robust_list = head;
+        t.robust_compat = false;
     }
     0
 }
@@ -26335,9 +26773,13 @@ pub fn sys_ugetrlimit(rlim: u64) -> u64 {
 
 /// set_robust_list compat variant: struct robust_list_head is 12
 /// bytes on i386 (three u32 pointers), 24 on x86_64.
-pub fn sys_set_robust_list32(_head: u64, len: u64) -> u64 {
+pub fn sys_set_robust_list32(head: u64, len: u64) -> u64 {
     if len != 12 {
         return EINVAL;
+    }
+    if let Some(t) = cur_mut() {
+        t.robust_list = head;
+        t.robust_compat = true;
     }
     0
 }
@@ -34333,6 +34775,14 @@ pub fn nt_thread_create(
         dl_deadline: p.dl_deadline,
         dl_period: p.dl_period,
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
+        dl_parked: false,
+        dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -34472,6 +34922,8 @@ pub fn nt_thread_create(
         fs_base: p.fs_base,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false,
@@ -50714,8 +51166,10 @@ fn futex_wake(pml4: u64, uaddr: u64, n: u64) -> u64 {
 
 /// futex(uaddr, op, val, timeout, uaddr2, val3): the WAIT/WAKE pair
 /// every userspace lock builds on — pthread mutexes, conds, join's
-/// ctid wait. PRIVATE/CLOCK flags are hints we collapse (single
-/// key space, one clock); everything else is honest ENOSYS.
+/// ctid wait — plus the PI ops (LOCK_PI/LOCK_PI2/TRYLOCK_PI/
+/// UNLOCK_PI, run-653; see futex_pi_lock). PRIVATE is a hint we
+/// collapse (single key space); REQUEUE/WAKE_OP and the
+/// requeue-PI pair remain honest ENOSYS.
 pub fn sys_futex(
     ctx: &mut UCtx,
     uaddr: u64,
@@ -50742,6 +51196,501 @@ pub fn sys_futex32(
     futex_impl(ctx, uaddr, op, val, timeout, uaddr2, val3, true)
 }
 
+/// PI futex (run-653): FUTEX_LOCK_PI / LOCK_PI2 / TRYLOCK_PI /
+/// UNLOCK_PI over the (pml4, va) key space every futex here
+/// uses — a private futex by construction, so an owner in a
+/// different mm is -EPERM (attach_to_pi_owner's private check)
+/// and cross-mm shared PI futexes are the documented residual,
+/// same as plain WAIT/WAKE keying. No pi_state table: the word
+/// carries owner TID + WAITERS/OWNER_DIED bits exactly as
+/// upstream, blocked waiters record the owner pid in wait_ptr,
+/// and klib::pi_chain walks that graph for deadlock detection
+/// and DL boosting. Errno surface distilled from pi.c:
+/// self-owned -EDEADLK, dead/bogus owner TID -ESRCH, foreign-mm
+/// owner -EPERM, unlock by non-owner -EPERM, trylock contended
+/// -EWOULDBLOCK, timeout -ETIMEDOUT, signal -EINTR.
+fn pi_edges() -> ([(u64, u64); MAX_TASKS], usize) {
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let mut edges = [(0u64, 0u64); MAX_TASKS];
+    let mut n = 0usize;
+    for s in tasks.iter() {
+        if let Some(t) = s.as_ref() {
+            if t.state == TaskState::Blocked && matches!(t.wait_on, WaitOn::FutexPi(_)) {
+                edges[n] = (t.pid, t.wait_ptr);
+                n += 1;
+            }
+        }
+    }
+    (edges, n)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn futex_pi_lock(
+    ctx: &mut UCtx,
+    uaddr: u64,
+    op: u64,
+    timeout: u64,
+    compat: bool,
+    trylock: bool,
+) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const ESRCH_: u64 = (-3i64) as u64;
+    const EAGAIN_: u64 = (-11i64) as u64;
+    const EDEADLK_: u64 = (-35i64) as u64;
+    const ETIMEDOUT_: u64 = (-110i64) as u64;
+    if !range_ok_w(uaddr, 4) {
+        return EFAULT;
+    }
+    let Some(cur) = cur_mut() else { return EAGAIN_ };
+    let (self_pid, pml4) = (cur.pid, cur.pml4);
+    // A stopped+continued timed PI lock resumes the stashed
+    // expiry like futex_wait_restart, never re-reading the
+    // user timespec.
+    let replay_dl = restart_deadline(cur, ctx);
+    // Timeout: LOCK_PI is absolute CLOCK_REALTIME;
+    // LOCK_PI2 is absolute MONOTONIC unless
+    // FUTEX_CLOCK_REALTIME (syscalls.c futex_init_timeout).
+    let mut deadline = replay_dl.unwrap_or(0);
+    let realtime = op & 0x7f == 6 || op & 0x100 != 0;
+    if timeout != 0 && deadline == 0 {
+        let ts_len = if compat { 8 } else { 16 };
+        if !range_ok(timeout, ts_len) {
+            return EFAULT;
+        }
+        // SAFETY: validated user timespec under cur cr3.
+        let (sec, nsec) = unsafe {
+            if compat {
+                (
+                    (timeout as *const i32).read_unaligned() as i64,
+                    (timeout as *const i32).add(1).read_unaligned() as i64,
+                )
+            } else {
+                (
+                    (timeout as *const i64).read_unaligned(),
+                    (timeout as *const i64).add(1).read_unaligned(),
+                )
+            }
+        };
+        if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+            return EINVAL;
+        }
+        deadline = abstime_deadline(if realtime { 0 } else { 1 }, sec, nsec);
+    }
+    // Retry loop (run-658): on SMP the owner can unlock on
+    // another CPU between our WAITERS store and blocking;
+    // the handoff scan only sees Blocked waiters, so a
+    // word that changed under us must re-decide instead
+    // of sleeping on a futex nobody will wake (upstream
+    // futex_lock_pi's -EAGAIN retry, kept in-kernel).
+    loop {
+    // SAFETY: uaddr is a validated user word under cur cr3.
+    let word = unsafe { (uaddr as *const u32).read_unaligned() };
+    let (code, new_word) =
+        klib::pi_chain::pi_word_decide(word, self_pid as u32 & klib::pi_chain::FUTEX_TID_MASK);
+    match code {
+        klib::pi_chain::PI_WORD_SELF => return EDEADLK_,
+        klib::pi_chain::PI_WORD_ACQUIRE => {
+            // Waiters may still be queued if userspace took the
+            // TID->0 fastpath under them: re-attach them to us
+            // and keep WAITERS set so our unlock hands off.
+            let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+            let mut waiters = false;
+            for s in tasks.iter_mut() {
+                if let Some(t) = s.as_mut() {
+                    if t.state == TaskState::Blocked
+                        && t.pml4 == pml4
+                        && t.wait_on == WaitOn::FutexPi(uaddr)
+                    {
+                        t.wait_ptr = self_pid;
+                        waiters = true;
+                    }
+                }
+            }
+            let v = if waiters {
+                new_word | klib::pi_chain::FUTEX_WAITERS
+            } else {
+                new_word
+            };
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(v) };
+            return 0;
+        }
+        _ => {
+            // Contended: validate the owner before queueing —
+            // the TID is untrusted user input (the classic
+            // futex CVE surface). Dead/bogus TID is -ESRCH
+            // (handle_exit_race with the word unchanged);
+            // a live owner in another mm is -EPERM.
+            let owner_tid = (word & klib::pi_chain::FUTEX_TID_MASK) as u64;
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            let owner = tasks.iter().flatten().find(|t| t.pid == owner_tid);
+            match owner {
+                None => return ESRCH_,
+                Some(o) if o.state == TaskState::Exited => return ESRCH_,
+                Some(o) if o.pml4 != pml4 => return EPERM_,
+                _ => {}
+            }
+            // Deadlock: the owner's chain must not wait,
+            // transitively, on us; a foreign cycle or an
+            // over-deep chain is refused the same way rather
+            // than blocking forever (bounded chainwalk).
+            let (edges, n) = pi_edges();
+            let (verdict, _, _) =
+                klib::pi_chain::pi_chain_walk(&edges[..n], owner_tid, self_pid);
+            if verdict != klib::pi_chain::PI_OK {
+                return EDEADLK_;
+            }
+            // Set WAITERS before blocking/trying so the owner's
+            // unlock is forced into the kernel handoff.
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(new_word) };
+            if trylock {
+                return EAGAIN_; // -EWOULDBLOCK
+            }
+            if deadline != 0
+                && deadline <= crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed)
+            {
+                return ETIMEDOUT_;
+            }
+            // Re-read before sleeping: an unlock/handoff on
+            // another CPU since the WAITERS store changed
+            // the owner — re-decide rather than block on a
+            // word whose wake already passed.
+            // SAFETY: validated user word under cur cr3.
+            if unsafe { (uaddr as *const u32).read_unaligned() } != new_word {
+                continue;
+            }
+            let Some(t) = cur_mut() else { return EAGAIN_ };
+            if deliverable(t) {
+                return (-4i64) as u64; // -EINTR before sleep
+            }
+            t.wait_on = WaitOn::FutexPi(uaddr);
+            t.wait_ptr = owner_tid;
+            t.wait_rt = deadline != 0 && realtime;
+            t.wait_deadline = deadline;
+            t.ctx = *ctx;
+            t.state = TaskState::Blocked;
+            block_switch();
+        }
+    }
+    }
+}
+
+fn futex_pi_unlock(uaddr: u64, op: u64, uaddr2: u64, compat: bool) -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    const EAGAIN_: u64 = (-11i64) as u64;
+    if !range_ok_w(uaddr, 4) {
+        return EFAULT;
+    }
+    let Some(cur) = cur_mut() else { return EAGAIN_ };
+    let (self_pid, pml4) = (cur.pid, cur.pml4);
+    // SAFETY: uaddr is a validated user word under cur cr3.
+    let word = unsafe { (uaddr as *const u32).read_unaligned() };
+    // Only the owner may unlock (__futex_unlock_pi).
+    if (word & klib::pi_chain::FUTEX_TID_MASK) as u64 != self_pid {
+        return EPERM_;
+    }
+    // Top waiter: a DL donor with the earliest absolute
+    // deadline first (rtmutex waiter-tree priority order),
+    // otherwise the lowest slot (FIFO approximation — waiters
+    // carry no sequence number here).
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut top: Option<usize> = None;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if t.state != TaskState::Blocked || t.pml4 != pml4 || t.wait_on != WaitOn::FutexPi(uaddr) {
+            continue;
+        }
+        let better = match top {
+            None => true,
+            Some(b) => {
+                let bt = tasks[b].as_ref().unwrap();
+                let t_dl = t.dl_admitted && !t.dl_throttled && t.dl_abs_deadline != 0;
+                let b_dl = bt.dl_admitted && !bt.dl_throttled && bt.dl_abs_deadline != 0;
+                t_dl && (!b_dl
+                    || klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline))
+            }
+        };
+        if better {
+            top = Some(i);
+        }
+    }
+    match top {
+        None => {
+            // No kernel waiters: clear the word outright,
+            // WAITERS/OWNER_DIED included (we are the owner).
+            // SAFETY: validated user word under cur cr3.
+            unsafe { (uaddr as *mut u32).write_unaligned(0) };
+        }
+        Some(b) => {
+            // Handoff (wake_futex_pi): the top waiter becomes
+            // owner in the word before it wakes, WAITERS stays
+            // set while PI state exists, OWNER_DIED clears,
+            // and the remaining waiters re-attach to the new
+            // owner so their boost chain stays exact. The
+            // donor deboosts us by leaving the wait graph.
+            let new_owner = tasks[b].as_ref().unwrap().pid;
+            let v = klib::pi_chain::FUTEX_WAITERS
+                | (new_owner as u32 & klib::pi_chain::FUTEX_TID_MASK);
+            // SAFETY: validated user word under cur cr3; the
+            // waiters share this mm by the keying rule.
+            unsafe { (uaddr as *mut u32).write_unaligned(v) };
+            for (i, s) in tasks.iter_mut().enumerate() {
+                let Some(t) = s.as_mut() else { continue };
+                if t.state != TaskState::Blocked
+                    || t.pml4 != pml4
+                    || t.wait_on != WaitOn::FutexPi(uaddr)
+                {
+                    continue;
+                }
+                if i == b {
+                    t.ctx.rax = 0;
+                    t.wait_on = WaitOn::None;
+                    t.wait_ptr = 0;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                } else {
+                    t.wait_ptr = new_owner;
+                }
+            }
+        }
+    }
+    // FUTEX_ROBUST_UNLOCK: clear the robust-list pending-op
+    // pointer (uaddr2) after the unlock, upstream order; a
+    // bad pop pointer is -EFAULT with the unlock already done.
+    // The robust list itself is walked at exit (run-658).
+    if op & 512 != 0 && uaddr2 != 0 {
+        let len = if compat { 4 } else { 8 };
+        if !range_ok_w(uaddr2, len) {
+            return EFAULT;
+        }
+        // SAFETY: validated user pointer under cur cr3.
+        unsafe {
+            if compat {
+                (uaddr2 as *mut u32).write_unaligned(0);
+            } else {
+                (uaddr2 as *mut u64).write_unaligned(0);
+            }
+        }
+    }
+    0
+}
+
+/// Robust-futex death handling (run-658), distilled from
+/// Linux v7.4-rc3 kernel/futex/core.c exit_robust_list /
+/// handle_futex_death + exit_pi_state_list: walk the dying
+/// task's registered list through its own page tables
+/// (every fetch validated, any fault silently stops the
+/// walk — the list is untrusted userspace), mark held
+/// words OWNER_DIED, wake one plain waiter per held
+/// non-PI futex with WAITERS, and hand PI futexes to the
+/// top waiter preserving OWNER_DIED (pi.c wake_futex_pi:
+/// newtid |= FUTEX_OWNER_DIED when the pi_state owner is
+/// gone). The pending-op entry gets the lost-wakeup guard
+/// in klib::pi_chain::robust_death_decide. Cross-mm robust
+/// futexes share the (pml4, va) keying residual of every
+/// futex here: waiters in another mm are not woken.
+fn robust_pi_handoff(pml4: u64, uaddr: u64, dying_pid: u64) {
+    // Top waiter selection mirrors futex_pi_unlock (DL
+    // donor earliest deadline first, else lowest slot).
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let mut top: Option<usize> = None;
+    for (i, s) in tasks.iter().enumerate() {
+        let Some(t) = s.as_ref() else { continue };
+        if t.state != TaskState::Blocked
+            || t.pml4 != pml4
+            || t.wait_on != WaitOn::FutexPi(uaddr)
+            || t.pid == dying_pid
+        {
+            continue;
+        }
+        let better = match top {
+            None => true,
+            Some(b) => {
+                let bt = tasks[b].as_ref().unwrap();
+                let t_dl = t.dl_admitted && !t.dl_throttled && t.dl_abs_deadline != 0;
+                let b_dl = bt.dl_admitted && !bt.dl_throttled && bt.dl_abs_deadline != 0;
+                t_dl && (!b_dl
+                    || klib::dl_math::dl_time_before(t.dl_abs_deadline, bt.dl_abs_deadline))
+            }
+        };
+        if better {
+            top = Some(i);
+        }
+    }
+    let Some(b) = top else { return };
+    let new_owner = tasks[b].as_ref().unwrap().pid;
+    let v = klib::pi_chain::FUTEX_WAITERS
+        | klib::pi_chain::FUTEX_OWNER_DIED
+        | (new_owner as u32 & klib::pi_chain::FUTEX_TID_MASK);
+    // The word lives in the shared mm; a failed write
+    // leaves OWNER_DIED|WAITERS for the next LOCK_PI
+    // takeover instead of waking a waiter into a word
+    // that does not name it.
+    if !write_task_bytes(pml4, uaddr, &v.to_ne_bytes()) {
+        return;
+    }
+    for (i, s) in tasks.iter_mut().enumerate() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked
+            || t.pml4 != pml4
+            || t.wait_on != WaitOn::FutexPi(uaddr)
+        {
+            continue;
+        }
+        if i == b {
+            t.ctx.rax = 0;
+            t.wait_on = WaitOn::None;
+            t.wait_ptr = 0;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+        } else {
+            t.wait_ptr = new_owner;
+        }
+    }
+}
+
+/// One robust entry; false stops the walk (upstream
+/// handle_futex_death returning nonzero on a fault).
+fn robust_handle_death(
+    pml4: u64,
+    entry: u64,
+    futex_offset: i64,
+    dying_pid: u64,
+    pi: bool,
+    pending: bool,
+) -> bool {
+    let uaddr = entry.wrapping_add(futex_offset as u64);
+    let Some(word) = read_task_u32(pml4, uaddr) else {
+        return false;
+    };
+    let (code, new_word) = klib::pi_chain::robust_death_decide(
+        word,
+        dying_pid as u32 & klib::pi_chain::FUTEX_TID_MASK,
+        pi,
+        pending,
+    );
+    match code {
+        klib::pi_chain::ROBUST_MARK => {
+            if !write_task_bytes(pml4, uaddr, &new_word.to_ne_bytes()) {
+                return false;
+            }
+            if pi {
+                robust_pi_handoff(pml4, uaddr, dying_pid);
+            } else if word & klib::pi_chain::FUTEX_WAITERS != 0 {
+                futex_wake(pml4, uaddr, 1);
+            }
+            true
+        }
+        klib::pi_chain::ROBUST_WAKE_ONLY => {
+            futex_wake(pml4, uaddr, 1);
+            true
+        }
+        _ => true,
+    }
+}
+
+fn exit_robust_list(dying_pid: u64, pml4: u64, head: u64, compat: bool) {
+    if head == 0 {
+        return;
+    }
+    // Fetch a list pointer; bit 0 is the PI modifier
+    // (fetch_robust_entry). None = fault, stop silently.
+    let fetch = |va: u64| -> Option<(u64, bool)> {
+        let raw = if compat {
+            read_task_u32(pml4, va)? as u64
+        } else {
+            read_task_u64(pml4, va)?
+        };
+        Some((raw & !1, raw & 1 != 0))
+    };
+    let (mut entry, mut cur_pi) = match fetch(head) {
+        Some(v) => v,
+        None => return,
+    };
+    let futex_offset: i64 = if compat {
+        match read_task_u32(pml4, head + 4) {
+            Some(v) => v as i32 as i64,
+            None => return,
+        }
+    } else {
+        match read_task_u64(pml4, head + 8) {
+            Some(v) => v as i64,
+            None => return,
+        }
+    };
+    let (pending, pend_pi) = match fetch(head + if compat { 8 } else { 16 }) {
+        Some(v) => v,
+        None => return,
+    };
+    let mut limit = klib::pi_chain::ROBUST_LIST_LIMIT;
+    while entry != head {
+        let next = fetch(entry);
+        if entry != pending
+            && !robust_handle_death(pml4, entry, futex_offset, dying_pid, cur_pi, false)
+        {
+            return;
+        }
+        let Some((next_entry, next_pi)) = next else {
+            return;
+        };
+        entry = next_entry;
+        cur_pi = next_pi;
+        limit -= 1;
+        if limit == 0 {
+            break;
+        }
+    }
+    if pending != 0 {
+        robust_handle_death(pml4, pending, futex_offset, dying_pid, pend_pi, true);
+    }
+}
+
+/// exit_pi_state_list equivalent: PI waiters attached to
+/// the dying owner whose futex had no robust entry (or a
+/// corrupted list) still get handed off instead of
+/// blocking forever on a dead TID. Robust PI entries
+/// already handed off re-attached their waiters to the
+/// new owner, so they no longer match dying_pid here.
+fn exit_pi_state(dying_pid: u64, pml4: u64) {
+    let mut uaddrs = [0u64; 16];
+    let mut n = 0usize;
+    {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        for t in tasks.iter().flatten() {
+            if t.state == TaskState::Blocked
+                && t.pml4 == pml4
+                && t.wait_ptr == dying_pid
+                && t.pid != dying_pid
+            {
+                if let WaitOn::FutexPi(u) = t.wait_on {
+                    if !uaddrs[..n].contains(&u) && n < uaddrs.len() {
+                        uaddrs[n] = u;
+                        n += 1;
+                    }
+                }
+            }
+        }
+    }
+    for &uaddr in &uaddrs[..n] {
+        // Mark OWNER_DIED first when the word still names
+        // the dying owner (exit_robust_list's half), then
+        // hand off preserving it.
+        if let Some(word) = read_task_u32(pml4, uaddr) {
+            let (code, new_word) = klib::pi_chain::robust_death_decide(
+                word,
+                dying_pid as u32 & klib::pi_chain::FUTEX_TID_MASK,
+                true,
+                false,
+            );
+            if code == klib::pi_chain::ROBUST_MARK {
+                write_task_bytes(pml4, uaddr, &new_word.to_ne_bytes());
+            }
+        }
+        robust_pi_handoff(pml4, uaddr, dying_pid);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn futex_impl(
     ctx: &mut UCtx,
@@ -50749,7 +51698,7 @@ fn futex_impl(
     op: u64,
     val: u64,
     timeout: u64,
-    _uaddr2: u64,
+    uaddr2: u64,
     _val3: u64,
     compat: bool,
 ) -> u64 {
@@ -50850,6 +51799,9 @@ fn futex_impl(
             let pml4 = t.pml4;
             futex_wake(pml4, uaddr, val)
         }
+        6 | 13 => futex_pi_lock(ctx, uaddr, op, timeout, compat, false),
+        8 => futex_pi_lock(ctx, uaddr, op, 0, compat, true),
+        7 => futex_pi_unlock(uaddr, op, uaddr2, compat),
         _ => ENOSYS_,
     }
 }
@@ -51185,7 +52137,7 @@ fn poll_expire() {
                 WaitOn::SigTimed => {
                     t.ctx.rax = (-11i64) as u64;
                 }
-                WaitOn::Futex(_) | WaitOn::FutexV => {
+                WaitOn::Futex(_) | WaitOn::FutexPi(_) | WaitOn::FutexV => {
                     t.ctx.rax = (-110i64) as u64 // ETIMEDOUT
                 }
                 // semtimedop's bound: the staged sembuf array is
@@ -55287,7 +56239,7 @@ fn slide_realtime_deadlines(delta: i64) {
                     t.wait_deadline = slide(t.wait_deadline);
                 }
             }
-            WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexV
+            WaitOn::Timer | WaitOn::Futex(_) | WaitOn::FutexPi(_) | WaitOn::FutexV
                 if t.wait_rt && t.wait_deadline != 0 =>
             {
                 t.wait_deadline = slide(t.wait_deadline);
@@ -55858,9 +56810,10 @@ pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
 /// ownership EPERM, affinity-span EPERM, admission EBUSY.
 /// A DL task that leaves the class releases its bandwidth; a
 /// task that stays in the class replaces its old bandwidth
-/// (dl_overflow's three branches). The live CBS state is not
-/// touched: new parameters take effect at the next period, like
-/// upstream keeping runtime/deadline across the change.
+/// (dl_overflow's three branches). Entering the class arms the
+/// live CBS state (first service assigns deadline + runtime);
+/// staying keeps the live deadline/runtime across the change,
+/// like upstream; leaving clears it.
 pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     const E2BIG_: u64 = (-7i64) as u64;
@@ -55989,6 +56942,10 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
         t.dl_deadline = deadline;
         t.dl_period = period;
         t.dl_bw = new_bw;
+        if !staying {
+            dl_clear_live(t);
+            t.dl_admitted = true;
+        }
     } else {
         // Leaving DL (or staying normal-class) releases any held
         // bandwidth and clears the deadline triple.
@@ -56001,6 +56958,7 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
         t.dl_deadline = 0;
         t.dl_period = 0;
         t.dl_bw = 0;
+        dl_clear_live(t);
     }
     0
 }
@@ -69644,6 +70602,8 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
     cpu::load_gs(0);
     load_ldt_of(t);
     t.rseq_va = 0; // exec implicitly unregisters rseq
+    t.robust_list = 0; // robust head dies with the old mm (glibc re-registers)
+    t.robust_compat = false;
                    // A pending SA_RESTART replay dies with the old image — the nr
                    // it held belongs to an address space that no longer exists.
     t.restart_nr = [u64::MAX; RESTART_DEPTH];
@@ -69994,6 +70954,14 @@ fn pick_next() -> Option<usize> {
         }
     }
     let cpu = cpu::cpu_slot();
+    // SCHED_DEADLINE class first: CBS service (replenishments,
+    // activations, wakeup rules), then the EDF pick outranks
+    // every normal-class queue below. With no admitted DL task
+    // the scan finds nothing and the pick is unchanged.
+    dl_service();
+    if let Some(n) = dl_pick_edf(cpu) {
+        return Some(n);
+    }
     // Fast path: this cpu's own run queue (FIFO).
     if let Some(n) = runq_pop_valid(cpu) {
         return Some(n);
@@ -70036,6 +71004,7 @@ fn pick_next() -> Option<usize> {
             // stays legitimately re-pickable.
             if tasks[i].as_ref().is_some_and(|t| {
                 t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && t.cpu_mask & bit != 0
                     && (!home_only || t.home_cpu as usize == slot)
             }) && !pick_held(i)
@@ -70779,6 +71748,25 @@ fn exit_bookkeeping_body(n: usize) {
         DL_TOTAL_BW.fetch_sub(t.dl_bw, core::sync::atomic::Ordering::Relaxed);
         t.dl_bw = 0;
     }
+    // Live CBS state dies with the task (also covers an admitted
+    // task whose dl_bw rounded to 0).
+    dl_clear_live(t);
+    // Robust futexes + PI state (run-658): walk the dying
+    // task's robust list and hand off PI waiters BEFORE
+    // fds/mm teardown and before waiters can observe a
+    // dead owner TID (Linux futex_cleanup in mm_release).
+    // The walk borrows TASKS itself (futex_wake), so drop
+    // this borrow across it like sem_undo_all below.
+    let (rpid, rpml4, rhead, rcompat) = (t.pid, t.pml4, t.robust_list, t.robust_compat);
+    t.robust_list = 0;
+    t.robust_compat = false;
+    let _ = tasks;
+    exit_robust_list(rpid, rpml4, rhead, rcompat);
+    exit_pi_state(rpid, rpml4);
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
+        return;
+    };
     let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid) = (
         t.pid,
         t.ppid,
@@ -71571,10 +72559,30 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
+    dl_service();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         match tasks[cur].as_ref() {
+            // A throttled DL cur must not resume as sole task.
+            Some(t) if dl_is_throttled(t) => loop {
+                if run_over(tasks) {
+                    crate::smp::resched_kick(0);
+                }
+                crate::smp::bkl_release_all();
+                unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+                crate::smp::work_drain();
+                crate::smp::bkl_lock();
+                if let Some(n) = pick_ready() {
+                    if unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+                        .as_ref()
+                        .is_some_and(|t| t.kf_sp != 0)
+                    {
+                        resume_kf_irq(n);
+                    }
+                    return resume_ctx(n);
+                }
+            },
             // run-593: resume cur only when it is affine here. A
             // Runnable task stranded by a setaffinity (its mask no
             // longer names this cpu) must NOT resume on a
@@ -71635,6 +72643,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
 /// item) when the tick lost the lock — so a kernel-bound stretch
 /// can't freeze deadline service for its whole duration.
 fn tick_services() {
+    dl_service(); // DL replenishments / CBS wakeup rules
     poll_expire(); // timed poll waits age one tick
     uring_tick(); // parked io_uring TIMEOUTs fire
     timerfd_expire(); // armed timerfds fire + wake their readers
@@ -71992,6 +73001,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         t.ctx = *img;
         fxsave(t);
     }
+    dl_service();
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         // Nothing else runnable: if cur survived delivery it's the
@@ -72009,6 +73019,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         match tasks[cur].as_ref() {
             Some(t)
                 if t.state == TaskState::Runnable
+                    && !dl_is_throttled(t)
                     && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
             {
                 return &t.ctx
@@ -72671,6 +73682,14 @@ pub fn fork(
         // re-admits itself (the copy would double the reserved
         // bandwidth without passing admission control).
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
+        dl_parked: false,
+        dl_last_ns: 0,
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,
@@ -72766,6 +73785,8 @@ pub fn fork(
         fs_base: p.fs_base,
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false, // fork resets the child-exec'd flag
@@ -73209,6 +74230,14 @@ fn clone_vm(
         dl_deadline: if dl_reset { 0 } else { p.dl_deadline },
         dl_period: if dl_reset { 0 } else { p.dl_period },
         dl_bw: 0,
+        dl_admitted: false,
+        dl_abs_deadline: 0,
+        dl_runtime_left: 0,
+        dl_throttled: false,
+        dl_replenish_at: 0,
+        dl_blocked_seen: false,
+        dl_parked: false,
+        dl_last_ns: 0,
         // Per-task range ledger copy: a sibling's later mmap won't
         // appear in this table (syscall-side validation divergence —
         // the page tables themselves stay shared).
@@ -73314,6 +74343,8 @@ fn clone_vm(
         },
         rseq_va: 0,
         clear_ctid: 0,
+        robust_list: 0,
+        robust_compat: false,
         pgid: p.pgid,
         sid: p.sid,
         did_exec: false,

@@ -39,6 +39,11 @@ int main(void) {
           "sysinfo freeram within total");
     check(si.procs >= 1, "sysinfo procs >= 1");
     check(si.totalswap == 0
+    /* loads[] are sourced since run-584 (real loadavg,
+       fixed-point 1.0 = 65536): assert sane, not zero.
+       Swap/high/shared remain unsourced zeros. */
+    check(si.loads[0] < 64UL << 16
+          && si.totalswap == 0
           && si.totalhigh == 0 && si.sharedram == 0,
           "sysinfo unsourced fields zeroed");
     // padding tail must be deterministic zero too
