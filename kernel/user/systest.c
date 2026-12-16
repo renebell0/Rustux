@@ -38,7 +38,6 @@ int main(void) {
     check(si.freeram > 0 && si.freeram <= si.totalram,
           "sysinfo freeram within total");
     check(si.procs >= 1, "sysinfo procs >= 1");
-    check(si.totalswap == 0
     /* loads[] are sourced since run-584 (real loadavg,
        fixed-point 1.0 = 65536): assert sane, not zero.
        Swap/high/shared remain unsourced zeros. */
