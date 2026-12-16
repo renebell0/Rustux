@@ -180,18 +180,30 @@ int main(void) {
         struct stat st;
         check(fstat(s, &st) == 0 && S_ISREG(st.st_mode),
               "secret is a regular file");
-        check(write(s, "shh", 3) == 3, "secret write");
-        check(ftruncate(s, 4096) == 0, "secret ftruncate");
-        check(lseek(s, 0, SEEK_SET) == 0, "secret lseek");
+        /* Upstream secretmem has no read/write/llseek path
+           (mm/secretmem.c: no read_iter/write_iter/llseek):
+           write/read EINVAL, lseek ESPIPE, mmap only
+           MAP_SHARED (MAP_PRIVATE EINVAL). This section
+           predated that semantics and expected a plain
+           ramfile; memfdtest already asserts EINVAL. */
+        errno = 0;
+        check(write(s, "shh", 3) < 0 && errno == EINVAL,
+              "secret write EINVAL");
+        check(ftruncate(s, 4096) == 0, "secret ftruncate grow");
+        errno = 0;
+        check(lseek(s, 0, SEEK_SET) < 0 && errno == ESPIPE,
+              "secret lseek ESPIPE");
         char rb[4] = {0};
-        check(read(s, rb, 3) == 3 && memcmp(rb, "shh", 3) == 0,
-              "secret read-back");
+        errno = 0;
+        check(read(s, rb, 3) < 0 && errno == EINVAL,
+              "secret read EINVAL");
+        errno = 0;
         char *m = mmap(0, 4096, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE, s, 0);
-        if (m != MAP_FAILED) {
-            check(m[0] == 's' && m[1] == 'h', "secret mmap content");
+        check(m == MAP_FAILED && errno == EINVAL,
+              "secret mmap private EINVAL");
+        if (m != MAP_FAILED)
             munmap(m, 4096);
-        }
         // sealing is never supported on secretmem.
         check(fcntl(s, 0x409 /* F_ADD_SEALS */, 1) < 0,
               "F_ADD_SEALS refused");

@@ -288,7 +288,11 @@ int main(void)
         check(pi_locked, "PI owner holds the futex");
         sleep_ms(200);
         uint64_t o0 = pi_owner_ctr, p0 = pi_spin_ctr;
-        sleep_ms(600);
+        /* 1200ms windows (diag3): 600ms quantized the share
+           to 0/.33/.5/1 under TCG tick dilation and flaked
+           both ways; doubling averages several quanta in
+           TCG and is still short under KVM. */
+        sleep_ms(1200);
         uint64_t o1 = pi_owner_ctr, p1 = pi_spin_ctr;
         double share1 = (o1 > o0 && (o1 - o0) + (p1 - p0) > 0)
             ? (double)(o1 - o0) / (double)((o1 - o0) + (p1 - p0))
@@ -296,9 +300,9 @@ int main(void)
         long dt = clone(pi_donor_fn, dstk + sizeof(dstk),
                         0x100 | 0x800 | 0x10000, 0, 0, 0, 0);
         check(dt > 0, "PI donor thread cloned");
-        sleep_ms(400); /* donor admits + blocks on the futex */
+        sleep_ms(800); /* donor admits + blocks on the futex */
         uint64_t o2 = pi_owner_ctr, p2 = pi_spin_ctr;
-        sleep_ms(600);
+        sleep_ms(1200);
         uint64_t o3 = pi_owner_ctr, p3 = pi_spin_ctr;
         double share2 = (o3 > o2 && (o3 - o2) + (p3 - p2) > 0)
             ? (double)(o3 - o2) / (double)((o3 - o2) + (p3 - p2))
@@ -501,11 +505,18 @@ int main(void)
 
     // ---- live class: EDF completion order ----
     // ncpu+2 children, equal CPU need, implicit deadlines
-    // 200,400,...ms (runtime 80ms each). Released together from
-    // a gate pipe, the ncpu earliest-deadline children must be
-    // the first ncpu to finish: on every cpu the EDF pick runs
-    // an earliest-deadline task, so a latest-deadline child
-    // cannot complete before an earliest one has had its CPU.
+    // 3000,6000,...ms (runtime 80ms each). Periods are scaled
+    // x10 vs the work so the staggered fork/admit/gate wait
+    // (seconds of guest time under TCG) cannot trip the CBS
+    // constrained-wakeup throttle on the short-deadline
+    // children — with 300ms periods the earliest children
+    // woke throttled and a latest-deadline child finished
+    // first (order 3 0 2 4 1 5, diag3). Released together
+    // from a gate pipe, the ncpu earliest-deadline children
+    // must be the first ncpu to finish: on every cpu the EDF
+    // pick runs an earliest-deadline task, so a
+    // latest-deadline child cannot complete before an
+    // earliest one has had its CPU.
     {
         int n = ncpu + 2;
         if (n > 8) n = 8;
@@ -516,7 +527,7 @@ int main(void)
             pid_t c = fork();
             if (c == 0) {
                 close(ready[0]); close(gate[1]); close(done[0]);
-                uint64_t per = MS(300) * (uint64_t)(i + 1);
+                uint64_t per = MS(3000) * (uint64_t)(i + 1);
                 if (set_dl(MS(80), per, per, 0) != 0) _exit(3);
                 char b = 'R';
                 if (write(ready[1], &b, 1) != 1) _exit(3);
