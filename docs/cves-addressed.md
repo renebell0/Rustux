@@ -6,6 +6,7 @@ that covers it and the verdict. GENERATED from
 by hand; append to the matrix and regenerate.
 
 **927 unique CVEs recorded.**
+**925 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1040,6 +1041,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143047 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2026-143087 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143087 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
+| CVE-2026-143115 | run-657 | zap_pid_ns freezable-wait and cgroup-freezer exiting-task stalls — N/A by construction: no freezer, no zap wait; init waitpid(-1)-reaps adopted orphans promptly, kernel change onl… |
+| CVE-2026-143115 | run-657 | zap_pid_ns freezable-wait and cgroup-freezer exiting-task stalls — N/A by construction: no freezer, no zap wait; init waitpid(-1)-reaps adopted orphans promptly, kernel change onl… |
 | CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-143128 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
@@ -1714,6 +1717,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99249 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
 | CVE-2026-99249 | run-609 | fixed in-tree — getpgrp/getpgid/getsid via pid_val_in_viewer (0 for outside leaders), setsid returns caller-visible id, setpgid/kill(-pgid)/wait4(-pgid)/waitid translate via vpid_… |
 | CVE-2026-99249 | run-609 | fixed in-tree — getpgrp/getpgid/getsid via pid_val_in_viewer (0 for outside leaders), setsid returns caller-visible id, setpgid/kill(-pgid)/wait4(-pgid)/waitid translate via vpid_… |
+| CVE-2026-99249 | run-657 | zap_pid_ns freezable-wait and cgroup-freezer exiting-task stalls — N/A by construction: no freezer, no zap wait; init waitpid(-1)-reaps adopted orphans promptly, kernel change onl… |
+| CVE-2026-99249 | run-657 | zap_pid_ns freezable-wait and cgroup-freezer exiting-task stalls — N/A by construction: no freezer, no zap wait; init waitpid(-1)-reaps adopted orphans promptly, kernel change onl… |
 | CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-99336 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |

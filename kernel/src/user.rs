@@ -70517,8 +70517,13 @@ fn wake_waiter_for_child(
 }
 
 /// forget_original_parent: reparent a dead task's children to the
-/// nearest child-subreaper ancestor (find_subreaper; 0 = the
-/// init-ward ppid=0 orphan). Live children take ppid=reaper, a
+/// nearest child-subreaper ancestor (find_subreaper), or — when
+/// pid 1 has armed PR_SET_CHILD_SUBREAPER, i.e. a real distro init
+/// is running — to pid 1 itself, Linux's child_reaper arm
+/// (klib::reaper::choose_reaper, run-657). Unarmed, orphans keep
+/// the ppid=0 marker: in the suite image pid 1 is the first test
+/// ELF, not an init, and job-control tests read ppid 0 as
+/// orphanhood. Live children take ppid=reaper, a
 /// traced child keeps the tracer as parent while its real parent
 /// re-keys via rppid, and already-dead children re-key too so the
 /// reaper can collect their status — inherited zombies re-notify
@@ -70574,6 +70579,18 @@ fn reparent_orphans(tasks: &mut [Option<Task>; MAX_TASKS], cpid: u64, real_paren
     } else {
         None
     };
+    // Global init as child_reaper, only when it armed itself as a
+    // subreaper (a distro init, run-657) and is not the dying task.
+    let (global_init, global_init_armed) = if cpid == 1 {
+        (0, false)
+    } else {
+        tasks
+            .iter()
+            .flatten()
+            .find(|t| t.pid == 1 && t.pidni == 0 && t.state != TaskState::Exited)
+            .map(|t| (t.pid, t.child_subreaper))
+            .unwrap_or((0, false))
+    };
     let mut nz = 0usize;
     for s in tasks.iter_mut() {
         if let Some(t) = s.as_mut() {
@@ -70590,15 +70607,31 @@ fn reparent_orphans(tasks: &mut [Option<Task>; MAX_TASKS], cpid: u64, real_paren
             };
             // (reaper pid, reaper's ns-local id for vppid/report):
             // group member first (same ns by construction), then
-            // ns-init (vpid 1), then the subreaper/init chain.
+            // ns-init (vpid 1), then the subreaper ancestor, then
+            // an armed global init — klib::reaper::choose_reaper
+            // owns the order (ports/distro-reaper record/diff).
             let ns_take = nsr != 0 && nsr != cpid;
             let grp_take = t.pidni == dpni && group_reaper.is_some();
-            let (target_reaper, reaper_vpid) = if grp_take {
-                group_reaper.unwrap()
-            } else if ns_take {
-                (nsr, 1)
+            let target_reaper = klib::reaper::choose_reaper(
+                &klib::reaper::ReaperInputs {
+                    group_member: if grp_take {
+                        group_reaper.unwrap().0
+                    } else {
+                        0
+                    },
+                    subreaper_ancestor: reaper,
+                    ns_init: if ns_take { nsr } else { 0 },
+                    in_pid_ns: t.pidni != 0,
+                    global_init,
+                    global_init_armed,
+                },
+            );
+            let reaper_vpid = if grp_take && target_reaper == group_reaper.unwrap().0 {
+                group_reaper.unwrap().1
+            } else if ns_take && target_reaper == nsr {
+                1
             } else {
-                (reaper, 0)
+                0
             };
             if t.ppid == cpid && !attached {
                 if t.state == TaskState::Exited && target_reaper != 0 {

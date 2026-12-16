@@ -38,6 +38,7 @@ pub mod prb;
 pub mod rbtree;
 pub mod rcu;
 pub mod radix_tree;
+pub mod reaper;
 pub mod rhashtable;
 pub mod seqbuf;
 pub mod sha;

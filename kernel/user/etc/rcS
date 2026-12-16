@@ -1,0 +1,10 @@
+#!/bin/sh
+# Rustux distro sysinit (run-657): run by pid 1 (init) before the
+# login session. Everything here is a real busybox applet against
+# the live kernel — no output is faked.
+echo "rcS: Rustux sysinit"
+uname -a
+cat /etc/motd
+echo "rcS: mounts:"
+cat /proc/mounts
+echo "rcS: done"
