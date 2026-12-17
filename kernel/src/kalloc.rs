@@ -156,6 +156,7 @@ fn refill(alloc: &mut Kalloc, c: usize) {
 pub fn init(mmap: &[MapEnt], reserved: &[(u64, u64)]) {
     SLAB_SECRET.store(crate::rand::next_u64() | 1, Ordering::Relaxed);
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    alloc.buddy.set_track();
     let mut total = 0u64;
     for d in mmap {
         if d.usable {

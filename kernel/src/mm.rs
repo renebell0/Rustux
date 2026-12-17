@@ -502,6 +502,38 @@ pub struct Buddy {
     pub pgfree: u64,
     min_phys: u64,
     max_phys: u64,
+    /// Ownership tracking for the main heap buddy (bootfix ronda 3):
+    /// a W^X page-table frame was handed out a second time and three
+    /// PTEs overwritten with a data struct, because free_pages only
+    /// checked alignment/span/canary -- a wrong-order or
+    /// post-coalesce double free manufactured an overlapping free
+    /// block. With tracking on, every frame carries a state byte
+    /// (FRAME_STATE): 0 = free/unknown, order+1 at an allocated
+    /// block head, 0xff in its interior. free_pages then refuses
+    /// anything that is not exactly a live allocation of that order.
+    track: bool,
+}
+
+/// Per-frame ownership state for PFNs below 4 GiB (see Buddy::track).
+/// Frames at/above the cap are untracked (validation skipped) rather
+/// than falsely refused.
+static mut FRAME_STATE: [u8; 1 << 20] = [0; 1 << 20];
+const FRAME_INTERIOR: u8 = 0xff;
+
+fn frame_state(pfn: u64) -> Option<u8> {
+    if pfn >= (1 << 20) {
+        return None;
+    }
+    // SAFETY: single static array; callers hold the allocator lock
+    // (main buddy) or run single-threaded boot code.
+    Some(unsafe { (*core::ptr::addr_of!(FRAME_STATE))[pfn as usize] })
+}
+
+fn set_frame_state(pfn: u64, v: u8) {
+    if pfn < (1 << 20) {
+        // SAFETY: same contract as frame_state.
+        unsafe { (*core::ptr::addr_of_mut!(FRAME_STATE))[pfn as usize] = v };
+    }
 }
 
 impl Buddy {
@@ -514,7 +546,14 @@ impl Buddy {
             pgfree: 0,
             min_phys: u64::MAX,
             max_phys: 0,
+            track: false,
         }
+    }
+
+    /// Enable per-frame ownership validation (main heap buddy only;
+    /// the isolated selftest buddy stays untracked).
+    pub fn set_track(&mut self) {
+        self.track = true;
     }
 
     /// Link a free block into `free_area[order]` and stamp its free-canary.
@@ -699,6 +738,13 @@ impl Buddy {
                     }
                     self.free -= 1 << order;
                     self.pgalloc += 1 << order;
+                    if self.track {
+                        let pfn = a / PAGE;
+                        set_frame_state(pfn, (order + 1) as u8);
+                        for i in 1..(1u64 << order) {
+                            set_frame_state(pfn + i, FRAME_INTERIOR);
+                        }
+                    }
                     return Some(a);
                 }
             }
@@ -728,6 +774,27 @@ impl Buddy {
             && self.contains(order, addr)
         {
             return; // double-free refused!
+        }
+        if self.track {
+            // Ownership: exactly a live block of this order, or the
+            // free is refused -- a wrong-order/post-coalesce double
+            // free must never manufacture an overlapping free block
+            // (bootfix ronda 3: W^X PT frame handed out twice).
+            let pfn = addr / PAGE;
+            if let Some(head) = frame_state(pfn) {
+                let interior_ok = (1..(1u64 << order)).all(|i| {
+                    frame_state(pfn + i).is_none_or(|v| v == FRAME_INTERIOR)
+                });
+                if head != (order + 1) as u8 || !interior_ok {
+                    crate::log::printk(format_args!(
+                        "rustux: buddy: refused free addr={addr:#x} order={order} state={head}"
+                    ));
+                    return;
+                }
+                for i in 0..(1u64 << order) {
+                    set_frame_state(pfn + i, 0);
+                }
+            }
         }
         self.free += 1 << order;
         self.pgfree += 1 << order;

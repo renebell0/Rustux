@@ -1863,9 +1863,7 @@ pub(crate) fn rustux_main(
     assert!(bmap_ok);
     let bscratch = kalloc::alloc_frames(2).expect("buddy_selftest 4p scratch");
     let buddy_ok = mm::buddy_selftest(bscratch);
-    for j in 0..4 {
-        kalloc::free_frame(bscratch + j * mm::PAGE);
-    }
+    kalloc::free_frames_order(bscratch, 2);
     kprintln!(
         con,
         "rustux: mm: Buddy canary/scrub/double-free/reserve-align selftest {buddy_ok}"
