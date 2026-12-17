@@ -402,6 +402,70 @@ pub fn physmap_pte_flags(phys: u64) -> Option<u64> {
     Some(e1)
 }
 
+/// Diagnostic PTE-chain snapshot for a faulting VA under a given
+/// PML4 (bootfix ronda 2): the four entries, the PT frame, how many
+/// of its 512 entries are nonzero, and the two neighbors on each
+/// side of the faulting slot. Discriminates a whole PT frame
+/// zeroed/reused (nonzero ~0) from a single PTE cleared (neighbors
+/// intact) from a wrong-CR3 walk (kernel chain intact, current not).
+pub struct PteChain {
+    pub e4: u64,
+    pub e3: u64,
+    pub e2: u64,
+    pub e1: u64,
+    pub pt: u64,
+    pub pt_nonzero: u64,
+    pub neigh: [u64; 4],
+}
+
+pub fn pte_chain(pml4: u64, va: u64) -> PteChain {
+    let mut c = PteChain {
+        e4: 0,
+        e3: 0,
+        e2: 0,
+        e1: 0,
+        pt: 0,
+        pt_nonzero: 0,
+        neigh: [0; 4],
+    };
+    if pml4 == 0 {
+        return c;
+    }
+    // SAFETY: read-only walk of table frames via pmap; a corrupt
+    // entry can name any phys frame, but pmap identity/physmap
+    // covers all RAM and the walk stops at the first absent/large
+    // entry, so reads stay inside mapped phys space.
+    unsafe {
+        c.e4 = read64(pml4 + ((va >> 39) & 0x1ff) * 8);
+        if c.e4 & PRESENT == 0 {
+            return c;
+        }
+        c.e3 = read64((c.e4 & PTE_ADDR_MASK) + ((va >> 30) & 0x1ff) * 8);
+        if c.e3 & PRESENT == 0 || c.e3 & PS != 0 {
+            return c;
+        }
+        c.e2 = read64((c.e3 & PTE_ADDR_MASK) + ((va >> 21) & 0x1ff) * 8);
+        if c.e2 & PRESENT == 0 || c.e2 & PS != 0 {
+            return c;
+        }
+        c.pt = c.e2 & PTE_ADDR_MASK;
+        let i1 = (va >> 12) & 0x1ff;
+        c.e1 = read64(c.pt + i1 * 8);
+        for j in 0..512u64 {
+            if read64(c.pt + j * 8) != 0 {
+                c.pt_nonzero += 1;
+            }
+        }
+        for (n, d) in [-2i64, -1, 1, 2].iter().enumerate() {
+            let j = i1 as i64 + d;
+            if (0..512).contains(&j) {
+                c.neigh[n] = read64(c.pt + j as u64 * 8);
+            }
+        }
+    }
+    c
+}
+
 /// Switch CR3 to a freshly built PML4.
 pub fn load_cr3(pml4_phys: u64) {
     // SAFETY: pml4_phys is a valid 4-level root identity-mapping the address
