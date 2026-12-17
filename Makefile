@@ -187,7 +187,7 @@ run: build $(VIRTIO_DISK) $(GPT_DISK) $(TEST_ISO)
 		-machine q35 \
 		-m 1G \
 		-smp 4 \
-		-cpu qemu64,+rdrand,+smep,+umip \
+		-cpu qemu64,+rdrand,+smep,+umip,+rdtscp \
 		-bios $(OVMF) \
 		-drive file=$(ESP_IMG),format=raw,if=ide \
 		-drive file=$(TEST_ISO),format=raw,media=cdrom,if=ide,index=2 \
