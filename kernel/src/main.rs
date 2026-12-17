@@ -1044,12 +1044,51 @@ fn writeback_boot_selftest() -> (bool, bool, bool) {
     (policy_ok, synced && closed && state_ok, read_ok)
 }
 
+/// Own boot stack (512 KiB, .bss). The firmware stack is only
+/// ~128 KiB and sits directly above usable RAM the buddy pools:
+/// deep selftest chains overflowed it by ~3 KiB and silently wrote
+/// locals over the W^X page-table frame the buddy had placed in the
+/// frame below the stack bottom (fork CI boot fault, pt_nonzero=153,
+/// slice fat-pointer + return address at PT+0x488). Switching to a
+/// stack we own, with 4x the headroom, removes the adjacency.
+static mut BOOT_STACK: [u64; 65536] = [0; 65536];
+static mut BOOT_ARGS: Option<(
+    Console,
+    &'static [mm::MapEnt],
+    Option<(u64, usize)>,
+    [(u64, u64); 8],
+    usize,
+)> = None;
+
 pub(crate) fn rustux_main(
-    mut con: Console,
+    con: Console,
     mmap: &'static [mm::MapEnt],
     initrd: Option<(u64, usize)>,
     extra_reserved: &[(u64, u64)],
 ) -> ! {
+    let mut resv = [(0u64, 0u64); 8];
+    let nr = extra_reserved.len().min(8);
+    resv[..nr].copy_from_slice(&extra_reserved[..nr]);
+    // SAFETY: single-threaded boot, written once before the switch.
+    unsafe { *core::ptr::addr_of_mut!(BOOT_ARGS) = Some((con, mmap, initrd, resv, nr)) };
+    // SAFETY: BOOT_STACK is ours, 16-byte aligned top, never returns.
+    unsafe {
+        core::arch::asm!(
+            "lea rsp, [rip + {stack} + 524288]",
+            "call {inner}",
+            "ud2",
+            stack = sym BOOT_STACK,
+            inner = sym rustux_main_inner,
+            options(noreturn),
+        )
+    }
+}
+
+extern "C" fn rustux_main_inner() -> ! {
+    // SAFETY: BOOT_ARGS was stored by rustux_main before switching.
+    let (mut con, mmap, initrd, resv, nr) =
+        unsafe { (*core::ptr::addr_of_mut!(BOOT_ARGS)).take().unwrap() };
+    let extra_reserved = &resv[..nr];
     log::set_console(&mut con);
     kprintln!(con, "rustux: serial console up on COM1");
     // rustux_main runs on the boot stack for the kernel's whole
