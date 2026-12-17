@@ -832,7 +832,10 @@ fn ext2w_selftest_phase1(img: &mut [u8]) -> (bool, u32, usize, bool, bool) {
         if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
             created = ino;
             wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
-            synced = fs.sync();
+            // close() (unmount) implies the sync and marks the
+            // image clean again, so phase 2 can open it: a sync
+            // alone leaves s_state not-clean while mounted.
+            synced = fs.close();
         }
     }
     // Read it back through the read-only driver.
@@ -889,7 +892,7 @@ fn ext2w_selftest_phase2(img: &mut [u8]) -> (bool, bool) {
                 ok = n == take && buf[..take].iter().all(|&b| b == 0);
                 off += take as u64;
             }
-            ok = ok && fs.truncate(t, 0).is_some() && fs.sync();
+            ok = ok && fs.truncate(t, 0).is_some() && fs.close();
             trunc_ok = ok;
         }
     }
@@ -2615,8 +2618,8 @@ pub(crate) fn rustux_main(
                     }
                     // Writeback engine mount (run-605): the first
                     // clean plain-ext2 partition gets the fsync
-                    // engine. open() eagerly writes the s_state=2
-                    // dirty mark (Linux ext2 rw-mount behaviour),
+                    // engine. open() eagerly clears the VALID bit in
+                    // s_state (Linux ext2 rw-mount behaviour),
                     // so mounting does touch the disk — but only
                     // when the fs is plain ext2; ext3/ext4/dirty
                     // roots are refused and the engine simply stays

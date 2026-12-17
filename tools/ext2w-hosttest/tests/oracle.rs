@@ -49,7 +49,7 @@ fn linux_oracle_accepts_written_image() {
         let gone = fs.create_file(2, b"gone.txt", 0o644).expect("create gone");
         fs.write_file(gone, 0, b"temporary").expect("write gone");
         fs.unlink(2, b"gone.txt").expect("unlink gone");
-        assert!(fs.sync(), "sync flushes");
+        assert!(fs.close(), "close (unmount) syncs + marks clean for e2fsck");
     }
     assert_eq!(img.len(), orig_len, "image size unchanged");
 
@@ -133,7 +133,7 @@ fn linux_oracle_accepts_rmdir_and_truncate() {
         // Shrink to zero + recreate reuses the freed inode.
         fs.truncate(big_ino, 0).expect("shrink to zero");
         fs.unlink(2, b"big.bin").expect("unlink big");
-        assert!(fs.sync(), "sync flushes");
+        assert!(fs.close(), "close (unmount) syncs + marks clean for e2fsck");
     }
 
     // The independent Rust reader agrees, before Linux looks at it.
