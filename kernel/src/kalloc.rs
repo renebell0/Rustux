@@ -10,7 +10,7 @@
 //! duration of every operation (irqsave/irqrestore) so an interrupt
 //! arriving mid-operation cannot corrupt the freelists.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::mm::{pmap, unpmap, Buddy, MapEnt, MAX_ORDER, PAGE, PHYSMAP};
 
@@ -82,6 +82,33 @@ static mut TOTAL_FRAMES: u64 = 0;
 
 use crate::pio::{irq_restore, irq_save};
 
+/// Cross-CPU allocator lock. irq_save alone only masks LOCAL
+/// interrupts: with APs live, two CPUs could enter the buddy/slab
+/// concurrently and hand the same block out twice — if that block
+/// was a W^X page-table frame, alloc_frames zeroing it left .data
+/// PTEs not-present and the BSP faulted reading its own BSS
+/// (boot CI, KVM). Leaf lock: holders never take BKL/WORK_LOCK,
+/// and local IRQs are masked first so an IRQ handler on the same
+/// CPU cannot deadlock against the interrupted holder.
+static ALLOC_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn alloc_lock() -> u64 {
+    let f = irq_save();
+    while ALLOC_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    f
+}
+
+fn alloc_unlock(f: u64) {
+    ALLOC_LOCK.store(false, Ordering::Release);
+    // SAFETY: f came from the matching alloc_lock's irq_save.
+    unsafe { irq_restore(f) };
+}
+
 /// Size class for `size` payload bytes, or None when it needs a direct
 /// buddy block (size + header > 4096).
 fn class_of(size: usize) -> Option<usize> {
@@ -149,7 +176,7 @@ pub fn kmalloc(size: usize) -> *mut u8 {
     if size == 0 {
         return core::ptr::null_mut();
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let sec = secret();
     let obj = if let Some(c) = class_of(size) {
@@ -194,12 +221,12 @@ pub fn kmalloc(size: usize) -> *mut u8 {
         }
     } else {
         let Some(total) = (size as u64).checked_add(HDR) else {
-            unsafe { irq_restore(f) };
+            alloc_unlock(f);
             return core::ptr::null_mut();
         };
         let pages = total.div_ceil(PAGE);
         if pages > (1u64 << (MAX_ORDER - 1)) {
-            unsafe { irq_restore(f) };
+            alloc_unlock(f);
             return core::ptr::null_mut();
         }
         let order = (pages as usize).next_power_of_two().trailing_zeros() as usize;
@@ -214,18 +241,18 @@ pub fn kmalloc(size: usize) -> *mut u8 {
             lb + HDR
         })
     };
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     obj as *mut u8
 }
 
 /// One zeroed 4KiB frame as a physical address — page-table and
 /// user-page allocator. Deref it through mm::pmap().
 pub fn alloc_frame() -> Option<u64> {
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let b = alloc.buddy.alloc(0);
     // SAFETY: f was produced by the matching irq_save above.
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     if let Some(p) = b {
         // SAFETY: p is an owned frame, physmap-reachable.
         unsafe { core::ptr::write_bytes(pmap(p) as *mut u8, 0, 4096) };
@@ -237,11 +264,11 @@ pub fn alloc_frame() -> Option<u64> {
 /// rings and device structures that must not straddle a page
 /// boundary (virtqueue, AHCI tables). Pair with free_frame.
 pub fn alloc_frames(order: usize) -> Option<u64> {
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let b = alloc.buddy.alloc(order);
     // SAFETY: f was produced by the matching irq_save above.
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     if let Some(p) = b {
         // SAFETY: p is an owned block, physmap-reachable.
         unsafe { core::ptr::write_bytes(pmap(p) as *mut u8, 0, (PAGE << order) as usize) };
@@ -255,10 +282,10 @@ pub fn free_frames_order(p: u64, order: usize) {
     if p == 0 || p & (PAGE - 1) != 0 {
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     alloc.buddy.free_pages(p, order);
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// Free a frame previously returned by alloc_frame. Same contract as
@@ -267,10 +294,10 @@ pub fn free_frame(p: u64) {
     if p == 0 || p & (PAGE - 1) != 0 {
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     alloc.buddy.free_pages(p, 0);
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// `__GFP_ZERO` (upstream `gfp_types.h` value; the C harness shim in
@@ -322,7 +349,7 @@ pub unsafe fn kfree(p: *mut u8) {
         ));
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let sec = secret();
     let hdr = pa - HDR;
@@ -333,7 +360,7 @@ pub unsafe fn kfree(p: *mut u8) {
         crate::log::printk(format_args!(
             "rustux: kfree: double-free caught p={pa:#x}"
         ));
-        unsafe { irq_restore(f) };
+        alloc_unlock(f);
         return;
     }
     if kind == KIND_DIRECT {
@@ -375,7 +402,7 @@ pub unsafe fn kfree(p: *mut u8) {
             "rustux: kfree: corrupt header kind={kind:#x} p={pa:#x}"
         ));
     }
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// Boot-time adversarial heap-hardening self-test (`SLAB_FREELIST_HARDENED`
