@@ -85,6 +85,11 @@ jobs:
       run: rustup target add x86_64-unknown-uefi
     - name: Check mkinitrd recipe pairs
       run: python3 tools/check-mkinitrd.py
+    - name: Enable KVM group perms
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
     - name: Build and boot
       run: |
         # Pure TCG on the shared 2-core runners runs ~2% real-time —
