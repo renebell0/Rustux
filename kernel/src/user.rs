@@ -72627,6 +72627,37 @@ fn block_switch() -> ! {
             if run_over(tasks) {
                 syscall::terminate()
             }
+        } else {
+            // Stranded cur, block_switch mirror of the ap_tick
+            // detach: this AP's task blocked here (so no CPL3 frame
+            // ever re-enters ap_tick — timer ticks land on this
+            // kernel idle loop and only bill stime), then woke
+            // Runnable with a mask excluding this cpu (ia32test
+            // mask=0x1 on AP2). pick_ready can never pick it here
+            // (affinity) and no other cpu can pick it while
+            // CUR_I[c] pins it (pick_held), so hlt-looping here
+            // wedges it forever. Detach to the park context like
+            // the AP exit path: the resumed ap_dispatch frame
+            // clears CUR_I/HELD_PREV off this kstack, then the
+            // affine cpu picks the task (kf_sp resume included).
+            let c = cpu::cpu_slot();
+            let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[c] };
+            let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+            if cur != usize::MAX
+                && tasks.get(cur).and_then(|s| s.as_ref()).is_some_and(|t| {
+                    t.state == TaskState::Runnable
+                        && !klib::mig::affine(t.cpu_mask, c as u32)
+                })
+            {
+                // SAFETY: kernel_pml4 is always live; the dead
+                // frame's pml4 must not be reaped under our fetches.
+                unsafe {
+                    core::arch::asm!("mov cr3, {}", in(reg) crate::mm::kernel_pml4())
+                };
+                crate::smp::bkl_release_all();
+                crate::smp::resched_kick(0);
+                crate::smp::park_resume()
+            }
         }
         crate::smp::bkl_unlock();
         // Nothing runnable — sleep one tick. A child exiting or any
