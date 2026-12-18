@@ -2817,6 +2817,9 @@ extern "C" fn rustux_main_inner() -> ! {
     let objs0 = user::leakprobe_objs();
     let orders0 = kalloc::buddy_order_counts();
     let slab0 = kalloc::slab_pages();
+    // Owner-tag baseline for leakprobe3 (page_owner-style): snapshot
+    // who owns every tracked frame at the same instant as `before`.
+    kalloc::owner_snapshot();
     let mut queued = 0u32;
     // Capture the fninit FPU image tasks start from — must run
     // before the first spawn copies INIT_FX into its Task.
@@ -3052,6 +3055,28 @@ extern "C" fn rustux_main_inner() -> ! {
             orders0[2], orders1[2], orders0[3], orders1[3],
             orders0[4], orders1[4], orders0[5], orders1[5],
             orders0[6], orders1[6], orders0[7], orders1[7]);
+        // leakprobe3: name the owner. Net frames gained per
+        // allocation site since the baseline, plus the PFN runs
+        // whose owner changed -- a leaked order-4 kstack shows as
+        // +16 at the kstack_alloc call site and one len=16 run.
+        let (deltas, nd, runs, nr, total_runs) = kalloc::owner_report();
+        if nd == 0 {
+            kdirect!(con, "rustux: leakprobe3: no owner delta in tracked PFNs (<4GiB)");
+        }
+        for d in &deltas[..nd] {
+            let (file, line) = kalloc::owner_site(d.site);
+            kdirect!(con, "rustux: leakprobe3: owner +{} -{} frames {}:{}",
+                d.gained, d.lost, file, line);
+        }
+        for &(pfn, len, site) in &runs[..nr] {
+            let (file, line) = kalloc::owner_site(site);
+            kdirect!(con, "rustux: leakprobe3: run pfn={} len={} owner {}:{}",
+                pfn, len, file, line);
+        }
+        if total_runs as usize > nr {
+            kdirect!(con, "rustux: leakprobe3: {} changed runs total, first {} shown",
+                total_runs, nr);
+        }
     }
     syscall::stretch_report();
     crate::log::drain(&mut con);
