@@ -71941,6 +71941,11 @@ fn exit_bookkeeping(n: usize) {
 }
 
 fn exit_bookkeeping_body(n: usize) {
+    // Stall-watch progress stamp: every death is forward progress.
+    LAST_EXIT_TICK.store(
+        crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
         return;
@@ -72850,7 +72855,55 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
 /// un-contended timer IRQ, and from tick_svc_deferred (a work-ring
 /// item) when the tick lost the lock — so a kernel-bound stretch
 /// can't freeze deadline service for its whole duration.
+/// Tick of the last task death — the progress watchdog's heartbeat.
+static LAST_EXIT_TICK: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Progress watchdog: the idle stall-watch in tick() only fires
+/// when NOTHING is Runnable, so a wedge with a live Runnable task
+/// (spinning, or stranded off-cpu) hangs silently until the CI
+/// timeout — the tabs=2 boot hangs. This one keys on progress
+/// instead: live tasks remain but no task has exited for 15 s of
+/// guest time (the suite's longest legit inter-exit gap is the
+/// ~4.4 s network stretch), so dump the live table. Repeats every
+/// 15 s while wedged; a normal boot never reaches the threshold.
+/// Runs from tick_services (BKL held, also via the deferred path
+/// when the tick loses the lock), checked once a second.
+fn progress_watchdog() {
+    static LAST_DUMP_TICK: core::sync::atomic::AtomicU64 =
+        core::sync::atomic::AtomicU64::new(0);
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    if !now.is_multiple_of(100) {
+        return;
+    }
+    let last_exit = LAST_EXIT_TICK.load(core::sync::atomic::Ordering::Relaxed);
+    if now.wrapping_sub(last_exit) < 1500 {
+        return;
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let live = tasks
+        .iter()
+        .flatten()
+        .filter(|t| t.state != TaskState::Exited)
+        .count();
+    if live == 0 || run_over(tasks) {
+        return;
+    }
+    let last_dump = LAST_DUMP_TICK.load(core::sync::atomic::Ordering::Relaxed);
+    if last_dump != 0 && now.wrapping_sub(last_dump) < 1500 {
+        return;
+    }
+    LAST_DUMP_TICK.store(now, core::sync::atomic::Ordering::Relaxed);
+    crate::log::printk(format_args!(
+        "rustux: progress-watch: no task exit for {} ticks, {} live",
+        now.wrapping_sub(last_exit),
+        live
+    ));
+    stall_task_dump(now.wrapping_sub(last_exit));
+}
+
 fn tick_services() {
+    progress_watchdog();
     dl_service(); // DL replenishments / CBS wakeup rules
     poll_expire(); // timed poll waits age one tick
     uring_tick(); // parked io_uring TIMEOUTs fire
@@ -72916,8 +72969,12 @@ pub fn stall_task_dump(idle_ticks: u64) {
         let nend = t.name.iter().position(|&b| b == 0).unwrap_or(16);
         let nm = core::str::from_utf8(&t.name[..nend]).unwrap_or("?");
         crate::log::printk(format_args!(
-            "  [{i}] pid={} {} {:?} {:?} dl={} pend={:#x} mask={:#x}",
-            t.pid, nm, t.state, t.wait_on, t.wait_deadline, t.pending, t.sigmask
+            "  [{i}] pid={} ppid={} {} {:?} {:?} dl={} pend={:#x} mask={:#x}",
+            t.pid, t.ppid, nm, t.state, t.wait_on, t.wait_deadline, t.pending, t.sigmask
+        ));
+        crate::log::printk(format_args!(
+            "    home_cpu={} cpu_mask={:#x} ctx rip={:#x} rsp={:#x} utime={} stime={}",
+            t.home_cpu, t.cpu_mask, t.ctx.rip, t.ctx.rsp, t.utime, t.stime
         ));
         crate::log::printk(format_args!(
             "    wptr={:#x} wlen={:#x} wptr2={:#x} wptr3={:#x} itimer0={:?}",
