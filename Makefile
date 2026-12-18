@@ -578,7 +578,6 @@ $(INITRD_APT): kernel/user/aptprobe.elf kernel/user/dpkg kernel/user/dpkg-deb ke
 		kernel/user/busybox sbin/start-stop-daemon \
 		kernel/user/busybox usr/sbin/start-stop-daemon \
 		kernel/user/libdpkg/libacl.so.1 lib/x86_64-linux-gnu/libacl.so.1 \
-		kernel/user/libdpkg/libz.so.1 lib/x86_64-linux-gnu/libz.so.1 \
 		kernel/user/resolv.conf etc/resolv.conf \
 		$(APTROOT)/methods/gpgv usr/lib/apt/methods/gpgv \
 		$(APTROOT)/methods/http usr/lib/apt/methods/http \
@@ -625,7 +624,7 @@ $(INITRD_APT): kernel/user/aptprobe.elf kernel/user/dpkg kernel/user/dpkg-deb ke
 		$(APTROOT)/libc.so.6 lib/x86_64-linux-gnu/libc.so.6 > $@
 
 $(ESP_APT): $(KERNEL) $(INITRD_APT)
-	dd if=/dev/zero of=$@ bs=1M count=64
+	dd if=/dev/zero of=$@ bs=1M count=96
 	mformat -i $@ ::
 	mmd -i $@ ::/EFI
 	mmd -i $@ ::/EFI/BOOT
