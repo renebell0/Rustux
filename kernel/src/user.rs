@@ -81756,6 +81756,14 @@ static mut KSTACK_LIVE: u64 = 0;
 /// which the direct-alloc path rounds to order-4 (16 pages).
 const KSTACK_PAGES: u64 = 16;
 
+/// Live kstack count for the end-of-run leakprobe: each kstack is
+/// an order-4 buddy block (16 frames), so a leak that is an exact
+/// multiple of 16 with kstack_live>0 after reap_all names stacks
+/// whose Task slot vanished without reap.
+pub fn kstack_live() -> u64 {
+    unsafe { *core::ptr::addr_of!(KSTACK_LIVE) }
+}
+
 fn kstack_alloc() -> u64 {
     let ks = kalloc::kmalloc(KSTACK_SIZE) as u64;
     if ks != 0 {
