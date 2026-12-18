@@ -819,6 +819,24 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                 "rustux: cpu:   rdi={:#x} rsi={:#x} rdx={:#x} rcx={:#x} rax={:#x} rbp={:#x}",
                 r.rdi, r.rsi, r.rdx, rcx, r.rax, rbp
             );
+            if f.vec == 14 {
+                // Bootfix ronda 2 diagnostic: PTE chain for cr2
+                // under the live CR3 and the kernel PML4.
+                let cr3: u64;
+                // SAFETY: reading CR3 is side-effect free.
+                unsafe {
+                    core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack))
+                };
+                for (tag, pml4) in [("cr3", cr3 & !0xfff), ("kpml4", crate::mm::kernel_pml4())] {
+                    let c = crate::mm::pte_chain(pml4, cr2);
+                    let _ = writeln!(
+                        u,
+                        "rustux: cpu:   pte[{tag}] pml4={pml4:#x} e4={:#x} e3={:#x} e2={:#x} e1={:#x} pt={:#x} pt_nonzero={} neigh={:#x},{:#x},{:#x},{:#x}",
+                        c.e4, c.e3, c.e2, c.e1, c.pt, c.pt_nonzero,
+                        c.neigh[0], c.neigh[1], c.neigh[2], c.neigh[3]
+                    );
+                }
+            }
             crate::log::printk(format_args!(
                 "rustux: cpu: EXCEPTION {} (vec={:#x}) rip={:#x} err={:#x} cs={:#x} cr2={:#x} rsp={:#x} fl={:#x} f={:p} -- halting",
                 name, f.vec, f.rip, f.err, f.cs, cr2, f.rsp, f.rflags, f

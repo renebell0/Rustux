@@ -832,7 +832,10 @@ fn ext2w_selftest_phase1(img: &mut [u8]) -> (bool, u32, usize, bool, bool) {
         if let Some(ino) = fs.create_file(2, b"w.txt", 0o644) {
             created = ino;
             wrote = fs.write_file(ino, 0, b"rustux writes ext2").unwrap_or(0);
-            synced = fs.sync();
+            // close() (unmount) implies the sync and marks the
+            // image clean again, so phase 2 can open it: a sync
+            // alone leaves s_state not-clean while mounted.
+            synced = fs.close();
         }
     }
     // Read it back through the read-only driver.
@@ -889,7 +892,7 @@ fn ext2w_selftest_phase2(img: &mut [u8]) -> (bool, bool) {
                 ok = n == take && buf[..take].iter().all(|&b| b == 0);
                 off += take as u64;
             }
-            ok = ok && fs.truncate(t, 0).is_some() && fs.sync();
+            ok = ok && fs.truncate(t, 0).is_some() && fs.close();
             trunc_ok = ok;
         }
     }
@@ -1041,12 +1044,51 @@ fn writeback_boot_selftest() -> (bool, bool, bool) {
     (policy_ok, synced && closed && state_ok, read_ok)
 }
 
+/// Own boot stack (512 KiB, .bss). The firmware stack is only
+/// ~128 KiB and sits directly above usable RAM the buddy pools:
+/// deep selftest chains overflowed it by ~3 KiB and silently wrote
+/// locals over the W^X page-table frame the buddy had placed in the
+/// frame below the stack bottom (fork CI boot fault, pt_nonzero=153,
+/// slice fat-pointer + return address at PT+0x488). Switching to a
+/// stack we own, with 4x the headroom, removes the adjacency.
+static mut BOOT_STACK: [u64; 65536] = [0; 65536];
+static mut BOOT_ARGS: Option<(
+    Console,
+    &'static [mm::MapEnt],
+    Option<(u64, usize)>,
+    [(u64, u64); 8],
+    usize,
+)> = None;
+
 pub(crate) fn rustux_main(
-    mut con: Console,
+    con: Console,
     mmap: &'static [mm::MapEnt],
     initrd: Option<(u64, usize)>,
     extra_reserved: &[(u64, u64)],
 ) -> ! {
+    let mut resv = [(0u64, 0u64); 8];
+    let nr = extra_reserved.len().min(8);
+    resv[..nr].copy_from_slice(&extra_reserved[..nr]);
+    // SAFETY: single-threaded boot, written once before the switch.
+    unsafe { *core::ptr::addr_of_mut!(BOOT_ARGS) = Some((con, mmap, initrd, resv, nr)) };
+    // SAFETY: BOOT_STACK is ours, 16-byte aligned top, never returns.
+    unsafe {
+        core::arch::asm!(
+            "lea rsp, [rip + {stack} + 524288]",
+            "call {inner}",
+            "ud2",
+            stack = sym BOOT_STACK,
+            inner = sym rustux_main_inner,
+            options(noreturn),
+        )
+    }
+}
+
+extern "C" fn rustux_main_inner() -> ! {
+    // SAFETY: BOOT_ARGS was stored by rustux_main before switching.
+    let (mut con, mmap, initrd, resv, nr) =
+        unsafe { (*core::ptr::addr_of_mut!(BOOT_ARGS)).take().unwrap() };
+    let extra_reserved = &resv[..nr];
     log::set_console(&mut con);
     kprintln!(con, "rustux: serial console up on COM1");
     // rustux_main runs on the boot stack for the kernel's whole
@@ -1860,9 +1902,7 @@ pub(crate) fn rustux_main(
     assert!(bmap_ok);
     let bscratch = kalloc::alloc_frames(2).expect("buddy_selftest 4p scratch");
     let buddy_ok = mm::buddy_selftest(bscratch);
-    for j in 0..4 {
-        kalloc::free_frame(bscratch + j * mm::PAGE);
-    }
+    kalloc::free_frames_order(bscratch, 2);
     kprintln!(
         con,
         "rustux: mm: Buddy canary/scrub/double-free/reserve-align selftest {buddy_ok}"
@@ -2615,8 +2655,8 @@ pub(crate) fn rustux_main(
                     }
                     // Writeback engine mount (run-605): the first
                     // clean plain-ext2 partition gets the fsync
-                    // engine. open() eagerly writes the s_state=2
-                    // dirty mark (Linux ext2 rw-mount behaviour),
+                    // engine. open() eagerly clears the VALID bit in
+                    // s_state (Linux ext2 rw-mount behaviour),
                     // so mounting does touch the disk — but only
                     // when the fs is plain ext2; ext3/ext4/dirty
                     // roots are refused and the engine simply stays
