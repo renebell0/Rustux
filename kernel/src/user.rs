@@ -82614,6 +82614,22 @@ pub(crate) fn surgeon_cur_task_alive() -> bool {
 /// wrong. Diverges into the scheduler exactly like fault_signal's
 /// default-fatal path; the faulting kernel frame is abandoned on the
 /// dead task's stack, which the reaper frees.
+/// Diagnostic snapshot of the current task's saved user frame —
+/// (rip, cs, rsp, ss), zeros when no task is current. The surgeon
+/// KILL_TASK log carries it so an iret #GP names the exact frame
+/// selectors it died on instead of only the error-code index.
+pub(crate) fn surgeon_ctx_dump() -> (u64, u64, u64, u64) {
+    let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    if cur == usize::MAX {
+        return (0, 0, 0, 0);
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    match tasks.get(cur).and_then(|s| s.as_ref()) {
+        Some(t) => (t.ctx.rip, t.ctx.cs, t.ctx.rsp, t.ctx.ss),
+        None => (0, 0, 0, 0),
+    }
+}
+
 pub(crate) fn surgeon_kill_task() -> ! {
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     {
