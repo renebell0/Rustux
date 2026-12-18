@@ -208,8 +208,11 @@ const MSR_TSC_AUX: u32 = 0xc000_0103;
 /// from TSC_AUX — the same value rdtscp leaves in ecx, so the vdso
 /// getcpu path can reuse it without a syscall.
 pub fn current_cpu() -> u32 {
-    // SAFETY: TSC_AUX is architectural on every x86-64 part QEMU
-    // exposes; ring-0 read always legal.
+    // SAFETY: TSC_AUX exists only when CPUID.80000001H:ECX.RDTSCP
+    // (bit 27) is advertised — the qemu64 model does NOT include it
+    // by default, and under KVM rdmsr/wrmsr on it #GPs (observed on
+    // CI hosts). The Makefile therefore pins +rdtscp on every -cpu
+    // line; do not drop it.
     (unsafe { cpu::rdmsr(MSR_TSC_AUX) } & 0xffff_ffff) as u32
 }
 
@@ -667,6 +670,12 @@ const KTHR_RUNNABLE: u8 = 1;
 const KTHR_PREEMPTED: u8 = 2;
 const KTHR_BLOCKED: u8 = 3;
 const KTHR_DEAD: u8 = 4;
+/// Exiting but not yet quiesced: kthr_main stores EXITING before
+/// its exit switch; only the park loop, after that switch returns
+/// to it, promotes EXITING -> DEAD. Spawn never reuses EXITING, so
+/// a slot's f/arg/sbase/sp are never overwritten while the old
+/// context is still running on the cpu.
+const KTHR_EXITING: u8 = 5;
 /// Kthreads per cpu — the run set is tiny by design; this is a
 /// correctness substrate, not a capacity plan.
 const KTHR_MAX: usize = 4;
@@ -840,7 +849,7 @@ extern "C" fn kthr_main() -> ! {
     // SAFETY: f was posted by kthread_spawn from a kernel fn ptr.
     let fun: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
     fun(arg);
-    KTHR[c][slot].state.store(KTHR_DEAD, Ordering::Release);
+    KTHR[c][slot].state.store(KTHR_EXITING, Ordering::Release);
     // Exit switch writes EXIT_SP, never the slot's sp — see
     // EXIT_SP's comment for the respawn-clobber race this avoids.
     kctx_switch(EXIT_SP[c].as_ptr(), IDLE_SP[c].load(Ordering::Acquire));
@@ -865,7 +874,13 @@ fn kthr_poll() {
             if sp == 0 {
                 continue;
             }
+            // cli across the switch: a tick mid-switch (after the
+            // rsp swap, before the pops) would preempt a half-
+            // restored context. Saved rflags carry IF=0; sti on
+            // resume restores this context's discipline.
+            unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
             kctx_switch(IDLE_SP[c].as_ptr(), sp);
+            unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
         } else if st == KTHR_PREEMPTED {
             let sp = slot.isr_sp.load(Ordering::Acquire);
             if sp == 0 {
@@ -876,7 +891,17 @@ fn kthr_poll() {
             // The idle context carries no frame of its own.
             crate::surgeon::irq_enter();
             slot.state.store(KTHR_RUNNABLE, Ordering::Release);
+            unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
             kctx_switch(IDLE_SP[c].as_ptr(), sp);
+            unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+        }
+        // Quiesce ack: an EXITING slot whose exit switch landed
+        // back here is fully off-cpu; only now may spawn reuse it.
+        if slot.state.load(Ordering::Acquire) == KTHR_EXITING {
+            slot.sbase.store(0, Ordering::Release);
+            slot.sp.store(0, Ordering::Release);
+            slot.isr_sp.store(0, Ordering::Release);
+            slot.state.store(KTHR_DEAD, Ordering::Release);
         }
         // Resumed here when the kthread blocked, exited, or was
         // preempted again — keep scanning: another slot may already
@@ -943,7 +968,9 @@ pub fn kthread_block() {
     // can re-poll. The sp store happens inside kctx_switch below —
     // same-cpu program order covers the reader (kthr_poll).
     slot.state.store(KTHR_BLOCKED, Ordering::Release);
+    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
     kctx_switch(slot.sp.as_ptr(), IDLE_SP[c].load(Ordering::Acquire));
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
 }
 
 /// Wake kthread `slot` on cpu `cpu`. CAS BLOCKED->RUNNABLE so a wake

@@ -10,7 +10,7 @@
 //! duration of every operation (irqsave/irqrestore) so an interrupt
 //! arriving mid-operation cannot corrupt the freelists.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::mm::{pmap, unpmap, Buddy, MapEnt, MAX_ORDER, PAGE, PHYSMAP};
 
@@ -49,6 +49,215 @@ fn valid_slot_addr(addr: u64) -> bool {
     addr >= PHYSMAP && addr & 0x1f == 0
 }
 
+
+// ---------------------------------------------------------------------------
+// Frame-owner probe (leakprobe3): page_owner-style debug instrumentation.
+//
+// Linux page_owner records, per page, who allocated it (call stack +
+// order) precisely so a leak report names the owner instead of just
+// counting missing pages. This is the same idea reduced to what this
+// kernel can carry: every buddy block handed out through this module
+// (the only path to the main buddy) tags each of its frames with a
+// site id resolved from #[track_caller] file:line; frees clear the
+// tag. main snapshots the tags at the leak-window baseline and, only
+// when the end-of-run frame count moved, diffs snapshot vs current:
+// net frames gained/lost per allocation site plus the PFN runs that
+// changed owner. Zero output and no behaviour change when there is
+// no leak; the only standing cost is tagging 2^order bytes under the
+// allocator lock (the buddy already walks the same frames for
+// FRAME_STATE) and 2 MiB of BSS (current + baseline tag arrays).
+// PFNs at/above 4 GiB are untracked, same cap as mm::FRAME_STATE.
+// This is debug instrumentation modelled on page_owner/kmemleak, not
+// a port of either.
+const OWNER_PFNS: usize = 1 << 20;
+const OWNER_NONE: u8 = 0;
+const OWNER_SLAB: u8 = 1;
+const OWNER_OVERFLOW: u8 = 2;
+/// Registry slots for exact caller sites; ids 3..=255. The tree has
+/// ~100 kmalloc/alloc_frame call sites, so exact registration fits;
+/// beyond that, new sites share OWNER_OVERFLOW instead of panicking.
+const OWNER_SITE_SLOTS: usize = 253;
+
+static mut FRAME_OWNER: [u8; OWNER_PFNS] = [0; OWNER_PFNS];
+static mut FRAME_OWNER_BASE: [u8; OWNER_PFNS] = [0; OWNER_PFNS];
+static mut OWNER_SNAP_TAKEN: bool = false;
+static mut SITE_FILE: [&str; OWNER_SITE_SLOTS] = [""; OWNER_SITE_SLOTS];
+static mut SITE_LINE: [u32; OWNER_SITE_SLOTS] = [0; OWNER_SITE_SLOTS];
+static mut SITE_COUNT: usize = 0;
+
+/// Resolve a caller location to its site id, registering it on first
+/// sight. Caller must hold the allocator lock (registry + tags are
+/// only touched under it, snapshot/report included).
+fn owner_site_id(loc: &'static core::panic::Location<'static>) -> u8 {
+    // SAFETY: allocator lock held by every caller.
+    unsafe {
+        let n = *core::ptr::addr_of!(SITE_COUNT);
+        for i in 0..n {
+            if (*core::ptr::addr_of!(SITE_FILE))[i] == loc.file()
+                && (*core::ptr::addr_of!(SITE_LINE))[i] == loc.line()
+            {
+                return (i + 3) as u8;
+            }
+        }
+        if n >= OWNER_SITE_SLOTS {
+            return OWNER_OVERFLOW;
+        }
+        (*core::ptr::addr_of_mut!(SITE_FILE))[n] = loc.file();
+        (*core::ptr::addr_of_mut!(SITE_LINE))[n] = loc.line();
+        *core::ptr::addr_of_mut!(SITE_COUNT) = n + 1;
+        (n + 3) as u8
+    }
+}
+
+fn owner_tag(phys: u64, order: usize, id: u8) {
+    let pfn = (phys / PAGE) as usize;
+    if pfn >= OWNER_PFNS {
+        return;
+    }
+    let end = (pfn + (1usize << order)).min(OWNER_PFNS);
+    // SAFETY: allocator lock held; range clamped to the array.
+    unsafe {
+        for slot in &mut (&mut (*core::ptr::addr_of_mut!(FRAME_OWNER)))[pfn..end] {
+            *slot = id;
+        }
+    }
+}
+
+fn owner_clear(phys: u64, order: usize) {
+    owner_tag(phys, order, OWNER_NONE);
+}
+
+/// Snapshot current owner tags as the leak-window baseline. Called
+/// once from main next to the `before` frame count.
+pub fn owner_snapshot() {
+    let f = alloc_lock();
+    // SAFETY: allocator lock held; both arrays are 'static BSS.
+    unsafe {
+        (*core::ptr::addr_of_mut!(FRAME_OWNER_BASE))
+            .copy_from_slice(&*core::ptr::addr_of!(FRAME_OWNER));
+        *core::ptr::addr_of_mut!(OWNER_SNAP_TAKEN) = true;
+    }
+    alloc_unlock(f);
+}
+
+/// Human-readable owner for a site id: (file, line). Reserved ids
+/// report their class with line 0.
+pub fn owner_site(id: u8) -> (&'static str, u32) {
+    match id {
+        OWNER_NONE => ("free/none", 0),
+        OWNER_SLAB => ("slab-refill", 0),
+        OWNER_OVERFLOW => ("owner-overflow", 0),
+        _ => {
+            let i = (id - 3) as usize;
+            // SAFETY: read-only after registration; report path only.
+            unsafe {
+                if i < *core::ptr::addr_of!(SITE_COUNT) {
+                    (
+                        (*core::ptr::addr_of!(SITE_FILE))[i],
+                        (*core::ptr::addr_of!(SITE_LINE))[i],
+                    )
+                } else {
+                    ("unknown-site", 0)
+                }
+            }
+        }
+    }
+}
+
+/// One site's net frame movement across the leak window.
+#[derive(Clone, Copy)]
+pub struct OwnerDelta {
+    pub site: u8,
+    pub gained: u32,
+    pub lost: u32,
+}
+
+/// Diff baseline vs current owner tags. Returns the top 8 sites by
+/// frames gained (count in slot 1), the first 16 changed-owner PFN
+/// runs as (pfn, len, new owner) (count in slot 3), and the total
+/// number of changed runs. Only called when a leak was detected, so
+/// the 1M-frame scan never runs on a clean boot.
+pub type OwnerReport = ([OwnerDelta; 8], usize, [(u64, u32, u8); 16], usize, u32);
+
+pub fn owner_report() -> OwnerReport {
+    let f = alloc_lock();
+    let mut gained = [0u32; 256];
+    let mut lost = [0u32; 256];
+    let mut runs = [(0u64, 0u32, 0u8); 16];
+    let mut nruns = 0usize;
+    let mut total_runs = 0u32;
+    // SAFETY: allocator lock held for the whole scan, so tags cannot
+    // move under us; APs block on the same lock if they allocate.
+    unsafe {
+        let cur = &*core::ptr::addr_of!(FRAME_OWNER);
+        let base = &*core::ptr::addr_of!(FRAME_OWNER_BASE);
+        let snap = *core::ptr::addr_of!(OWNER_SNAP_TAKEN);
+        let mut run_owner = OWNER_NONE;
+        let mut run_start = 0usize;
+        for pfn in 0..OWNER_PFNS {
+            let now = cur[pfn];
+            let was = if snap { base[pfn] } else { OWNER_NONE };
+            if now != was {
+                if now != OWNER_NONE {
+                    gained[now as usize] += 1;
+                }
+                if was != OWNER_NONE {
+                    lost[was as usize] += 1;
+                }
+            }
+            // A changed run: contiguous frames whose owner changed to
+            // the same new (non-free) owner -- one leaked block shows
+            // up as one run of its order's length.
+            let changed_to = if now != was { now } else { OWNER_NONE };
+            if changed_to != run_owner {
+                if run_owner != OWNER_NONE {
+                    total_runs += 1;
+                    if nruns < runs.len() {
+                        runs[nruns] = (run_start as u64, (pfn - run_start) as u32, run_owner);
+                        nruns += 1;
+                    }
+                }
+                run_owner = changed_to;
+                run_start = pfn;
+            }
+        }
+        if run_owner != OWNER_NONE {
+            total_runs += 1;
+            if nruns < runs.len() {
+                runs[nruns] = (
+                    run_start as u64,
+                    (OWNER_PFNS - run_start) as u32,
+                    run_owner,
+                );
+                nruns += 1;
+            }
+        }
+    }
+    alloc_unlock(f);
+    // Top 8 by gained, simple selection (256 entries, leak path only).
+    let mut top = [OwnerDelta { site: 0, gained: 0, lost: 0 }; 8];
+    let mut ntop = 0usize;
+    for _ in 0..8 {
+        let mut best: Option<usize> = None;
+        for id in 1..256usize {
+            if gained[id] > 0
+                && !top[..ntop].iter().any(|d| d.site as usize == id)
+                && best.is_none_or(|b| gained[id] > gained[b])
+            {
+                best = Some(id);
+            }
+        }
+        let Some(id) = best else { break };
+        top[ntop] = OwnerDelta {
+            site: id as u8,
+            gained: gained[id],
+            lost: lost[id],
+        };
+        ntop += 1;
+    }
+    (top, ntop, runs, nruns, total_runs)
+}
+
 pub fn kfree_rejects() -> u64 {
     KFREE_REJECTS.load(Ordering::Relaxed)
 }
@@ -82,6 +291,33 @@ static mut TOTAL_FRAMES: u64 = 0;
 
 use crate::pio::{irq_restore, irq_save};
 
+/// Cross-CPU allocator lock. irq_save alone only masks LOCAL
+/// interrupts: with APs live, two CPUs could enter the buddy/slab
+/// concurrently and hand the same block out twice — if that block
+/// was a W^X page-table frame, alloc_frames zeroing it left .data
+/// PTEs not-present and the BSP faulted reading its own BSS
+/// (boot CI, KVM). Leaf lock: holders never take BKL/WORK_LOCK,
+/// and local IRQs are masked first so an IRQ handler on the same
+/// CPU cannot deadlock against the interrupted holder.
+static ALLOC_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn alloc_lock() -> u64 {
+    let f = irq_save();
+    while ALLOC_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    f
+}
+
+fn alloc_unlock(f: u64) {
+    ALLOC_LOCK.store(false, Ordering::Release);
+    // SAFETY: f came from the matching alloc_lock's irq_save.
+    unsafe { irq_restore(f) };
+}
+
 /// Size class for `size` payload bytes, or None when it needs a direct
 /// buddy block (size + header > 4096).
 fn class_of(size: usize) -> Option<usize> {
@@ -108,6 +344,7 @@ fn refill(alloc: &mut Kalloc, c: usize) {
         order += 1;
     }
     let Some(b) = alloc.buddy.alloc(order) else { return };
+    owner_tag(b, order, OWNER_SLAB);
     unsafe { *core::ptr::addr_of_mut!(SLAB_PAGES) += 1u64 << order };
     let sec = secret();
     let n = (PAGE << order) / obj;
@@ -129,6 +366,7 @@ fn refill(alloc: &mut Kalloc, c: usize) {
 pub fn init(mmap: &[MapEnt], reserved: &[(u64, u64)]) {
     SLAB_SECRET.store(crate::rand::next_u64() | 1, Ordering::Relaxed);
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    alloc.buddy.set_track();
     let mut total = 0u64;
     for d in mmap {
         if d.usable {
@@ -145,11 +383,13 @@ pub fn init(mmap: &[MapEnt], reserved: &[(u64, u64)]) {
 
 /// Allocate `size` bytes (uninitialized; null on size==0 or OOM).
 /// Result is 16-byte aligned.
+#[track_caller]
 pub fn kmalloc(size: usize) -> *mut u8 {
+    let loc = core::panic::Location::caller();
     if size == 0 {
         return core::ptr::null_mut();
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let sec = secret();
     let obj = if let Some(c) = class_of(size) {
@@ -194,16 +434,17 @@ pub fn kmalloc(size: usize) -> *mut u8 {
         }
     } else {
         let Some(total) = (size as u64).checked_add(HDR) else {
-            unsafe { irq_restore(f) };
+            alloc_unlock(f);
             return core::ptr::null_mut();
         };
         let pages = total.div_ceil(PAGE);
         if pages > (1u64 << (MAX_ORDER - 1)) {
-            unsafe { irq_restore(f) };
+            alloc_unlock(f);
             return core::ptr::null_mut();
         }
         let order = (pages as usize).next_power_of_two().trailing_zeros() as usize;
         alloc.buddy.alloc(order).map_or(0, |b| {
+            owner_tag(b, order, owner_site_id(loc));
             let lb = pmap(b);
             // SAFETY: lb is an owned block inside the physmap.
             unsafe {
@@ -214,18 +455,23 @@ pub fn kmalloc(size: usize) -> *mut u8 {
             lb + HDR
         })
     };
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     obj as *mut u8
 }
 
 /// One zeroed 4KiB frame as a physical address — page-table and
 /// user-page allocator. Deref it through mm::pmap().
+#[track_caller]
 pub fn alloc_frame() -> Option<u64> {
-    let f = irq_save();
+    let loc = core::panic::Location::caller();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let b = alloc.buddy.alloc(0);
+    if let Some(p) = b {
+        owner_tag(p, 0, owner_site_id(loc));
+    }
     // SAFETY: f was produced by the matching irq_save above.
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     if let Some(p) = b {
         // SAFETY: p is an owned frame, physmap-reachable.
         unsafe { core::ptr::write_bytes(pmap(p) as *mut u8, 0, 4096) };
@@ -236,12 +482,17 @@ pub fn alloc_frame() -> Option<u64> {
 /// `2^order` zeroed contiguous frames as a physical address — DMA
 /// rings and device structures that must not straddle a page
 /// boundary (virtqueue, AHCI tables). Pair with free_frame.
+#[track_caller]
 pub fn alloc_frames(order: usize) -> Option<u64> {
-    let f = irq_save();
+    let loc = core::panic::Location::caller();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let b = alloc.buddy.alloc(order);
+    if let Some(p) = b {
+        owner_tag(p, order, owner_site_id(loc));
+    }
     // SAFETY: f was produced by the matching irq_save above.
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
     if let Some(p) = b {
         // SAFETY: p is an owned block, physmap-reachable.
         unsafe { core::ptr::write_bytes(pmap(p) as *mut u8, 0, (PAGE << order) as usize) };
@@ -255,10 +506,11 @@ pub fn free_frames_order(p: u64, order: usize) {
     if p == 0 || p & (PAGE - 1) != 0 {
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    owner_clear(p, order);
     alloc.buddy.free_pages(p, order);
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// Free a frame previously returned by alloc_frame. Same contract as
@@ -267,10 +519,11 @@ pub fn free_frame(p: u64) {
     if p == 0 || p & (PAGE - 1) != 0 {
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
+    owner_clear(p, 0);
     alloc.buddy.free_pages(p, 0);
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// `__GFP_ZERO` (upstream `gfp_types.h` value; the C harness shim in
@@ -281,6 +534,7 @@ pub const __GFP_ZERO: u32 = 0x8000;
 /// upstream overflow check: a wrapping product returns NULL instead of
 /// allocating too little (`__kmalloc_array`). `__GFP_ZERO` selects the
 /// zeroing path.
+#[track_caller]
 pub fn kmalloc_array(n: usize, size: usize, flags: u32) -> *mut u8 {
     let Some(bytes) = n.checked_mul(size) else {
         return core::ptr::null_mut();
@@ -294,11 +548,13 @@ pub fn kmalloc_array(n: usize, size: usize, flags: u32) -> *mut u8 {
 
 /// `kmalloc_array_node(n, size, flags, node)` — Rustux is UMA: the node
 /// is ignored, exactly like the non-NUMA `kmalloc_array_node` fallback.
+#[track_caller]
 pub fn kmalloc_array_node(n: usize, size: usize, flags: u32, _node: i32) -> *mut u8 {
     kmalloc_array(n, size, flags)
 }
 
 /// kmalloc + zero-fill (Linux kzalloc).
+#[track_caller]
 pub fn kmalloc_zalloc(size: usize) -> *mut u8 {
     let p = kmalloc(size);
     if !p.is_null() {
@@ -322,7 +578,7 @@ pub unsafe fn kfree(p: *mut u8) {
         ));
         return;
     }
-    let f = irq_save();
+    let f = alloc_lock();
     let alloc = unsafe { &mut *core::ptr::addr_of_mut!(ALLOC) };
     let sec = secret();
     let hdr = pa - HDR;
@@ -333,7 +589,7 @@ pub unsafe fn kfree(p: *mut u8) {
         crate::log::printk(format_args!(
             "rustux: kfree: double-free caught p={pa:#x}"
         ));
-        unsafe { irq_restore(f) };
+        alloc_unlock(f);
         return;
     }
     if kind == KIND_DIRECT {
@@ -347,6 +603,7 @@ pub unsafe fn kfree(p: *mut u8) {
             unsafe {
                 ((hdr + 8) as *mut u64).write_volatile(TAG_FREE ^ sec ^ hdr);
             }
+            owner_clear(phys, order);
             alloc.buddy.free_pages(phys, order);
         } else {
             KFREE_REJECTS.fetch_add(1, Ordering::Relaxed);
@@ -375,7 +632,7 @@ pub unsafe fn kfree(p: *mut u8) {
             "rustux: kfree: corrupt header kind={kind:#x} p={pa:#x}"
         ));
     }
-    unsafe { irq_restore(f) };
+    alloc_unlock(f);
 }
 
 /// Boot-time adversarial heap-hardening self-test (`SLAB_FREELIST_HARDENED`

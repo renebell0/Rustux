@@ -109,9 +109,17 @@ unsafe fn read64(addr: u64) -> u64 {
 }
 
 /// GiB of address space the identity map + physmap must cover: end of the
-/// highest memory-map descriptor, rounded up, clamped to `[4, 131_072]` GiB
+/// highest memory-map descriptor, rounded up, clamped to `[1024, 131_072]` GiB
 /// (`256` PDPTs = 128 TiB, the architectural 4-level paging ceiling of
 /// `PML4[256..512]` so `build_identity_map` can never overflow `PML4[511]`).
+/// The 1024 GiB floor is load-bearing, not slack: drivers dereference
+/// PCI BARs through pmap(), and the firmware's 64-bit MMIO window
+/// (observed at 32 GiB and at 768 GiB on different CI hosts) is not
+/// reliably described by a UEFI memory-map descriptor. Sizing the
+/// map from descriptors alone left BARs unmapped on hosts whose
+/// window sat above the highest descriptor (nvme #PF at
+/// PHYSMAP+0x800028014 with a 4 GiB map). 1024 GiB costs 2053
+/// table frames (~8 MiB) and covers every observed window.
 pub fn map_gib(mmap: &[MapEnt]) -> u64 {
     let mut end = 0u64;
     for d in mmap {
@@ -122,7 +130,7 @@ pub fn map_gib(mmap: &[MapEnt]) -> u64 {
             end = e;
         }
     }
-    end.div_ceil(GIB).clamp(4, 256 * 512)
+    end.div_ceil(GIB).clamp(1024, 256 * 512)
 }
 
 /// Number of 4 KiB table frames the identity map + physmap need for
@@ -402,6 +410,70 @@ pub fn physmap_pte_flags(phys: u64) -> Option<u64> {
     Some(e1)
 }
 
+/// Diagnostic PTE-chain snapshot for a faulting VA under a given
+/// PML4 (bootfix ronda 2): the four entries, the PT frame, how many
+/// of its 512 entries are nonzero, and the two neighbors on each
+/// side of the faulting slot. Discriminates a whole PT frame
+/// zeroed/reused (nonzero ~0) from a single PTE cleared (neighbors
+/// intact) from a wrong-CR3 walk (kernel chain intact, current not).
+pub struct PteChain {
+    pub e4: u64,
+    pub e3: u64,
+    pub e2: u64,
+    pub e1: u64,
+    pub pt: u64,
+    pub pt_nonzero: u64,
+    pub neigh: [u64; 4],
+}
+
+pub fn pte_chain(pml4: u64, va: u64) -> PteChain {
+    let mut c = PteChain {
+        e4: 0,
+        e3: 0,
+        e2: 0,
+        e1: 0,
+        pt: 0,
+        pt_nonzero: 0,
+        neigh: [0; 4],
+    };
+    if pml4 == 0 {
+        return c;
+    }
+    // SAFETY: read-only walk of table frames via pmap; a corrupt
+    // entry can name any phys frame, but pmap identity/physmap
+    // covers all RAM and the walk stops at the first absent/large
+    // entry, so reads stay inside mapped phys space.
+    unsafe {
+        c.e4 = read64(pml4 + ((va >> 39) & 0x1ff) * 8);
+        if c.e4 & PRESENT == 0 {
+            return c;
+        }
+        c.e3 = read64((c.e4 & PTE_ADDR_MASK) + ((va >> 30) & 0x1ff) * 8);
+        if c.e3 & PRESENT == 0 || c.e3 & PS != 0 {
+            return c;
+        }
+        c.e2 = read64((c.e3 & PTE_ADDR_MASK) + ((va >> 21) & 0x1ff) * 8);
+        if c.e2 & PRESENT == 0 || c.e2 & PS != 0 {
+            return c;
+        }
+        c.pt = c.e2 & PTE_ADDR_MASK;
+        let i1 = (va >> 12) & 0x1ff;
+        c.e1 = read64(c.pt + i1 * 8);
+        for j in 0..512u64 {
+            if read64(c.pt + j * 8) != 0 {
+                c.pt_nonzero += 1;
+            }
+        }
+        for (n, d) in [-2i64, -1, 1, 2].iter().enumerate() {
+            let j = i1 as i64 + d;
+            if (0..512).contains(&j) {
+                c.neigh[n] = read64(c.pt + j as u64 * 8);
+            }
+        }
+    }
+    c
+}
+
 /// Switch CR3 to a freshly built PML4.
 pub fn load_cr3(pml4_phys: u64) {
     // SAFETY: pml4_phys is a valid 4-level root identity-mapping the address
@@ -438,6 +510,38 @@ pub struct Buddy {
     pub pgfree: u64,
     min_phys: u64,
     max_phys: u64,
+    /// Ownership tracking for the main heap buddy (bootfix ronda 3):
+    /// a W^X page-table frame was handed out a second time and three
+    /// PTEs overwritten with a data struct, because free_pages only
+    /// checked alignment/span/canary -- a wrong-order or
+    /// post-coalesce double free manufactured an overlapping free
+    /// block. With tracking on, every frame carries a state byte
+    /// (FRAME_STATE): 0 = free/unknown, order+1 at an allocated
+    /// block head, 0xff in its interior. free_pages then refuses
+    /// anything that is not exactly a live allocation of that order.
+    track: bool,
+}
+
+/// Per-frame ownership state for PFNs below 4 GiB (see Buddy::track).
+/// Frames at/above the cap are untracked (validation skipped) rather
+/// than falsely refused.
+static mut FRAME_STATE: [u8; 1 << 20] = [0; 1 << 20];
+const FRAME_INTERIOR: u8 = 0xff;
+
+fn frame_state(pfn: u64) -> Option<u8> {
+    if pfn >= (1 << 20) {
+        return None;
+    }
+    // SAFETY: single static array; callers hold the allocator lock
+    // (main buddy) or run single-threaded boot code.
+    Some(unsafe { (*core::ptr::addr_of!(FRAME_STATE))[pfn as usize] })
+}
+
+fn set_frame_state(pfn: u64, v: u8) {
+    if pfn < (1 << 20) {
+        // SAFETY: same contract as frame_state.
+        unsafe { (*core::ptr::addr_of_mut!(FRAME_STATE))[pfn as usize] = v };
+    }
 }
 
 impl Buddy {
@@ -450,7 +554,14 @@ impl Buddy {
             pgfree: 0,
             min_phys: u64::MAX,
             max_phys: 0,
+            track: false,
         }
+    }
+
+    /// Enable per-frame ownership validation (main heap buddy only;
+    /// the isolated selftest buddy stays untracked).
+    pub fn set_track(&mut self) {
+        self.track = true;
     }
 
     /// Link a free block into `free_area[order]` and stamp its free-canary.
@@ -635,6 +746,13 @@ impl Buddy {
                     }
                     self.free -= 1 << order;
                     self.pgalloc += 1 << order;
+                    if self.track {
+                        let pfn = a / PAGE;
+                        set_frame_state(pfn, (order + 1) as u8);
+                        for i in 1..(1u64 << order) {
+                            set_frame_state(pfn + i, FRAME_INTERIOR);
+                        }
+                    }
                     return Some(a);
                 }
             }
@@ -664,6 +782,27 @@ impl Buddy {
             && self.contains(order, addr)
         {
             return; // double-free refused!
+        }
+        if self.track {
+            // Ownership: exactly a live block of this order, or the
+            // free is refused -- a wrong-order/post-coalesce double
+            // free must never manufacture an overlapping free block
+            // (bootfix ronda 3: W^X PT frame handed out twice).
+            let pfn = addr / PAGE;
+            if let Some(head) = frame_state(pfn) {
+                let interior_ok = (1..(1u64 << order)).all(|i| {
+                    frame_state(pfn + i).is_none_or(|v| v == FRAME_INTERIOR)
+                });
+                if head != (order + 1) as u8 || !interior_ok {
+                    crate::log::printk(format_args!(
+                        "rustux: buddy: refused free addr={addr:#x} order={order} state={head}"
+                    ));
+                    return;
+                }
+                for i in 0..(1u64 << order) {
+                    set_frame_state(pfn + i, 0);
+                }
+            }
         }
         self.free += 1 << order;
         self.pgfree += 1 << order;

@@ -292,8 +292,8 @@ fn wb_account_from_engine() {
 /// Mount the writeback engine on partition (`disk`, `base`,
 /// `size`). Best effort: false when the partition is not a clean
 /// plain ext2 (ext3/ext4, dirty state, big inodes) or an engine
-/// is already mounted. `open()` writes the dirty mark
-/// (`s_state = 2`) eagerly — mounting is a real rw mount, so it
+/// is already mounted. `open()` clears the VALID bit in
+/// `s_state` eagerly — mounting is a real rw mount, so it
 /// touches the disk; the clean mark returns only on close().
 // inline(never): Ext2Fs is ~32 KiB (8 x 4 KiB cache); keep its
 // construction out of the boot partition-scan frame.

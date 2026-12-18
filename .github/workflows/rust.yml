@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     # worst case: deps+build ~8 min, a 25-min TCG run, plus one full
     # retry after an ahci assert — the old 30-min cap couldn't hold it.
-    timeout-minutes: 55
+    timeout-minutes: 80
     permissions:
       contents: read
       actions: write
@@ -85,6 +85,11 @@ jobs:
       run: rustup target add x86_64-unknown-uefi
     - name: Check mkinitrd recipe pairs
       run: python3 tools/check-mkinitrd.py
+    - name: Enable KVM group perms
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
     - name: Build and boot
       run: |
         # Pure TCG on the shared 2-core runners runs ~2% real-time —
@@ -95,11 +100,13 @@ jobs:
         ACCEL=""
         if [ -w /dev/kvm ]; then
           ACCEL="-accel kvm"
+          BUDGET=1400
           echo "::notice::/dev/kvm available — booting with KVM accel"
         else
           echo "::notice::no /dev/kvm — falling back to TCG"
+          BUDGET=3000
         fi
-        timeout 1500 make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=1400 2>&1 | tee boot.log || true
+        timeout $((BUDGET + 100)) make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=$BUDGET 2>&1 | tee boot.log || true
         # QEMU's TCG ahci emulation has a timing-sensitive assert
         # (ide_dma_cb prep_size check) that sporadically kills the
         # emulator on loaded runners — retry once if QEMU itself
@@ -108,10 +115,10 @@ jobs:
         # contains the string "boot test: PASS" — an unanchored grep
         # matches it even when the boot crashed.
         if { grep -q "Assertion" boot.log || \
-             grep -qE "qemu exit (1[2-9][0-9]|2[0-9][0-9])" boot.log; } && \
+             grep -qE "qemu exit (13[0-9]|1[4-9][0-9]|2[0-9][0-9])" boot.log; } && \
            ! grep -q "^boot test: PASS" boot.log; then
           echo "::warning::QEMU aborted (flaky TCG ahci assert) — retrying once"
-          timeout 1500 make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=1400 2>&1 | tee boot-retry.log || true
+          timeout $((BUDGET + 100)) make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=$BUDGET 2>&1 | tee boot-retry.log || true
         fi
     - name: Check boot log
       if: always()

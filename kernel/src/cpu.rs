@@ -773,7 +773,34 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                             }
                         }
                         crate::log::drain_task();
+                        // Frame + descriptor dump: an iret #GP
+                        // (err=0x28, SS index 5) is only diagnosable
+                        // with the saved ctx selectors and this
+                        // cpu's live GDT user slots side by side.
+                        let (crip, ccs, crsp, css) = crate::user::surgeon_ctx_dump();
+                        let _ = writeln!(
+                            u,
+                            "rustux: surgeon: ctx rip={:#x} cs={:#x} rsp={:#x} ss={:#x} cpu={} gdt5={:#x} gdt6={:#x}",
+                            crip,
+                            ccs,
+                            crsp,
+                            css,
+                            cpu_slot(),
+                            gdt_entry(5),
+                            gdt_entry(6)
+                        );
                         crate::surgeon::leave();
+                        // The kill runs full exit bookkeeping +
+                        // pick_ready over TASKS — BKL territory.
+                        // A fault at the resume boundary (sched_iret
+                        // after switch_to's release_all) holds no
+                        // BKL, so without this claim the teardown
+                        // races every other cpu's scheduler (global
+                        // IN_PICK, reap of held stacks) and can
+                        // strand the boot. Recursive when the
+                        // faulting syscall already holds it; the
+                        // exit paths release_all at their boundary.
+                        crate::smp::bkl_lock();
                         // Diverges: the dead task never resumes, the
                         // scheduler picks the next one and the kernel
                         // survives. exit_status SIGKILL — the fault was
@@ -819,6 +846,24 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                 "rustux: cpu:   rdi={:#x} rsi={:#x} rdx={:#x} rcx={:#x} rax={:#x} rbp={:#x}",
                 r.rdi, r.rsi, r.rdx, rcx, r.rax, rbp
             );
+            if f.vec == 14 {
+                // Bootfix ronda 2 diagnostic: PTE chain for cr2
+                // under the live CR3 and the kernel PML4.
+                let cr3: u64;
+                // SAFETY: reading CR3 is side-effect free.
+                unsafe {
+                    core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack))
+                };
+                for (tag, pml4) in [("cr3", cr3 & !0xfff), ("kpml4", crate::mm::kernel_pml4())] {
+                    let c = crate::mm::pte_chain(pml4, cr2);
+                    let _ = writeln!(
+                        u,
+                        "rustux: cpu:   pte[{tag}] pml4={pml4:#x} e4={:#x} e3={:#x} e2={:#x} e1={:#x} pt={:#x} pt_nonzero={} neigh={:#x},{:#x},{:#x},{:#x}",
+                        c.e4, c.e3, c.e2, c.e1, c.pt, c.pt_nonzero,
+                        c.neigh[0], c.neigh[1], c.neigh[2], c.neigh[3]
+                    );
+                }
+            }
             crate::log::printk(format_args!(
                 "rustux: cpu: EXCEPTION {} (vec={:#x}) rip={:#x} err={:#x} cs={:#x} cr2={:#x} rsp={:#x} fl={:#x} f={:p} -- halting",
                 name, f.vec, f.rip, f.err, f.cs, cr2, f.rsp, f.rflags, f
@@ -995,6 +1040,13 @@ extern "C" fn sched_dispatch() -> ! {
         "pop rdx",
         "pop rcx",
         "pop rax",
+        // User frame only: a kernel-CS img must resume CPL0
+        // untouched — forcing RPL there would #GP the tick return.
+        "test byte ptr [rsp + 8], 3",
+        "jz 2f",
+        "or qword ptr [rsp + 8], 3",
+        "or qword ptr [rsp + 32], 3",
+        "2:",
         "iretq",
         t = sym sched_tick_frame,
     );
@@ -1086,6 +1138,13 @@ extern "C" fn ap_sched_dispatch() -> ! {
         "pop rdx",
         "pop rcx",
         "pop rax",
+        // User frame only: a kernel-CS img must resume CPL0
+        // untouched — forcing RPL there would #GP the tick return.
+        "test byte ptr [rsp + 8], 3",
+        "jz 2f",
+        "or qword ptr [rsp + 8], 3",
+        "or qword ptr [rsp + 32], 3",
+        "2:",
         "iretq",
         t = sym ap_tick_frame,
     );

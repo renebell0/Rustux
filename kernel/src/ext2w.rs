@@ -98,37 +98,62 @@ impl BlockIo for DiskIoMut {
     }
 }
 
+/// Sector-bounced byte write: the trait contract is
+/// byte-granular, so a partial sector is read first and its
+/// untouched bytes preserved (read-modify-write); only a full
+/// aligned sector skips the read. `read_sector`/`write_sector`
+/// move exactly one 512-byte sector at `lba`.
+#[allow(dead_code)] // DiskIoMut transport not yet VFS-wired
+fn bounce_write(
+    total: u64,
+    off: u64,
+    buf: &[u8],
+    mut read_sector: impl FnMut(u64, &mut [u8; 512]) -> bool,
+    mut write_sector: impl FnMut(u64, &[u8; 512]) -> bool,
+) -> bool {
+    let Some(end) = off.checked_add(buf.len() as u64) else {
+        return false;
+    };
+    if end > total {
+        return false;
+    }
+    let mut done = 0usize;
+    while done < buf.len() {
+        let pos = off + done as u64;
+        let lba = pos / 512;
+        let insec = (pos % 512) as usize;
+        let take = (512 - insec).min(buf.len() - done);
+        let mut sec = [0u8; 512];
+        if (insec != 0 || take != 512) && !read_sector(lba, &mut sec) {
+            return false;
+        }
+        sec[insec..insec + take].copy_from_slice(&buf[done..done + take]);
+        if !write_sector(lba, &sec) {
+            return false;
+        }
+        done += take;
+    }
+    true
+}
+
 impl BlockIoMut for DiskIoMut {
     fn write(&mut self, off: u64, buf: &[u8]) -> bool {
         let total = self.len();
-        let Some(end) = off.checked_add(buf.len() as u64) else {
-            return false;
-        };
-        if end > total {
-            return false;
-        }
         let (tr, i) = ext2::transport(self.disk);
-        let mut done = 0usize;
-        let mut sec = [0u8; 512];
-        while done < buf.len() {
-            let pos = off + done as u64;
-            let lba = pos / 512;
-            let insec = (pos % 512) as usize;
-            let take = (512 - insec).min(buf.len() - done);
-            sec[insec..insec + take].copy_from_slice(&buf[done..done + take]);
-            let ok = match tr {
+        let disk = self.disk;
+        bounce_write(
+            total,
+            off,
+            buf,
+            |lba, sec| ext2::DiskIo { disk }.read(lba * 512, sec),
+            |lba, sec| match tr {
                 0 => crate::ata::write_d(lba as u32, 1, sec.as_ptr(), i),
-                1 => crate::ahci::write_range(i, lba, 1, &sec),
-                2 => crate::virtio::write_range(i, lba, 1, &sec),
-                3 => crate::nvme::write_range(i, lba, 1, &sec),
-                _ => crate::virtio::scsi_write(i, lba, 1, &sec),
-            };
-            if !ok {
-                return false;
-            }
-            done += take;
-        }
-        true
+                1 => crate::ahci::write_range(i, lba, 1, sec),
+                2 => crate::virtio::write_range(i, lba, 1, sec),
+                3 => crate::nvme::write_range(i, lba, 1, sec),
+                _ => crate::virtio::scsi_write(i, lba, 1, sec),
+            },
+        )
     }
 
     /// Flush the transport's volatile write cache. The ATA arm
@@ -215,6 +240,14 @@ pub struct Ext2Fs<I> {
     /// default; the boot path sets it from the RTC, tests set a
     /// fixed value. The writer never reads a clock on its own.
     now: u32,
+    /// True from the first mutation after `open` until `close()`.
+    /// The on-disk superblock carries `s_state` with the VALID
+    /// bit cleared for the whole mounted-rw lifetime (stamped
+    /// eagerly by `open`, like Linux ext2 clearing EXT2_VALID_FS
+    /// on a rw mount); `sync()` never restores it — more writes
+    /// may follow a sync. Only the unmount (`close`) marks the
+    /// fs clean again.
+    fs_dirty: bool,
 }
 
 impl<I: BlockIoMut> Ext2Fs<I> {
@@ -222,7 +255,18 @@ impl<I: BlockIoMut> Ext2Fs<I> {
     /// plain ext2 filesystem: journal (ext3), extents/64bit and other
     /// incompat bits, metadata checksums, a dirty/error state, and
     /// inode sizes above [`MAX_INODE_SIZE`].
-    pub fn open(io: I) -> Option<Ext2Fs<I>> {
+    ///
+    /// Crash-consistency mark (Linux ext2, `fs/ext2/super.c`:
+    /// `ext2_sync_fs` clears EXT2_VALID_FS while mounted rw, and
+    /// only the unmount/remount-ro restores `s_mount_state`): a
+    /// successful open clears the VALID bit in `s_state` straight
+    /// on the device before returning, so a crash while mounted
+    /// leaves the fs flagged not-clean and the next `open`
+    /// refuses it until e2fsck. Only [`close`](Ext2Fs::close) —
+    /// the unmount — writes `s_state = 1` back; `sync()` does not
+    /// (more writes may follow a sync). A mount that cannot write
+    /// the mark fails.
+    pub fn open(mut io: I) -> Option<Ext2Fs<I>> {
         let sb = ext2::parse_super(&io)?;
         if !ext2::validate(&sb, io.len()) || !sb.readable() {
             return None;
@@ -240,12 +284,26 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if !io.read(1024 + 58, &mut st) || u16::from_le_bytes(st) != 1 {
             return None;
         }
+        // Eager not-clean mark (see the doc above): read the
+        // superblock block, clear the VALID bit, write it back.
+        let bs = sb.block_size() as usize;
+        let sblk = 1024u64 / bs as u64;
+        let soff = 1024usize % bs;
+        let mut blkbuf = [0u8; MAX_BLOCK];
+        if !io.read(sblk * bs as u64, &mut blkbuf[..bs]) {
+            return None;
+        }
+        blkbuf[soff + 58..soff + 60].copy_from_slice(&0u16.to_le_bytes());
+        if !io.write(sblk * bs as u64, &blkbuf[..bs]) {
+            return None;
+        }
         Some(Ext2Fs {
             io,
             sb,
             cache: core::array::from_fn(|_| None),
             clock: 0,
             now: 0,
+            fs_dirty: false,
         })
     }
 
@@ -340,12 +398,41 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if let Some(Some(ent)) = self.cache.get_mut(slot) {
             ent.dirty = true;
         }
+        // First dirt since open: keep the cached superblock's
+        // VALID bit cleared too, so a later sync of the cached
+        // superblock (free counters, wtime) can never resurrect
+        // the clean mark while mounted.
+        if !self.fs_dirty {
+            self.fs_dirty = true;
+            self.patch_sb_state(0);
+        }
     }
 
-    /// Flush every dirty cache entry to the device. False if any
-    /// device write failed (the entry stays dirty).
+    /// Write `state` into the cached superblock's `s_state` (and
+    /// mark that block dirty) without re-entering `mark_dirty`.
+    fn patch_sb_state(&mut self, state: u16) {
+        let (blk, off) = self.sb_loc();
+        let Some(s) = self.slot_for(blk) else {
+            return;
+        };
+        if let Some(b) = self.blk_mut(s) {
+            wr16(b, off + 58, state);
+        }
+        if let Some(Some(ent)) = self.cache.get_mut(s) {
+            ent.dirty = true;
+        }
+    }
+
+    /// Flush every dirty cache entry to the device, then the
+    /// device's volatile cache. False if any device write or the
+    /// device flush failed (dirty entries stay dirty for a retry).
+    /// The filesystem stays marked not-clean while mounted —
+    /// only `close()` (the unmount) marks it clean, like Linux
+    /// ext2: more writes may follow a sync, so a sync must never
+    /// claim the fs is clean.
     pub fn sync(&mut self) -> bool {
         let mut ok = true;
+        let mut wrote = false;
         for i in 0..CACHE_SLOTS {
             let Some(ent) = self.cache[i].take() else {
                 continue;
@@ -364,6 +451,7 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 }
             };
             if self.io.write(off, &ent.data[..bs as usize]) {
+                wrote = true;
                 let mut ent = ent;
                 ent.dirty = false;
                 self.cache[i] = Some(ent);
@@ -372,7 +460,16 @@ impl<I: BlockIoMut> Ext2Fs<I> {
                 ok = false;
             }
         }
-        ok
+        if !ok {
+            return false;
+        }
+        // The blocks are on the device but may still sit in its
+        // volatile write cache — flush it whenever this sync
+        // moved anything (or has a dirty fs to make durable).
+        if (wrote || self.fs_dirty) && !self.io.flush() {
+            return false;
+        }
+        true
     }
 
     /// (free blocks, free inodes) from the superblock plus the
@@ -1527,6 +1624,13 @@ impl<I: BlockIoMut> Ext2Fs<I> {
         if !self.io.write(blk * self.bs(), &buf[..bs]) {
             return false;
         }
+        // The clean mark itself must reach stable storage, or a
+        // crash could resurrect the not-clean state (safe, but a
+        // needless e2fsck) — flush before claiming unmounted.
+        if !self.io.flush() {
+            return false;
+        }
+        self.fs_dirty = false;
         true
     }
 
@@ -1654,6 +1758,144 @@ mod tests {
         let mut d = mini_fs();
         d[1024 + 58..1024 + 60].copy_from_slice(&2u16.to_le_bytes());
         assert!(Ext2Fs::open(MemIoMut { data: &mut d }).is_none());
+    }
+
+    fn sb_state(img: &[u8]) -> u16 {
+        u16::from_le_bytes([img[1024 + 58], img[1024 + 59]])
+    }
+
+    #[test]
+    fn state_transitions_not_clean_then_clean() {
+        let mut img = mini_fs();
+        // Open stamps not-clean eagerly, before any mutation:
+        // a crash while mounted rw must not look clean.
+        {
+            let _fs = open_mini(&mut img);
+            assert_eq!(sb_state(&img), 0);
+        }
+        // Dropped without close: still not-clean, fresh open
+        // refuses until e2fsck (mark clean by hand here).
+        assert!(Ext2Fs::open(MemIoMut { data: &mut img }).is_none());
+        img[1024 + 58..1024 + 60].copy_from_slice(&1u16.to_le_bytes());
+        // Write + sync, drop WITHOUT close: a sync never claims
+        // the fs clean while mounted.
+        {
+            let mut fs = open_mini(&mut img);
+            let ino = fs.create_file(2, b"s.txt", 0o644).expect("create");
+            fs.write_file(ino, 0, b"state").expect("write");
+            assert!(fs.sync());
+            assert_eq!(sb_state(&img), 0);
+        }
+        assert!(Ext2Fs::open(MemIoMut { data: &mut img }).is_none());
+        img[1024 + 58..1024 + 60].copy_from_slice(&1u16.to_le_bytes());
+        // Close (unmount) marks clean and reopenable.
+        {
+            let mut fs = open_mini(&mut img);
+            assert!(fs.close());
+        }
+        assert_eq!(sb_state(&img), 1);
+        assert!(open_mini(&mut img).close());
+        assert_eq!(sb_state(&img), 1);
+    }
+
+    /// MemIoMut wrapper counting device flushes, optionally
+    /// failing them — the sync/close durability point.
+    struct FlushIo<'a> {
+        inner: MemIoMut<'a>,
+        flushes: usize,
+        fail_flush: bool,
+    }
+    impl BlockIo for FlushIo<'_> {
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+        fn read(&self, off: u64, buf: &mut [u8]) -> bool {
+            self.inner.read(off, buf)
+        }
+    }
+    impl BlockIoMut for FlushIo<'_> {
+        fn write(&mut self, off: u64, buf: &[u8]) -> bool {
+            self.inner.write(off, buf)
+        }
+        fn flush(&mut self) -> bool {
+            self.flushes += 1;
+            !self.fail_flush
+        }
+    }
+
+    #[test]
+    fn sync_and_close_flush_device() {
+        let mut img = mini_fs();
+        let mut fs = Ext2Fs::open(FlushIo {
+            inner: MemIoMut { data: &mut img },
+            flushes: 0,
+            fail_flush: false,
+        })
+        .expect("open");
+        // Nothing dirty yet: sync moves nothing, no flush owed.
+        assert!(fs.sync());
+        assert_eq!(fs.io.flushes, 0);
+        let ino = fs.create_file(2, b"f.txt", 0o644).expect("create");
+        fs.write_file(ino, 0, b"flush").expect("write");
+        assert!(fs.sync());
+        assert_eq!(fs.io.flushes, 1);
+        // A failing device flush fails sync (durability point),
+        // and close must not claim clean on a failed flush.
+        fs.write_file(ino, 0, b"FLUSH").expect("rewrite");
+        fs.io.fail_flush = true;
+        assert!(!fs.sync());
+        assert!(!fs.close());
+        fs.io.fail_flush = false;
+        assert!(fs.close());
+        assert!(fs.io.flushes >= 3);
+    }
+
+    #[test]
+    fn bounce_write_preserves_untouched_sector_bytes() {
+        // 4 sectors pre-filled with a pattern; partial head,
+        // full middle, partial tail writes must keep every
+        // untouched byte (the trait contract is byte-granular).
+        let mut disk = [0xA5u8; 2048];
+        let payload = [0x3Cu8; 1500];
+        // Read closure serves from a snapshot; writes land in
+        // `disk` (sectors are written once, in order, so the
+        // snapshot is never stale for a sector being read).
+        let snapshot = disk;
+        let ok = bounce_write(
+            disk.len() as u64,
+            100,
+            &payload,
+            |lba, sec| {
+                sec.copy_from_slice(&snapshot[lba as usize * 512..lba as usize * 512 + 512]);
+                true
+            },
+            |lba, sec| {
+                disk[lba as usize * 512..lba as usize * 512 + 512].copy_from_slice(sec);
+                true
+            },
+        );
+        assert!(ok);
+        assert!(disk[..100].iter().all(|&b| b == 0xA5));
+        assert!(disk[100..1600].iter().all(|&b| b == 0x3C));
+        assert!(disk[1600..].iter().all(|&b| b == 0xA5));
+        // Out-of-range and read-failure writes fail without
+        // touching the disk.
+        let before = disk;
+        assert!(!bounce_write(
+            disk.len() as u64,
+            2000,
+            &[1u8; 100],
+            |_, _| true,
+            |_, _| true,
+        ));
+        assert!(!bounce_write(
+            disk.len() as u64,
+            10,
+            &[1u8; 10],
+            |_, _| false,
+            |_, _| true,
+        ));
+        assert_eq!(disk, before);
     }
 
     #[test]
@@ -1832,7 +2074,9 @@ mod tests {
             assert!(fs.dir_lookup(2, b"sub").is_none());
             // Everything the mkdir consumed is back.
             assert_eq!(fs.free_counts(), Some((106, 117, 1)));
-            assert!(fs.sync());
+            // close, not sync: the reopen below needs the clean
+            // mark (sync alone leaves s_state not-clean).
+            assert!(fs.close());
         }
         assert_eq!(root_links(&img), 2);
         // First-fit reuses the freed directory inode.
