@@ -72567,6 +72567,13 @@ pub fn ap_dispatch() {
     // read only costs a redundant pick; a missed one resolves at the
     // next wake (bounded by the cpu's own timer tick).
     let c = cpu::cpu_slot();
+    // Park context runs on the AP boot stack, provably off the
+    // switch-window stack HELD_PREV pins — clear it here, before
+    // the hint gate: a Runnable task affine only to another cpu
+    // (ia32test mask=0x1) makes hint false forever on this AP, so
+    // pick_ready (the other clear site) never runs here and the
+    // stale pin blocks every cpu's pick_held indefinitely.
+    unsafe { (*core::ptr::addr_of_mut!(HELD_PREV))[c] = usize::MAX };
     let hint = unsafe { &*core::ptr::addr_of!(TASKS) }
         .iter()
         .flatten()
@@ -72813,6 +72820,27 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
                 if run_over(tasks) {
                     crate::smp::resched_kick(0);
                 }
+                // Stranded cur (Runnable, mask excludes this AP):
+                // pick_ready can never pick it here (affinity) and
+                // no other cpu can pick it while CUR_I[c] pins it
+                // (pick_held) — idling in this IRQ loop wedges it
+                // forever (ia32test mask=0x1). Detach to the park
+                // context like the AP exit path: ap_dispatch clears
+                // CUR_I/HELD_PREV off this kstack, then cpu 0 picks.
+                {
+                    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                    if tasks[cur].as_ref().is_some_and(|t| {
+                        t.state == TaskState::Runnable
+                            && !klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32)
+                    }) {
+                        crate::surgeon::irq_exit();
+                        unsafe {
+                            core::arch::asm!("mov cr3, {}", in(reg) crate::mm::kernel_pml4())
+                        };
+                        crate::smp::bkl_release_all();
+                        crate::smp::park_resume()
+                    }
+                }
                 // Polite idle: release the BKL across the hlt so this
                 // cpu's sleep never wedges a sibling's syscall.
                 crate::smp::bkl_release_all();
@@ -72960,6 +72988,11 @@ pub fn stall_task_dump(idle_ticks: u64) {
     crate::log::printk(format_args!(
         "rustux: task-dump (idle {} ticks)",
         idle_ticks
+    ));
+    crate::log::printk(format_args!(
+        "    cur_i={:?} held_prev={:?}",
+        unsafe { &*core::ptr::addr_of!(CUR_I) },
+        unsafe { &*core::ptr::addr_of!(HELD_PREV) }
     ));
     for (i, s) in tasks.iter().enumerate() {
         let Some(t) = s else { continue };
