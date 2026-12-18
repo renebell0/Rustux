@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**964 unique CVEs recorded.**
+**965 unique CVEs recorded.**
 
 ## klib ports
 
@@ -426,6 +426,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-0185 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2022-0435 | run-364 |  |
 | CVE-2022-0435 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
+| CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2022-0492 | run-614 | audited: 0 confirmed, 0 fixed; name cap 32 ENAMETOOLONG, dot/dotdot/empty rejected, interface-file collision EEXIST, pids.max checked arithmetic capped u32::MAX, freeze EOPNOTSUPP… |
 | CVE-2022-0847 | pipes: pipe/pipe2 + blocking IPC over fork | ring is a dedicated kernel frame — zeroed, never aliases page cache, no buffer flags at all (Dirty Pipe class structurally absent); endpoints counted per-OFD so dup/fork share cor… |
 | CVE-2022-0847 | real Debian package install: busybox dpkg-deb -x extracts hello-traditional_2.10-6 (ar +… |  |
@@ -571,6 +573,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-52736 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2023-52736 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2023-52736 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2023-52772 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
@@ -1140,6 +1144,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-19669 | run-364 |  |
+| CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
 | CVE-2026-22983 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
@@ -1369,6 +1375,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
+| CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-64045 | TCP parked-waiter generation tags + close-time waiter sweep (V-5 wrong-party close): Wait… |  |
