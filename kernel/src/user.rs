@@ -908,6 +908,7 @@ fn pipe_order(cap: usize) -> usize {
 
 /// Allocate a zeroed contiguous ring for `cap` usable bytes.
 /// Returns (phys, order); order feeds free_frames_order.
+#[track_caller]
 fn pipe_alloc(cap: usize) -> Option<(u64, usize)> {
     let order = pipe_order(cap);
     kalloc::alloc_frames(order).map(|b| (b, order))
