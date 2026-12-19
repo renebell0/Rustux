@@ -2956,7 +2956,7 @@ pub fn ip_demux(pkt: &[u8], src_mac: [u8; 6], lons: u8) {
             if let Some(t) = crate::net::parse_tcp(ip.payload) {
                 crate::user::tcp_rx(
                     ip.src, src_mac, t.sport, t.dport, t.seq, t.ack,
-                    t.flags, t.payload, lons,
+                    t.wnd, t.flags, t.payload, lons,
                 );
             }
         } else {
@@ -3102,7 +3102,7 @@ pub fn tcp_tx(
     }
     let our = our_ip();
     if dst_ip == our || dst_ip[0] == 127 {
-        unsafe {
+        let queued = unsafe {
             let q = &mut *core::ptr::addr_of_mut!(LO_Q);
             let len = *core::ptr::addr_of!(LO_N);
             if len < q.len() {
@@ -3112,7 +3112,21 @@ pub fn tcp_tx(
                 *core::ptr::addr_of_mut!(LO_N) = len + 1;
                 dev_tx(1, n);
                 count_ip_tx(&f[..n]);
+                true
+            } else {
+                false
             }
+        };
+        if !queued {
+            // Loopback queue full — honest failure, NOT silent
+            // loss: the TCP pump treats a false return as
+            // unsent and rewinds its sequence frontier, where a
+            // silent drop would only recover at full RTO
+            // granularity. The queue fills exactly when a pump
+            // burst runs nested inside the drain (LO_DRAIN
+            // re-entry is guarded) — the burst resumes off the
+            // ACK wakeups the already-queued frames generate.
+            return false;
         }
         lo_drain();
         return true;

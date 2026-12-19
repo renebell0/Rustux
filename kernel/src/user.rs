@@ -571,6 +571,13 @@ enum WaitOn {
     /// `wait_ptr2` the optional peer sockaddr out ptr; the
     /// generation tags the sock slot like TcpConn.
     TcpRecv(usize, u64),
+    /// send/write on a TCP stream whose send ring is full:
+    /// `wait_ptr/len` is the remaining user buffer — the waker
+    /// copies through the sleeper's tables into the ring as ACKs
+    /// free space and deposits the count in ctx.rax, like
+    /// PipeWrite. Only ever armed at zero copied progress, so the
+    /// waker's count IS the whole return value.
+    TcpSend(usize, u64),
     /// recv/read on an empty AF_INET6 TCP stream — same shape as
     /// TcpRecv, TCPSOCKS6 slot; `wait_len` bit 63 carries MSG_PEEK.
     Tcp6Recv(usize, u64),
@@ -1970,7 +1977,7 @@ fn wait_restartable(w: &WaitOn) -> bool {
         | WaitOn::UnixRecvM(..) | WaitOn::UnixRecv(..)
         | WaitOn::UnixSend(..) | WaitOn::UnixSendK(..)
         | WaitOn::NlRecv(..) | WaitOn::NlRecvM(..)
-        | WaitOn::TcpAccept(..) | WaitOn::TcpRecv(..)
+        | WaitOn::TcpAccept(..) | WaitOn::TcpRecv(..) | WaitOn::TcpSend(..)
         | WaitOn::Tcp6Accept(..) | WaitOn::Tcp6Recv(..) | WaitOn::Tcp6Send(..)
         | WaitOn::MqRcv(_) | WaitOn::MqSnd(_)
         | WaitOn::FLock | WaitOn::Kmsg(_)
@@ -5304,8 +5311,16 @@ struct NetTab {
     owner: u8,
     lo_up: bool,
     lo_addr: bool,
+    /// Per-netns ephemeral TCP port cursor (run-669): allocation
+    /// state is namespace-local exactly like Linux's per-netns
+    /// inet_csk port hash — a fresh namespace's first auto-bind
+    /// lands on EPHEM_BASE regardless of other namespaces' burn,
+    /// and successive allocations roll forward within the netns so
+    /// a still-closing 4-tuple is never reused (run-667's defense,
+    /// now scoped to the namespace the collision actually lives in).
+    eph: u16,
 }
-const NET_EMPTY: NetTab = NetTab { users: 0, owner: 0, lo_up: false, lo_addr: false };
+const NET_EMPTY: NetTab = NetTab { users: 0, owner: 0, lo_up: false, lo_addr: false, eph: 0 };
 const MAX_NETTABS: usize = MAX_TASKS;
 const NETI_NONE: u8 = u8::MAX;
 static mut NETTABS: [NetTab; MAX_NETTABS] = [NET_EMPTY; MAX_NETTABS];
@@ -37241,7 +37256,7 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         return len;
     }
     if let FdKind::Tcp(i) = &o.kind {
-        return tcp_send(*i, buf, len, false);
+        return tcp_send(ctx, *i, buf, len, false, o.nonblock);
     }
     if let FdKind::Tcp6(i) = &o.kind {
         return tcp6_send(ctx, *i, buf, len, false, o.nonblock);
@@ -52384,6 +52399,7 @@ fn poll_expire() {
                 | WaitOn::UnixAccept(_)
                 | WaitOn::TcpAccept(..)
                 | WaitOn::Tcp6Accept(..)
+                | WaitOn::TcpSend(..)
                 | WaitOn::Tcp6Send(..) => t.ctx.rax = (-11i64) as u64,
                 // SO_RCVTIMEO expiry: a WAITALL park answers its
                 // delivered total like Linux's copied>0 rule —
@@ -58201,6 +58217,10 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             state: TcpState::Init,
             snd_nxt: 0,
             rcv_nxt: 0,
+            snd_una: 0,
+            snd_tail: 0,
+            snd_right: 0,
+            fin_pending: false,
             fin_acked: false,
             fin_rx: false,
             backlog: [usize::MAX; TCP_BACKLOG],
@@ -59156,8 +59176,9 @@ pub fn fd_sendto(
     let Some(si) = (match ofd(t, fd).map(|o| &o.kind) {
         Some(FdKind::Tcp(i)) => {
             const EISCONN: u64 = (-106i64) as u64;
+            let dw = ofd(t, fd).map(|o| o.nonblock).unwrap_or(false) || _flags & 0x40 != 0; // MSG_DONTWAIT
             return if sa == 0 {
-                tcp_send(*i, buf, len, _flags & MSG_NOSIGNAL != 0)
+                tcp_send(ctx, *i, buf, len, _flags & MSG_NOSIGNAL != 0, dw)
             } else {
                 EISCONN
             };
@@ -65490,6 +65511,13 @@ fn pkt_send(t: &mut Task, si: usize, buf: u64, len: u64, sa: u64, alen: u64) -> 
 /// Bounds: endpoints, per-conn stream buffer, accept backlog.
 const MAX_TCPS: usize = 16;
 const TCP_RX_CAP: usize = 65536;
+/// Per-connection send ring — pow2 so sequence numbers index it
+/// directly (`seq & (CAP-1)`); holds unacked + unsent bytes.
+const TCP_TX_CAP: usize = 65536;
+/// Wire segment payload cap — the one thing the old fire-and-forget
+/// sender got right: 1500 minus eth/ip/tcp headers, matching the
+/// MSS slirp negotiates.
+const TCP_MSS: usize = 1400;
 const TCP_BACKLOG: usize = 4;
 /// connect() timeout, ~10s at 100Hz ticks.
 const TCP_CONN_TICKS: u64 = 1000;
@@ -65546,6 +65574,27 @@ struct TcpSock {
     state: TcpState,
     snd_nxt: u32,
     rcv_nxt: u32,
+    /// Sender redesign (run-669): the send ring holds every byte in
+    /// [snd_una, snd_tail) — unacked plus not-yet-transmitted. The
+    /// pump may transmit while in-flight < snd_wnd; ACKs advance
+    /// snd_una; the tick scan rewinds snd_nxt to snd_una on timeout
+    /// (go-back-N). Linux's tcp_sendmsg semantics replace the old
+    /// fire-and-forget EMSGSIZE-at-1400 path.
+    snd_una: u32,
+    /// End of buffered data in sequence space — the next position
+    /// write() copies at. snd_una <= snd_nxt <= snd_tail.
+    snd_tail: u32,
+    /// Peer's window right edge in sequence space — the highest
+    /// byte we may transmit, max(ack+wnd) over incoming segments.
+    /// Exact under reordering where a raw wnd-relative-to-snd_una
+    /// would overestimate.
+    snd_right: u32,
+    /// shutdown/close asked for FIN once the stream drains — the
+    /// pump emits it only when every byte is ACKed (snd_una ==
+    /// snd_tail), slightly more conservative than Linux (which
+    /// sequences FIN behind in-flight data) but free of any
+    /// data/FIN retransmission overlap.
+    fin_pending: bool,
     /// Our FIN was ACKed (FinWait/LastAck bookkeeping).
     fin_acked: bool,
     /// Peer FIN'd — reads hit EOF once the buffer drains.
@@ -65597,6 +65646,16 @@ static mut RXBUF: [[u8; TCP_RX_CAP]; MAX_TCPS] = [[0; TCP_RX_CAP]; MAX_TCPS];
 
 fn tcp_rxb(i: usize) -> &'static mut [u8; TCP_RX_CAP] {
     unsafe { &mut (*core::ptr::addr_of_mut!(RXBUF))[i] }
+}
+
+/// Send rings — same layout rationale as RXBUF (off the kstack).
+/// Indexed by sequence number modulo TCP_TX_CAP: the byte with
+/// sequence number `q` lives at `txb[q & (CAP-1)]`, valid while
+/// q is in [snd_una, snd_tail).
+static mut TXBUF: [[u8; TCP_TX_CAP]; MAX_TCPS] = [[0; TCP_TX_CAP]; MAX_TCPS];
+
+fn tcp_txb(i: usize) -> &'static mut [u8; TCP_TX_CAP] {
+    unsafe { &mut (*core::ptr::addr_of_mut!(TXBUF))[i] }
 }
 
 static mut TCPSOCKS: [Option<TcpSock>; MAX_TCPS] = [const { None }; MAX_TCPS];
@@ -65719,7 +65778,7 @@ fn tcp_sweep_waiters(si: usize) {
             continue;
         }
         let hit = match t.wait_on {
-            WaitOn::TcpConn(i, _) | WaitOn::TcpAccept(i, _) | WaitOn::TcpRecv(i, _) => i == si,
+            WaitOn::TcpConn(i, _) | WaitOn::TcpAccept(i, _) | WaitOn::TcpRecv(i, _) | WaitOn::TcpSend(i, _) => i == si,
             _ => false,
         };
         if hit {
@@ -65790,19 +65849,19 @@ pub fn tcp_isn6(src: [u8; 16], dip: [u8; 16], sport: u16, dport: u16) -> u32 {
 /// implements no TIME_WAIT, so the cursor is the whole defense; at
 /// 16k ports it wraps slowly enough that reuse is always stale.
 fn tcp_ephemeral(ns: u8) -> Option<u16> {
-    static mut EPHEM_CURSOR: u16 = 0;
+    let span = u16::MAX - EPHEM_BASE + 1;
     // SAFETY: every caller reaches here BKL-serialized from the
-    // syscall body, so the &mut cannot alias across tasks.
-    let cur = unsafe { &mut *core::ptr::addr_of_mut!(EPHEM_CURSOR) };
+    // syscall body, so the table &mut cannot alias across tasks.
+    let tabs = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+    let cur = &mut tabs[ns as usize].eph;
     if *cur < EPHEM_BASE {
-        // First use: seed off the tick clock so the starting point
-        // varies boot to boot instead of always 49152.
-        *cur = EPHEM_BASE
-            + (crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) as u16)
-                % (u16::MAX - EPHEM_BASE + 1);
+        // First use in this namespace: start at the range base —
+        // the suite-law semantic (fresh netns first auto-bind is
+        // 49152); the collision defense is the rolling below, not
+        // the seed.
+        *cur = EPHEM_BASE;
     }
     let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-    let span = u16::MAX - EPHEM_BASE + 1;
     for step in 0..span {
         let p = EPHEM_BASE + (*cur - EPHEM_BASE + step) % span;
         if !socks.iter().flatten().any(|s| s.ns == ns && s.port == p) {
@@ -66181,6 +66240,7 @@ fn tcp_rx_conn(
     src_mac: [u8; 6],
     seq: u32,
     ack: u32,
+    wnd: u16,
     flags: u8,
     payload: &[u8],
 ) {
@@ -66214,11 +66274,16 @@ fn tcp_rx_conn(
         }
         wake_waiter(WaitOn::TcpConn(ci, k.gen), (-(k.err as i64)) as u64);
         wake_tcp_recv(ci);
+        wake_tcp_send(ci);
         epoll_edge(&FdKind::Tcp(ci));
         wake_pollers();
         sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
         return;
     }
+    // Sender-side progress tracker — set when the incoming segment
+    // advances the window right edge or cumulative ACK; pumped
+    // after the state machine settles.
+    let mut send_progress = false;
     match k.state {
         TcpState::SynSent => {
             if flags & crate::net::TCP_SYN != 0
@@ -66227,6 +66292,12 @@ fn tcp_rx_conn(
             {
                 k.rcv_nxt = seq.wrapping_add(1);
                 k.state = TcpState::Estab;
+                // The SYN-ACK carries the peer's first window —
+                // the right edge opens here.
+                let right = ack.wrapping_add(wnd as u32);
+                if (right.wrapping_sub(k.snd_right) as i32) > 0 {
+                    k.snd_right = right;
+                }
                 let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
                 wake_waiter(WaitOn::TcpConn(ci, k.gen), 0);
                 epoll_edge(&FdKind::Tcp(ci));
@@ -66250,7 +66321,14 @@ fn tcp_rx_conn(
                     })
                 };
                 if ok {
-                    socks[ci].as_mut().unwrap().state = TcpState::Estab;
+                    {
+                        let k = socks[ci].as_mut().unwrap();
+                        k.state = TcpState::Estab;
+                        let right = ack.wrapping_add(wnd as u32);
+                        if (right.wrapping_sub(k.snd_right) as i32) > 0 {
+                            k.snd_right = right;
+                        }
+                    }
                     TCP_PASSIVE_OPENS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     wake_accept(li);
                     epoll_edge(&FdKind::Tcp(li));
@@ -66280,6 +66358,42 @@ fn tcp_rx_conn(
             }
         }
         TcpState::Estab | TcpState::CloseWait | TcpState::FinWait => {
+            // Sender bookkeeping ahead of data handling: the window
+            // right edge max-tracks ack+wnd over every ACK-bearing
+            // segment, and a valid cumulative ACK advances snd_una,
+            // frees ring space (waking blocked senders) and re-arms
+            // the retransmit clock — Linux's tcp_ack() fast path in
+            // miniature.
+            if flags & crate::net::TCP_ACK != 0 {
+                // The ack number is only meaningful inside the
+                // transmitted-but-unacked span [snd_una, snd_nxt] —
+                // Linux's tcp_ack() drops "something we haven't
+                // sent" outright. Bounding here matters twice over:
+                // una must never pass snd_nxt (a spoofed ack of
+                // buffered-but-never-transmitted bytes would drop
+                // them un-sent and could trigger a premature fin —
+                // silent stream truncation), and the window right
+                // edge must not ratchet forward on a fabricated ack
+                // (it never shrinks, so one spoof opens the floodgate
+                // permanently). Stale dup acks below una are dropped
+                // for window purposes exactly like Linux.
+                let ack_valid = (ack.wrapping_sub(k.snd_una) as i32) >= 0
+                    && (ack.wrapping_sub(k.snd_nxt) as i32) <= 0;
+                if ack_valid {
+                    let right = ack.wrapping_add(wnd as u32);
+                    if (right.wrapping_sub(k.snd_right) as i32) > 0 {
+                        k.snd_right = right;
+                        send_progress = true;
+                    }
+                    let una_adv = (ack.wrapping_sub(k.snd_una) as i32) > 0;
+                    if una_adv {
+                        k.snd_una = ack;
+                        k.ctl_at = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                        k.ctl_tries = 0;
+                        send_progress = true;
+                    }
+                }
+            }
             // ACK bookkeeping for our FIN before data handling.
             if ack == k.snd_nxt && k.state == TcpState::FinWait {
                 k.fin_acked = true;
@@ -66351,6 +66465,11 @@ fn tcp_rx_conn(
         }
         _ => {}
     }
+    if send_progress {
+        // Copies newly-unblocked sleeper bytes into the ring and
+        // pumps everything the window now allows — one funnel.
+        wake_tcp_send(ci);
+    }
 }
 
 /// TCP demux entry — wire path via e1000::ip_demux, loopback via
@@ -66365,6 +66484,7 @@ pub fn tcp_rx(
     dport: u16,
     seq: u32,
     ack: u32,
+    wnd: u16,
     flags: u8,
     payload: &[u8],
     ins: u8,
@@ -66380,7 +66500,7 @@ pub fn tcp_rx(
                 && k.peer_ip == src_ip
         })
     }) {
-        tcp_rx_conn(ci, src_ip, src_mac, seq, ack, flags, payload);
+        tcp_rx_conn(ci, src_ip, src_mac, seq, ack, wnd, flags, payload);
         return;
     }
     if flags & crate::net::TCP_SYN != 0 && flags & crate::net::TCP_ACK == 0 {
@@ -66438,6 +66558,10 @@ pub fn tcp_rx(
             state: TcpState::SynRecv,
             snd_nxt: isn.wrapping_add(1),
             rcv_nxt: seq.wrapping_add(1),
+            snd_una: isn.wrapping_add(1),
+            snd_tail: isn.wrapping_add(1),
+            snd_right: isn.wrapping_add(1),
+            fin_pending: false,
             fin_acked: false,
             fin_rx: false,
             backlog: [usize::MAX; TCP_BACKLOG],
@@ -68236,6 +68360,10 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             k.p6 = a6;
         }
         k.snd_nxt = tcp_isn(peer, k.port, dport).wrapping_add(1);
+        k.snd_una = k.snd_nxt;
+        k.snd_tail = k.snd_nxt;
+        k.snd_right = k.snd_nxt;
+        k.fin_pending = false;
         k.state = TcpState::SynSent;
         TCP_ACTIVE_OPENS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         k.ctl_at = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
@@ -68357,6 +68485,108 @@ fn tcp_retx() {
                         TCP_RETRANS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     }
                 }
+            }
+            TcpState::Estab | TcpState::CloseWait => {
+                // Data retransmission — go-back-N: on timeout rewind
+                // snd_nxt to the oldest unacked byte and let the pump
+                // retransmit everything in flight. ctl_at/ctl_tries
+                // double as the data-retx clock; ACK progress resets
+                // both in tcp_rx_conn. Linux treats loss this way
+                // pre-SACK — correct, if occasionally wasteful.
+                let inflight = k.snd_nxt.wrapping_sub(k.snd_una);
+                if inflight == 0 {
+                    // Nothing unacked — but unsent bytes may sit behind
+                    // a frozen window: the peer's reopening update was
+                    // lost (or never sent — a drained peer has no
+                    // natural transmit trigger). Linux's answer is the
+                    // persist timer: probe with one byte at snd_nxt,
+                    // left UNSENT — the peer's ACK carries its current
+                    // window, and genuine transmission resumes in the
+                    // pump once snd_right moves. The probe byte is
+                    // idempotent (same seq, same bytes) so a peer that
+                    // already opened up just sees a legal retransmit.
+                    if k.snd_tail == k.snd_nxt {
+                        continue;
+                    }
+                    if k.ctl_tries >= 8 {
+                        // Persist bound — a peer zero-windowed for
+                        // minutes is dead; same teardown shape as
+                        // the retx bound. The pool is 16 slots —
+                        // an unbounded persist pins one forever.
+                        k.dead = true;
+                        k.err = 110; // ETIMEDOUT
+                        k.state = TcpState::Closed;
+                        wake_tcp_recv(si);
+                        wake_tcp_send(si);
+                        epoll_edge(&FdKind::Tcp(si));
+                        sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
+                        wake_pollers();
+                        continue;
+                    }
+                    if k.snd_nxt.wrapping_sub(k.snd_right) != 0 {
+                        // Window open at the probe point — the pump
+                        // owns transmission; nothing to probe.
+                        continue;
+                    }
+                    if now.wrapping_sub(k.ctl_at) < RTO0 << k.ctl_tries.min(4) {
+                        continue;
+                    }
+                    let idx = (k.snd_nxt as usize) & (TCP_TX_CAP - 1);
+                    let byte = tcp_txb(si)[idx];
+                    let (pm, pi, sp, dp, sn, an, rxadv, xns) = (
+                        k.peer_mac,
+                        k.peer_ip,
+                        k.port,
+                        k.peer_port,
+                        k.snd_nxt,
+                        k.rcv_nxt,
+                        (TCP_RX_CAP - k.rxl).min(0xffff) as u16,
+                        k.ns,
+                    );
+                    let _ = crate::e1000::tcp_tx(
+                        pm,
+                        pi,
+                        sp,
+                        dp,
+                        sn,
+                        an,
+                        crate::net::TCP_ACK,
+                        &[byte],
+                        rxadv,
+                        xns,
+                    );
+                    if let Some(k) = s.as_mut() {
+                        if k.port == sp && k.peer_port == dp {
+                            k.ctl_at = now;
+                            k.ctl_tries += 1;
+                        }
+                    }
+                    continue;
+                }
+                if k.ctl_tries >= MAX_TRIES {
+                    // tcp_retries2 bound — the peer is gone. Same
+                    // teardown shape as the SYN bound: ETIMEDOUT
+                    // latched, readers/writers/pollers resolved.
+                    k.dead = true;
+                    k.err = 110; // ETIMEDOUT
+                    k.state = TcpState::Closed;
+                    wake_tcp_recv(si);
+                    wake_tcp_send(si);
+                    epoll_edge(&FdKind::Tcp(si));
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == si));
+                    wake_pollers();
+                    continue;
+                }
+                if now.wrapping_sub(k.ctl_at) < RTO0 << k.ctl_tries {
+                    continue;
+                }
+                let (sp, dp) = (k.port, k.peer_port);
+                k.snd_nxt = k.snd_una;
+                k.ctl_at = now;
+                k.ctl_tries += 1;
+                TCP_RETRANS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                let _ = (sp, dp); // identity guard lives in the pump
+                tcp_tx_pump(si);
             }
             TcpState::FinWait | TcpState::LastAck => {
                 let elapsed = now.wrapping_sub(k.ctl_at);
@@ -69254,15 +69484,210 @@ fn tcp_recv_or_block(
     block_switch()
 }
 
-/// Stream send shared by write()/sendto() on a TCP fd.
-fn tcp_send(si: usize, buf: u64, len: u64, nosig: bool) -> u64 {
+/// Transmit whatever the peer window allows from a connection's
+/// send ring, then emit a pending FIN once every byte is ACKed.
+/// The sender core — called from tcp_send (fresh data), the ACK
+/// path (progress/window open), the tick scan (timeout rewind)
+/// and the shutdown/close arming. tcp_tx re-enters the table on
+/// loopback, so every iteration snapshots scalars, transmits, then
+/// re-verifies slot identity before advancing — the tick scan's
+/// own pattern.
+fn tcp_tx_pump(si: usize) {
+    let mut seg = [0u8; TCP_MSS];
+    loop {
+        let (pm, pi, sp, dp, snxt, rnxt, rxadv, xns, unsent, open) = {
+            let socks = tcp_socks();
+            let Some(k) = socks[si].as_ref() else { return };
+            if k.dead || !matches!(k.state, TcpState::Estab | TcpState::CloseWait) {
+                return;
+            }
+            let unsent = k.snd_tail.wrapping_sub(k.snd_nxt) as usize;
+            // snd_nxt <= snd_right invariantly (the pump is the only
+            // advancer and never crosses it), so the wrapping sub is
+            // a plain positive distance-to-right-edge.
+            let open = k.snd_right.wrapping_sub(k.snd_nxt) as usize;
+            (
+                k.peer_mac,
+                k.peer_ip,
+                k.port,
+                k.peer_port,
+                k.snd_nxt,
+                k.rcv_nxt,
+                (TCP_RX_CAP - k.rxl).min(0xffff) as u16,
+                k.ns,
+                unsent,
+                open,
+            )
+        };
+        let n = unsent.min(open).min(TCP_MSS);
+        if n == 0 {
+            break;
+        }
+        // The ring is indexed by sequence number modulo CAP — the
+        // segment copies in two pieces when it straddles the wrap.
+        {
+            let txb = tcp_txb(si);
+            let base = snxt as usize & (TCP_TX_CAP - 1);
+            let first = n.min(TCP_TX_CAP - base);
+            seg[..first].copy_from_slice(&txb[base..base + first]);
+            if n > first {
+                seg[first..n].copy_from_slice(&txb[..n - first]);
+            }
+        }
+        // snd_nxt advances BEFORE the transmit: loopback delivery
+        // is synchronous, so the peer's ACK and the nested pump it
+        // triggers run INSIDE this tcp_tx — a nested pump must see
+        // the sequence space already consumed or it retransmits the
+        // same bytes and the outer advance double-counts them
+        // (nxt leapfrogging tail — the corruption the run-669
+        // repro traces showed). A transmit failure rewinds the
+        // advance; genuine loss is the retx scan's job regardless.
+        {
+            let socks = tcp_socks();
+            match socks[si].as_mut() {
+                Some(k) if k.port == sp && k.peer_port == dp => {
+                    k.snd_nxt = k.snd_nxt.wrapping_add(n as u32);
+                }
+                _ => return,
+            }
+        }
+        if !crate::e1000::tcp_tx(pm, pi, sp, dp, snxt, rnxt, crate::net::TCP_PSH | crate::net::TCP_ACK, &seg[..n], rxadv, xns) {
+            // nic/tx-ring reject — hand the bytes back to the unsent
+            // frontier; the next pump event retries them.
+            let socks = tcp_socks();
+            if let Some(k) = socks[si].as_mut() {
+                if k.port == sp && k.peer_port == dp {
+                    k.snd_nxt = k.snd_nxt.wrapping_sub(n as u32);
+                }
+            }
+            return;
+        }
+    }
+    // FIN emission — only once every data byte is ACKed, so the
+    // go-back-N data rewind never overlaps the FIN's sequence byte.
+    let fin = {
+        let socks = tcp_socks();
+        socks[si].as_ref().is_some_and(|k| {
+            k.fin_pending
+                && !k.dead
+                && matches!(k.state, TcpState::Estab | TcpState::CloseWait)
+                && k.snd_una == k.snd_tail
+        })
+    };
+    if fin {
+        let (pm, pi, sp, dp, sn, an, xns, rxadv) = {
+            let k = tcp_socks()[si].as_ref().unwrap();
+            (k.peer_mac, k.peer_ip, k.port, k.peer_port, k.snd_nxt, k.rcv_nxt, k.ns, (TCP_RX_CAP - k.rxl).min(0xffff) as u16)
+        };
+        let _ = crate::e1000::tcp_tx(pm, pi, sp, dp, sn, an, crate::net::TCP_FIN | crate::net::TCP_ACK, &[], rxadv, xns);
+        let socks = tcp_socks();
+        if let Some(k) = socks[si].as_mut() {
+            if k.port == sp && k.peer_port == dp && !k.dead {
+                k.snd_nxt = k.snd_nxt.wrapping_add(1);
+                k.snd_tail = k.snd_tail.wrapping_add(1);
+                k.fin_pending = false;
+                k.fin_acked = false;
+                k.state = match k.state {
+                    TcpState::Estab => TcpState::FinWait,
+                    _ => TcpState::LastAck,
+                };
+                k.ctl_at = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                k.ctl_tries = 0;
+            }
+        }
+    }
+}
+
+/// Feed blocked TcpSend sleepers on slot `si`: ACKs freed ring
+/// space. The waker copies through the sleeper's own tables into
+/// the ring tail and deposits the copied count in ctx.rax — the
+/// block only arms at zero progress, so the count is the whole
+/// return value (possibly short for big writes, like PipeWrite).
+fn wake_tcp_send(si: usize) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut() {
+        let Some(t) = s.as_mut() else { continue };
+        if t.state != TaskState::Blocked {
+            continue;
+        }
+        let WaitOn::TcpSend(wsi, g) = t.wait_on else { continue };
+        if wsi != si {
+            continue;
+        }
+        let gen = tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0);
+        if g != gen {
+            continue; // stale-gen — the sweep owns it
+        }
+        let (free, stail, dead) = match tcp_socks()[si].as_ref() {
+            Some(k) => (
+                TCP_TX_CAP - k.snd_tail.wrapping_sub(k.snd_una) as usize,
+                k.snd_tail,
+                k.dead,
+            ),
+            None => return,
+        };
+        if dead {
+            t.ctx.rax = (-32i64) as u64; // EPIPE — no SIGPIPE on a wake
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            continue;
+        }
+        if free == 0 {
+            continue; // still full — the next ACK tries again
+        }
+        let n = free.min(t.wait_len as usize);
+        if n > 0 && !range_ok(t.wait_ptr, n as u64) {
+            t.ctx.rax = (-14i64) as u64; // EFAULT
+            t.wait_on = WaitOn::None;
+            t.wait_deadline = 0;
+            t.state = TaskState::Runnable;
+            continue;
+        }
+        let mut done = 0usize;
+        while done < n {
+            let b = match translate(t.pml4, t.wait_ptr + done as u64) {
+                // SAFETY: pa is a present user frame in the sleeper's
+                // tables — read-only pull of its send buffer.
+                Some(pa) => unsafe { (crate::mm::pmap(pa) as *const u8).read() },
+                None => break,
+            };
+            let idx = (stail as usize + done) & (TCP_TX_CAP - 1);
+            tcp_txb(si)[idx] = b;
+            done += 1;
+        }
+        if done > 0 {
+            if let Some(k) = tcp_socks()[si].as_mut() {
+                k.snd_tail = k.snd_tail.wrapping_add(done as u32);
+            }
+        }
+        // A zero-byte wake means the sleeper's buffer was unmappable
+        // at its first byte — Linux write() answers EFAULT there,
+        // never 0 (0 reads as EOF to short-write detectors, and
+        // wake_pipe_writers already returns -EFAULT for the same
+        // shape). A partial copy still answers the short count.
+        t.ctx.rax = if done == 0 {
+            (-14i64) as u64 // EFAULT
+        } else {
+            done as u64
+        };
+        t.wait_on = WaitOn::None;
+        t.wait_deadline = 0;
+        t.state = TaskState::Runnable;
+    }
+    tcp_tx_pump(si);
+}
+
+/// Stream send shared by write()/sendto() on a TCP fd. Linux's
+/// tcp_sendmsg shape: any length accepted, segmented inside the
+/// stack; copies into the send ring up to free space and answers
+/// short rather than failing — a zero-progress full ring blocks
+/// (or EAGAINs when nonblock), never EMSGSIZEs.
+fn tcp_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool) -> u64 {
     const ENOTCONN: u64 = (-107i64) as u64;
-    const EMSGSIZE: u64 = (-90i64) as u64;
+    const EINTR_: u64 = (-4i64) as u64;
     if cur_mut().is_none() {
         return EBADF;
-    }
-    if len > 1400 {
-        return EMSGSIZE;
     }
     let mut taken = 0i32;
     let (state, dead, shut) = {
@@ -69322,49 +69747,103 @@ fn tcp_send(si: usize, buf: u64, len: u64, nosig: bool) -> u64 {
     if !range_ok(buf, len) {
         return EFAULT;
     }
-    // SAFETY: buf validated readable for len under this task's
-    // page table; the slice is consumed by tcp_tx before any
-    // re-entrant drain could disturb it.
-    let pay = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
-    // Snapshot what the segment needs — the tx path can re-enter
-    // the table (loopback drain) so no borrow crosses it.
-    let (pm, pi, sp, dp, sn, rn, wnd, xns) = {
-        let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-        let k = socks[si].as_ref().unwrap();
-        (
-            k.peer_mac,
-            k.peer_ip,
-            k.port,
-            k.peer_port,
-            k.snd_nxt,
-            k.rcv_nxt,
-            (TCP_RX_CAP - k.rxl).min(0xffff) as u16,
-            k.ns,
-        )
-    };
-    if !crate::e1000::tcp_tx(
-        pm,
-        pi,
-        sp,
-        dp,
-        sn,
-        rn,
-        crate::net::TCP_PSH | crate::net::TCP_ACK,
-        pay,
-        wnd,
-        xns,
-    ) {
-        return (-5i64) as u64; // EIO — tx ring rejected
-    }
-    let socks = tcp_socks();
-    match socks[si].as_mut() {
-        Some(k) => {
-            k.snd_nxt = k.snd_nxt.wrapping_add(len as u32);
-            len
+    // Synchronous copy into the ring tail, capped at free space —
+    // short counts are legal write() semantics and the caller loops.
+    let mut copied = 0usize;
+    {
+        let socks = tcp_socks();
+        let Some(k) = socks[si].as_mut() else { return EBADF };
+        let free = TCP_TX_CAP - k.snd_tail.wrapping_sub(k.snd_una) as usize;
+        let n = free.min(len as usize);
+        let mut stail = k.snd_tail;
+        while copied < n {
+            // SAFETY: buf validated readable for len under this
+            // task's tables; the ring index wraps inside TXBUF.
+            let b = unsafe { ((buf + copied as u64) as *const u8).read() };
+            let idx = (stail as usize) & (TCP_TX_CAP - 1);
+            tcp_txb(si)[idx] = b;
+            stail = stail.wrapping_add(1);
+            copied += 1;
         }
-        None => sigpipe_ret(nosig), // loopback teardown freed it mid-send
+        k.snd_tail = stail;
     }
+    if copied > 0 {
+        tcp_tx_pump(si);
+        return copied as u64;
+    }
+    // Zero progress possible — the ring is full. Nonblock EAGAINs;
+    // a blocking fd parks for ACK-driven space.
+    if dw {
+        return (-11i64) as u64; // EAGAIN
+    }
+    let Some(t) = cur_mut() else { return EBADF };
+    if deliverable(t) {
+        return EINTR_;
+    }
+    let gen = tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0);
+    t.wait_on = WaitOn::TcpSend(si, gen);
+    t.wait_ptr = buf;
+    t.wait_len = len;
+    t.wait_deadline = sock_deadline(tcp_timeo(si, true));
+    t.ctx = *ctx;
+    t.state = TaskState::Blocked;
+    // Resolved-under-us check first: the wake scan runs off other
+    // cpus (wire rx) and clears wait_on as it deposits — if the
+    // wait is no longer ours, the deposit IS the answer and any
+    // inline copy below would duplicate the bytes the waker
+    // already queued into the ring.
+    if !matches!(t.wait_on, WaitOn::TcpSend(..)) {
+        return t.ctx.rax;
+    }
+    // Armed recheck — an ACK between the free test and the arming
+    // ran the wake scan with nobody home. Re-test space directly:
+    // if it exists now, copy inline and return like the fast path.
+    let free2 = match tcp_socks()[si].as_ref() {
+        Some(k) if !k.dead => TCP_TX_CAP - k.snd_tail.wrapping_sub(k.snd_una) as usize,
+        Some(_) => {
+            t.wait_on = WaitOn::None;
+            t.state = TaskState::Runnable;
+            return sigpipe_ret(nosig);
+        }
+        None => {
+            t.wait_on = WaitOn::None;
+            t.state = TaskState::Runnable;
+            return EBADF;
+        }
+    };
+    if free2 > 0 {
+        t.wait_on = WaitOn::None;
+        t.state = TaskState::Runnable;
+        let mut done = 0usize;
+        let (n, mut stail) = {
+            let k = tcp_socks()[si].as_ref().unwrap();
+            (free2.min(len as usize), k.snd_tail)
+        };
+        while done < n {
+            // SAFETY: buf validated readable; ring index wraps.
+            let b = unsafe { ((buf + done as u64) as *const u8).read() };
+            let idx = (stail as usize) & (TCP_TX_CAP - 1);
+            tcp_txb(si)[idx] = b;
+            stail = stail.wrapping_add(1);
+            done += 1;
+        }
+        if let Some(k) = tcp_socks()[si].as_mut() {
+            k.snd_tail = stail;
+        }
+        tcp_tx_pump(si);
+        return done as u64;
+    }
+    // Still full — actually park, unless the wake already completed
+    // under us (the scan clears wait_on as it deposits). The waker
+    // copies through our tables and deposits the count in ctx.rax;
+    // a deadline or signal deposits its own answer — block_switch
+    // diverges, the abandoned frame never resumes.
+    if matches!(t.wait_on, WaitOn::TcpSend(..)) {
+        block_switch();
+    }
+    t.ctx.rax
 }
+
 
 /// shutdown(fd, how): how&2 closes the send side with a FIN.
 /// how==1 alone marks reads EOF; how==2 does both.
@@ -69599,31 +70078,12 @@ pub fn fd_shutdown(fd: u64, how: u64) -> u64 {
             }
             if how >= 1 {
                 match k.state {
-                    TcpState::Estab => {
-                        let _ = tcp_seg(k, crate::net::TCP_FIN | crate::net::TCP_ACK, &[]);
-                        // tcp_seg's loopback drain can land a
-                        // queued peer RST — don't resurrect a
-                        // dead conn into FinWait (tcp_sock_close
-                        // guards the same case).
-                        let k = tcp_socks()[si].as_mut().unwrap();
-                        if !k.dead {
-                            k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                            k.state = TcpState::FinWait;
-                            k.ctl_at =
-                                crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
-                            k.ctl_tries = 0;
-                        }
-                    }
-                    TcpState::CloseWait => {
-                        let _ = tcp_seg(k, crate::net::TCP_FIN | crate::net::TCP_ACK, &[]);
-                        let k = tcp_socks()[si].as_mut().unwrap();
-                        if !k.dead {
-                            k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                            k.state = TcpState::LastAck;
-                            k.ctl_at =
-                                crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
-                            k.ctl_tries = 0;
-                        }
+                    TcpState::Estab | TcpState::CloseWait => {
+                        // The pump owns FIN emission behind the
+                        // buffered stream — fires immediately when
+                        // already drained, else once ACKs catch up.
+                        k.fin_pending = true;
+                        tcp_tx_pump(si);
                     }
                     // FinWait/LastAck/SynRecv: already closing —
                     // tcp_shutdown only fires from ESTABLISHED,
@@ -69941,41 +70401,45 @@ fn tcp_sock_close(si: usize) {
                 // of FIN, no lingering state (Linux's linger2=0
                 // path in inet_release).
                 let rst = k.o.linger_on != 0 && k.o.linger_sec == 0;
-                let gen = k.gen;
-                let _ = tcp_seg(
-                    k,
-                    if rst {
-                        crate::net::TCP_RST | crate::net::TCP_ACK
-                    } else {
-                        crate::net::TCP_FIN | crate::net::TCP_ACK
-                    },
-                    &[],
-                );
-                // Loopback may have finished the handshake inside the
-                // send — a freed slot has nothing left to arm, and a
-                // drained RST may have marked the slot dead; don't
-                // resurrect its state past Closed.
-                let Some(k) = socks[si].as_mut() else { return };
-                if k.gen != gen {
-                    return;
-                }
-                if !k.dead {
-                    if rst {
+                if rst {
+                    let gen = k.gen;
+                    let _ = tcp_seg(k, crate::net::TCP_RST | crate::net::TCP_ACK, &[]);
+                    // Loopback may have finished the handshake inside
+                    // the send — a freed slot has nothing left to arm.
+                    let Some(k) = socks[si].as_mut() else { return };
+                    if k.gen != gen {
+                        return;
+                    }
+                    if !k.dead {
                         // Abortive close: Closed so tcp_rx_conn's
                         // `_ => {}` arm ignores further segments
                         // until tcp_retx reaps the dead orphan.
                         k.dead = true;
                         k.state = TcpState::Closed;
-                    } else {
-                        k.snd_nxt = k.snd_nxt.wrapping_add(1);
-                        k.state = next;
                     }
+                } else {
+                    // Graceful close with a buffered sender: the FIN
+                    // must sequence behind every byte, so the pump
+                    // owns emission — it fires immediately when the
+                    // ring is already drained, or once the last ACK
+                    // lands. The `next` state applies inside the
+                    // pump's transition (Estab->FinWait etc).
+                    let _ = next;
+                    k.fin_pending = true;
                 }
             }
             let Some(k) = socks[si].as_mut() else { return };
             k.orphan = true;
-            k.ctl_at = now;
-            k.ctl_tries = 0;
+            // Only reset the close clock when no data retx relies
+            // on it — an undrained send ring keeps its own schedule.
+            if k.snd_una == k.snd_tail {
+                k.ctl_at = now;
+                k.ctl_tries = 0;
+            }
+            let finp = k.fin_pending;
+            if finp {
+                tcp_tx_pump(si);
+            }
         }
     }
 }
