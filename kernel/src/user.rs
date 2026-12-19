@@ -207,6 +207,9 @@ struct ShmSeg {
     mode: u32,
     rmid: bool,
     gen: u16,
+    /// Creator pid, stamped at mint (leak-hunt probe: names the
+    /// task that minted a segment still populated at end of run).
+    cpid: u64,
 }
 
 const SHMSEG_EMPTY: Option<ShmSeg> = None;
@@ -228,6 +231,7 @@ static SHMSEG_SOME_ZERO: Option<ShmSeg> = Some(ShmSeg {
     mode: 0,
     rmid: false,
     gen: 0,
+    cpid: 0,
 });
 
 /// Reserve `segs[i]` with the zeroed template via a direct
@@ -257,6 +261,56 @@ static mut SHMGEN: [u16; MAX_SHM_SEGS] = [0; MAX_SHM_SEGS];
 fn shm_live_pages() -> u64 {
     let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
     segs.iter().flatten().map(|s| s.nframes as u64).sum()
+}
+
+/// Leak-hunt counters: mints and frame-freeing teardowns by path,
+/// plus rmid marks by path. A populated slot at end of run reads
+/// against these: sysv+refs==0+!rmid means IPC_RMID never arrived;
+/// rmid+refs>0 means a detach never dropped; ns!=0+!rmid means the
+/// namespace purge skipped it. Index: 0 mint_sysv, 1 mint_anon,
+/// 2 free_unref, 3 free_rmid, 4 free_purge, 5 mark_rmid,
+/// 6 mark_purge.
+static mut SHMPROBE: [u64; 7] = [0; 7];
+
+fn shmprobe_bump(i: usize) {
+    unsafe { (*core::ptr::addr_of_mut!(SHMPROBE))[i] += 1; }
+}
+
+/// One populated shm slot, for the end-of-run LEAK dump.
+pub struct ShmSlotDump {
+    pub slot: usize,
+    pub sysv: bool,
+    pub refs: u32,
+    pub rmid: bool,
+    pub ns: u8,
+    pub key: i32,
+    pub nframes: u32,
+    pub gen: u16,
+    pub cpid: u64,
+}
+
+/// Snapshot every populated shm slot plus the path counters.
+/// Called only on the LEAK path; silent on a clean run.
+pub fn shm_leak_dump() -> ([Option<ShmSlotDump>; MAX_SHM_SEGS], [u64; 7]) {
+    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+    let mut out: [Option<ShmSlotDump>; MAX_SHM_SEGS] =
+        [const { None }; MAX_SHM_SEGS];
+    for (i, s) in segs.iter().enumerate() {
+        if let Some(s) = s {
+            out[i] = Some(ShmSlotDump {
+                slot: i,
+                sysv: s.sysv,
+                refs: s.refs,
+                rmid: s.rmid,
+                ns: s.ns,
+                key: s.key,
+                nframes: s.nframes,
+                gen: s.gen,
+                cpid: s.cpid,
+            });
+        }
+    }
+    (out, unsafe { *core::ptr::addr_of!(SHMPROBE) })
 }
 
 /// Does `va` lie in one of `t`'s shared-anon VMAs? Pages that do are
@@ -321,6 +375,7 @@ fn shm_unref(seg: usize) {
         }
         // No Drop impl: overwriting Some(_) with None drops in place.
         segs[seg] = None;
+        shmprobe_bump(2);
     }
 }
 
@@ -5409,6 +5464,7 @@ fn ipcns_purge(ns: u8) {
                 if let Some(s) = seg.as_mut() {
                     s.rmid = true;
                 }
+                shmprobe_bump(6);
                 if seg.as_ref().is_some_and(|s| s.refs == 0) {
                     // In-place free — a take() would copy the 32 KiB
                     // frames[] onto the kstack and overflow it.
@@ -5419,6 +5475,7 @@ fn ipcns_purge(ns: u8) {
                         s.nframes = 0;
                     }
                     *seg = None;
+                    shmprobe_bump(4);
                 }
             }
         }
@@ -15878,7 +15935,9 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
         };
         s.nframes = npages as u32;
         s.refs = 1;
+        s.cpid = t.pid;
     }
+    shmprobe_bump(1);
     t.shms[t.nshms] = (va, va + len, seg as u8);
     t.nshms += 1;
     range_add(t, va, va + len, prot_rng(prot));
@@ -16031,7 +16090,9 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
         s.size = size;
         s.mode = (shmflg & 0o777) as u32;
         s.gen = gens[slot];
+        s.cpid = cur_mut().map_or(0, |t| t.pid);
     }
+    shmprobe_bump(0);
     ((gens[slot] as u64) << 16) | slot as u64
 }
 
@@ -16277,6 +16338,7 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
             if let Some(s) = &mut segs[slot] {
                 s.rmid = true;
             }
+            shmprobe_bump(5);
             if segs[slot].as_ref().is_some_and(|s| s.refs == 0) {
                 // In-place free — a take() would copy the 32 KiB
                 // frames[] onto the kstack and overflow it.
@@ -16287,6 +16349,7 @@ pub fn sys_shmctl(id: u64, cmd: u64, buf: u64, compat: bool) -> u64 {
                     s.nframes = 0;
                 }
                 segs[slot] = None;
+                shmprobe_bump(3);
             }
             0
         }

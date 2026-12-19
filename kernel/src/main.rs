@@ -3077,6 +3077,18 @@ extern "C" fn rustux_main_inner() -> ! {
             kdirect!(con, "rustux: leakprobe3: {} changed runs total, first {} shown",
                 total_runs, nr);
         }
+        // shm leak hunt: populated slots + mint/free path counters
+        // distinguish RMID-never-arrived (sysv refs=0 !rmid) from
+        // detach-never-dropped (rmid refs>0) from purge-skipped
+        // (ns!=0 !rmid).
+        let (slots, c) = user::shm_leak_dump();
+        kdirect!(con, "rustux: shmprobe: mint sysv={} anon={} free unref={} rmid={} purge={} mark rmid={} purge={}",
+            c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
+        for d in slots.iter().flatten() {
+            kdirect!(con, "rustux: shmprobe: slot={} sysv={} refs={} rmid={} ns={} key={} nframes={} gen={} cpid={}",
+                d.slot, d.sysv as u8, d.refs, d.rmid as u8, d.ns,
+                d.key, d.nframes, d.gen, d.cpid);
+        }
     }
     syscall::stretch_report();
     crate::log::drain(&mut con);
