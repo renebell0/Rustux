@@ -65778,11 +65778,38 @@ pub fn tcp_isn6(src: [u8; 16], dip: [u8; 16], sport: u16, dport: u16) -> u32 {
     ) as u32
 }
 
-/// Lowest unbound local TCP port >= EPHEM_BASE (separate namespace
+/// Rolling-cursor local TCP port >= EPHEM_BASE (separate namespace
 /// from UDP, like Linux) — and per-netns, like ephemeral_port.
+/// Linux's inet_csk_get_port spreads successive allocations across
+/// the range precisely so a new connection's 4-tuple never collides
+/// with the same peer's still-closing predecessor: lowest-free-first
+/// reused 49152 within seconds, the middlebox/server dropped the
+/// colliding SYN, and connect() died ETIMEDOUT after the full retry
+/// budget — the apt parallel-fetch mass-timeout (run-667). rustux
+/// implements no TIME_WAIT, so the cursor is the whole defense; at
+/// 16k ports it wraps slowly enough that reuse is always stale.
 fn tcp_ephemeral(ns: u8) -> Option<u16> {
+    static mut EPHEM_CURSOR: u16 = 0;
+    // SAFETY: every caller reaches here BKL-serialized from the
+    // syscall body, so the &mut cannot alias across tasks.
+    let cur = unsafe { &mut *core::ptr::addr_of_mut!(EPHEM_CURSOR) };
+    if *cur < EPHEM_BASE {
+        // First use: seed off the tick clock so the starting point
+        // varies boot to boot instead of always 49152.
+        *cur = EPHEM_BASE
+            + (crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) as u16)
+                % (u16::MAX - EPHEM_BASE + 1);
+    }
     let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
-    (EPHEM_BASE..=u16::MAX).find(|&p| !socks.iter().flatten().any(|s| s.ns == ns && s.port == p))
+    let span = u16::MAX - EPHEM_BASE + 1;
+    for step in 0..span {
+        let p = EPHEM_BASE + (*cur - EPHEM_BASE + step) % span;
+        if !socks.iter().flatten().any(|s| s.ns == ns && s.port == p) {
+            *cur = EPHEM_BASE + (p - EPHEM_BASE + 1) % span;
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Emit one segment for a connection slot.
