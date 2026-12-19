@@ -73253,6 +73253,7 @@ extern "C" fn ap_disp_entry() -> ! {
 /// switch_to owns the lock on the dispatch path.
 /// Returns while holding nothing; called from the AP park loop.
 pub fn ap_dispatch() {
+    crate::smp::DISP_CALLS[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     // Cheap lock-free gate: only take the BKL when this cpu plausibly
     // has a Runnable affine task. Without it the park loop would run
     // a full pick_ready reap sweep under the BKL every wake —
@@ -73499,6 +73500,9 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
     if cur == usize::MAX {
         return img;
     }
+    // Same CPL3-provably-off-the-pinned-kstack clear as the BSP tick
+    // (ap_tick_frame only calls here for user frames).
+    unsafe { (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] = usize::MAX };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         t.utime += 1;
         t.ctx = *img;
@@ -73719,6 +73723,13 @@ pub fn stall_task_dump(idle_ticks: u64) {
         unsafe { &*core::ptr::addr_of!(CUR_I) },
         unsafe { &*core::ptr::addr_of!(HELD_PREV) }
     ));
+    {
+        let (at, pl, dc) = crate::smp::diag_smp();
+        crate::log::printk(format_args!(
+            "    ap_ticks={:?} park_loops={:?} disp_calls={:?}",
+            at, pl, dc
+        ));
+    }
     for (i, s) in tasks.iter().enumerate() {
         let Some(t) = s else { continue };
         if t.state == TaskState::Exited {
@@ -74020,6 +74031,14 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     if cur == usize::MAX {
         return img;
     }
+    // A CPL3-preempted cpu is provably off the outgoing kstack its
+    // switch-window pin protects: task switching is ring-0 work, so
+    // executing user code means the window closed. Clear the pin
+    // here — otherwise a cpu whose picks are ALL irq-context (a pure
+    // userspace spinner monopolizing it) holds HELD_PREV forever and
+    // pick_held starves the pinned task on every cpu: the spinner's
+    // sibling can never run again, the spinwait/dltest wedge shape.
+    unsafe { (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] = usize::MAX };
     // Snapshot the preempted task for a later resume -- GPRs into
     // ctx, the live FPU/SSE registers into its fx buffer.
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {

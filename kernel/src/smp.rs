@@ -52,6 +52,23 @@ static IPI_ECHO: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_AP
 /// periodic wake; accounting only until the scheduler learns
 /// per-cpu state.
 static AP_TICKS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// Scheduler-liveness proof surface (run-674): park-loop iterations +
+pub static PARK_LOOPS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+pub static DISP_CALLS: [AtomicU64; MAX_APS + 1] = [const { AtomicU64::new(0) }; MAX_APS + 1];
+/// ap_dispatch entries per cpu — a parked cpu whose counters freeze
+/// while Runnable tasks exist is the wedge signature. Snapshot for the
+/// stall dump.
+pub fn diag_smp() -> ([u64; MAX_APS + 1], [u64; MAX_APS + 1], [u64; MAX_APS + 1]) {
+    let mut a = [0u64; MAX_APS + 1];
+    let mut b = [0u64; MAX_APS + 1];
+    let mut d = [0u64; MAX_APS + 1];
+    for i in 0..=MAX_APS {
+        a[i] = AP_TICKS[i].load(Ordering::Relaxed);
+        b[i] = PARK_LOOPS[i].load(Ordering::Relaxed);
+        d[i] = DISP_CALLS[i].load(Ordering::Relaxed);
+    }
+    (a, b, d)
+}
 /// Per-cpu reschedule-requested flags (index = cpu_id). Set by
 /// resched_kick, consumed by the target's ipi_isr or ap_timer_tick —
 /// the edge that tells an idle cpu "look for schedulable work".
@@ -1443,6 +1460,9 @@ pub extern "C" fn ap_entry(cpu_id: u64, apic_id: u64) -> ! {
     // kthr_poll context-switches into the kthread when one is
     // RUNNABLE and returns when it blocks or exits.
     loop {
+        if (cpu_id as usize) <= MAX_APS {
+            PARK_LOOPS[cpu_id as usize].fetch_add(1, Ordering::Relaxed);
+        }
         work_drain();
         kthr_poll();
         // User-task dispatch (run-557): if a task pinned to this cpu
