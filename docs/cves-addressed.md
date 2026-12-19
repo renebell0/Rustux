@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**967 unique CVEs recorded.**
+**968 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1576,6 +1576,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-80982 | splice+tee+vmsplice+pv2 rung (275/276/278/327/328): sys_splice — flags ⊆ {MOVE,NONBLOCK,M… | dirty-pipe class (CVE-2022-0847 KEV — n/a by construction: no pipe_buffer.flags / page-cache aliasing; rings own zeroed private frames, file->pipe is a byte copy, dst write goes t… |
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
+| CVE-2026-86086 | run-671 | fixed in-tree — v6 send payload staged at syscall boundary (raw-VA no-translate shape was worse than pre-670 v4); wake_tcp6_recv cross-task copy converted to write_task_bytes on t… |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-89499 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
