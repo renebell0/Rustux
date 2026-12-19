@@ -60,7 +60,15 @@ static void *worker(void *p) {
         int off = 0;
         while (off < CHUNK) {
             ssize_t w = write(wfd, buf + off, CHUNK - off);
-            if (w <= 0) { a->err = 1; break; }
+            if (w <= 0) {
+                a->err = 1;
+                char eb[96];
+                snprintf(eb, sizeof eb,
+                    "pipetest4: worker %d chunk %d write rc=%zd errno=%d\n",
+                    a->idx, c, w, errno);
+                say(eb);
+                break;
+            }
             off += w;
         }
         pthread_mutex_lock(&mtx);
@@ -83,7 +91,7 @@ static int roundtrip(void) {
         for (;;) {
             ssize_t n = read(pipefd[0], rbuf, sizeof rbuf);
             if (n == 0) break;
-            if (n < 0) { bad = -1; break; }
+            if (n < 0) { bad = -1 - errno; break; }
             for (ssize_t i = 0; i < n; i++) {
                 if (rbuf[i] != genbyte(pos + i)) { bad = pos + i + 1; break; }
             }
@@ -91,7 +99,25 @@ static int roundtrip(void) {
             pos += n;
         }
         close(pipefd[0]);
-        _exit(bad ? 3 : (pos == TOTAL ? 0 : 4));
+        int xrc = bad ? 3 : (pos == TOTAL ? 0 : 4);
+        if (xrc != 0) {
+            /* the wedge autopsy: silent in passing rounds, loud in
+               the failure path — distinguishes corruption (bad>0,
+               the byte position) from a read error (bad==-1, errno)
+               from truncation (clean EOF short of TOTAL) */
+            char eb[128];
+            if (bad > 0)
+                snprintf(eb, sizeof eb,
+                    "pipetest4: reader CORRUPT at byte %d (errno=%d)\n", bad - 1, errno);
+            else if (bad < 0)
+                snprintf(eb, sizeof eb,
+                    "pipetest4: reader READ ERROR errno=%d at pos %d\n", -1 - bad, pos);
+            else
+                snprintf(eb, sizeof eb,
+                    "pipetest4: reader EOF at %d of %d\n", pos, TOTAL);
+            say(eb);
+        }
+        _exit(xrc);
     }
     close(pipefd[0]);
     wfd = pipefd[1];
