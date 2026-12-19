@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**968 unique CVEs recorded.**
+**969 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1616,6 +1616,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89720 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
+| CVE-2026-89747 | run-672 | fixed in-tree — both PipeWrite arm sites (fd_write pipe path, pty_write) stage at syscall boundary; waker copies staged kernel memory, never the sleeper's pages; exactly-once life… |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
