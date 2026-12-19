@@ -3674,6 +3674,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             WaitOn::TcpSend(..) => tcpsend_stage_free(t),
             WaitOn::Tcp6Send(..) => tcp6send_stage_free(t),
             WaitOn::PipeWrite(_) => pipewrite_stage_free(t),
+            WaitOn::UnixSend(..) => unixsend_stage_free(t),
             // A parked send record dies with a signalled wait —
             // staged rights release their refs first, but the
             // arm comes down BEFORE scm_release: a released unix
@@ -52469,7 +52470,6 @@ fn poll_expire() {
                 | WaitOn::UnixDgramM(_)
                 | WaitOn::UnixRecv(..)
                 | WaitOn::UnixRecvM(..)
-                | WaitOn::UnixSend(..)
                 | WaitOn::UnixConn(..)
                 | WaitOn::UnixAccept(_)
                 | WaitOn::TcpAccept(..)
@@ -52478,6 +52478,12 @@ fn poll_expire() {
                 // the wait exactly like the v4 arm below.
                 WaitOn::Tcp6Send(..) => {
                     tcp6send_stage_free(t);
+                    t.ctx.rax = (-11i64) as u64;
+                }
+                // SO_SNDTIMEO expiry on a staged unix stream send —
+                // same free-then-EAGAIN shape as the tcp arms.
+                WaitOn::UnixSend(..) => {
+                    unixsend_stage_free(t);
                     t.ctx.rax = (-11i64) as u64;
                 }
                 // SO_SNDTIMEO expiry — EAGAIN like every socket wait,
@@ -62473,6 +62479,7 @@ fn unix_wake(conn: usize) {
                     if t.wait_ptr2 & 1 == 0 {
                         t.pending |= 1u32 << (SIGPIPE_ - 1);
                     }
+                    unixsend_stage_free(t);
                     if let WaitOn::UnixSendK(_, _) = t.wait_on {
                         let p = t.wait_ptr;
                         let al = t.wait_len as usize;
@@ -62631,6 +62638,7 @@ fn unix_wake(conn: usize) {
                     if t.wait_ptr2 & 1 == 0 {
                         t.pending |= 1u32 << (SIGPIPE_ - 1);
                     }
+                    unixsend_stage_free(t);
                     t.wait_on = WaitOn::None;
                     t.wait_deadline = 0;
                     t.state = TaskState::Runnable;
@@ -62657,61 +62665,52 @@ fn unix_wake(conn: usize) {
                             c.r[1 - s].data[(c.r[1 - s].tail + i) % UNIX_BUF] = b;
                         }
                         let n = t.wait_len as usize;
-                        let mut tmp = [0u8; 512];
-                        let mut done = 0usize;
-                        let mut ok = true;
-                        while done < n {
-                            let m = core::cmp::min(512, n - done);
-                            if !read_task_bytes(t.pml4, t.wait_ptr + done as u64, &mut tmp[..m]) {
-                                ok = false;
+                        // Copy from the arm-time staged kernel buffer —
+                        // never the sleeper's user pages. The stage
+                        // covers the whole record by construction, so
+                        // the frame always commits whole.
+                        for i in 0..n {
+                            // SAFETY: wait_ptr is the staged buffer of
+                            // wait_len bytes; the ring index wraps in
+                            // bounds.
+                            let b = unsafe { (t.wait_ptr as *const u8).add(i).read() };
+                            c.r[1 - s].data[(c.r[1 - s].tail + 2 + i) % UNIX_BUF] = b;
+                        }
+                        let done = n;
+                        // The sleeper's creds anchor at the
+                        // record's first byte.
+                        let at = c.r[1 - s].tail as u64;
+                        c.r[1 - s].tail += 2 + done;
+                        let cred = UCred {
+                            pid: t.tgid as u32,
+                            uid: t.uid,
+                            gid: 0,
+                        };
+                        for slot in c.cr[1 - s].iter_mut() {
+                            if slot.is_none() {
+                                *slot = Some(CrAttach { at, cred });
                                 break;
                             }
-                            for (i, &b) in tmp[..m].iter().enumerate() {
-                                c.r[1 - s].data[(c.r[1 - s].tail + 2 + done + i) % UNIX_BUF] = b;
-                            }
-                            done += m;
                         }
-                        // A bad VA mid-record abandons the whole
-                        // frame — tail stays, the half record is
-                        // never committed (atomicity preserved).
-                        if ok {
-                            // The sleeper's creds anchor at the
-                            // record's first byte.
-                            let at = c.r[1 - s].tail as u64;
-                            c.r[1 - s].tail += 2 + done;
-                            let cred = UCred {
-                                pid: t.tgid as u32,
-                                uid: t.uid,
-                                gid: 0,
-                            };
-                            for slot in c.cr[1 - s].iter_mut() {
-                                if slot.is_none() {
-                                    *slot = Some(CrAttach { at, cred });
-                                    break;
-                                }
-                            }
-                        }
-                        t.ctx.rax = if ok { done as u64 } else { EFAULT };
+                        t.ctx.rax = done as u64;
+                        unixsend_stage_free(t);
                         t.wait_on = WaitOn::None;
                         t.wait_deadline = 0;
                         t.state = TaskState::Runnable;
                         continue;
                     }
                     let n = core::cmp::min(t.wait_len as usize, free);
-                    let mut tmp = [0u8; 512];
-                    let mut done = 0usize;
-                    let mut ok = true;
-                    while done < n {
-                        let m = core::cmp::min(512, n - done);
-                        if !read_task_bytes(t.pml4, t.wait_ptr + done as u64, &mut tmp[..m]) {
-                            ok = false;
-                            break;
-                        }
-                        for (i, &b) in tmp[..m].iter().enumerate() {
-                            c.r[1 - s].data[(c.r[1 - s].tail + done + i) % UNIX_BUF] = b;
-                        }
-                        done += m;
+                    // Copy from the arm-time staged kernel buffer —
+                    // never the sleeper's user pages (n <= wait_len
+                    // by the min, so the stage always covers it).
+                    for i in 0..n {
+                        // SAFETY: wait_ptr is the staged buffer of
+                        // wait_len bytes; the ring index wraps in
+                        // bounds.
+                        let b = unsafe { (t.wait_ptr as *const u8).add(i).read() };
+                        c.r[1 - s].data[(c.r[1 - s].tail + i) % UNIX_BUF] = b;
                     }
+                    let done = n;
                     let at = c.r[1 - s].tail as u64;
                     c.r[1 - s].tail += done;
                     if done > 0 {
@@ -62729,12 +62728,9 @@ fn unix_wake(conn: usize) {
                             }
                         }
                     }
-                    t.ctx.rax = if done == 0 && !ok {
-                        EFAULT
-                    } else {
-                        done as u64
-                    };
+                    t.ctx.rax = done as u64;
                 }
+                unixsend_stage_free(t);
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
                 t.state = TaskState::Runnable;
@@ -63493,7 +63489,7 @@ fn unix_send_stream(
                 return EINTR_;
             }
             t.wait_on = WaitOn::UnixSend(conn, side as u8);
-            t.wait_ptr = buf;
+            t.wait_ptr = 0;
             t.wait_len = len.min(UNIX_BUF as u64);
             t.wait_ptr2 = nosig as u64;
             t.wait_deadline = sock_deadline(unix_stream_timeo(conn, side, true));
@@ -63523,7 +63519,38 @@ fn unix_send_stream(
                 return sigpipe_ret(nosig);
             }
             if free2 < need {
-                block_switch();
+                // Blocking for real: stage the payload into kernel
+                // memory NOW — the waker must never read the
+                // sleeper's user pages at wake time (a CLONE_VM
+                // sibling can munmap/remap them mid-sleep — the
+                // run-670/672 class). UNIX_BUF is one frame, so the
+                // stage caps there and bigger writes answer short
+                // exactly like before.
+                let slen = len.min(UNIX_BUF as u64) as usize;
+                let staged = stage_alloc(slen);
+                if staged.is_null() {
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                    return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+                }
+                if !range_ok(buf, slen as u64) {
+                    unsafe { stage_free(slen, staged) };
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                    return EFAULT;
+                }
+                let mut ci = 0usize;
+                while ci < slen {
+                    // SAFETY: buf validated readable for slen bytes;
+                    // staged is slen bytes of kernel memory.
+                    let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+                    unsafe { staged.add(ci).write(b) };
+                    ci += 1;
+                }
+                t.wait_ptr = staged as u64;
+                block_switch()
             }
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
@@ -63558,7 +63585,7 @@ fn unix_send_stream(
                 return EINTR_;
             }
             t.wait_on = WaitOn::UnixSend(conn, side as u8);
-            t.wait_ptr = buf;
+            t.wait_ptr = 0;
             t.wait_len = len.min(UNIX_BUF as u64);
             t.wait_ptr2 = nosig as u64;
             t.wait_deadline = sock_deadline(unix_stream_timeo(conn, side, true));
@@ -63590,7 +63617,38 @@ fn unix_send_stream(
                 return sigpipe_ret(nosig);
             }
             if free2 == 0 {
-                block_switch();
+                // Blocking for real: stage the payload into kernel
+                // memory NOW — the waker must never read the
+                // sleeper's user pages at wake time (a CLONE_VM
+                // sibling can munmap/remap them mid-sleep — the
+                // run-670/672 class). UNIX_BUF is one frame, so the
+                // stage caps there and bigger writes answer short
+                // exactly like before.
+                let slen = len.min(UNIX_BUF as u64) as usize;
+                let staged = stage_alloc(slen);
+                if staged.is_null() {
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                    return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+                }
+                if !range_ok(buf, slen as u64) {
+                    unsafe { stage_free(slen, staged) };
+                    t.wait_on = WaitOn::None;
+                    t.wait_deadline = 0;
+                    t.state = TaskState::Runnable;
+                    return EFAULT;
+                }
+                let mut ci = 0usize;
+                while ci < slen {
+                    // SAFETY: buf validated readable for slen bytes;
+                    // staged is slen bytes of kernel memory.
+                    let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+                    unsafe { staged.add(ci).write(b) };
+                    ci += 1;
+                }
+                t.wait_ptr = staged as u64;
+                block_switch()
             }
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
@@ -69715,6 +69773,14 @@ fn tcp6send_stage_free(t: &mut Task) {
     }
 }
 
+
+fn unixsend_stage_free(t: &mut Task) {
+    if matches!(t.wait_on, WaitOn::UnixSend(..)) && t.wait_ptr != 0 {
+        // SAFETY: pairs the stage_alloc at arm — same size word.
+        unsafe { stage_free(t.wait_len as usize, t.wait_ptr as *mut u8) };
+        t.wait_ptr = 0;
+    }
+}
 
 fn pipewrite_stage_free(t: &mut Task) {
     if matches!(t.wait_on, WaitOn::PipeWrite(_)) && t.wait_ptr != 0 {
