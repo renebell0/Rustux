@@ -7014,8 +7014,13 @@ const MAX_OFDS: usize = 768;
 /// that plus the suite's own scratch files.
 const MAX_VFILES: usize = 8192;
 const MAX_VDIRS: usize = 2048;
-/// Per-file ceiling — an honest ENOSPC, not an unbounded grow.
-const VFILE_MAX: usize = 32 << 20;
+/// Per-file ceiling — an honest ENOSPC, not an unbounded grow. 96MiB
+/// covers the chromium .deb (~77MB — the 32MiB cap killed
+/// its download 17KiB past the ceiling, run-666); the pow2 rounding lands on one 128MiB order-15
+/// block either way. Interim until the chunked-backing redesign: large
+/// files still want physically contiguous memory, so under fragmentation
+/// a big grow can ENOSPC early — the ceiling is not a guarantee.
+const VFILE_MAX: usize = 96 << 20;
 
 /// A scratch file: kmalloc'd contents + a fixed name slot. `unlinked`
 /// survives removal while fds still name it — Linux's open-unlink
@@ -8140,6 +8145,20 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
 /// region, old bytes copied, old buffer kfree'd. ENOSPC past the cap.
 fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     const ENOSPC_: u64 = (-28i64) as u64;
+    // The cap check outranks the capacity short-cut: cap is pow2-rounded
+    // past VFILE_MAX by the previous grow, so testing after the early
+    // return lets a file ride its rounding slack past the ceiling —
+    // pre-fix a >64MiB file grew freely to 128MiB-16 (the 32MiB ENOSPC
+    // the chromium download hit only ever fired inside a 16-byte-wide
+    // need window).
+    if need > VFILE_MAX {
+        let nm = core::str::from_utf8(&v.name[..v.nlen.min(96)]).unwrap_or("?");
+        crate::log::printk(format_args!(
+            "rustux: vfile ENOSPC: {nm} need {need} > max (len {})",
+            v.len
+        ));
+        return ENOSPC_;
+    }
     if need <= v.cap {
         return 0;
     }
@@ -8161,14 +8180,6 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
         if !tmpfs_grow_ok(&nm[..v.nlen], cur_len, need) {
             return ENOSPC_;
         }
-    }
-    if need > VFILE_MAX {
-        let nm = core::str::from_utf8(&v.name[..v.nlen.min(96)]).unwrap_or("?");
-        crate::log::printk(format_args!(
-            "rustux: vfile ENOSPC: {nm} need {need} > max (len {})",
-            v.len
-        ));
-        return ENOSPC_;
     }
     // kmalloc's 16-byte header lives inside the block, so size the
     // request for header+payload: pow2(need+16) minus the header gives

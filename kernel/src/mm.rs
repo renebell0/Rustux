@@ -476,8 +476,8 @@ pub fn load_cr3(pml4_phys: u64) {
 }
 
 /// Highest block order, as in Linux mm: orders 0..=MAX_ORDER-1 give blocks
-/// of up to 2^13 pages = 32 MiB — VFILE_MAX-sized contiguous requests fit.
-pub const MAX_ORDER: usize = 14;
+/// of up to 2^15 pages = 128 MiB — the 96MiB VFILE_MAX pow2 rounding fits.
+pub const MAX_ORDER: usize = 16;
 
 /// 64-bit canary stamped at `block_phys + 8` while a block sits on
 /// `free_area[order]` (`BUDDY_FREE_MAGIC ^ order`), cleared to `0` on
