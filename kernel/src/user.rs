@@ -9526,6 +9526,29 @@ pub(crate) fn cur_exe() -> &'static str {
     }
 }
 
+/// Trap-path diagnostic: print the running task's VA ranges with
+/// markers on `rip`/`cr2` — identifies which object owns a faulting
+/// address without a /proc/pid/maps implementation.
+pub fn dump_ranges_for_fault(rip: u64, cr2: u64) {
+    use core::fmt::Write;
+    let i = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let Some(t) = tasks.get(i).and_then(|t| t.as_ref()) else {
+        return;
+    };
+    let mut u = unsafe { crate::uart::Uart16550::new(crate::uart::COM1) };
+    let _ = writeln!(
+        u,
+        "rustux: vma-dump {} ranges rip={:#x} cr2={:#x} brk={:#x}+{:#x}",
+        t.nranges, rip, cr2, t.brk_base, t.brk_cur
+    );
+    for &(lo, hi, fl) in &t.ranges[..t.nranges] {
+        let m1 = if rip >= lo && rip < hi { " RIP" } else { "" };
+        let m2 = if cr2 >= lo && cr2 < hi { " CR2" } else { "" };
+        let _ = writeln!(u, "rustux: vma {:#x}-{:#x} fl={:#x}{}{}", lo, hi, fl, m1, m2);
+    }
+}
+
 /// Borrow the running task mutably — syscall-context accessor.
 fn cur_mut() -> Option<&'static mut Task> {
     // SAFETY: single CPU, IF-masked syscall path — sole accessor.
@@ -14977,24 +15000,62 @@ fn swap_unuse_all() -> bool {
     ok
 }
 
+/// Apply `f` to the ledger of every live task sharing `pml4`'s
+/// address space — the CLONE_VM ledger-replication rule. Ledgers are
+/// per-task copies of one logical mm-wide VMA table: the clone copy
+/// starts identical, and applying every mutation to every sharer
+/// keeps them identical, so reads never need indirection. Without
+/// this a sibling's mmap is invisible to the others — first-fit then
+/// places new mappings on top of live ones (the dpkg-deb free() crash:
+/// an arena reservation overlapping a live allocation, its front-trim
+/// munmap destroying the victim mm-wide).
+/// SAFETY: disjoint slots of one static table; syscalls serialize.
+fn mm_each_sharer(pml4: u64, mut f: impl FnMut(&mut Task)) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    for s in tasks.iter_mut().flatten() {
+        if s.pml4 == pml4 {
+            f(s);
+        }
+    }
+}
+
+/// Guarded replicated-ledger append: sharer ledgers are provably
+/// identical (clone copies + replicated mutations), so a full sibling
+/// table means the invariant broke — skip and scream rather than
+/// write past ranges[MAX_RANGES] into adjacent Task fields. In the
+/// correct case capacity was pre-checked on the initiator and the
+/// guard never fires (audit hardening, run-ledgerfix F1).
+fn ledger_push(s: &mut Task, lo: u64, hi: u64, fl: u8) {
+    if s.nranges < MAX_RANGES {
+        s.ranges[s.nranges] = (lo, hi, fl);
+        s.nranges += 1;
+    } else {
+        crate::log::printk(format_args!(
+            "rustux: user: LEDGER-DIVERGENCE append on full table lo={:#x} hi={:#x}",
+            lo, hi
+        ));
+    }
+}
+
 /// Append a range entry; false when the table is full — callers
 /// pre-check capacity before mutating page tables so ops stay atomic.
+/// Replicates across mm sharers (see mm_each_sharer).
 fn range_add(t: &mut Task, lo: u64, hi: u64, fl: u8) -> bool {
     if lo >= hi {
         return true; // empty VMA is a no-op
     }
     if t.nranges >= MAX_RANGES {
-        return false;
+        return false; // identical ledgers fail identically — atomic
     }
-    t.ranges[t.nranges] = (lo, hi, fl);
-    t.nranges += 1;
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| ledger_push(s, lo, hi, fl));
     true
 }
 
 /// Compact `t`'s range table after a rewrite — drops empty entries
 /// and merges adjacent intervals with identical flags, so repeated
 /// split cycles can't permanently consume the bounded table.
-fn range_compact(t: &mut Task) {
+fn range_compact_local(t: &mut Task) {
     let mut w = 0usize;
     let mut out = [(0u64, 0u64, 0u8); MAX_RANGES];
     for &(lo, hi, fl) in &t.ranges[..t.nranges] {
@@ -15021,6 +15082,13 @@ fn range_compact(t: &mut Task) {
     t.nranges = if w == 0 { 0 } else { k + 1 };
 }
 
+/// Replicating range_compact — deterministic per copy, so applying
+/// it to every sharer keeps the per-task ledgers identical.
+fn range_compact(t: &mut Task) {
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, range_compact_local);
+}
+
 /// Entries needed after clipping [a,b) out of `t`'s table — partial
 /// intersections split in two. Used to fail ops atomically before a
 /// single page table entry is touched (no half-applied munmap).
@@ -15039,25 +15107,27 @@ fn clip_entry_count(t: &Task, a: u64, b: u64) -> usize {
 /// Remove [a,b) from every range entry — splits partial overlaps,
 /// drops covered ones, then compacts. Caller pre-checked capacity.
 fn range_clip(t: &mut Task, a: u64, b: u64) {
-    for i in 0..t.nranges {
-        let (lo, hi, fl) = t.ranges[i];
-        if lo >= b || hi <= a {
-            continue;
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| {
+        for i in 0..s.nranges {
+            let (lo, hi, fl) = s.ranges[i];
+            if lo >= b || hi <= a {
+                continue;
+            }
+            s.ranges[i] = if lo < a {
+                (lo, a, fl) // left remnant; right piece appended below
+            } else if hi > b {
+                (b, hi, fl)
+            } else {
+                (0, 0, 0)
+            };
+            if lo < a && hi > b {
+                // Middle cut — the right remnant needs a fresh slot.
+                ledger_push(s, b, hi, fl);
+            }
         }
-        t.ranges[i] = if lo < a {
-            (lo, a, fl) // left remnant; right piece appended below
-        } else if hi > b {
-            (b, hi, fl)
-        } else {
-            (0, 0, 0)
-        };
-        if lo < a && hi > b {
-            // Middle cut — the right remnant needs a fresh slot.
-            t.ranges[t.nranges] = (b, hi, fl);
-            t.nranges += 1;
-        }
-    }
-    range_compact(t);
+        range_compact_local(s);
+    });
 }
 
 /// Is [a,b) fully covered by (possibly several) range entries?
@@ -15126,60 +15196,61 @@ fn range_sealed_nowrite(t: &Task, a: u64, b: u64) -> bool {
 /// splitting edges like range_protect. Callers pre-check capacity
 /// via protect_entry_count. RES pieces are left alone.
 fn range_seal(t: &mut Task, a: u64, b: u64) {
-    for i in 0..t.nranges {
-        let (lo, hi, ofl) = t.ranges[i];
-        if lo >= b || hi <= a || ofl & RNG_RES != 0 {
-            continue;
-        }
-        let nfl = ofl | RNG_SEAL;
-        if nfl == ofl {
-            continue;
-        }
-        if lo < a {
-            t.ranges[i] = (lo, a, ofl);
-            t.ranges[t.nranges] = (a, hi.min(b), nfl);
-            t.nranges += 1;
-            if hi > b {
-                t.ranges[t.nranges] = (b, hi, ofl);
-                t.nranges += 1;
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| {
+        for i in 0..s.nranges {
+            let (lo, hi, ofl) = s.ranges[i];
+            if lo >= b || hi <= a || ofl & RNG_RES != 0 {
+                continue;
             }
-        } else {
-            t.ranges[i] = (lo, hi.min(b), nfl);
-            if hi > b {
-                t.ranges[t.nranges] = (b, hi, ofl);
-                t.nranges += 1;
+            let nfl = ofl | RNG_SEAL;
+            if nfl == ofl {
+                continue;
+            }
+            if lo < a {
+                s.ranges[i] = (lo, a, ofl);
+                ledger_push(s, a, hi.min(b), nfl);
+                if hi > b {
+                    ledger_push(s, b, hi, ofl);
+                }
+            } else {
+                s.ranges[i] = (lo, hi.min(b), nfl);
+                if hi > b {
+                    ledger_push(s, b, hi, ofl);
+                }
             }
         }
-    }
+    });
 }
 
 /// Set access bits on the intersection of every range with [a,b).
 /// Precondition: range_covered passed and capacity was pre-checked.
 fn range_protect(t: &mut Task, a: u64, b: u64, fl: u8) {
-    for i in 0..t.nranges {
-        let (lo, hi, ofl) = t.ranges[i];
-        if lo >= b || hi <= a || ofl == fl {
-            continue;
-        }
-        // Emit up to three pieces: unchanged left, reprotected middle,
-        // unchanged right — the extra slots were counted up front.
-        if lo < a {
-            t.ranges[i] = (lo, a, ofl);
-            t.ranges[t.nranges] = (a, hi.min(b), fl);
-            t.nranges += 1;
-            if hi > b {
-                t.ranges[t.nranges] = (b, hi, ofl);
-                t.nranges += 1;
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| {
+        for i in 0..s.nranges {
+            let (lo, hi, ofl) = s.ranges[i];
+            if lo >= b || hi <= a || ofl == fl {
+                continue;
             }
-        } else {
-            t.ranges[i] = (a.max(lo), hi.min(b), fl);
-            if hi > b {
-                t.ranges[t.nranges] = (b, hi, ofl);
-                t.nranges += 1;
+            // Emit up to three pieces: unchanged left, reprotected
+            // middle, unchanged right — the extra slots were counted
+            // up front.
+            if lo < a {
+                s.ranges[i] = (lo, a, ofl);
+                ledger_push(s, a, hi.min(b), fl);
+                if hi > b {
+                    ledger_push(s, b, hi, ofl);
+                }
+            } else {
+                s.ranges[i] = (a.max(lo), hi.min(b), fl);
+                if hi > b {
+                    ledger_push(s, b, hi, ofl);
+                }
             }
         }
-    }
-    range_compact(t);
+        range_compact_local(s);
+    });
 }
 
 /// Slots needed if [a,b) is reprotected on top of `t`'s table —
@@ -15294,12 +15365,15 @@ pub fn sys_brk(addr: u64) -> u64 {
             v += PAGE;
         }
         if has_vma {
-            for r in t.ranges[..t.nranges].iter_mut() {
-                if r.0 == t.brk_base {
-                    r.1 = r.1.max(new_end);
-                    r.2 = RNG_R | RNG_W;
+            let (pml4, bb) = (t.pml4, t.brk_base);
+            mm_each_sharer(pml4, |s| {
+                for r in s.ranges[..s.nranges].iter_mut() {
+                    if r.0 == bb {
+                        r.1 = r.1.max(new_end);
+                        r.2 = RNG_R | RNG_W;
+                    }
                 }
-            }
+            });
         } else {
             range_add(t, t.brk_base, new_end, RNG_R | RNG_W);
         }
@@ -15316,14 +15390,20 @@ pub fn sys_brk(addr: u64) -> u64 {
         // The heap VMA shrinks — a uffd range on the released tail
         // loses its pages like a munmap (see uffd_unmap_range).
         uffd_unmap_range(t.pml4, new_end, old_end);
-        for r in t.ranges[..t.nranges].iter_mut() {
-            if r.0 == t.brk_base {
-                r.1 = new_end;
+        let (pml4, bb) = (t.pml4, t.brk_base);
+        mm_each_sharer(pml4, |s| {
+            for r in s.ranges[..s.nranges].iter_mut() {
+                if r.0 == bb {
+                    r.1 = new_end;
+                }
             }
-        }
+        });
         flush_tlb();
     }
-    t.brk_cur = addr;
+    // brk state is mm-wide like the heap VMA itself — a sibling's
+    // stale brk_cur would mis-size later growth against live pages.
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| s.brk_cur = addr);
     addr
 }
 
@@ -26910,8 +26990,18 @@ pub fn sys_prlimit64(pid: u64, res: u64, new: u64, old: u64) -> u64 {
         }
     }
     if old != 0 {
+        // RLIMIT_STACK (3): report the Linux x86_64 default soft cap
+        // of 8 MiB instead of RLIM_INFINITY. glibc sizes thread
+        // stacks and mmap-based arenas from the soft limit — with
+        // infinity it falls back to a 2 MiB internal default, while
+        // real Linux yields 8 MiB; liblzma/dpkg-deb large-allocation
+        // bookkeeping is sized for the latter and free() walked off
+        // the end of the smaller mapping (deterministic SIGSEGV at
+        // libc free+0x25). Hard limit stays RLIM_INFINITY as on
+        // Linux.
+        let soft = if res == 3 { 8 * 1024 * 1024 } else { u64::MAX };
         unsafe {
-            (old as *mut u64).write_unaligned(u64::MAX);
+            (old as *mut u64).write_unaligned(soft);
             (old as *mut u64).add(1).write_unaligned(u64::MAX);
         }
     }
@@ -35894,21 +35984,32 @@ fn heap_commit_to(t: &mut Task, to: u64) -> bool {
         }
         va += PAGE;
     }
-    t.heap_commit = to;
+    // heap state and its ledger entry are mm-wide — replicate to
+    // every sharer or a sibling's view goes stale (mm_each_sharer).
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| s.heap_commit = to);
     // The committed-prefix range is found by its arena base, not a
     // cached index — nt_free_pages compacts the ledger and would
     // silently re-point any slot index we stored.
-    if let Some(i) = t.ranges[..t.nranges]
+    if t.ranges[..t.nranges]
         .iter()
-        .position(|r| r.0 == crate::pe::HEAP_VA)
+        .any(|r| r.0 == crate::pe::HEAP_VA)
     {
-        t.ranges[i].1 = to;
+        mm_each_sharer(pml4, |s| {
+            if let Some(i) = s.ranges[..s.nranges]
+                .iter()
+                .position(|r| r.0 == crate::pe::HEAP_VA)
+            {
+                s.ranges[i].1 = to;
+            }
+        });
     } else {
         if t.nranges >= MAX_RANGES {
             return false;
         }
-        t.ranges[t.nranges] = (crate::pe::HEAP_VA, to, RNG_R | RNG_W);
-        t.nranges += 1;
+        mm_each_sharer(pml4, |s| {
+            ledger_push(s, crate::pe::HEAP_VA, to, RNG_R | RNG_W);
+        });
     }
     true
 }
@@ -74307,9 +74408,9 @@ fn clone_vm(
         dl_blocked_seen: false,
         dl_parked: false,
         dl_last_ns: 0,
-        // Per-task range ledger copy: a sibling's later mmap won't
-        // appear in this table (syscall-side validation divergence —
-        // the page tables themselves stay shared).
+        // Per-task range ledger copy: the table is one logical
+        // mm-wide VMA list replicated across CLONE_VM sharers — the
+        // copy starts identical here and mm_each_sharer keeps it so.
         ranges: p.ranges,
         nranges: p.nranges,
         shms: p.shms,

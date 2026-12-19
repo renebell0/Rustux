@@ -564,6 +564,9 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                         name, tn, f.rip, f.err, cr2, signo
                     ));
                     crate::log::drain_task();
+                    if v == 14 {
+                        crate::user::dump_ranges_for_fault(f.rip, cr2);
+                    }
                     // Rebuild the complete interrupted context from
                     // the stubs' saved registers — a caught
                     // disposition pushes [signo][UCtx] on the user
