@@ -48,7 +48,23 @@ int main(void) {
     getsockname(li, (struct sockaddr*)&sa, &sl);
     int lport = ntohs(sa.sin_port);
 
-    pid_t pid = fork();
+    // fork under the suite's boot burst can hit the task-table
+    // ceiling (EAGAIN) — the burst drains in a few seconds, so
+    // retry briefly rather than wedging: without a server child
+    // the client side would connect-then-read forever (the kernel
+    // completes the handshake without accept). A child that never
+    // existed must fail loudly, not hang the suite.
+    pid_t pid = -1;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        pid = fork();
+        if (pid >= 0) break;
+        usleep(100000);
+    }
+    if (pid < 0) {
+        printf("FAIL: fork errno=%d after retries\n", errno);
+        close(li);
+        return 1;
+    }
     if (pid == 0) {
         int a = accept(li, NULL, NULL);
         if (a < 0) _exit(3);

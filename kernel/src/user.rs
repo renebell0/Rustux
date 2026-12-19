@@ -3642,6 +3642,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             WaitOn::MsgSnd(_) | WaitOn::MqSnd(_) => unsafe {
                 stage_free(t.wait_len as usize, t.wait_ptr as *mut u8)
             },
+            WaitOn::TcpSend(..) => tcpsend_stage_free(t),
             // A parked send record dies with a signalled wait —
             // staged rights release their refs first, but the
             // arm comes down BEFORE scm_release: a released unix
@@ -52399,8 +52400,15 @@ fn poll_expire() {
                 | WaitOn::UnixAccept(_)
                 | WaitOn::TcpAccept(..)
                 | WaitOn::Tcp6Accept(..)
-                | WaitOn::TcpSend(..)
                 | WaitOn::Tcp6Send(..) => t.ctx.rax = (-11i64) as u64,
+                // SO_SNDTIMEO expiry — EAGAIN like every socket wait,
+                // but the staged payload dies with the wait first
+                // (the UnixSendK shape: disarm-then-free ordering is
+                // the stage_free mirror here — nothing re-enters).
+                WaitOn::TcpSend(..) => {
+                    tcpsend_stage_free(t);
+                    t.ctx.rax = (-11i64) as u64;
+                }
                 // SO_RCVTIMEO expiry: a WAITALL park answers its
                 // delivered total like Linux's copied>0 rule —
                 // EAGAIN only at zero progress.
@@ -65793,6 +65801,7 @@ fn tcp_sweep_waiters(si: usize) {
             } else {
                 EBADF_
             };
+            tcpsend_stage_free(t);
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
@@ -69603,6 +69612,22 @@ fn tcp_tx_pump(si: usize) {
 /// the ring tail and deposits the copied count in ctx.rax — the
 /// block only arms at zero progress, so the count is the whole
 /// return value (possibly short for big writes, like PipeWrite).
+/// Free a resolved TcpSend waiter's staged payload — the mirror of
+/// the arm-time copy. Every path that dismantles a TcpSend wait
+/// (completion, socket death, timeout, signal) must run this before
+/// or while clearing the arm; the buffer is kernel memory, never
+/// owned by the socket.
+pub(crate) static TCPSEND_STAGE_LIVE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn tcpsend_stage_free(t: &mut Task) {
+    if matches!(t.wait_on, WaitOn::TcpSend(..)) && t.wait_ptr != 0 {
+        // SAFETY: pairs the stage_alloc at arm — same size word.
+        unsafe { stage_free(t.wait_len as usize, t.wait_ptr as *mut u8) };
+        t.wait_ptr = 0;
+        TCPSEND_STAGE_LIVE.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn wake_tcp_send(si: usize) {
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     for s in tasks.iter_mut() {
@@ -69628,6 +69653,7 @@ fn wake_tcp_send(si: usize) {
         };
         if dead {
             t.ctx.rax = (-32i64) as u64; // EPIPE — no SIGPIPE on a wake
+            tcpsend_stage_free(t);
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
@@ -69637,21 +69663,12 @@ fn wake_tcp_send(si: usize) {
             continue; // still full — the next ACK tries again
         }
         let n = free.min(t.wait_len as usize);
-        if n > 0 && !range_ok(t.wait_ptr, n as u64) {
-            t.ctx.rax = (-14i64) as u64; // EFAULT
-            t.wait_on = WaitOn::None;
-            t.wait_deadline = 0;
-            t.state = TaskState::Runnable;
-            continue;
-        }
         let mut done = 0usize;
         while done < n {
-            let b = match translate(t.pml4, t.wait_ptr + done as u64) {
-                // SAFETY: pa is a present user frame in the sleeper's
-                // tables — read-only pull of its send buffer.
-                Some(pa) => unsafe { (crate::mm::pmap(pa) as *const u8).read() },
-                None => break,
-            };
+            // SAFETY: wait_ptr is the sleeper's arm-time staged
+            // kernel buffer of wait_len bytes — kernel memory, no
+            // user-page lifetime involved.
+            let b = unsafe { (t.wait_ptr as *const u8).add(done).read() };
             let idx = (stail as usize + done) & (TCP_TX_CAP - 1);
             tcp_txb(si)[idx] = b;
             done += 1;
@@ -69671,6 +69688,7 @@ fn wake_tcp_send(si: usize) {
         } else {
             done as u64
         };
+        tcpsend_stage_free(t);
         t.wait_on = WaitOn::None;
         t.wait_deadline = 0;
         t.state = TaskState::Runnable;
@@ -69781,9 +69799,43 @@ fn tcp_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool
         return EINTR_;
     }
     let gen = tcp_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0);
+    // Stage the bytes into kernel memory NOW, at the syscall
+    // boundary — the msgsnd/MqSnd/UnixSendK shape. The waker copy
+    // would otherwise read the sleeper's user pages long after the
+    // sleep began, and a CLONE_VM sibling can munmap them in the
+    // meantime: the frame returns to the buddy, and whoever it is
+    // reissued to (kernel slab, another task) is what lands in the
+    // ring and goes out on the wire — the F3/F6 translate-then-read
+    // disclosure class. The waker can copy at most one ringful in a
+    // single wake, so the stage never exceeds TCP_TX_CAP; the write
+    // answers the copied count short exactly like before.
+    // Big stages are direct-buddy order-N allocations — under suite
+    // fragmentation an order-4 (64KiB) block can be unavailable while
+    // plenty of single frames exist. Halve down to one frame before
+    // answering ENOMEM: a smaller stage still covers a full wake's
+    // copy in the common case and the write simply answers shorter.
+    let mut slen = (len as usize).min(TCP_TX_CAP);
+    let mut staged = stage_alloc(slen);
+    while staged.is_null() && slen > 4096 {
+        slen /= 2;
+        staged = stage_alloc(slen);
+    }
+    if staged.is_null() {
+        return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+    }
+    let mut ci = 0usize;
+    while ci < slen {
+        // SAFETY: buf validated readable for len bytes above (the
+        // fast path reads it the same way); staged is slen bytes of
+        // kernel memory.
+        let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+        unsafe { (staged as *mut u8).add(ci).write(b) };
+        ci += 1;
+    }
     t.wait_on = WaitOn::TcpSend(si, gen);
-    t.wait_ptr = buf;
-    t.wait_len = len;
+    t.wait_ptr = staged as u64;
+    t.wait_len = slen as u64;
+    TCPSEND_STAGE_LIVE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     t.wait_deadline = sock_deadline(tcp_timeo(si, true));
     t.ctx = *ctx;
     t.state = TaskState::Blocked;
@@ -69801,27 +69853,32 @@ fn tcp_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool
     let free2 = match tcp_socks()[si].as_ref() {
         Some(k) if !k.dead => TCP_TX_CAP - k.snd_tail.wrapping_sub(k.snd_una) as usize,
         Some(_) => {
+            tcpsend_stage_free(t);
             t.wait_on = WaitOn::None;
             t.state = TaskState::Runnable;
             return sigpipe_ret(nosig);
         }
         None => {
+            tcpsend_stage_free(t);
             t.wait_on = WaitOn::None;
             t.state = TaskState::Runnable;
             return EBADF;
         }
     };
     if free2 > 0 {
-        t.wait_on = WaitOn::None;
-        t.state = TaskState::Runnable;
+        // Space appeared before the park — consume the STAGE inline
+        // (it is the syscall-time copy — re-reading the user buffer
+        // here would reopen the mutated-buffer divergence), free it,
+        // and return like the fast path.
         let mut done = 0usize;
         let (n, mut stail) = {
             let k = tcp_socks()[si].as_ref().unwrap();
-            (free2.min(len as usize), k.snd_tail)
+            (free2.min(t.wait_len as usize), k.snd_tail)
         };
         while done < n {
-            // SAFETY: buf validated readable; ring index wraps.
-            let b = unsafe { ((buf + done as u64) as *const u8).read() };
+            // SAFETY: wait_ptr is the stage of wait_len bytes; the
+            // ring index wraps in-bounds.
+            let b = unsafe { (t.wait_ptr as *const u8).add(done).read() };
             let idx = (stail as usize) & (TCP_TX_CAP - 1);
             tcp_txb(si)[idx] = b;
             stail = stail.wrapping_add(1);
@@ -69830,6 +69887,9 @@ fn tcp_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool
         if let Some(k) = tcp_socks()[si].as_mut() {
             k.snd_tail = stail;
         }
+        tcpsend_stage_free(t);
+        t.wait_on = WaitOn::None;
+        t.state = TaskState::Runnable;
         tcp_tx_pump(si);
         return done as u64;
     }
@@ -73622,16 +73682,23 @@ pub fn stall_task_dump(idle_ticks: u64) {
             ));
         }
     }
+    crate::log::printk(format_args!(
+        "  tcpstage_live={}",
+        TCPSEND_STAGE_LIVE.load(core::sync::atomic::Ordering::Relaxed)
+    ));
     let tcps = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
     for (i, s) in tcps.iter().enumerate() {
         if let Some(sk) = s {
             crate::log::printk(format_args!(
-                "  tcp[{}] lport={} peer={}.{}.{}.{}:{} st={:?} rxl={} finrx={} dead={} orph={} ctl_at={} tries={} snd_nxt={} rcv_nxt={}",
+                "  tcp[{}] lport={} peer={}.{}.{}.{}:{} st={:?} rxl={} finrx={} dead={} orph={} ctl_at={} tries={} snd_nxt={} rcv_nxt={} una={} nxt2tail={} right={} finp={} txw={}",
                 i, sk.port, sk.peer_ip[0], sk.peer_ip[1],
                 sk.peer_ip[2], sk.peer_ip[3], sk.peer_port,
                 sk.state, sk.rxl, sk.fin_rx, sk.dead,
                 sk.orphan, sk.ctl_at, sk.ctl_tries,
-                sk.snd_nxt, sk.rcv_nxt
+                sk.snd_nxt, sk.rcv_nxt, sk.snd_una,
+                sk.snd_tail.wrapping_sub(sk.snd_nxt),
+                sk.snd_right.wrapping_sub(sk.snd_una),
+                sk.fin_pending, sk.snd_right.wrapping_sub(sk.snd_nxt) as i64
             ));
         }
     }
