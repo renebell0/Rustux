@@ -172,8 +172,15 @@ int pi_owner_fn(void *x) {
 int pi_spinner_fn(void *x) {
     (void)x;
     pi_pin_cpu0();
-    while (!pi_stop) {
+    /* Bounded even if the parent dies before setting pi_stop (the
+       clone-failure cascade under suite pressure) — an orphaned
+       spinner otherwise wedges the whole suite: its parent blocks
+       in wait forever and the end-of-run SIGKILL never resolves
+       the wait chain. */
+    uint64_t bound = 0;
+    while (!pi_stop && bound < 200000000u) {
         pi_spin_ctr++;
+        bound++;
         if ((pi_spin_ctr & 0xffff) == 0)
             syscall(24); /* sched_yield */
     }

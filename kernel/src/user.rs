@@ -1298,16 +1298,45 @@ fn pty_write(
             return (-4i64) as u64;
         }
         t.wait_on = WaitOn::PipeWrite(ring);
-        t.wait_ptr = buf;
+        t.wait_ptr = 0;
         t.wait_len = len;
         t.ctx = *ctx;
         t.state = TaskState::Blocked;
-        if t.state == TaskState::Runnable {
-            return t.ctx.rax;
-        }
         free = p.cap - (p.tail - p.head);
         if want > free && (want <= PIPE_BUF || free == 0) {
-            block_switch();
+            // Blocking for real: stage into kernel memory at the
+            // syscall boundary — the waker must never read the
+            // sleeper's user pages (CLONE_VM munmap-mid-sleep
+            // discloses reallocated frames into the ring, the
+            // run-670/672 class). Same shape as fd_write's pipe arm.
+            let mut slen = (len as usize).min(p.cap);
+            let mut staged = stage_alloc(slen);
+            while staged.is_null() && slen > 4096 {
+                slen /= 2;
+                staged = stage_alloc(slen);
+            }
+            if staged.is_null() {
+                t.wait_on = WaitOn::None;
+                t.state = TaskState::Runnable;
+                return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+            }
+            if !range_ok(buf, slen as u64) {
+                unsafe { stage_free(slen, staged) };
+                t.wait_on = WaitOn::None;
+                t.state = TaskState::Runnable;
+                return EFAULT;
+            }
+            let mut ci = 0usize;
+            while ci < slen {
+                // SAFETY: buf validated readable for slen bytes;
+                // staged is slen bytes of kernel memory.
+                let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+                unsafe { staged.add(ci).write(b) };
+                ci += 1;
+            }
+            t.wait_ptr = staged as u64;
+            t.wait_len = slen as u64;
+            block_switch()
         }
         t.wait_on = WaitOn::None;
         t.state = TaskState::Runnable;
@@ -3644,6 +3673,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
             },
             WaitOn::TcpSend(..) => tcpsend_stage_free(t),
             WaitOn::Tcp6Send(..) => tcp6send_stage_free(t),
+            WaitOn::PipeWrite(_) => pipewrite_stage_free(t),
             // A parked send record dies with a signalled wait —
             // staged rights release their refs first, but the
             // arm comes down BEFORE scm_release: a released unix
@@ -37629,13 +37659,10 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             return (-4i64) as u64; // -EINTR: signal before sleep
         }
         t.wait_on = WaitOn::PipeWrite(id);
-        t.wait_ptr = buf;
+        t.wait_ptr = 0;
         t.wait_len = len;
         t.ctx = *ctx;
         t.state = TaskState::Blocked;
-        if t.state == TaskState::Runnable {
-            return t.ctx.rax; // waker already consumed some
-        }
         // Armed recheck — a reader draining between the free test
         // and the arming ran pipe_wake with nobody home. Last
         // reader gone meanwhile is EPIPE like the first test.
@@ -37646,7 +37673,45 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
             return sigpipe_ret(false); // write() carries no MSG_NOSIGNAL
         }
         if want > free && (want <= PIPE_BUF || free == 0) {
-            block_switch();
+            // Blocking for real: stage the payload into kernel
+            // memory NOW — the waker must never read the sleeper's
+            // user pages (a CLONE_VM sibling can munmap them
+            // mid-sleep and the frames reissue to kernel slabs or
+            // other tasks — the translate-at-wake copy would then
+            // disclose reallocated memory into the pipe, the class
+            // run-670 closed for tcp_send). One wake copies at most
+            // the pipe's capacity, so the stage caps there; bigger
+            // writes answer short exactly like the pre-staging
+            // shape. Halve-and-retry under fragmentation per the
+            // run-670 fallback; ENOMEM only past one frame.
+            let mut slen = (len as usize).min(p.cap);
+            let mut staged = stage_alloc(slen);
+            while staged.is_null() && slen > 4096 {
+                slen /= 2;
+                staged = stage_alloc(slen);
+            }
+            if staged.is_null() {
+                t.wait_on = WaitOn::None;
+                t.state = TaskState::Runnable;
+                return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+            }
+            if !range_ok(buf, slen as u64) {
+                unsafe { stage_free(slen, staged) };
+                t.wait_on = WaitOn::None;
+                t.state = TaskState::Runnable;
+                return EFAULT;
+            }
+            let mut ci = 0usize;
+            while ci < slen {
+                // SAFETY: buf validated readable for slen bytes;
+                // staged is slen bytes of kernel memory.
+                let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+                unsafe { staged.add(ci).write(b) };
+                ci += 1;
+            }
+            t.wait_ptr = staged as u64;
+            t.wait_len = slen as u64;
+            block_switch()
         }
         t.wait_on = WaitOn::None;
         t.state = TaskState::Runnable;
@@ -50087,6 +50152,7 @@ fn wake_pipe_waiters(on: WaitOn, ret: u64) {
                 if ret == (-32i64) as u64 {
                     t.pending |= 1u32 << (SIGPIPE_ - 1);
                 }
+                pipewrite_stage_free(t);
                 t.wait_on = WaitOn::None;
                 t.wait_deadline = 0;
                 t.state = TaskState::Runnable;
@@ -50178,26 +50244,33 @@ fn wake_pipe_writers(id: usize) -> usize {
             }
             avail.min(want)
         };
-        let mut done = 0usize;
-        while done < len {
-            match translate(t.pml4, t.wait_ptr + done as u64) {
-                // SAFETY: pa is a present user frame in t's tables;
-                // the ring index wraps inside our frame.
-                Some(pa) => unsafe {
-                    let b = (crate::mm::pmap(pa) as *const u8).read();
-                    ((crate::mm::pmap(p.buf) + ((p.tail + done) % p.cap) as u64) as *mut u8)
-                        .write(b)
-                },
-                None => break,
+        // Copy from the sleeper's arm-time staged kernel buffer —
+        // never the user pages (their lifetime ended at the syscall
+        // boundary). len is bounded by wait_len==slen above, so the
+        // stage always covers the copy; the ring index wraps.
+        let base = crate::mm::pmap(p.buf);
+        let off = (p.tail % p.cap) as u64;
+        let first = core::cmp::min(len, p.cap - off as usize);
+        // SAFETY: wait_ptr is the staged buffer of >= len bytes;
+        // both ring spans are in-bounds by construction.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                t.wait_ptr as *const u8,
+                (base + off) as *mut u8,
+                first,
+            );
+            if len > first {
+                core::ptr::copy_nonoverlapping(
+                    (t.wait_ptr as usize + first) as *const u8,
+                    base as *mut u8,
+                    len - first,
+                );
             }
-            done += 1;
         }
+        let done = len;
         p.tail += done;
-        t.ctx.rax = if done == 0 {
-            (-14i64) as u64
-        } else {
-            done as u64
-        };
+        t.ctx.rax = done as u64;
+        pipewrite_stage_free(t);
         t.wait_on = WaitOn::None;
         t.state = TaskState::Runnable;
         woke += 1;
@@ -69642,6 +69715,14 @@ fn tcp6send_stage_free(t: &mut Task) {
     }
 }
 
+
+fn pipewrite_stage_free(t: &mut Task) {
+    if matches!(t.wait_on, WaitOn::PipeWrite(_)) && t.wait_ptr != 0 {
+        // SAFETY: pairs the stage_alloc at arm — same size word.
+        unsafe { stage_free(t.wait_len as usize, t.wait_ptr as *mut u8) };
+        t.wait_ptr = 0;
+    }
+}
 
 fn tcpsend_stage_free(t: &mut Task) {
     if matches!(t.wait_on, WaitOn::TcpSend(..)) && t.wait_ptr != 0 {
