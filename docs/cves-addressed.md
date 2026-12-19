@@ -1702,6 +1702,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98087 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
 | CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
+| CVE-2026-98087 | run-674 | liveness not memory-safety: no UAF — the pin itself exists to prevent one, and the audit verified the CPL3-provably-past-the-switch-window clear cannot reopen the reap race (INTR_… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98116 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
