@@ -58,7 +58,9 @@ before.
 - `AT_FDCWD` arrives as zero-extended u32 (`0xffffff9c`) — read dirfd
   as `i32`, not sign-extended u64.
 - `MAX_FDS` = 16 (compile-time assert guards the u16 cloexec mask),
-  `MAX_OFDS` = 128, `MAX_VFILES` = 16, `VFILE_MAX` = 1MiB.
+  `MAX_OFDS` = 768, `MAX_VFILES` = 8192, `VFILE_MAX` = 96MiB
+  (run-666; large vfiles still need one contiguous kmalloc — the
+  chunked-backing redesign is a queued rung).
 - `translate`/`translate_r` are bounded to [USER_VA_LO, USER_VA_HI) —
   never call raw `translate` for user memory.
 - Mixed line endings: some kernel/src files are CRLF (acpi, kalloc,
