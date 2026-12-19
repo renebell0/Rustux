@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**969 unique CVEs recorded.**
+**970 unique CVEs recorded.**
 
 ## klib ports
 
@@ -363,6 +363,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2020-29534 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
 | CVE-2020-29534 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
 | CVE-2020-29661 | unconditional SIGTTOU gate on background TIOCSPGRP: run-91 gate core factored into shared… | 29661 n/a by construction: the Linux bug is a missing lock around a refcounted tty freed mid-jobctl-op; Rustux's console is a static singleton and pgrp/sid/FG_PGID are plain integ… |
+| CVE-2020-8428 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2021-0230 | run-539 | fixed in-tree — PROC_NFILES+snmp with upstream's six-section header+values layout; real AtomicU64 MIB counters at choke points (connect/passive-open/segment/retrans/rst/csum sites… |
 | CVE-2021-20322 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2021-20322 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
@@ -1577,6 +1578,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-86086 | run-671 | fixed in-tree — v6 send payload staged at syscall boundary (raw-VA no-translate shape was worse than pre-670 v4); wake_tcp6_recv cross-task copy converted to write_task_bytes on t… |
+| CVE-2026-86086 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-89499 | run-636 | all N/A by construction — no tracefs/trace buffers/trace_array/ftrace_ops/trace_parser/ring-buffer readers/per-CPU subbuf machinery in Rustux; the upstream livepatch/ftrace text-p… |
@@ -1617,6 +1619,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2026-89747 | run-672 | fixed in-tree — both PipeWrite arm sites (fd_write pipe path, pty_write) stage at syscall boundary; waker copies staged kernel memory, never the sleeper's pages; exactly-once life… |
+| CVE-2026-89747 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89766 | pidfd rung (process-handle fds): pidfd_open NR 434 -> FdKind::Pidfd(pid) anon-fd (next_pi… | fd-confusion class (fixed in-run: Option<u8> OFD index would truncate >=256 -> aliased OFD 0 — every task past the cap got bogus std streams; u16 widen); abi-number class (fixed i… |
