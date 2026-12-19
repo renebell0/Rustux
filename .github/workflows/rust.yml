@@ -92,13 +92,13 @@ jobs:
         # runner exposes /dev/kvm (ubuntu-latest does on 4-core SKUs)
         # and widen the wall budget either way: make's RUN_TIMEOUT is
         # the inner qemu guard, the shell timeout wraps build+qemu.
-        ACCEL=""
-        if [ -w /dev/kvm ]; then
-          ACCEL="-accel kvm"
-          echo "::notice::/dev/kvm available — booting with KVM accel"
-        else
-          echo "::notice::no /dev/kvm — falling back to TCG"
-        fi
+        # FORK VALIDATION ONLY — never upstream: force pure TCG even
+        # when the runner exposes /dev/kvm, to measure whether the
+        # suite fits the original upstream budgets (job 55 min,
+        # timeout 1500 / RUN_TIMEOUT=1400, retry pattern unchanged)
+        # on a no-KVM runner. Upstream decides via: if [ -w /dev/kvm ].
+        ACCEL="-accel tcg"
+        echo "::notice::FORK VALIDATION: KVM disabled on purpose — booting with forced TCG"
         timeout 1500 make run QEMU="qemu-system-x86_64 $ACCEL" RUN_TIMEOUT=1400 2>&1 | tee boot.log || true
         # QEMU's TCG ahci emulation has a timing-sensitive assert
         # (ide_dma_cb prep_size check) that sporadically kills the
