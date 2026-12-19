@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**966 unique CVEs recorded.**
+**967 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1244,6 +1244,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43258 | run-545 | fixed in-tree — shoot_invlpg/shoot_flush_tlb callees + shootdown_invlpg/shootdown_all via smp::call to every online AP; flush reads CR3 and writes it back (flushes loaded mm, neve… |
 | CVE-2026-43269 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-43269 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
+| CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
