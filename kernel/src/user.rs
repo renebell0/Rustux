@@ -3643,6 +3643,7 @@ fn pend_one(t: &mut Task, sig: u64, src: SigSrc) -> Option<(u64, u64, u64)> {
                 stage_free(t.wait_len as usize, t.wait_ptr as *mut u8)
             },
             WaitOn::TcpSend(..) => tcpsend_stage_free(t),
+            WaitOn::Tcp6Send(..) => tcp6send_stage_free(t),
             // A parked send record dies with a signalled wait —
             // staged rights release their refs first, but the
             // arm comes down BEFORE scm_release: a released unix
@@ -52399,8 +52400,13 @@ fn poll_expire() {
                 | WaitOn::UnixConn(..)
                 | WaitOn::UnixAccept(_)
                 | WaitOn::TcpAccept(..)
-                | WaitOn::Tcp6Accept(..)
-                | WaitOn::Tcp6Send(..) => t.ctx.rax = (-11i64) as u64,
+                | WaitOn::Tcp6Accept(..) => t.ctx.rax = (-11i64) as u64,
+                // Tcp6Send carries a staged payload — free it with
+                // the wait exactly like the v4 arm below.
+                WaitOn::Tcp6Send(..) => {
+                    tcp6send_stage_free(t);
+                    t.ctx.rax = (-11i64) as u64;
+                }
                 // SO_SNDTIMEO expiry — EAGAIN like every socket wait,
                 // but the staged payload dies with the wait first
                 // (the UnixSendK shape: disarm-then-free ordering is
@@ -66912,6 +66918,7 @@ fn tcp6_sweep_waiters(si: usize) {
             if i == si)
         {
             t.ctx.rax = EBADF_;
+            tcp6send_stage_free(t);
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
@@ -67406,18 +67413,9 @@ fn wake_tcp6_recv(ci: usize) {
         }
         if k.rxl > 0 {
             let n = core::cmp::min(cap, k.rxl);
-            if n > 0 && !range_ok_w(t.wait_ptr, n as u64) {
+            if n > 0 && !write_task_bytes(t.pml4, t.wait_ptr, &tcp6_rxb(ci)[..n]) {
                 t.ctx.rax = (-14i64) as u64; // EFAULT
             } else {
-                // SAFETY: wait_ptr validated writable under the
-                // sleeper's tables; rxb holds received bytes only.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        tcp6_rxb(ci).as_ptr(),
-                        t.wait_ptr as *mut u8,
-                        n,
-                    );
-                }
                 if !peek {
                     tcp6_rxb(ci).copy_within(n..k.rxl, 0);
                     k.rxl -= n;
@@ -67500,6 +67498,7 @@ fn wake_tcp6_send(ci: usize) {
             } else {
                 (-32i64) as u64 // EPIPE, no SIGPIPE on a wake
             };
+            tcp6send_stage_free(t);
             t.wait_on = WaitOn::None;
             t.wait_deadline = 0;
             t.state = TaskState::Runnable;
@@ -67510,15 +67509,10 @@ fn wake_tcp6_send(ci: usize) {
             continue; // still full — stay parked for the next drain
         }
         let n = core::cmp::min(room, t.wait_len as usize);
-        if n > 0 && !range_ok(t.wait_ptr, n as u64) {
-            t.ctx.rax = (-14i64) as u64; // EFAULT
-            t.wait_on = WaitOn::None;
-            t.wait_deadline = 0;
-            t.state = TaskState::Runnable;
-            continue;
-        }
-        // SAFETY: wait_ptr validated readable under the sleeper's
-        // tables; the copy lands in the peer's RXBUF6 ring.
+        // SAFETY: wait_ptr is the sleeper's arm-time staged kernel
+        // buffer of wait_len bytes (n <= wait_len by the min) — no
+        // user-page lifetime involved; the copy lands in the peer's
+        // RXBUF6 ring.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 t.wait_ptr as *const u8,
@@ -67528,6 +67522,7 @@ fn wake_tcp6_send(ci: usize) {
         }
         dst.rxl += n;
         t.ctx.rax = n as u64;
+        tcp6send_stage_free(t);
         t.wait_on = WaitOn::None;
         t.wait_deadline = 0;
         t.state = TaskState::Runnable;
@@ -67721,8 +67716,26 @@ fn tcp6_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: boo
         if deliverable(t) {
             return (-4i64) as u64; // EINTR
         }
+        // Stage at the syscall boundary like the v4 TcpSend — the
+        // waker copy must not read sleeper user pages long after the
+        // sleep began (CLONE_VM munmap mid-sleep -> reallocated-frame
+        // contents land in the peer's ring; worse than v4, this waker
+        // didn't even translate). len <= TCP6_RX_CAP = 4096 here, so
+        // the stage is always a single frame.
+        let staged = stage_alloc(len as usize);
+        if staged.is_null() {
+            return (-12i64) as u64; // ENOMEM — honest fixed-alloc exhaustion
+        }
+        let mut ci = 0usize;
+        while ci < len as usize {
+            // SAFETY: buf validated readable for len bytes above;
+            // staged is len bytes of kernel memory.
+            let b = unsafe { ((buf + ci as u64) as *const u8).read() };
+            unsafe { staged.add(ci).write(b) };
+            ci += 1;
+        }
         t.wait_on = WaitOn::Tcp6Send(si, tcp6_socks()[si].as_ref().map(|k| k.gen).unwrap_or(0));
-        t.wait_ptr = buf;
+        t.wait_ptr = staged as u64;
         t.wait_len = len;
         t.wait_deadline = sock_deadline(tcp6_timeo(si, true));
         t.ctx = *ctx;
@@ -67875,6 +67888,7 @@ fn tcp6_sock_close(si: usize) {
                             .unwrap_or(usize::MAX);
                         if p == si {
                             t.ctx.rax = (-32i64) as u64; // EPIPE, no SIGPIPE on wake
+                            tcp6send_stage_free(t);
                             t.wait_on = WaitOn::None;
                             t.wait_deadline = 0;
                             t.state = TaskState::Runnable;
@@ -69617,14 +69631,23 @@ fn tcp_tx_pump(si: usize) {
 /// (completion, socket death, timeout, signal) must run this before
 /// or while clearing the arm; the buffer is kernel memory, never
 /// owned by the socket.
-pub(crate) static TCPSEND_STAGE_LIVE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Free a resolved Tcp6Send waiter's staged payload — the v6
+/// mirror of tcpsend_stage_free (single-frame stages: TCP6_RX_CAP
+/// is 4096, so no order-N allocation is ever involved).
+fn tcp6send_stage_free(t: &mut Task) {
+    if matches!(t.wait_on, WaitOn::Tcp6Send(..)) && t.wait_ptr != 0 {
+        // SAFETY: pairs the stage_alloc at arm — same size word.
+        unsafe { stage_free(t.wait_len as usize, t.wait_ptr as *mut u8) };
+        t.wait_ptr = 0;
+    }
+}
+
 
 fn tcpsend_stage_free(t: &mut Task) {
     if matches!(t.wait_on, WaitOn::TcpSend(..)) && t.wait_ptr != 0 {
         // SAFETY: pairs the stage_alloc at arm — same size word.
         unsafe { stage_free(t.wait_len as usize, t.wait_ptr as *mut u8) };
         t.wait_ptr = 0;
-        TCPSEND_STAGE_LIVE.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -69835,7 +69858,6 @@ fn tcp_send(ctx: &mut UCtx, si: usize, buf: u64, len: u64, nosig: bool, dw: bool
     t.wait_on = WaitOn::TcpSend(si, gen);
     t.wait_ptr = staged as u64;
     t.wait_len = slen as u64;
-    TCPSEND_STAGE_LIVE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     t.wait_deadline = sock_deadline(tcp_timeo(si, true));
     t.ctx = *ctx;
     t.state = TaskState::Blocked;
@@ -73682,10 +73704,6 @@ pub fn stall_task_dump(idle_ticks: u64) {
             ));
         }
     }
-    crate::log::printk(format_args!(
-        "  tcpstage_live={}",
-        TCPSEND_STAGE_LIVE.load(core::sync::atomic::Ordering::Relaxed)
-    ));
     let tcps = unsafe { &*core::ptr::addr_of!(TCPSOCKS) };
     for (i, s) in tcps.iter().enumerate() {
         if let Some(sk) = s {
