@@ -81,6 +81,18 @@ pub struct DrmFile {
     pub tgid: u64,
     pub uid: u32,
     pub handles: [u8; MAX_HANDLES],
+    /// PRIME cache parallel to `handles` (drm_prime_file_private):
+    /// entry `handle - 1` carries the dma-buf identity key (the
+    /// pseudo-inode number, nonzero) when that handle has been
+    /// exported to / imported from a dma-buf. Upstream keeps two
+    /// rbtrees keyed by dma_buf identity and handle; the identity
+    /// key is important because several dma-buf generations can
+    /// coexist for one GEM object after export-cache invalidation.
+    /// The parallel array preserves the important semantics: lookup
+    /// by dma-buf returns the SAME handle inside this file, duplicate
+    /// handles can carry separate cache entries, and deleting a
+    /// handle removes its cache entry.
+    pub prime: [u64; MAX_HANDLES],
 }
 
 const FILE_EMPTY: DrmFile = DrmFile {
@@ -95,6 +107,7 @@ const FILE_EMPTY: DrmFile = DrmFile {
     tgid: 0,
     uid: 0,
     handles: [0; MAX_HANDLES],
+    prime: [0; MAX_HANDLES],
 };
 
 /// The device side: file table + which master group is current.
@@ -313,10 +326,12 @@ impl MasterAuth {
 
     /// drm_gem_handle_delete (DESTROY_DUMB / GEM_CLOSE): unknown
     /// or foreign handle is -EINVAL; success returns the object
-    /// slot to unref.
+    /// slot to unref. drm_gem_object_release_handle removes the
+    /// handle's PRIME cache entry before the idr slot drops.
     pub fn handle_delete(&mut self, idx: usize, handle: u32) -> Result<u8, i32> {
         let obj = self.handle_lookup(idx, handle).ok_or(EINVAL)?;
         self.files[idx].handles[(handle - 1) as usize] = 0;
+        self.files[idx].prime[(handle - 1) as usize] = 0;
         Ok(obj)
     }
 
@@ -324,6 +339,49 @@ impl MasterAuth {
     /// the drm_vma_node_is_allowed analogue for mmap.
     pub fn handle_holds(&self, idx: usize, obj: u8) -> bool {
         self.files[idx].handles.contains(&(obj + 1))
+    }
+
+    // ---- PRIME per-file dma-buf/handle cache (drm_prime.c) ----
+
+    /// drm_prime_add_buf_handle: remember that `handle` in this file
+    /// names dma-buf identity `dma_key` (its nonzero pseudo-inode).
+    /// `obj` is the handle's object slot, validated so cache and
+    /// handle tables cannot disagree. Storage is parallel to the
+    /// bounded handle table, so the cache cannot outgrow it; the
+    /// caller must already have created the handle.
+    pub fn prime_add(&mut self, idx: usize, dma_key: u64, obj: u8, handle: u32) -> Result<(), i32> {
+        if dma_key == 0 || self.handle_lookup(idx, handle) != Some(obj) {
+            return Err(EINVAL);
+        }
+        self.files[idx].prime[(handle - 1) as usize] = dma_key;
+        Ok(())
+    }
+
+    /// drm_prime_lookup_buf_handle: the SAME per-file handle already
+    /// associated with this dma-buf identity, or None when importing
+    /// it here for the first time. This is deliberately not keyed by
+    /// GEM object: upstream keys the cache by struct dma_buf pointer,
+    /// and old/new dma-buf generations may share one object.
+    pub fn prime_lookup_dma(&self, idx: usize, dma_key: u64) -> Option<u32> {
+        if dma_key == 0 {
+            return None;
+        }
+        let f = &self.files[idx];
+        (0..MAX_HANDLES).find_map(|i| {
+            (f.handles[i] != 0 && f.prime[i] == dma_key).then_some(i as u32 + 1)
+        })
+    }
+
+    /// drm_prime_lookup_buf_by_handle: the dma-buf identity already
+    /// exported from / imported through this exact handle, if any.
+    pub fn prime_lookup_handle(&self, idx: usize, handle: u32) -> Option<u64> {
+        if handle == 0 || handle as usize > MAX_HANDLES {
+            return None;
+        }
+        match self.files[idx].prime[(handle - 1) as usize] {
+            0 => None,
+            v => Some(v),
+        }
     }
 }
 

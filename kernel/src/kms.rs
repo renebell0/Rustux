@@ -378,7 +378,20 @@ pub fn file_open(ofd: usize, render: bool, tgid: u64, uid: u32, capable: bool) -
 pub fn file_close(ofd: usize) {
     let Some(idx) = file_idx(ofd) else { return };
     file_ofd()[idx] = -1;
+    // Capture each handle's dma-buf cache key before close erases the
+    // per-file table. Every association holds one identity reference.
+    let mut dma_keys = [0u64; drm_auth::MAX_HANDLES];
+    for h in 1..=drm_auth::MAX_HANDLES as u32 {
+        if auth().handle_lookup(idx, h).is_some() {
+            dma_keys[(h - 1) as usize] = auth().prime_lookup_handle(idx, h).unwrap_or(0);
+        }
+    }
     let held = auth().close(idx);
+    for key in dma_keys {
+        if key != 0 {
+            dma_cache_refdec(key);
+        }
+    }
     for v in held {
         if v != 0 {
             gem_unref((v - 1) as usize);
@@ -484,11 +497,17 @@ struct GemObj {
     /// mapping outliving its handle never aliases the slot's next
     /// tenant, and nothing leaks once mappings are gone.
     map_refs: u32,
+    /// Identity-table index of the dma-buf currently cached on this
+    /// object (-1 = none). This is upstream's obj->dma_buf cache
+    /// pointer, not the only storage pin: the cache is dropped at the
+    /// last GEM handle even while orphaned dma-buf files keep the
+    /// object alive. Several dma-buf identities may then coexist.
+    dma_id: i32,
 }
 const GEM_EMPTY: GemObj = GemObj {
     width: 0, height: 0, pitch: 0, size: 0,
     phys: 0, order: 0, handle_refs: 0, fb_refs: 0, resid: 0, gen: 0,
-    map_refs: 0,
+    map_refs: 0, dma_id: -1,
 };
 static mut GEMS: [GemObj; MAX_GEM] = [GEM_EMPTY; MAX_GEM];
 
@@ -520,16 +539,47 @@ fn fb2s() -> &'static mut [Fb2Obj; MAX_FB2] {
     unsafe { &mut *core::ptr::addr_of_mut!(FB2S) }
 }
 
+/// upstream's drm_gem_object_exported_dma_buf_free: once the LAST
+/// GEM handle is gone the object drops its dma-buf cache reference.
+/// If no userspace dma-buf file is open either, the dma-buf identity
+/// dies even when fb/mmap refs keep the GEM storage alive; a later
+/// re-export is a fresh anon inode/name/status file.
+fn dma_cache_reset_if_unreferenced(slot: usize) {
+    let (id, reset) = {
+        let g = &mut gems()[slot];
+        if g.handle_refs == 0 && g.dma_id >= 0 {
+            let id = g.dma_id;
+            // Detach only the object cache. Orphaned dma-buf files
+            // keep their own identity-table state and object pin.
+            g.dma_id = -1;
+            (id, true)
+        } else {
+            (-1, false)
+        }
+    };
+    if reset {
+        dma_release_if_unreferenced(id as usize);
+    }
+}
+
 /// Drop one handle reference; free the frames at zero refs.
 fn gem_unref(slot: usize) {
-    let g = &mut gems()[slot];
-    g.handle_refs = g.handle_refs.saturating_sub(1);
+    {
+        let g = &mut gems()[slot];
+        g.handle_refs = g.handle_refs.saturating_sub(1);
+    }
+    dma_cache_reset_if_unreferenced(slot);
     gem_maybe_free(slot);
 }
 
 fn gem_maybe_free(slot: usize) {
     let g = gems()[slot];
-    if g.phys != 0 && g.handle_refs == 0 && g.fb_refs == 0 && g.map_refs == 0 {
+    if g.phys != 0
+        && g.handle_refs == 0
+        && g.fb_refs == 0
+        && g.map_refs == 0
+        && !dmas().iter().any(|d| d.live && d.slot as usize == slot)
+    {
         if g.resid != 0 {
             crate::virtio::gpu_resource_destroy(g.resid);
         }
@@ -556,6 +606,7 @@ pub fn create_dumb(ofd: usize, width: u32, height: u32, bpp: u32, flags: u32)
     gems()[slot] = GemObj {
         width, height, pitch, size, phys, order,
         handle_refs: 0, fb_refs: 0, resid: 0, map_refs: 0,
+        dma_id: -1,
         gen: if gen == 0 { 1 } else { gen },
     };
     match auth().handle_create(idx, slot as u8) {
@@ -620,6 +671,17 @@ pub fn map_ref(slot: usize, pages: u32) {
     gems()[slot].map_refs += pages;
 }
 
+/// Drop mapping refs without ever mapping/unmapping a page — used
+/// when a batch mmap fails partway and the caller tears down only
+/// its translations manually.
+pub fn map_unref(slot: usize, pages: u32) {
+    if slot >= MAX_GEM {
+        return;
+    }
+    gems()[slot].map_refs = gems()[slot].map_refs.saturating_sub(pages);
+    gem_maybe_free(slot);
+}
+
 /// Fork aliasing a GEM leaf: count the child's mapping. True if
 /// `phys` is GEM-owned (alias it, never deep-copy).
 pub fn map_page_ref(phys: u64) -> bool {
@@ -650,12 +712,327 @@ pub fn map_page_unref(phys: u64) -> bool {
 /// drm_gem_handle_delete upstream: unknown/foreign is -EINVAL.
 pub fn destroy_dumb(ofd: usize, handle: u32) -> i32 {
     let Some(idx) = file_idx(ofd) else { return EINVAL };
+    let dma_key = auth().prime_lookup_handle(idx, handle).unwrap_or(0);
     match auth().handle_delete(idx, handle) {
         Ok(obj) => {
+            if dma_key != 0 {
+                dma_cache_refdec(dma_key);
+            }
             gem_unref(obj as usize);
             0
         }
         Err(e) => e,
+    }
+}
+
+// ---- PRIME / dma-buf sharing (run-677) ----
+//
+// dma-buf identities are explicit objects, not fields of the GEM
+// object. This distinction matters across upstream's cache-death
+// rule: obj->dma_buf is dropped when the last GEM handle closes, but
+// an already open dma-buf file remains alive and continues pinning
+// the storage. A later re-export can therefore mint a second dma-buf
+// identity for the same GEM object. The per-file PRIME cache is keyed
+// by the dma-buf identity (its unique pseudo-inode), exactly like
+// upstream keys it by struct dma_buf pointer rather than GEM object.
+
+const MAX_DMAS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct DmaEnt {
+    live: bool,
+    slot: u8,
+    ino: u64,
+    accmode: u8,
+    nonblock: bool,
+    name: [u8; 32],
+    /// Canonical OFD index while a userspace struct file exists for
+    /// this identity, -1 after its last fd closes. PRIME cache and
+    /// obj->dma_buf references can keep the identity alive without an
+    /// OFD; a later export mints a fresh OFD with the same identity.
+    ofd: i32,
+    /// Per-file PRIME cache references. Each live handle association
+    /// holds one, upstream's get_dma_buf in drm_prime_add_buf_handle.
+    cache_refs: u32,
+}
+const DMA_EMPTY: DmaEnt = DmaEnt {
+    live: false, slot: 0, ino: 0, accmode: 0, nonblock: false,
+    name: [0; 32], ofd: -1, cache_refs: 0,
+};
+static mut DMAS: [DmaEnt; MAX_DMAS] = [DMA_EMPTY; MAX_DMAS];
+static mut NEXT_DMA_INO: u64 = 1;
+
+fn dmas() -> &'static mut [DmaEnt; MAX_DMAS] {
+    // SAFETY: ioctl/fd-close context is serialized by the kernel BKL.
+    unsafe { &mut *core::ptr::addr_of_mut!(DMAS) }
+}
+
+fn next_dma_ino() -> u64 {
+    // SAFETY: syscall context is non-preemptible, one task at a time.
+    unsafe {
+        let v = *core::ptr::addr_of!(NEXT_DMA_INO);
+        *core::ptr::addr_of_mut!(NEXT_DMA_INO) = v + 1;
+        v
+    }
+}
+
+fn dma_by_ino(ino: u64) -> Option<usize> {
+    dmas().iter().position(|d| d.live && d.ino == ino)
+}
+
+fn dma_ent_referenced(id: usize) -> bool {
+    if id >= MAX_DMAS || !dmas()[id].live {
+        return false;
+    }
+    dmas()[id].ofd >= 0
+        || dmas()[id].cache_refs != 0
+        || gems().iter().any(|g| g.dma_id == id as i32)
+}
+
+/// Drop an identity table entry when neither a userspace file, a
+/// per-file PRIME cache entry, nor an obj->dma_buf cache references it.
+fn dma_release_if_unreferenced(id: usize) {
+    if id < MAX_DMAS && dmas()[id].live && !dma_ent_referenced(id) {
+        dmas()[id] = DMA_EMPTY;
+    }
+}
+
+fn dma_cache_refinc(ino: u64) {
+    if let Some(id) = dma_by_ino(ino) {
+        dmas()[id].cache_refs += 1;
+    }
+}
+
+fn dma_cache_refdec(ino: u64) {
+    if let Some(id) = dma_by_ino(ino) {
+        dmas()[id].cache_refs = dmas()[id].cache_refs.saturating_sub(1);
+        dma_release_if_unreferenced(id);
+    }
+}
+
+/// Export facts user.rs needs to mint/re-reference the dma-buf OFD.
+pub struct PrimeExport {
+    pub slot: usize,
+    /// Identity-table index for an already existing dma-buf; None means
+    /// finish must allocate a fresh identity for a first export.
+    pub dma_id: Option<usize>,
+    /// Existing dma-buf OFD index; Some means install another fd
+    /// reference to it rather than allocating a fresh description.
+    pub existing_ofd: Option<usize>,
+    /// Identity and file status this export must carry. On a first
+    /// export accmode is flags & DRM_RDWR and a fresh inode is minted;
+    /// cached exports inherit the cached dma-buf's mode and name.
+    pub ino: u64,
+    pub accmode: u8,
+    pub nonblock: bool,
+    pub name: [u8; 32],
+}
+
+/// drm_gem_prime_handle_to_dmabuf's validation half: first honor the
+/// per-handle PRIME cache, then the object's obj->dma_buf cache, and
+/// only then select first-export state. The fd table check happens in
+/// user.rs BEFORE this call, mirroring get_unused_fd_flags preceding
+/// handle lookup. Serialized syscalls make the free-identity-table
+/// check here sufficient for the allocation in finish.
+pub fn prime_export_prepare(ofd: usize, handle: u32, flags: u32) -> Result<PrimeExport, i32> {
+    let idx = file_idx(ofd).ok_or(EINVAL)?;
+    let slot = lookup(ofd, handle).ok_or(ENOENT)?;
+    let g = gems()[slot];
+    if g.phys == 0 {
+        return Err(ENOENT);
+    }
+    let cached_id = auth()
+        .prime_lookup_handle(idx, handle)
+        .and_then(dma_by_ino)
+        .or(if g.dma_id >= 0 { Some(g.dma_id as usize) } else { None });
+    if let Some(id) = cached_id {
+        if id >= MAX_DMAS || !dmas()[id].live || dmas()[id].slot as usize != slot {
+            return Err(ENOENT);
+        }
+        let d = dmas()[id];
+        return Ok(PrimeExport {
+            slot,
+            dma_id: Some(id),
+            existing_ofd: (d.ofd >= 0).then_some(d.ofd as usize),
+            ino: d.ino,
+            accmode: d.accmode,
+            nonblock: d.nonblock,
+            name: d.name,
+        });
+    }
+    if !dmas().iter().any(|d| !d.live) {
+        return Err(ENOMEM);
+    }
+    Ok(PrimeExport {
+        slot,
+        dma_id: None,
+        existing_ofd: None,
+        ino: next_dma_ino(),
+        accmode: (flags & 2 != 0) as u8 * 2,
+        nonblock: false,
+        name: [0; 32],
+    })
+}
+
+/// Successful fd installation: create/attach the identity and record
+/// the per-handle cache entry. `new_ofd` is Some only when this call
+/// minted a fresh canonical dma-buf description; repeated exports just
+/// re-reference the existing one. Cache insertion is rollback-safe:
+/// a newly allocated identity is discarded if insertion fails.
+pub fn prime_export_finish(
+    ofd: usize,
+    handle: u32,
+    prep: &PrimeExport,
+    new_ofd: Option<usize>,
+) -> Result<(), i32> {
+    let idx = file_idx(ofd).ok_or(EINVAL)?;
+    let slot = lookup(ofd, handle).ok_or(ENOENT)?;
+    if slot != prep.slot {
+        return Err(EINVAL);
+    }
+    let prior = auth().prime_lookup_handle(idx, handle);
+    if prior.is_some_and(|old| old != prep.ino) {
+        return Err(EINVAL);
+    }
+    // Allocate a fresh identity before the fallible cache operation;
+    // it is externally invisible until obj->dma_buf/ofd attach below.
+    let id = match prep.dma_id {
+        Some(id) if id < MAX_DMAS && dmas()[id].live => id,
+        Some(_) => return Err(ENOENT),
+        None => {
+            let Some(id) = dmas().iter().position(|d| !d.live) else {
+                return Err(ENOMEM);
+            };
+            dmas()[id] = DmaEnt {
+                live: true,
+                slot: slot as u8,
+                ino: prep.ino,
+                accmode: prep.accmode,
+                nonblock: prep.nonblock,
+                name: prep.name,
+                ofd: -1,
+                cache_refs: 0,
+            };
+            id
+        }
+    };
+    if let Err(e) = auth().prime_add(idx, prep.ino, slot as u8, handle) {
+        if prep.dma_id.is_none() {
+            dmas()[id] = DMA_EMPTY;
+        }
+        return Err(e);
+    }
+    if prior != Some(prep.ino) {
+        dma_cache_refinc(prep.ino);
+    }
+    if prep.dma_id.is_none() {
+        gems()[slot].dma_id = id as i32;
+    }
+    if let Some(oi) = new_ofd {
+        dmas()[id].ofd = oi as i32;
+    }
+    Ok(())
+}
+
+/// The identity carried by one dma-buf OpenFile. Unlike the GEM-object
+/// cache, this state belongs to the dma-buf itself and survives cache
+/// invalidation for exactly as long as any fd or PRIME cache references it.
+pub struct DmaIdentity {
+    pub slot: usize,
+    pub ino: u64,
+}
+
+/// drm_gem_prime_fd_to_handle: the per-file PRIME cache dedupes a
+/// re-import of the same dma-buf identity to the same handle; distinct
+/// dma-buf generations for one GEM object get distinct handles. A
+/// first import mints a fresh handle and holds one object reference
+/// through it. Importing also re-attaches the object's dma-buf cache
+/// when it has none, upstream's `if (!obj->dma_buf)` shape.
+pub fn prime_import(ofd: usize, dma: DmaIdentity) -> Result<u32, i32> {
+    if dma.slot >= MAX_GEM || gems()[dma.slot].phys == 0 {
+        return Err(ENOENT);
+    }
+    let Some(did) = dma_by_ino(dma.ino) else {
+        return Err(ENOENT);
+    };
+    if dmas()[did].slot as usize != dma.slot {
+        return Err(ENOENT);
+    }
+    let idx = file_idx(ofd).ok_or(EINVAL)?;
+    if let Some(h) = auth().prime_lookup_dma(idx, dma.ino) {
+        return Ok(h);
+    }
+    let handle = auth().handle_create(idx, dma.slot as u8)?;
+    gems()[dma.slot].handle_refs += 1;
+    if let Err(e) = auth().prime_add(idx, dma.ino, dma.slot as u8, handle) {
+        let _ = auth().handle_delete(idx, handle);
+        gems()[dma.slot].handle_refs = gems()[dma.slot].handle_refs.saturating_sub(1);
+        gem_maybe_free(dma.slot);
+        return Err(e);
+    }
+    dma_cache_refinc(dma.ino);
+    if gems()[dma.slot].dma_id < 0 {
+        gems()[dma.slot].dma_id = did as i32;
+    }
+    Ok(handle)
+}
+
+/// Last close of a dma-buf canonical OFD. The identity survives for
+/// PRIME cache/object-cache references; otherwise it dies here. The
+/// GEM object pin is the live identity itself, so object freeing is
+/// re-evaluated after the userspace-file reference drops.
+pub fn dmabuf_close(
+    slot: usize,
+    ofd: usize,
+    ino: u64,
+    accmode: u8,
+    nonblock: bool,
+    name: [u8; 32],
+) {
+    if slot >= MAX_GEM {
+        return;
+    }
+    if let Some(id) = dma_by_ino(ino) {
+        if dmas()[id].slot as usize == slot && dmas()[id].ofd == ofd as i32 {
+            dmas()[id].accmode = accmode;
+            dmas()[id].nonblock = nonblock;
+            dmas()[id].name = name;
+            dmas()[id].ofd = -1;
+            dma_release_if_unreferenced(id);
+        }
+    }
+    gem_maybe_free(slot);
+}
+
+/// (phys,size) backing a live dma-buf object, for mmap.
+pub fn dmabuf_backing(slot: usize) -> Option<(u64, u64)> {
+    if slot >= MAX_GEM {
+        return None;
+    }
+    let g = gems()[slot];
+    (g.phys != 0).then_some((g.phys, g.size))
+}
+
+/// Size of the live object backing a dma-buf, for stat/llseek.
+pub fn dmabuf_size(slot: usize) -> Option<u64> {
+    if slot >= MAX_GEM {
+        return None;
+    }
+    let g = gems()[slot];
+    (g.phys != 0).then_some(g.size)
+}
+
+/// Mirror SET_NAME into this dma-buf identity. Names are per dma-buf,
+/// not per GEM object, so an orphaned older generation cannot contaminate
+/// a fresh cached identity.
+pub fn dmabuf_set_name(slot: usize, ofd: usize, ino: u64, name: &[u8; 32]) {
+    if slot >= MAX_GEM {
+        return;
+    }
+    if let Some(id) = dma_by_ino(ino) {
+        if dmas()[id].slot as usize == slot && dmas()[id].ofd == ofd as i32 {
+            dmas()[id].name = *name;
+        }
     }
 }
 

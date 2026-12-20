@@ -157,6 +157,7 @@ struct DFile {
     magic_live: bool,
     tgid: u64,
     handles: [u8; MAXH],
+    prime: [u8; MAXH],
 }
 const DF_EMPTY: DFile = DFile {
     live: false,
@@ -169,6 +170,7 @@ const DF_EMPTY: DFile = DFile {
     magic_live: false,
     tgid: 0,
     handles: [0; MAXH],
+    prime: [0; MAXH],
 };
 
 struct Auth {
@@ -320,7 +322,32 @@ impl Auth {
             return EINVAL_;
         }
         self.files[i].handles[(h - 1) as usize] = 0;
+        self.files[i].prime[(h - 1) as usize] = 0;
         o
+    }
+    fn padd(&mut self, i: usize, obj: u8, h: u32) -> i32 {
+        if self.hlookup(i, h) != obj as i32 {
+            return EINVAL_;
+        }
+        self.files[i].prime[(h - 1) as usize] = obj + 1;
+        0
+    }
+    fn plookup_obj(&self, i: usize, obj: u8) -> i32 {
+        for j in 0..MAXH {
+            if self.files[i].handles[j] == obj + 1 && self.files[i].prime[j] == obj + 1 {
+                return j as i32 + 1;
+            }
+        }
+        -1
+    }
+    fn plookup_handle(&self, i: usize, h: u32) -> i32 {
+        if h == 0 || h as usize > MAXH {
+            return -1;
+        }
+        match self.files[i].prime[(h - 1) as usize] {
+            0 => -1,
+            v => (v - 1) as i32,
+        }
     }
 }
 
@@ -409,6 +436,73 @@ pub fn wrap_drm_auth_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
             },
             &mut fnv,
         );
+    }
+    fnv
+}
+
+pub fn wrap_prime_seq(seed: i64, nops_i: i64, seed2: i64) -> u64 {
+    let mut xs = (seed as u64)
+        .wrapping_mul(2654435761)
+        .wrapping_add(seed2 as u64)
+        .wrapping_add(1);
+    let mut fnv: u64 = 1469598103934665603;
+    let fold = |v: u64, fnv: &mut u64| {
+        for i in 0..8 {
+            *fnv ^= (v >> (i * 8)) & 0xff;
+            *fnv = fnv.wrapping_mul(1099511628211);
+        }
+    };
+    let mut nops = (nops_i & 0x3ff) as i32;
+    if nops < 1 {
+        nops = 1;
+    }
+    let mut a = Auth {
+        files: [DF_EMPTY; MAXF],
+        cur_group: 0,
+        next_group: 1,
+    };
+    for _ in 0..nops {
+        xs ^= xs << 13;
+        xs ^= xs >> 7;
+        xs ^= xs << 17;
+        let r = xs;
+        let op = (r % 8) as i32;
+        let idx = ((r >> 8) % 8) as usize;
+        let obj = ((r >> 32) % 16) as u8;
+        let handle = 1 + ((r >> 36) % 18) as u32;
+        let res = if op == 0 {
+            a.open(false, 10 + ((r >> 20) % 4), true)
+        } else if !a.files[idx].live {
+            -999
+        } else {
+            let mut ao = obj;
+            let mut ah = handle;
+            if (r >> 48) & 1 != 0
+                && let Some(j) = a.files[idx]
+                    .handles
+                    .iter()
+                    .take(MAXH)
+                    .position(|&hv| hv != 0)
+            {
+                ah = j as u32 + 1;
+                ao = a.files[idx].handles[j] - 1;
+            }
+            match op {
+                1 => a.close(idx),
+                2 => a.hcreate(idx, obj),
+                3 => a.hdelete(idx, handle),
+                4 => a.padd(idx, ao, ah),
+                5 => a.plookup_obj(idx, ao),
+                6 => a.plookup_handle(idx, ah),
+                _ => a.hlookup(idx, handle),
+            }
+        };
+        fold(res as i64 as u64, &mut fnv);
+        let mut ps = 0u64;
+        for &pv in a.files[idx].prime.iter().take(MAXH) {
+            ps = ps.wrapping_mul(31).wrapping_add(pv as u64);
+        }
+        fold(ps, &mut fnv);
     }
     fnv
 }

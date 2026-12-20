@@ -88,7 +88,8 @@ uint64_t wrap_vgpu_seq(int64_t seed,int64_t nops_i,int64_t seed2){
 #define MAXF 32
 #define MAXH 16
 typedef struct{int live,render,is_master,was_master,auth;uint32_t group,magic;
-  int magic_live;uint64_t tgid;uint8_t handles[MAXH];} DFile;
+  int magic_live;uint64_t tgid;uint8_t handles[MAXH];
+  uint8_t prime[MAXH];} DFile;
 static DFile files_[MAXF]; static uint32_t cur_group,next_group;
 static int is_cur(int i){DFile*f=&files_[i];
   return f->live&&f->is_master&&f->group&&f->group==cur_group;}
@@ -160,7 +161,59 @@ static int f_hlookup(int i,uint32_t h){
   return v?v-1:-1;}
 static int f_hdelete(int i,uint32_t h){
   int o=f_hlookup(i,h); if(o<0) return EINVAL_;
-  files_[i].handles[h-1]=0; return o;}
+  files_[i].handles[h-1]=0; files_[i].prime[h-1]=0; return o;}
+
+/* PRIME per-file paired cache (drm_prime.c): one entry parallel to
+ * each handle, dropped when that handle is deleted. obj stands in
+ * for the single dma-buf identity its export cache would carry. */
+static int f_padd(int i,uint8_t obj,uint32_t h){
+  if(f_hlookup(i,h)!=obj) return EINVAL_;
+  files_[i].prime[h-1]=obj+1; return 0;}
+static int f_plookup_obj(int i,uint8_t obj){
+  for(int j=0;j<MAXH;j++)
+    if(files_[i].handles[j]==obj+1&&files_[i].prime[j]==obj+1)
+      return j+1;
+  return -1;}
+static int f_plookup_handle(int i,uint32_t h){
+  if(!h||h>MAXH) return -1;
+  uint8_t v=files_[i].prime[h-1];
+  return v?v-1:-1;}
+
+uint64_t wrap_prime_seq(int64_t seed,int64_t nops_i,int64_t seed2){
+    xs=(uint64_t)seed*2654435761ULL+(uint64_t)seed2+1; fnv=1469598103934665603ULL;
+    int nops=(int)(nops_i&0x3ff); if(nops<1)nops=1;
+    memset(files_,0,sizeof files_); cur_group=0; next_group=1;
+    for(int i=0;i<nops;i++){
+        uint64_t r=xnext();
+        int op=(int)(r%8), idx=(int)((r>>8)%8);
+        uint8_t obj=(uint8_t)((r>>32)%16);
+        uint32_t handle=1+(uint32_t)((r>>36)%18);
+        int res;
+        if(op==0) res=f_open(0,10+((r>>20)%4),1);
+        else if(!files_[idx].live) res=-999;
+        else {
+          uint8_t ao=obj; uint32_t ah=handle;
+          if((r>>48)&1){
+            for(int j=0;j<MAXH;j++) if(files_[idx].handles[j]){
+              ah=(uint32_t)j+1; ao=(uint8_t)(files_[idx].handles[j]-1); break;}
+          }
+          switch(op){
+            case 1: res=f_close(idx); break;
+            case 2: res=f_hcreate(idx,obj); break;
+            case 3: res=f_hdelete(idx,handle); break;
+            case 4: res=f_padd(idx,ao,ah); break;
+            case 5: res=f_plookup_obj(idx,ao); break;
+            case 6: res=f_plookup_handle(idx,ah); break;
+            default: res=f_hlookup(idx,handle); break;
+          }
+        }
+        fold((uint64_t)(int64_t)res);
+        uint64_t ps=0;
+        for(int j=0;j<MAXH;j++) ps=ps*31+files_[idx].prime[j];
+        fold(ps);
+    }
+    return fnv;
+}
 
 uint64_t wrap_drm_auth_seq(int64_t seed,int64_t nops_i,int64_t seed2){
     xs=(uint64_t)seed*2654435761ULL+(uint64_t)seed2+1; fnv=1469598103934665603ULL;

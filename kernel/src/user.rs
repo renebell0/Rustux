@@ -933,6 +933,12 @@ enum FdKind {
     /// slot. `k` selects the table (NSK_*), `i` the slot — the
     /// table's users count keeps the namespace alive until close.
     NsFd { k: u8, i: u8 },
+    /// A dma-buf fd exported from a GEM object (PRIME). The OFD owns
+    /// one dma-buf identity: object slot, unique inode, and mutable
+    /// debug name. It pins the GEM frames while it exists. Cache
+    /// invalidation can orphan it from the object's current export
+    /// cache without changing this file's own identity or access mode.
+    DmaBuf { slot: usize, ino: u64, name: [u8; 32] },
 }
 
 /// Max concurrent pipes — a hard bound on kernel frame pressure,
@@ -2999,6 +3005,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Mount(_) => "Mount",
         FdKind::FsCtx(_) => "FsCtx",
         FdKind::NsFd { .. } => "NsFd",
+        FdKind::DmaBuf { .. } => "DmaBuf",
     }
 }
 
@@ -14648,6 +14655,21 @@ const RNG_RES: u8 = 8;
 /// a sealed writable range still discards. The bit rides `ofl`
 /// through every split so sealing survives partial range ops.
 const RNG_SEAL: u8 = 16;
+/// The mapping may never gain write permission later (upstream's
+/// absent VM_MAYWRITE on a shared read-only file mapping). This is a
+/// capability bit, independent of the current PROT_WRITE bit: it must
+/// survive mprotect read/write demotions and range splits.
+const RNG_NO_MWRITE: u8 = 32;
+/// MAP_SHARED VMA. Needed independently of the current access bits
+/// because FOLL_FORCE (ptrace/proc-mem) may override write protection
+/// only for private COW mappings, never for shared ones.
+const RNG_SHARED: u8 = 64;
+/// GEM/dma-buf object-backed pinned frames. These frames are owned by
+/// the object, not by the task's anonymous-memory allocator, so the
+/// generic swap/discard paths must never treat them as evictable or
+/// zero-on-DONTNEED memory. Upstream rejects these advice operations
+/// for dma-buf mappings instead of relocating the object's storage.
+const RNG_PINNED: u8 = 128;
 
 /// Is `[va, va+len)` wholly inside a mapped user range? This is THE
 /// user-pointer gate for the syscall layer — checked arithmetic only.
@@ -14824,7 +14846,9 @@ fn swap_out_one(t: &mut Task, va: u64) -> bool {
         return false;
     }
     let phys = e & PHYS_MASK;
-    if shm_owns(t, va, phys) {
+    if shm_owns(t, va, phys)
+        || range_flags_at(t, va).is_some_and(|fl| fl & RNG_PINNED != 0)
+    {
         return false;
     }
     let Some(slot) = crate::swap::slot_alloc() else {
@@ -15341,12 +15365,13 @@ fn range_seal(t: &mut Task, a: u64, b: u64) {
 
 /// Set access bits on the intersection of every range with [a,b).
 /// Precondition: range_covered passed and capacity was pre-checked.
-fn range_protect(t: &mut Task, a: u64, b: u64, fl: u8) {
+fn range_protect(t: &mut Task, a: u64, b: u64, fl: u8, keep: u8) {
     let pml4 = t.pml4;
     mm_each_sharer(pml4, |s| {
         for i in 0..s.nranges {
             let (lo, hi, ofl) = s.ranges[i];
-            if lo >= b || hi <= a || ofl == fl {
+            let nfl = fl | (ofl & keep);
+            if lo >= b || hi <= a || ofl == nfl {
                 continue;
             }
             // Emit up to three pieces: unchanged left, reprotected
@@ -15354,12 +15379,12 @@ fn range_protect(t: &mut Task, a: u64, b: u64, fl: u8) {
             // up front.
             if lo < a {
                 s.ranges[i] = (lo, a, ofl);
-                ledger_push(s, a, hi.min(b), fl);
+                ledger_push(s, a, hi.min(b), nfl);
                 if hi > b {
                     ledger_push(s, b, hi, ofl);
                 }
             } else {
-                s.ranges[i] = (a.max(lo), hi.min(b), fl);
+                s.ranges[i] = (a.max(lo), hi.min(b), nfl);
                 if hi > b {
                     ledger_push(s, b, hi, ofl);
                 }
@@ -15367,6 +15392,61 @@ fn range_protect(t: &mut Task, a: u64, b: u64, fl: u8) {
         }
         range_compact_local(s);
     });
+}
+
+/// Any committed range in [a,b) that may never become writable?
+fn range_no_mwrite(t: &Task, a: u64, b: u64) -> bool {
+    t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| lo < b && hi > a && fl & RNG_NO_MWRITE != 0)
+}
+
+/// Any GEM/dma-buf pinned object frame in [a,b)?
+fn range_pinned(t: &Task, a: u64, b: u64) -> bool {
+    t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| lo < b && hi > a && fl & RNG_PINNED != 0)
+}
+
+/// Does every committed range covering `[a, a+len)` currently allow
+/// user writes? Used for cross-mm copies that do NOT carry
+/// FOLL_FORCE: unlike ptrace, process_vm_writev is ordinary access
+/// and EFAULTs on read-only private memory too.
+fn range_write_cover(t: &Task, a: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = a.checked_add(len) else {
+        return false;
+    };
+    let mut cur = a;
+    while cur < end {
+        let Some(&(_, hi, fl)) = t.ranges[..t.nranges]
+            .iter()
+            .find(|&&(lo, hi, _)| lo <= cur && hi > cur)
+        else {
+            return false;
+        };
+        if fl & (RNG_RES | RNG_W) != RNG_W {
+            return false;
+        }
+        cur = hi;
+    }
+    true
+}
+
+/// May FOLL_FORCE write this byte? Upstream force-write access is
+/// the debugger COW exception only: private memory may be patched,
+/// shared object/file mappings and pinned IO/PFNMAP object frames may
+/// not. Both proc-mem and ptrace poke funnel through this predicate.
+fn range_force_write_denied(t: &Task, at: u64) -> bool {
+    match range_flags_at(t, at) {
+        Some(fl) => {
+            fl & RNG_PINNED != 0
+                || (fl & RNG_W == 0 && (fl & RNG_SHARED != 0 || fl & RNG_NO_MWRITE != 0))
+        }
+        None => true,
+    }
 }
 
 /// Slots needed if [a,b) is reprotected on top of `t`'s table —
@@ -15573,8 +15653,21 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             if let FdKind::Dev(di) = &o.kind {
                 if vfile(*di).is_some_and(|v| matches!(v.rdev, 0xe200 | 0xe280)) {
                     let oi = fd_to_ofd_idx(t, fd) as usize;
-                    return gem_mmap(t, oi, addr, len, prot, flags, off);
+                    return gem_mmap(
+                        t,
+                        oi,
+                        o.accmode,
+                        FrameMapReq { addr, len, prot, flags, obj_off: off, no_mwrite: o.accmode == 0 },
+                    );
                 }
+            }
+            if let FdKind::DmaBuf { slot, .. } = &o.kind {
+                return dmabuf_mmap(
+                    t,
+                    *slot,
+                    o.accmode,
+                    FrameMapReq { addr, len, prot, flags, obj_off: off, no_mwrite: o.accmode == 0 },
+                );
             }
             let FdKind::Perf(i) = &o.kind else {
                 return ENODEV;
@@ -15605,6 +15698,9 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
         let Some(o) = ofd(t, fd) else { return EBADF };
         if o.accmode == 1 {
             return EACCES; // fd not open for reading
+        }
+        if matches!(o.kind, FdKind::DmaBuf { .. }) {
+            return EINVAL; // dma-buf mappings are MAP_SHARED only upstream
         }
         backing = Some(match &o.kind {
             FdKind::File(d) => (d.as_ptr(), d.len()),
@@ -15797,7 +15893,12 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
             write_task_bytes_force(t.pml4, va, s);
         }
     }
-    range_add(t, va, va + len, prot_rng(prot));
+    range_add(
+        t,
+        va,
+        va + len,
+        prot_rng(prot) | if flags & MAP_SHARED != 0 { RNG_SHARED } else { 0 },
+    );
     if let Some((pi, pages)) = perf_slot {
         perf_mmap_finish(t, pi, va, pages);
     }
@@ -15882,7 +15983,82 @@ fn map_frame(t: &mut Task, va: u64, phys: u64, flags: u64) -> bool {
 /// the translation. Length must not exceed the object (EINVAL,
 /// like drm_gem_mmap's size check); exec is refused (EACCES, GEM
 /// mappings are never executable upstream).
-fn gem_mmap(t: &mut Task, oi: usize, addr: u64, len: u64, prot: u64, flags: u64, off: u64) -> u64 {
+fn gem_mmap(t: &mut Task, oi: usize, accmode: u8, req: FrameMapReq) -> u64 {
+    // The request's obj_off carries GEM's fake mmap object token only
+    // until mmap_lookup resolves it; the frame mapper itself starts at
+    // object offset zero.
+    let FrameMapReq { addr, len, prot, flags, obj_off: fake_off, no_mwrite } = req;
+    // A shared writable file mapping requires FMODE_WRITE upstream;
+    // when the DRM file itself is read-only the resulting VMA also
+    // lacks VM_MAYWRITE, so mprotect cannot add the permission later.
+    if prot & 2 != 0 && accmode == 0 {
+        return (-13i64) as u64; // EACCES
+    }
+    // Unknown/stale offset EINVAL; live object without a handle in
+    // this file EACCES (drm_gem_object_lookup_at_offset).
+    let (phys, size, slot) = match crate::kms::mmap_lookup(oi, fake_off) {
+        Ok(v) => v,
+        Err(e) => return (e as i64) as u64,
+    };
+    gem_frames_mmap(t, phys, size, slot, FrameMapReq { addr, len, prot, flags, obj_off: 0, no_mwrite })
+}
+
+/// mmap placement inputs shared by GEM fake offsets and dma-buf
+/// byte offsets.
+struct FrameMapReq {
+    addr: u64,
+    len: u64,
+    prot: u64,
+    flags: u64,
+    obj_off: u64,
+    no_mwrite: bool,
+}
+
+/// The dma-buf mmap op. Generic mmap has already rejected a
+/// non-readable fd; dma-buf's file offsets are byte offsets from the
+/// object base (unlike GEM's fake object handles). MAP_PRIVATE never
+/// reaches here — sys_mmap rejects it upstream-shaped EINVAL.
+fn dmabuf_mmap(t: &mut Task, slot: usize, accmode: u8, req: FrameMapReq) -> u64 {
+    if req.obj_off & (PAGE - 1) != 0 {
+        return EINVAL;
+    }
+    // shared-may-write is an f_mode WRITE gate upstream. A flags-0
+    // export is read-only, so PROT_READ-only mappings work while
+    // writable ones answer EACCES; DRM_RDWR exports admit both.
+    if req.prot & 2 != 0 && accmode == 0 {
+        return (-13i64) as u64; // EACCES
+    }
+    let Some((phys, size)) = crate::kms::dmabuf_backing(slot) else {
+        return EINVAL;
+    };
+    gem_frames_mmap(t, phys, size, slot, req)
+}
+
+/// Does any userfaultfd registration cover part of this mm span?
+/// Registrations may describe holes in Rustux (the tests unmap eager
+/// anonymous pages to create missing faults), so object-backed VMAs
+/// must avoid those spans instead of inheriting an unexpected monitor.
+fn uffd_mm_range_overlap(pml4: u64, start: u64, end: u64) -> bool {
+    uffds().iter().flatten().any(|u| {
+        u.ranges
+            .iter()
+            .any(|&(a, l, p, _)| a != 0 && p == pml4 && start < a + l && a < end)
+    })
+}
+
+/// Shared frame-mapping placement for GEM fake offsets and dma-buf
+/// byte offsets. The GEM object owns the frames; map_page_unref
+/// guards unmap/teardown/fork. `obj_off` is page-aligned, and the
+/// dma-buf rule is pgoff + pages <= size_pages (a partial last page
+/// is fine, one page past end is EINVAL).
+fn gem_frames_mmap(
+    t: &mut Task,
+    phys: u64,
+    size: u64,
+    slot: usize,
+    req: FrameMapReq,
+) -> u64 {
+    let FrameMapReq { addr, len, prot, flags, obj_off, no_mwrite } = req;
     const ENOMEM: u64 = (-12i64) as u64;
     const ENODEV: u64 = (-19i64) as u64;
     const MAP_FIXED: u64 = 0x10;
@@ -15892,16 +16068,10 @@ fn gem_mmap(t: &mut Task, oi: usize, addr: u64, len: u64, prot: u64, flags: u64,
     if prot & 4 != 0 {
         return (-13i64) as u64; // EACCES
     }
-    // Unknown/stale offset EINVAL; live object without a handle in
-    // this file EACCES (drm_gem_object_lookup_at_offset).
-    let (phys, size, slot) = match crate::kms::mmap_lookup(oi, off) {
-        Ok(v) => v,
-        Err(e) => return (e as i64) as u64,
-    };
     let Some(len) = len.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)) else {
         return ENOMEM;
     };
-    if len > size {
+    if obj_off > size || len > size - obj_off {
         return EINVAL;
     }
     if t.nranges >= MAX_RANGES {
@@ -15942,21 +16112,31 @@ fn gem_mmap(t: &mut Task, oi: usize, addr: u64, len: u64, prot: u64, flags: u64,
         let Some(v) = mmap_find(t, len) else { return ENOMEM };
         v
     };
+    if uffd_mm_range_overlap(t.pml4, va, va + len) {
+        return EINVAL;
+    }
     let leaf = prot_leaf(prot);
     let npages = (len / PAGE) as usize;
     crate::kms::map_ref(slot, npages as u32);
     for i in 0..npages {
-        if !map_frame(t, va + (i as u64) * PAGE, phys + (i as u64) * PAGE, leaf) {
+        if !map_frame(t, va + (i as u64) * PAGE, phys + obj_off + (i as u64) * PAGE, leaf) {
             let mut v = va;
             while v < va + (i as u64) * PAGE {
                 unmap_page(t, v);
                 v += PAGE;
             }
+            // Successful iterations already dropped their refs through
+            // unmap_page; only the never-installed tail remains here.
+            crate::kms::map_unref(slot, (npages - i) as u32);
             flush_tlb();
             return ENOMEM;
         }
     }
-    range_add(t, va, va + len, prot_rng(prot));
+    let rfl = prot_rng(prot)
+        | RNG_SHARED
+        | RNG_PINNED
+        | if no_mwrite { RNG_NO_MWRITE } else { 0 };
+    range_add(t, va, va + len, rfl);
     va
 }
 
@@ -16079,7 +16259,7 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     }
     t.shms[t.nshms] = (va, va + len, seg as u8);
     t.nshms += 1;
-    range_add(t, va, va + len, prot_rng(prot));
+    range_add(t, va, va + len, prot_rng(prot) | RNG_SHARED);
     va
 }
 
@@ -16349,7 +16529,7 @@ pub fn sys_shmat(id: u64, addr: u64, shmflg: u64) -> u64 {
             s.refs += 1;
         }
     }
-    range_add(t, va, va + len, prot_rng(prot));
+    range_add(t, va, va + len, prot_rng(prot) | RNG_SHARED);
     va
 }
 
@@ -18092,9 +18272,11 @@ fn wall_set(sec: u64) {
 
 /// process_vm_readv/writev shared walk: copy between the caller's
 /// local iovec list and a live task's remote list, byte-wise under
-/// each side's own pml4. Remote writes use the force variant —
-/// FOLL_FORCE semantics (ptrace-class access skips the writable
-/// check); ptrace_may_access itself stays collapsed like pidfd.
+/// each side's own pml4. Remote writes are ordinary FOLL_WRITE
+/// access — upstream process_vm does NOT carry FOLL_FORCE, so a
+/// read-only anonymous page and (especially) a read-only dma-buf
+/// object mapping both fault rather than accepting a physical-map
+/// store. ptrace_may_access itself stays collapsed like pidfd.
 /// Partial progress is real: the first fault stops the copy and
 /// the caller sees the moved count, EFAULT only when nothing moved.
 fn process_vm(
@@ -18133,7 +18315,7 @@ fn process_vm(
     let Some(gpid) = vpid_in(pid_i) else {
         return ESRCH_;
     };
-    let remote = {
+    let (remote, remote_slot) = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(i) = task_slot_by_pid(gpid as u64) else {
             return ESRCH_;
@@ -18152,7 +18334,7 @@ fn process_vm(
         {
             return EPERM_;
         }
-        rt.pml4
+        (rt.pml4, i)
     };
     let iov = |base: u64, i: u64| -> (u64, u64) {
         if compat {
@@ -18208,6 +18390,28 @@ fn process_vm(
             }
             let n = rrem.min(lrem).min(4096) as usize;
             let mut buf = [0u8; 4096];
+            if write {
+                // process_vm_rw_core pins with FOLL_WRITE only. The
+                // physical-map byte store below bypasses PTE access
+                // bits, so the VMA itself must be writable across
+                // the whole chunk before any byte is copied. Even a
+                // writable GEM/dma-buf object mapping still refuses:
+                // upstream GUP does not treat those PFN/object frames
+                // as ordinary pinnable anonymous memory (host oracle
+                // EFAULT), quite apart from the read-only capability.
+                let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                let writable = tasks
+                    .get(remote_slot)
+                    .and_then(|s| s.as_ref())
+                    .is_some_and(|rt| {
+                        range_write_cover(rt, rva, n as u64)
+                            && !range_pinned(rt, rva, rva + n as u64)
+                    });
+                if !writable {
+                    fault = true;
+                    break;
+                }
+            }
             let ok = if write {
                 read_task_bytes(local, lva, &mut buf[..n])
                     && write_task_bytes(remote, rva, &buf[..n])
@@ -20870,6 +21074,9 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> u64 {
     if range_sealed(t, addr, hi) {
         return (-1i64) as u64; // EPERM — mseal'd range
     }
+    if prot & 2 != 0 && range_no_mwrite(t, addr, hi) {
+        return (-13i64) as u64; // EACCES — no VM_MAYWRITE capability
+    }
     let leaf = prot_leaf(prot);
     let mut v = addr;
     while v < hi {
@@ -20900,7 +21107,13 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> u64 {
         wr64(ent, ne);
         v += PAGE;
     }
-    range_protect(t, addr, hi, prot_rng(prot));
+    range_protect(
+        t,
+        addr,
+        hi,
+        prot_rng(prot),
+        RNG_NO_MWRITE | RNG_SHARED | RNG_PINNED | RNG_SEAL,
+    );
     flush_tlb();
     0
 }
@@ -20963,16 +21176,21 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
     if flags & MAYMOVE == 0 {
         return ENOMEM_;
     }
-    // One new entry plus old splits — capacity pre-flight keeps the
-    // ledger rewrite atomic.
-    if t.nranges + 1 > MAX_RANGES {
+    // One new entry plus the worst one-entry growth from each of the
+    // destination and source clips — capacity pre-flight keeps the
+    // ledger rewrite atomic rather than leaving moved pages unlabeled.
+    if t.nranges + 3 > MAX_RANGES {
         return ENOMEM_;
     }
-    let old_fl = t.ranges[..t.nranges]
+    // A move must come from one VMA. Falling back to ordinary
+    // writable-anonymous flags here would erase the metadata of a
+    // mixed/multi-VMA span; upstream likewise has no multi-VMA move.
+    let Some(&(_, _, old_fl)) = t.ranges[..t.nranges]
         .iter()
         .find(|&&(lo, hi, _)| lo <= old_addr && hi >= old_end)
-        .map(|&(_, _, fl)| fl)
-        .unwrap_or(RNG_R | RNG_W);
+    else {
+        return EFAULT_;
+    };
     let dst = if flags & FIXED != 0 {
         if new_addr & (PAGE - 1) != 0 || new_addr < ulo {
             return EINVAL;
@@ -21005,6 +21223,69 @@ pub fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_add
             None => return ENOMEM_,
         }
     };
+    // Object-backed GEM/dma-buf VMAs move their frames, never their
+    // bytes. A deep copy would silently detach userspace from the
+    // shared object; copying the metadata onto anonymous memory would
+    // be worse still. Growth cannot extend the fixed-size object
+    // (host oracle: EFAULT), while same-size relocation preserves the
+    // exact leaf flags and re-pins each destination page before the
+    // source mapping drops its own reference.
+    if old_fl & RNG_PINNED != 0 {
+        if new_len != old_len {
+            return EFAULT_;
+        }
+        if uffd_mm_range_overlap(t.pml4, dst, dst + new_len) {
+            return EINVAL;
+        }
+        let mut v = 0u64;
+        while v < old_len {
+            let sv = old_addr + v;
+            let dv = dst + v;
+            let Some(sent) = leaf_ent(t, sv) else {
+                let mut r = 0u64;
+                while r < v {
+                    unmap_page(t, dst + r);
+                    r += PAGE;
+                }
+                return EFAULT_;
+            };
+            let se = rd64(sent);
+            let phys = se & PHYS_MASK;
+            if se & (PRESENT | USER) != (PRESENT | USER)
+                || se & IDENT != 0
+                || !crate::kms::map_page_ref(phys)
+            {
+                let mut r = 0u64;
+                while r < v {
+                    unmap_page(t, dst + r);
+                    r += PAGE;
+                }
+                return EFAULT_;
+            }
+            let leaf_flags = se & !PHYS_MASK & !IDENT;
+            if !map_frame(t, dv, phys, leaf_flags) {
+                crate::kms::map_page_unref(phys);
+                let mut r = 0u64;
+                while r < v {
+                    unmap_page(t, dst + r);
+                    r += PAGE;
+                }
+                return ENOMEM_;
+            }
+            v += PAGE;
+        }
+        let mut w = old_addr;
+        while w < old_end {
+            unmap_page(t, w);
+            w += PAGE;
+        }
+        shm_unmap_range(t, old_addr, old_end);
+        range_clip(t, old_addr, old_end);
+        uffd_remap_range(t.pml4, old_addr, old_end, dst, new_len);
+        let _ = range_add(t, dst, dst + new_len, old_fl);
+        flush_tlb();
+        return dst;
+    }
     // Pass 1: map every new page — copies for v < old_len, fresh
     // zero frames for the grown tail. Only the source range's own
     // leaves may be read: an adjacent dst must never alias into the
@@ -21208,6 +21489,8 @@ pub fn sys_swapoff(path: u64) -> u64 {
 /// committed VMA or ENOMEM like Linux's unmapped-region answer.
 pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     const ENOMEM_: u64 = (-12i64) as u64;
+    const ENODEV_: u64 = (-19i64) as u64;
+    const EACCES_: u64 = (-13i64) as u64;
     let Some(t) = cur_mut() else { return ENOMEM_ };
     if addr & (PAGE - 1) != 0 {
         return EINVAL;
@@ -21239,6 +21522,22 @@ pub fn sys_madvise(addr: u64, len: u64, advice: u64) -> u64 {
     // discards fine (host-verified).
     if matches!(advice, 4 | 8 | 9 | 10 | 18) && range_sealed_nowrite(t, addr, hi) {
         return (-1i64) as u64; // EPERM — mseal'd range
+    }
+    // GEM/dma-buf frames are object-owned pinned storage, not
+    // interchangeable anonymous frames. Host Linux rejects COLD,
+    // PAGEOUT, and DONTNEED on dma-buf mappings with EINVAL; letting
+    // the generic anon paths zero or swap them would either mutate a
+    // read-only shared capability or replace/free frames the GEM
+    // object still owns.
+    if matches!(advice, 4 | 20 | 21) && range_pinned(t, addr, hi) {
+        return EINVAL;
+    }
+    // MADV_REMOVE likewise has no object backing to punch a hole in:
+    // a never-writable dma-buf capability gets the write-permission
+    // answer (host EACCES), while a writable pinned object is simply
+    // the wrong backing type for hole-punch/remove (host ENODEV).
+    if advice == 9 && range_pinned(t, addr, hi) {
+        return if range_no_mwrite(t, addr, hi) { EACCES_ } else { ENODEV_ };
     }
 
     if advice == 4 {
@@ -21372,6 +21671,12 @@ pub fn fd_process_madvise(
         let Some(end) = base.checked_add(len) else {
             return EINVAL;
         };
+        // Pinned GEM/dma-buf VMAs are not evictable LRU memory.
+        // Upstream's can_madv_lru_vma rejects them rather than letting
+        // the generic pageout path move object-owned frames.
+        if advice != 25 && range_pinned(tgt, base, end) {
+            return EINVAL;
+        }
         // Count the committed-overlap bytes; holes advise nothing.
         for r in tgt.ranges.iter() {
             if r.1 <= base || r.0 >= end {
@@ -23075,6 +23380,204 @@ fn ev_copy_bits(arg: u64, cap: u64, bits: &[u8]) -> u64 {
 /// just "does TCGETS succeed", so the tty gate on Stdin|Console is
 /// the whole answer. Unknown requests are ENOTTY like a device that
 /// doesn't speak them.
+/// Defaults for a dma-buf OpenFile — anon-inode pathless state,
+/// with Linux's file accmode/nonblock carried on the shared OFD.
+fn dmabuf_open_file(
+    slot: usize,
+    ino: u64,
+    accmode: u8,
+    nonblock: bool,
+    name: [u8; 32],
+) -> OpenFile {
+    OpenFile {
+        own_pid: 0,
+        own_pgid: 0,
+        own_type: 0,
+        own_uid: 0,
+        own_tgid: 0,
+        own_sid: 0,
+        own_pidni: 0,
+        own_sig: 0,
+        async_: false,
+        kind: FdKind::DmaBuf { slot, ino, name },
+        pos: 0,
+        refs: 1,
+        append: false,
+        nonblock,
+        accmode,
+        ll_allowed: LL_MASK_ALL,
+        own_ll: None,
+        snd_sub: false,
+    }
+}
+
+/// DRM_IOCTL_PRIME_HANDLE_TO_FD. The fd slot is reserved before the
+/// handle lookup (upstream get_unused_fd_flags order), repeated
+/// exports re-reference the cached dma-buf OFD for that handle/object,
+/// and a first export's DRM_RDWR bit fixes that dma-buf identity's
+/// access mode.
+fn drm_prime_h2f(t: &mut Task, drm_oi: usize, arg: u64) -> u64 {
+    const ENOENT_: u64 = (-2i64) as u64;
+    const O_CLOEXEC_BIT: u32 = 0x8_0000;
+    // SAFETY: caller validated a readable+writable 12-byte user window.
+    let (handle, flags) = unsafe {
+        (
+            (arg as *const u32).read_unaligned(),
+            ((arg + 4) as *const u32).read_unaligned(),
+        )
+    };
+    if flags & !(O_CLOEXEC_BIT | 2) != 0 {
+        return EINVAL;
+    }
+    let Some(fi) = fdt(t).fds.iter().position(Option::is_none) else {
+        return EMFILE;
+    };
+    let prep = match crate::kms::prime_export_prepare(drm_oi, handle, flags) {
+        Ok(p) => p,
+        Err(e) => return (e as i64) as u64,
+    };
+    let ofds = unsafe { &mut *core::ptr::addr_of_mut!(OFDS) };
+    let (oi, new_ofd) = if let Some(existing) = prep.existing_ofd {
+        let live = ofds
+            .get(existing)
+            .and_then(|x| x.as_ref())
+            .is_some_and(|o| {
+                matches!(&o.kind, FdKind::DmaBuf { slot, ino, .. }
+                    if *slot == prep.slot && *ino == prep.ino)
+            });
+        if !live {
+            return ENOENT_; // impossible unless the object/cache split corrupts
+        }
+        (existing, false)
+    } else {
+        let Some(oi) = ofds.iter().position(Option::is_none) else {
+            return EMFILE;
+        };
+        ofds[oi] = Some(dmabuf_open_file(
+            prep.slot,
+            prep.ino,
+            prep.accmode,
+            prep.nonblock,
+            prep.name,
+        ));
+        (oi, true)
+    };
+    if !new_ofd {
+        if let Some(o) = ofds[oi].as_mut() {
+            o.refs += 1;
+        }
+    }
+    fdt(t).fds[fi] = Some(oi as u16);
+    cloexec_set(t, fi, flags & O_CLOEXEC_BIT != 0);
+    let fin = crate::kms::prime_export_finish(drm_oi, handle, &prep, new_ofd.then_some(oi));
+    if let Err(e) = fin {
+        fdt(t).fds[fi] = None;
+        cloexec_set(t, fi, false);
+        if new_ofd {
+            ofds[oi] = None;
+        } else if let Some(o) = ofds[oi].as_mut() {
+            o.refs -= 1;
+        }
+        return (e as i64) as u64;
+    }
+    // SAFETY: caller validated the 12-byte window writable.
+    unsafe { ((arg + 8) as *mut i32).write_unaligned(fi as i32) };
+    0
+}
+
+/// DRM_IOCTL_PRIME_FD_TO_HANDLE. dma_buf_get answers -EBADF for a
+/// missing fd and -EINVAL for a non-dma-buf; the per-file cache
+/// dedupes reimport to the same handle.
+fn drm_prime_f2h(t: &mut Task, drm_oi: usize, arg: u64) -> u64 {
+    // SAFETY: caller validated a readable+writable 12-byte user window.
+    let rawfd = unsafe { ((arg + 8) as *const i32).read_unaligned() };
+    if rawfd < 0 || rawfd as usize >= MAX_FDS {
+        return EBADF;
+    }
+    let Some(dma_oi) = fdt(t).fds[rawfd as usize] else {
+        return EBADF;
+    };
+    let ofds = unsafe { &*core::ptr::addr_of!(OFDS) };
+    let dma = match ofds.get(dma_oi as usize).and_then(|x| x.as_ref()) {
+        Some(o) => match &o.kind {
+            FdKind::DmaBuf { slot, ino, .. } => crate::kms::DmaIdentity {
+                slot: *slot,
+                ino: *ino,
+            },
+            _ => return EINVAL,
+        },
+        None => return EINVAL,
+    };
+    match crate::kms::prime_import(drm_oi, dma) {
+        Ok(handle) => {
+            // SAFETY: caller validated the 12-byte window writable.
+            unsafe { (arg as *mut u32).write_unaligned(handle) };
+            0
+        }
+        Err(e) => (e as i64) as u64,
+    }
+}
+
+/// dma_buf_set_name's strndup_user(arg, 32): NUL must appear inside
+/// the first 32 bytes (the NUL itself counts). Short strings stop at
+/// their NUL without requiring the rest of the window; an unmapped
+/// byte is EFAULT, no NUL in 32 is EINVAL. Returns the 32-byte padded
+/// kernel copy including the terminator.
+fn dmabuf_name_copy(t: &Task, arg: u64) -> Result<[u8; 32], u64> {
+    let mut out = [0u8; 32];
+    for i in 0..32u64 {
+        let mut b = [0u8; 1];
+        if !read_task_bytes(t.pml4, arg + i, &mut b) {
+            return Err(EFAULT);
+        }
+        out[i as usize] = b[0];
+        if b[0] == 0 {
+            return Ok(out);
+        }
+    }
+    Err(EINVAL)
+}
+
+/// dma-buf file ioctls: SYNC validates the access bracket but is a
+/// no-op for coherent pinned GEM frames; SET_NAME stores the debugging
+/// name; sync-file export/import is meaningful only because every
+/// fence here is already signaled (the 2D flush path is synchronous).
+fn dmabuf_ioctl(t: &mut Task, o: &mut OpenFile, ofd: usize, req: u64, arg: u64) -> u64 {
+    const ENOTTY_: u64 = (-25i64) as u64;
+    match req {
+        0x4008_6200 => {
+            // DMA_BUF_IOCTL_SYNC — exactly one direction bit (RW may
+            // be both) plus optionally END; nothing else.
+            if !range_ok(arg, 8) {
+                return EFAULT;
+            }
+            // SAFETY: validated readable 8-byte user window.
+            let flags = unsafe { (arg as *const u64).read_unaligned() };
+            if flags & !0x7 != 0 || flags & 0x3 == 0 {
+                return EINVAL;
+            }
+            0
+        }
+        0x4004_6201 | 0x4008_6201 => {
+            // DMA_BUF_SET_NAME_A/B — arg IS the user char pointer.
+            let name = match dmabuf_name_copy(t, arg) {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let (slot, ino) = match &o.kind {
+                FdKind::DmaBuf { slot, ino, .. } => (*slot, *ino),
+                _ => return ENOTTY_,
+            };
+            if let FdKind::DmaBuf { name: cached, .. } = &mut o.kind {
+                *cached = name;
+            }
+            crate::kms::dmabuf_set_name(slot, ofd, ino, &name);
+            0
+        }
+        _ => ENOTTY_,
+    }
+}
+
 pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
     const ENOTTY_: u64 = (-25i64) as u64;
     const EACCES_: u64 = (-13i64) as u64;
@@ -23133,6 +23636,13 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
         )
     {
         return EACCES_;
+    }
+    if matches!(&o.kind, FdKind::DmaBuf { .. }) {
+        // dma-buf fds speak only the DMA_BUF_* file ioctls — even
+        // DRM PRIME numbers on one are the dma-buf ops table's
+        // default -ENOTTY, never a DRM-core dispatch.
+        let dma_oi = fd_to_ofd_idx(t, fd) as usize;
+        return dmabuf_ioctl(t, o, dma_oi, req, arg);
     }
     match req {
         TCGETS => {
@@ -24183,7 +24693,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
         | 0x40046411 | 0x0000641E | 0x0000641F | 0xC04064A0 | 0xC06864A1
         | 0xC06864A2 | 0xC01464A6 | 0xC05064A7 | 0xC01C64AD | 0xC01C64AE
         | 0xC00464AF | 0xC02064B2 | 0xC01064B3 | 0xC00464B4 | 0xC06864B8
-        | 0xC06864CE => {
+        | 0xC06864CE | 0xC00C642D | 0xC00C642E => {
             use klib::drm_auth::{DRM_MASTER, DRM_RENDER_ALLOW};
             use klib::drm_gem as dg;
             use klib::drm_mode as dm;
@@ -24218,6 +24728,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 0xC02064B2 => (0, 32, true),                // CREATE_DUMB
                 0xC01064B3 => (0, 16, true),                // MAP_DUMB
                 0xC00464B4 => (0, 4, false),                // DESTROY_DUMB
+                0xC00C642D | 0xC00C642E => (DRM_RENDER_ALLOW, 12, true), // PRIME
                 _ => (0, 104, true),                        // ADDFB2/GETFB2
             };
             if wlen > 0
@@ -24344,6 +24855,8 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                         Err(e) => (e as i64) as u64,
                     }
                 }
+                0xC00C642D => drm_prime_h2f(t, oi, arg),
+                0xC00C642E => drm_prime_f2h(t, oi, arg),
                 0xC04064A0 => {
                     // DRM_IOCTL_MODE_GETRESOURCES — input counts are
                     // array capacities; output counts are real
@@ -25187,6 +25700,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                     }
                 }
                 FdKind::Console => 0u64,
+                // dma-buf has no byte stream — there is never a
+                // pending readable count to size.
+                FdKind::DmaBuf { .. } => 0u64,
                 FdKind::Uring(_) => 0u64,
                 FdKind::Uffd(_) => 0u64,
                 FdKind::Perf(_) => 0u64,
@@ -27241,6 +27757,12 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
         | FdKind::Perf(_)
         | FdKind::Pidfd(_)
         | FdKind::Landlock(_) => (0o20600, 0, 0),
+        // dma-buf inode modes have NO S_IFMT bits upstream (host
+        // fstat: literally 0600, type bits zero) — alloc_anon_inode
+        // never assigns a type. Size is the object size; the dma-buf
+        // subsystem inode number is unique and stable per object.
+        FdKind::DmaBuf { slot, ino, .. } => crate::kms::dmabuf_size(*slot)
+            .map_or((0o600, 0, 0), |sz| (0o600, sz, *ino)),
         // nsfs inodes are S_IFREG|0444; the ino packs kind+slot so
         // two namespaces never collide in stat output.
         FdKind::NsFd { k, i } => (0o100444, 0, (*k as u64) << 32 | *i as u64),
@@ -36124,6 +36646,15 @@ pub fn nt_commit_window(t: &mut Task, base: u64, size: u64, rfl: u8, pfl: u64) -
     if base < crate::pe::HEAP_MAX && end > crate::pe::HEAP_VA {
         return false;
     }
+    // GEM/dma-buf object memory is not an NT reservation. Committing
+    // over it must never replace its pinned/shared metadata with an
+    // anonymous writable ledger entry.
+    if t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| fl & RNG_PINNED != 0 && base < hi && lo < end)
+    {
+        return false;
+    }
     // Pre-flight the ledger: each overlapped RNG_RES piece can split
     // into three and each gap adds one — refuse before mutating.
     let mut need = 0usize;
@@ -36238,6 +36769,16 @@ pub fn nt_decommit_window(t: &mut Task, base: u64, size: u64) -> bool {
         return false;
     }
     if !range_covered(t, base, end) {
+        return false;
+    }
+    // Object-backed frames are pinned by the GEM/dma-buf owner, not
+    // by the NT virtual-memory reservation model. Decommitting them
+    // would detach the mapping and a later commit would invent
+    // writable anonymous memory under stale object metadata.
+    if t.ranges[..t.nranges]
+        .iter()
+        .any(|&(lo, hi, fl)| fl & RNG_PINNED != 0 && base < hi && lo < end)
+    {
         return false;
     }
     // Same split worst case as protect: bounded first, mutate after.
@@ -36493,6 +37034,13 @@ pub fn nt_protect_vm(base: u64, size: u64, prot: u32, old_ptr: u64) -> u64 {
     if !range_committed(t, lo, hi) || protect_entry_count(t, lo, hi) > MAX_RANGES {
         return crate::nt::STATUS_MEMORY_NOT_ALLOCATED;
     }
+    // The cross-ABI protection changer must obey the same object
+    // capability as mprotect: a never-writable dma-buf mapping cannot
+    // be made writable here, and the metadata bits below must survive
+    // every transition rather than being erased by keep=0.
+    if rfl & RNG_W != 0 && range_no_mwrite(t, lo, hi) {
+        return crate::nt::STATUS_ACCESS_DENIED;
+    }
     // Old protection = the flags of the first covered range.
     let old = t.ranges[..t.nranges]
         .iter()
@@ -36514,7 +37062,13 @@ pub fn nt_protect_vm(base: u64, size: u64, prot: u32, old_ptr: u64) -> u64 {
         wr64(ent, (e & PHYS_MASK) | pfl | PRESENT);
         v += PAGE;
     }
-    range_protect(t, lo, hi, rfl);
+    range_protect(
+        t,
+        lo,
+        hi,
+        rfl,
+        RNG_NO_MWRITE | RNG_SHARED | RNG_PINNED | RNG_SEAL,
+    );
     flush_tlb();
     crate::nt::STATUS_SUCCESS
 }
@@ -37166,9 +37720,23 @@ fn proc_mem_rw(write: bool, slot: usize, pos: &mut usize, buf: u64, len: u64) ->
     }
     let mut done = 0u64;
     while done < cap {
-        let Some(pa) = translate_r(tt.pml4, *pos as u64 + done) else {
+        let at = *pos as u64 + done;
+        let Some(pa) = translate_r(tt.pml4, at) else {
             break;
         };
+        if write {
+            // access_remote_vm uses FOLL_FORCE, but upstream is exact
+            // about its limits: force applies only to private COW
+            // memory, never to shared mappings, and never to IO/PFNMAP
+            // object frames. A presently writable private mapping is
+            // ordinary access; a nonwritable private one is the gdb
+            // COW-patch case. Everything else is EIO rather than a
+            // silent write through another object's read-only alias.
+            let denied = range_force_write_denied(tt, at);
+            if denied {
+                break;
+            }
+        }
         // SAFETY: pa is a present user frame in tt's tables,
         // physmap-reachable; the caller window validated above.
         unsafe {
@@ -37401,6 +37969,14 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // A landlock ruleset fd has no byte stream either — an
         // nsfs fd's only verbs are setns and the NS_GET_* ioctls.
         FdKind::Landlock(_) | FdKind::NsFd { .. } => EINVAL,
+        // dma-buf fops have no read_iter: an access-mode-compatible
+        // read still answers EINVAL (O_WRONLY loses earlier, EBADF).
+        FdKind::DmaBuf { .. } => {
+            if o.accmode == 1 {
+                return EBADF;
+            }
+            EINVAL
+        },
         FdKind::Mount(_) | FdKind::FsCtx(_) => EBADF, // no data side
         FdKind::Eventfd(i) => eventfd_read(ctx, *i, buf, len),
         FdKind::Timerfd(i) => timerfd_read(ctx, *i, buf, len),
@@ -38175,6 +38751,11 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         // File OFD is always O_RDONLY — write() answers EBADF, the
         // fmode check, not the filesystem answer.
         return EBADF;
+    }
+    if matches!(o.kind, FdKind::DmaBuf { .. }) {
+        // dma-buf fops have no write_iter: the fmode gate is EBADF
+        // on a read-only export, otherwise EINVAL.
+        return if o.accmode == 0 { EBADF } else { EINVAL };
     }
     let FdKind::Pipe { id, write } = &o.kind else {
         return EBADF;
@@ -44426,6 +45007,13 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
         FdKind::Landlock(_) => {
             s.puts(b"anon_inode:[landlock]");
         }
+        FdKind::DmaBuf { name, .. } => {
+            // dma_buf_mnt's dynamic dentry: /dmabuf:<name> once
+            // DMA_BUF_SET_NAME has run, bare /dmabuf: before that.
+            s.puts(b"/dmabuf:");
+            let n = name.iter().position(|b| *b == 0).unwrap_or(32);
+            s.putmem(&name[..n]);
+        }
         FdKind::NsFd { .. } => {
             s.puts(b"anon_inode:[nsfs]");
         }
@@ -48886,6 +49474,19 @@ pub fn fd_lseek(fd: u64, off: i64, whence: u64) -> u64 {
             _ => return 0,
         }
     }
+    if let FdKind::DmaBuf { slot, .. } = &o.kind {
+        // dma_buf_llseek upstream: only SEEK_SET 0 and SEEK_END 0
+        // are meaningful positions; every other whence/offset pair
+        // is EINVAL, and the OFD cursor is never advanced.
+        let Some(size) = crate::kms::dmabuf_size(*slot) else {
+            return EBADF;
+        };
+        return match (whence, off) {
+            (0, 0) => 0,
+            (2, 0) => size,
+            _ => EINVAL,
+        };
+    }
     let dlen = match &o.kind {
         FdKind::File(d) => d.len(),
         FdKind::Proc { len, .. } => *len,
@@ -50225,6 +50826,7 @@ fn ofd_release(oi: usize) {
     // Take the kind out before clearing so endpoint teardown runs
     // after the OFD is already gone; accmode feeds close events.
     let accmode = o.accmode;
+    let nonblock = o.nonblock;
     let kind = core::mem::replace(&mut o.kind, FdKind::Stdin);
     ofds[oi] = None;
     // OFD-namespace locks (F_OFD_*, flock) die with the description —
@@ -50312,6 +50914,12 @@ fn ofd_release(oi: usize) {
                 ms[s] = None;
             }
         }
+    }
+    if let FdKind::DmaBuf { slot, ino, name } = kind {
+        // dma-buf last close drops the userspace-file reference. The
+        // identity (and its object pin) survives only in PRIME/object
+        // cache references; file status is written back for reexport.
+        crate::kms::dmabuf_close(slot, oi, ino, accmode, nonblock, name);
     }
     if let FdKind::Dev(i) = kind {
         // DRM node last close (run-661): drop mastership, release
@@ -51388,8 +51996,8 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
         }
         // mem is always io-ready like a regular file — no blocking
         // state exists (unmapped VAs answer EIO at io time, never
-        // at poll).
-        FdKind::ProcMem(_) => POLLIN | POLLOUT,
+        // at poll). dma-buf poll likewise never blocks.
+        FdKind::ProcMem(_) | FdKind::DmaBuf { .. } => POLLIN | POLLOUT,
         FdKind::Nl(i) => {
             if nl_q(*i).iter().any(|g| g.is_some()) {
                 POLLIN
@@ -79248,6 +79856,14 @@ pub fn sys_ptrace(req: u64, pid: u64, addr: u64, data: u64) -> u64 {
             if read_task_u64(t.pml4, addr).is_none() {
                 return EFAULT_;
             }
+            // generic_ptrace_pokedata uses access_remote_vm with
+            // FOLL_FORCE|FOLL_WRITE. Force is only the private-COW
+            // debugger exception: a read-only shared dma-buf/GEM
+            // object frame must not be patched through this side
+            // door (host oracle: POKETEXT on one is EIO).
+            if (0..8).any(|i| range_force_write_denied(t, addr + i)) {
+                return EIO_;
+            }
             write_task_u64(t.pml4, addr, data);
             0
         }
@@ -82353,6 +82969,19 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                     return EINVAL;
                 }
             }
+            // userfaultfd's lifecycle operations must never monitor
+            // device/object PFN mappings. Rustux deliberately permits
+            // hole registrations because anonymous memory is eagerly
+            // populated (uffd2test unmaps to create a missing fault),
+            // so gem_frames_mmap and the pinned mremap move carry the
+            // complementary check that no object VMA may later appear
+            // inside a registered hole.
+            if t.ranges[..t.nranges]
+                .iter()
+                .any(|&(lo, hi, fl)| fl & RNG_PINNED != 0 && start < hi && lo < end)
+            {
+                return EINVAL;
+            }
             let Some(u) = us.get_mut(i).and_then(|s| s.as_mut()) else {
                 return EBADF;
             };
@@ -82776,6 +83405,13 @@ pub fn uffd_ioctl(t: &mut Task, i: usize, req: u64, arg: u64) -> u64 {
                 if (src < hi && lo < src_end) || (dst < hi && lo < dst_end) {
                     return EINVAL;
                 }
+            }
+            // MOVE is anonymous-memory machinery upstream too: a
+            // GEM/dma-buf source must never have its object frames
+            // detached into holes, and a pinned object destination
+            // must never receive anonymous replacements.
+            if range_pinned(o, src, src_end) || range_pinned(o, dst, dst_end) {
+                return EINVAL;
             }
             let allow_holes = mode & 2 != 0;
             let mut moved = 0u64;

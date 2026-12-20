@@ -12,6 +12,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/uio.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <sched.h>
 
@@ -75,6 +76,20 @@ int main(void) {
     waitpid(pid, &st, 0);
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
           "child confirms write landed");
+    // process_vm_writev is ordinary FOLL_WRITE access, not ptrace's
+    // FOLL_FORCE exception: a read-only private page must EFAULT
+    // even when the target is the caller itself.
+    void *ropage = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(ropage != MAP_FAILED, "read-only process_vm target mapped");
+    if (ropage != MAP_FAILED) {
+        struct iovec rol = { .iov_base = wb, .iov_len = 1 };
+        struct iovec ror = { .iov_base = ropage, .iov_len = 1 };
+        errno = 0;
+        check(syscall(SYS_process_vm_writev, getpid(), &rol, 1, &ror, 1, 0) == -1
+                  && errno == EFAULT,
+              "writev read-only target -> EFAULT");
+        munmap(ropage, 4096);
+    }
 
     // errno ladder.
     errno = 0;

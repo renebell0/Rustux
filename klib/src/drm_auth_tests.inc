@@ -174,3 +174,47 @@ fn file_table_bound() {
     }
     assert!(a.open(true, 99, 1000, false).is_none());
 }
+
+
+#[test]
+fn prime_cache_lifecycle() {
+    let mut a = MasterAuth::new();
+    let f1 = a.open(false, 10, 1000, false).unwrap();
+    let f2 = a.open(false, 11, 1000, false).unwrap();
+    let h1 = a.handle_create(f1, 3).unwrap();
+    let h2 = a.handle_create(f2, 3).unwrap();
+    assert_eq!(h1, 1);
+    assert_eq!(h2, 1);
+    // No association yet; bogus key/object/handle pairings fail closed.
+    assert_eq!(a.prime_lookup_dma(f1, 101), None);
+    assert_eq!(a.prime_lookup_handle(f1, h1), None);
+    assert_eq!(a.prime_add(f1, 0, 3, h1), Err(EINVAL));
+    assert_eq!(a.prime_add(f1, 101, 4, h1), Err(EINVAL));
+    assert_eq!(a.prime_add(f1, 101, 3, 99), Err(EINVAL));
+    assert_eq!(a.prime_add(f1, 101, 3, h1), Ok(()));
+    assert_eq!(a.prime_lookup_dma(f1, 101), Some(h1));
+    assert_eq!(a.prime_lookup_handle(f1, h1), Some(101));
+    // Two dma-buf generations for the same object are distinct keys.
+    let h1b = a.handle_create(f1, 3).unwrap();
+    assert_eq!(a.prime_add(f1, 202, 3, h1b), Ok(()));
+    assert_eq!(a.prime_lookup_dma(f1, 101), Some(h1));
+    assert_eq!(a.prime_lookup_dma(f1, 202), Some(h1b));
+    assert_ne!(h1, h1b);
+    // The cache is per-file even when both files name the object.
+    assert_eq!(a.prime_lookup_dma(f2, 101), None);
+    assert_eq!(a.prime_add(f2, 101, 3, h2), Ok(()));
+    assert_eq!(a.prime_lookup_dma(f2, 101), Some(h2));
+    // Deleting the handle removes its PRIME association before the
+    // number can be reused for an unrelated object; a second generation
+    // association on another handle is unaffected.
+    assert_eq!(a.handle_delete(f1, h1), Ok(3));
+    assert_eq!(a.prime_lookup_dma(f1, 101), None);
+    assert_eq!(a.prime_lookup_handle(f1, h1), None);
+    assert_eq!(a.prime_lookup_dma(f1, 202), Some(h1b));
+    let reuse = a.handle_create(f1, 7).unwrap();
+    assert_eq!(reuse, h1);
+    assert_eq!(a.prime_lookup_handle(f1, reuse), None);
+    // File close drops every association with the file.
+    a.close(f2);
+    assert_eq!(a.prime_lookup_dma(f2, 101), None);
+}
