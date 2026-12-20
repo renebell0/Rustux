@@ -22817,6 +22817,22 @@ static mut TERMIOS: [u8; 36] = TERMIOS_INIT;
 static mut CONSOLE_SID: u64 = 1;
 static mut FG_PGID: u64 = 0;
 
+/// tty_open_proc_set_tty for the single serial/fb console object:
+/// a ctty-less session leader opening it readably adopts an unowned
+/// console unless O_NOCTTY suppressed acquisition.
+fn console_open_ctty_acquire(t: &Task, acc: u64, noctty: bool) {
+    if t.pid == t.sid
+        && acc != 1
+        && !noctty
+        && unsafe { *core::ptr::addr_of!(CONSOLE_SID) } == u64::MAX
+    {
+        unsafe {
+            *core::ptr::addr_of_mut!(CONSOLE_SID) = t.sid;
+            *core::ptr::addr_of_mut!(FG_PGID) = t.pgid;
+        }
+    }
+}
+
 // --- tty input side: scancode -> ldisc -> read() ------------------
 /// Canonical edit buffer (the line being typed) and the completed-
 /// byte queue reads drain. Linux splits these the same way: in
@@ -23752,12 +23768,43 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             0
         }
         0x540e => {
-            // TIOCSCTTY — adopt this tty as the controlling
-            // terminal. We have no per-pty session model yet;
-            // accepting keeps callers (apt's dpkg child) moving —
-            // TIOCGPGRP answers remain console-scoped.
+            // TIOCSCTTY — Linux tiocsctty(): only a session leader
+            // without a ctty may adopt one. The console object is
+            // system-wide here, so CONSOLE_SID is the ownership
+            // record; arg==1 is the CAP_SYS_ADMIN steal (uid 0 is
+            // the capability stand-in), otherwise an already-owned
+            // console is EPERM. Owner re-entry is a successful no-op:
+            // upstream does not re-key the foreground pgrp over a
+            // shell's job-control state.
             if !tty {
                 return ENOTTY_;
+            }
+            // Ptys do not share the console's global session slots;
+            // until they grow per-pair ctty state, keep the legacy
+            // successful no-op there rather than let a pty master or
+            // slave steal the serial/fb console's foreground.
+            if !con_tty && !is_ttys0 {
+                return 0;
+            }
+            let (pid, sid, pgid, uid) = (t.pid, t.sid, t.pgid, t.uid);
+            if pid != sid {
+                return (-1i64) as u64; // EPERM — not a session leader
+            }
+            let cur = unsafe { *core::ptr::addr_of!(CONSOLE_SID) };
+            if cur == sid {
+                return 0;
+            }
+            if cur != u64::MAX && (arg != 1 || uid != 0) {
+                return (-1i64) as u64; // EPERM — another session owns it
+            }
+            // A write-only fd cannot gain ctty privileges unless the
+            // caller is capable; Linux answers EPERM here, not EINVAL.
+            if o.accmode == 1 && uid != 0 {
+                return (-1i64) as u64;
+            }
+            unsafe {
+                *core::ptr::addr_of_mut!(CONSOLE_SID) = sid;
+                *core::ptr::addr_of_mut!(FG_PGID) = pgid;
             }
             0
         }
@@ -46813,13 +46860,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                             // an unowned console on open — Linux's
                             // ctty-acquire path (vhangup's re-arm).
                             1 => {
-                                if t.pid == t.sid
-                                    && unsafe { *core::ptr::addr_of!(CONSOLE_SID) } == u64::MAX
-                                {
-                                    unsafe {
-                                        *core::ptr::addr_of_mut!(CONSOLE_SID) = t.sid;
-                                    }
-                                }
+                                console_open_ctty_acquire(t, acc, flags & O_NOCTTY != 0);
                                 i
                             }
                             // /dev/ptmx — mint a pair; the OFD names
@@ -46839,6 +46880,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                         // permanent line state.
                         4 => match v.rdev & 0xff {
                             64 => {
+                                console_open_ctty_acquire(t, acc, flags & O_NOCTTY != 0);
                                 let u = unsafe {
                                     crate::uart::Uart16550::new(crate::uart::COM1)
                                 };
@@ -74100,7 +74142,7 @@ fn exit_bookkeeping_body(n: usize) {
     let Some(t) = tasks.get_mut(n).and_then(|s| s.as_mut()) else {
         return;
     };
-    let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid) = (
+    let (cpid, cppid, wstatus, is_thread, cpgid, ctgid, cuid, ctracer, crppid, csid) = (
         t.pid,
         t.ppid,
         t.exit_status,
@@ -74110,6 +74152,7 @@ fn exit_bookkeeping_body(n: usize) {
         t.uid,
         t.tracer,
         t.rppid,
+        t.sid,
     );
     let (cpidni, cvpid1) = (t.pidni, t.vpid);
     // If the dead task was mid-walk on some other mm's teardown
@@ -74121,11 +74164,11 @@ fn exit_bookkeeping_body(n: usize) {
     // Forking state — unwind it or the partial copy's frames and
     // construction refs evaporate (the run-558 CI frame leak).
     fork_sweep_dead(cpid);
-    if !tasks
+    let group_dead = !tasks
         .iter()
         .flatten()
-        .any(|s| s.tgid == ctgid && s.state != TaskState::Exited)
-    {
+        .any(|s| s.tgid == ctgid && s.state != TaskState::Exited);
+    if group_dead {
         crate::surgeon::fuzz_cleanup_tgid(ctgid);
     }
     // PID-ns init death (Linux zap_pid_ns_processes): when the
@@ -74200,6 +74243,24 @@ fn exit_bookkeeping_body(n: usize) {
     let cipci = tasks.get(n).and_then(|s| s.as_ref()).map_or(0, |t| t.ipci);
     let _ = tasks;
     sem_undo_all(cpid, cipci);
+    // do_exit -> disassociate_ctty(session_leader): once the owner's
+    // whole thread group is gone the console cannot stay keyed to a
+    // dead session, or the next login/session leader can never adopt
+    // it. The hangup fires before exit_files() closes the ctty fds,
+    // matching upstream's ordering.
+    // Rustux's flat boot suite has no permanent pid-1 init: pid 1 is
+    // only the first initrd test and exits while the shared boot
+    // session continues. Linux never exposes a post-init-exit ctty
+    // state (pid-1 death panics the kernel), so keep the boot console
+    // anchored to sid 1 there; ordinary non-init session leaders still
+    // disassociate exactly like upstream.
+    if group_dead
+        && ctgid != 1
+        && ctgid == csid
+        && csid == unsafe { *core::ptr::addr_of!(CONSOLE_SID) }
+    {
+        console_ctty_hangup(csid);
+    }
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     {
         let t = tasks.get_mut(n).and_then(|s| s.as_mut()).unwrap();
@@ -81542,18 +81603,10 @@ pub fn sys_io_uring_register(fd: u64, opcode: u64, arg: u64, nr_args: u64) -> u6
 /// SIGHUP+SIGCONTs the foreground group and each session leader of the
 /// owning session, then drops ownership — the console sits unowned
 /// until a ctty-less session leader re-acquires it on open.
-pub fn sys_vhangup() -> u64 {
-    const EPERM_: u64 = (-1i64) as u64;
-    let Some(t) = cur_mut() else { return EPERM_ };
-    let (uid, sid) = (t.uid, t.sid);
-    let _ = t;
-    if uid != 0 {
-        return EPERM_;
-    }
-    let csid = unsafe { *core::ptr::addr_of!(CONSOLE_SID) };
-    if sid != csid {
-        return 0;
-    }
+/// Linux do_tty_hangup for the single console object: hang up the
+/// foreground and owning-session leader, then leave the ctty unowned.
+/// Caller must not hold a TASKS borrow — kill_pgrp walks the table.
+fn console_ctty_hangup(csid: u64) {
     let fg = unsafe { *core::ptr::addr_of!(FG_PGID) };
     if fg != 0 {
         kill_pgrp(fg, 1); // SIGHUP
@@ -81579,6 +81632,21 @@ pub fn sys_vhangup() -> u64 {
         *core::ptr::addr_of_mut!(FG_PGID) = 0;
         *core::ptr::addr_of_mut!(CONSOLE_SID) = u64::MAX;
     }
+}
+
+pub fn sys_vhangup() -> u64 {
+    const EPERM_: u64 = (-1i64) as u64;
+    let Some(t) = cur_mut() else { return EPERM_ };
+    let (uid, sid) = (t.uid, t.sid);
+    let _ = t;
+    if uid != 0 {
+        return EPERM_;
+    }
+    let csid = unsafe { *core::ptr::addr_of!(CONSOLE_SID) };
+    if sid != csid {
+        return 0;
+    }
+    console_ctty_hangup(csid);
     0
 }
 

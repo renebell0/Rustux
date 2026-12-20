@@ -278,7 +278,7 @@ static pid_t spawn_session(int selftest, int session)
     // New session with the console as controlling tty, like a
     // getty/login pair would set up.
     setsid();
-    ioctl(0, TIOCSCTTY, 0);
+    ioctl(0, TIOCSCTTY, 1);
     signal(SIGTERM, SIG_DFL);
     signal(SIGINT, SIG_DFL);
     setenv("TERM", "xterm", 1);
