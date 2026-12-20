@@ -8591,6 +8591,12 @@ impl Task {
             self.nth[i] = 0;
             self.nth_fd[i] = 0xff;
         }
+        // run-675: perf rings key writes off the OWNER's pml4 — an
+        // inherited perf fd can outlive this task, and the fatal
+        // sweep paths never ran the exit-time perf_owner_died hook.
+        // Detach centrally here, before the mm can be released;
+        // idempotent against the exit-path copies.
+        perf_owner_died(self.pid);
         // A shared mm (CLONE_VM) outlives its users — only the last
         // one frees the mappings and the pml4 frame itself.
         if mm_release(self.pml4) {
@@ -20678,6 +20684,17 @@ pub fn sys_munmap(addr: u64, len: u64) -> u64 {
     // after the loop is ledger-only state no concurrent operation
     // can observe inconsistently on a private mm (signal teardown
     // can't run mid-syscall; fork/exec are same-task serialized).
+    // run-675: a user can munmap the vvar page — unregister its
+    // frame BEFORE any free or the non-BKL tick publisher keeps
+    // writing {tick, epoch_base} into a reallocated frame. The
+    // unregister strictly precedes the free below, so an in-flight
+    // publish's load->write window closes while the frame is still
+    // owned (same ordering invariant as free_user_mappings).
+    if lo <= VVAR_VA && VVAR_VA < hi {
+        if let Some(phys) = vvar_leaf_phys(t.pml4) {
+            vvar_unregister(phys);
+        }
+    }
     let yield_ok = !mm_is_shared(t.pml4);
     let mut since = 0u32;
     let mut v = lo;
@@ -51511,12 +51528,23 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
             }
         }
         // uring: readable while the completion ring holds cqes.
+        // run-675: the ring lives in the OWNER's mm — an inherited
+        // fd polled after the owner's death would walk the freed
+        // root. Fail closed once the owner/pml4 pair is gone.
         FdKind::Uring(i) => {
             let us = unsafe { &*core::ptr::addr_of!(URINGS) };
             match us.get(*i).and_then(|s| s.as_ref()) {
                 None => POLLNVAL,
                 Some(u) => {
-                    if u.cq_va != 0 && urg_rd32(u, u.cq_va) != urg_rd32(u, u.cq_va + 4) {
+                    let owner_live = {
+                        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                        tasks.iter().flatten().any(|t| {
+                            t.pid == u.owner && t.state != TaskState::Exited && t.pml4 == u.pml4
+                        })
+                    };
+                    if !owner_live {
+                        POLLERR
+                    } else if u.cq_va != 0 && urg_rd32(u, u.cq_va) != urg_rd32(u, u.cq_va + 4) {
                         POLLIN
                     } else {
                         0
@@ -80070,6 +80098,12 @@ fn uring_retry_one(pml4: u64, owner: u64, p: UringPend) -> UringRetry {
     // SAFETY: single-threaded under the BKL; the pointer names a
     // live TASKS slot for the duration of this call.
     let owner_ref = unsafe { &*owner_ptr };
+    // run-675: liveness alone is not enough — pid reuse or an exec
+    // mm swap leaves a live owner whose pml4 is NOT the root this
+    // ring was bound to. Drop rather than walk the stale root.
+    if owner_ref.pml4 != pml4 {
+        return UringRetry::Drop;
+    }
     if p.op != 11 {
         if !(0..MAX_FDS as i32).contains(&p.fd) {
             return UringRetry::Done(-9); // EBADF
@@ -80288,10 +80322,27 @@ fn uring_tick() {
             if p.op != 11 || p.deadline == u64::MAX || now < p.deadline {
                 continue;
             }
+            // run-675: the tick bypassed uring_retry_one's owner
+            // liveness check — an inherited ring (fork shares the
+            // OFD) survives its owner's death, and posting the
+            // expiry walked the freed pml4. Drop dead-owner ops
+            // silently; the pml4 match keeps pid reuse honest.
+            let owner_live = {
+                let (owner, opml4) = match urings()[ui].as_ref() {
+                    Some(u) => (u.owner, u.pml4),
+                    None => continue,
+                };
+                let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+                tasks.iter().flatten().any(|t| {
+                    t.pid == owner && t.state != TaskState::Exited && t.pml4 == opml4
+                })
+            };
             if let Some(u) = urings()[ui].as_mut() {
                 u.pend[slot] = None;
             }
-            uring_post_cqe(ui, p.ud, -62); // -ETIME
+            if owner_live {
+                uring_post_cqe(ui, p.ud, -62); // -ETIME
+            }
         }
     }
     uring_guard_drop();
