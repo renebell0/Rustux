@@ -1,0 +1,10 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/rustuxdev/Rustux/security/advisories/new
+    about: Please report security vulnerabilities privately instead of opening a public issue.
+
+
+
+
+
