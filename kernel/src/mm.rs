@@ -483,6 +483,21 @@ pub fn load_cr3(pml4_phys: u64) {
     }
 }
 
+/// Re-write the current cr3 — a full non-global TLB flush without
+/// changing address spaces. vmap teardown uses this after clearing
+/// band PTEs; the band never carries the G bit.
+pub fn reload_cr3() {
+    let cr3: u64;
+    // SAFETY: reading cr3 is always valid in ring 0.
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nostack, nomem));
+    }
+    // SAFETY: writing back the same root — only effect is the flush.
+    unsafe {
+        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+    }
+}
+
 /// Highest block order, as in Linux mm: orders 0..=MAX_ORDER-1 give blocks
 /// of up to 2^15 pages = 128 MiB — the 96MiB VFILE_MAX pow2 rounding fits.
 pub const MAX_ORDER: usize = 16;

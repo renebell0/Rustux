@@ -120,6 +120,27 @@ static mut BKL_DEPTH: [usize; WORK_SLOTS] = [0; WORK_SLOTS];
 
 /// Restore IF only outside IRQ context — a release inside a handler
 /// must leave IF clear or the next tick could nest mid-handler.
+/// run-676: last vmap generation each cpu flushed against. Compared
+/// at every outermost BKL acquisition — a stale entry means this cpu
+/// may hold translations for torn-down band pages, so it reloads cr3
+/// before touching kernel memory further. Sound because unmap holds
+/// the BKL: no generation change can interleave with a held lock.
+static mut VGEN_SEEN: [u64; WORK_SLOTS] = [0; WORK_SLOTS];
+
+/// Flush this cpu's vmap translations when the band moved since the
+/// last sync. Called only at depth 0->1 transitions.
+#[inline]
+pub(crate) fn vmap_sync() {
+    let c = cpu::cpu_slot();
+    let g = crate::vmap::VGEN.load(Ordering::Acquire);
+    // SAFETY: only cpu c ever touches its own slot.
+    let seen = unsafe { &mut (*core::ptr::addr_of_mut!(VGEN_SEEN))[c] };
+    if *seen != g {
+        crate::mm::reload_cr3();
+        *seen = g;
+    }
+}
+
 fn bkl_maybe_sti() {
     if !crate::surgeon::in_irq() {
         // SAFETY: enabling interrupts at a lock-release boundary.
@@ -151,6 +172,7 @@ pub(crate) fn bkl_lock() {
             .is_ok()
         {
             *d = 1;
+            vmap_sync();
             return;
         }
         // Lost the race — spin interruptible so IPIs/ack-waits
@@ -193,11 +215,15 @@ pub(crate) fn bkl_try_lock() -> bool {
     let c = cpu::cpu_slot();
     // SAFETY: only cpu c ever touches its own slot.
     let d = unsafe { &mut (*core::ptr::addr_of_mut!(BKL_DEPTH))[c] };
+    let fresh = *d == 0;
     if *d > 0 || BKL
         .compare_exchange(BKL_FREE, c, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
         *d += 1;
+        if fresh {
+            vmap_sync();
+        }
         return true;
     }
     false

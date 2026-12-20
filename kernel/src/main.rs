@@ -55,6 +55,7 @@ mod writeback;
 mod nvme;
 mod amlparse;
 mod nvdriver;
+mod vmap;
 mod virtio;
 mod xhci;
 mod virtio_mmio;
@@ -1851,6 +1852,10 @@ extern "C" fn rustux_main_inner() -> ! {
         kprintln!(con, "rustux:   resv {:#010x}..{:#010x}", r.0, r.1);
     }
     kalloc::init(mmap, &resv[..nr]);
+    // run-676: install the vmap band in the slot just past the physmap
+    // span — before any task copies kernel slots, so every cr3 shares
+    // the band's pdpt frame. Ngib is the build-time coverage.
+    vmap::init(256 + ngib.div_ceil(512));
     let free0 = kalloc::free_frames();
     let mut ok;
     let p1 = kalloc::kmalloc(100);

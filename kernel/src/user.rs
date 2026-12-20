@@ -7233,6 +7233,36 @@ fn vfile(i: usize) -> Option<&'static mut VFile> {
 /// than a second VFile leaking the first buffer, and cap is set to
 /// the allocation so later writes grow from a true baseline instead
 /// of reallocating on first touch.
+/// run-676: vfile backing past the cut goes through the vmap band —
+/// order-0 frames behind a contiguous kernel VA, so a large tmpfs/
+/// memfd file can't fail on buddy fragmentation. Below the cut plain
+/// kmalloc stays: tiny files dominate and slab packing matters more.
+/// The free side dispatches on the pointer's band membership, so a
+/// vmap failure falling back to kmalloc stays correct.
+const VFILE_VMAP_CUT: usize = 32 * 1024;
+
+fn vfile_buf_alloc(ncap: usize) -> *mut u8 {
+    if ncap > VFILE_VMAP_CUT {
+        let p = crate::vmap::alloc(ncap.div_ceil(PAGE as usize) as u64);
+        if !p.is_null() {
+            return p;
+        }
+    }
+    kalloc::kmalloc(ncap)
+}
+
+fn vfile_buf_free(p: *mut u8, cap: usize) {
+    if p.is_null() {
+        return;
+    }
+    if crate::vmap::owns(p) {
+        crate::vmap::free(p, cap.div_ceil(PAGE as usize) as u64);
+    } else {
+        // SAFETY: p was kmalloc'd at cap bytes.
+        unsafe { kalloc::kfree(p) };
+    }
+}
+
 pub fn root_copy_up(path: &[u8], data: &[u8], mode: u16) -> bool {
     if data.len() > VFILE_MAX {
         return false;
@@ -7248,7 +7278,7 @@ pub fn root_copy_up(path: &[u8], data: &[u8], mode: u16) -> bool {
         return false;
     };
     let n = data.len();
-    let buf = kalloc::kmalloc(n.max(1));
+    let buf = vfile_buf_alloc(n.max(1));
     if buf.is_null() {
         return false;
     }
@@ -8251,7 +8281,7 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     } else {
         (need + 16).next_power_of_two() - 16
     };
-    let p = kalloc::kmalloc(ncap);
+    let p = vfile_buf_alloc(ncap);
     if p.is_null() {
         crate::log::printk(format_args!(
             "rustux: vfile ENOSPC: kmalloc {ncap} failed (need {need})"
@@ -8263,9 +8293,9 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
         core::ptr::write_bytes(p, 0, ncap);
         if !v.data.is_null() {
             core::ptr::copy_nonoverlapping(v.data, p, v.len);
-            kalloc::kfree(v.data);
         }
     }
+    vfile_buf_free(v.data, v.cap);
     v.data = p;
     v.cap = ncap;
     0
@@ -47330,6 +47360,7 @@ fn vfile_free_if_dead(i: usize) {
         return;
     }
     let data = v.data;
+    let cap = v.cap;
     let live = unsafe { &*core::ptr::addr_of!(OFDS) }
         .iter()
         .flatten()
@@ -47338,9 +47369,10 @@ fn vfile_free_if_dead(i: usize) {
         return;
     }
     if !data.is_null() {
-        // SAFETY: data was kmalloc'd at cap; the slot is cleared
+        // kmalloc'd below the vmap cut, band-backed above — the
+        // helper dispatches on the pointer. The slot is cleared
         // right after so nothing can reach it.
-        unsafe { kalloc::kfree(data) };
+        vfile_buf_free(data, cap);
     }
     // Inode teardown kills the lock namespace (Linux frees
     // file_locks with the inode): POSIX reqs are tgid-owned, so
