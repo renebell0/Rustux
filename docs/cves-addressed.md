@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**977 unique CVEs recorded.**
+**984 unique CVEs recorded.**
 
 ## klib ports
 
@@ -186,6 +186,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-0196 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
 | CVE-2014-0196 | pty open-count accounting hardening — the documented run-138 flake family root-caused and… | fd-table/vfile identity-confusion class (an index into the wrong table row reaching a lifecycle op — the flatten().position() class; CLOSED: both remaining sites converted, commen… |
 | CVE-2014-0196 | run-435 | fixed in-tree — sigio_scan on inotify event-queue pushes (queued + overflow) and fanotify group pushes, pty Dev ends via sigio_pty_ring inside pipe_wake_dir (settled both-directio… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2014-0206 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2014-1895 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2014-2383 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
@@ -289,6 +292,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-4915 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2017-4915 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2017-4915 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
+| CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2017-5426 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
 | CVE-2017-6001 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2017-6001 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
@@ -335,6 +340,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-8897 | per-task fault isolation (user exceptions kill the task) | a CPL3 exception on the task's own kstack (interrupt gate -> IF clear, no nested timer) kills the task with the bare-signo wstatus instead of halting the kernel — maps #BP/#DB->TR… |
 | CVE-2018-8897 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
 | CVE-2018-9383 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
+| CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
@@ -349,11 +356,15 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-3901 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2019-5094 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
 | CVE-2019-5188 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
+| CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-8998 | run-538 | fixed in-tree — PROC_GFILES+iomem emitting upstream %08llx-%08llx : name rows from the retained boot memory map; MapEnt gained a kind byte (RAM/ACPI_TBL/ACPI_NVS/PMEM/RESERVED) cl… |
 | CVE-2019-9579 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2019-9857 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2020-10713 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
 | CVE-2020-10713 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
+| CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2020-25221 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2020-25221 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
 | CVE-2020-25284 | ATA PIO block driver + /dev/sda + live/install ISO: ata.rs polled LBA28 on the PIIX3 prim… |  |
@@ -569,6 +580,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-4091 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-4091 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-42573 | run-98 | root-ns isolation, fork-share, copy-independence all live-proven; frames zero-leak, qemu exit 33 |
+| CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-52138 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… |  |
 | CVE-2023-52504 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
 | CVE-2023-52646 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
@@ -601,6 +614,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2023-53088 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-53133 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-53329 | ports-workqueue | queue-ordering/throttle state machine faithful to master 28a23309c incl. inactive-backlog ordering rule; documented scope: single pool/pwq, no flush colors/unbound/BH/hotplug — co… |
 | CVE-2023-53344 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2023-53344 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
@@ -875,6 +891,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-37747 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
 | CVE-2025-37814 | run-557 | fixed in-tree — per-cpu DISP_STACK seeded dispatch frames (physmap-VA, survives the task-cr3 load), ap_dispatch hint-gated park-loop hook, AP exit detaches to kernel_pml4 + bkl_re… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2025-37882 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2025-37882 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
@@ -1771,7 +1790,13 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98726 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-98726 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
 | CVE-2026-98727 | multi-namespace NVMe rung: identify-ctrl NN now .min(MAXNS=4) clamps a per-ns identify lo… |  |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98752 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… |  |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98788 | futex(202): FUTEX_WAIT/WAKE + real CHILD_CLEARTID (exit zeroes *ctid + futex-wakes = pthr… | all hits are requeue-PI and private-hash-pivot races — structurally absent: no PI/requeue ops (ENOSYS), no hash table to pivot (waiters live as WaitOn::Futex in TASKS), synchronou… |
 | CVE-2026-98788 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |
 | CVE-2026-98788 | run-580 | addressed by construction for future wirings — the grace-period primitive now exists (callbacks fire only after all pre-existing readers exit; queue fixed at 32, -ENOMEM past full… |

@@ -131,8 +131,10 @@ IRQ-driven RX on ISA IRQ4/3 sharing vector 0xf8, divisor and baud
 programmed from termios, `/dev/ttyS0` with `TIOCM*`,
 `TIOCGSERIAL`/`TIOCSSERIAL` and break control, COM2 loopback
 self-test proving the IRQ path at boot) — real process
-groups, sessions and a controlling tty (`/dev/tty`, `tcsetpgrp`,
-SIGTTIN, SIGTTOU with TOSTOP — the whole job-control model), `clone`
+groups, sessions and a controlling tty (`/dev/tty`, `TIOCSCTTY`
+handover with owner-exit drop and re-acquire-on-open, `tcsetpgrp`,
+SIGTTIN, SIGTTOU with TOSTOP, line-discipline Ctrl-C delivery to the
+foreground process group — the whole job-control model), `clone`
 flags up to full pthread-style thread groups (`CLONE_VM|FS|FILES|
 SIGHAND|THREAD`, `SETTLS`, futex wait/wake, `CHILD_CLEARTID`), and real
 `vfork` semantics — a shared-mm child running on the parent's stack
@@ -177,7 +179,7 @@ non-transitional transport). ext2/ext3/ext4 readers feed a real
 xterm-subset console hosts ncurses.
 The suite boots a real static **BusyBox** (x86-64 *and* i386),
 real Debian **dash**, and dynamically linked **GNU bash 5.2** —
-110 tasks, all passing; `make run-bash` boots an
+a 192-task validation suite; `make run-bash` boots an
 interactive `-bash` login shell on the serial console.
 Beyond the suite, `make run-apt` proves real Debian package
 management end to end — `apt-get update`/`apt install` fetch from
@@ -201,7 +203,7 @@ Every rung is also security-reviewed: a scoped audit of the diff plus a
 check of that subsystem's published kernel CVEs — each gets a written
 verdict in [docs/cve-matrix.md](docs/cve-matrix.md) (structurally
 absent, explicitly mitigated, or a documented divergence), gathered
-into a flat ledger of 977 unique CVEs so far.
+into a flat ledger of 984 unique CVEs so far.
 
 **The pace, and what is still missing.** The git log is the honest
 measure of the pace — well over a thousand commits and hundreds of
@@ -377,7 +379,8 @@ GNU bash and native `.exe` tasks in five days:
 | **Dec 20** | **Read-side copy-user lifetime audit closed three stale-root holes (run-675).** Every blocked-task waker already wrote through the sleeper's own page tables — the live bugs were in long-lived objects outliving the mm: munmap could free the vvar frame while the 100 Hz tick kept writing into it, perf rings survived fatal-signal deaths through inherited fds, and io_uring timeout expiry posted into dead owners' rings. All three fixed structurally; `munmaptest` proves the munmap-mid-sleep shape. |
 | **Dec 20** | **Large tmpfs/memfd files no longer die of fragmentation (run-676).** A new vmalloc-style kernel band backs any vfile past 32 KiB with order-0 frames behind a contiguous kernel VA — a 96 MiB file used to need one contiguous order-14 buddy block that fragmented memory could never supply. Exec, mmap and every other consumer see the same contiguous bytes; small files stay slab-packed. `bigvtest` proves byte-exact multi-megabyte integrity with zero frame leaks. |
 | **Dec 20** | **PRIME/dma-buf buffer sharing lands — and the audit closes two real object-capability bugs before commit (run-677).** GEM objects can now cross file boundaries as dma-buf fds: `PRIME_HANDLE_TO_FD` / `PRIME_FD_TO_HANDLE` implement first-export access modes, per-file identity caches, distinct generations, `/proc/self/fd` naming, lseek/poll/fstat/mmap, and independent object lifetime while orphaned dma-buf fds pin storage. The scoped audit reproduced two serious pre-fix holes — a read-only dma-buf could be written through proc-mem, upgraded by mprotect, zeroed by DONTNEED and evicted through swap paths, and a GETFB2-redisclosed handle could inherit a stale writable dma-buf identity on a nominally read-only re-export. The fix persists pinned/no-mwrite object metadata across mmap, mprotect, ptrace/proc-mem/process_vm, madvise, mremap, NT commit/decommit and userfaultfd paths, and drops the GEM object cache at final handle close while preserving independent dma-buf identities. `primetest` passes in-suite; the final QEMU gate is exit 33 with zero frame leaks, and the virtio-gpu differential harness is 665/665 exact. |
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 977 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+| **Dec 20** | **The serial console becomes a real controlling terminal — Ctrl-C now reaches the foreground process (run-678).** `TIOCSCTTY` now follows Linux's ownership rules: only session leaders adopt, cross-session acquisition is refused unless root explicitly steals, write-only opens cannot confer terminal authority, owner exit drops the terminal, and a later ctty-less leader re-acquires it on open. Distro login uses the root steal path correctly, while the compiled `cttytest` proof drives a literal Ctrl-C through the line discipline and shows SIGINT interrupting a worker that never enters a syscall. The scoped audit is clean with zero confirmed findings, the solo proof leaks zero frames, and the full 192-task QEMU gate passes. |
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 984 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 
 ## Acknowledgements
 - **Linus Torvalds** — for the Linux kernel itself
