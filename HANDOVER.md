@@ -16812,6 +16812,10 @@ Restoration note (run-658): this section and its cve-matrix row were lost in a m
 - cve-now analog: CVE-2026-98087 (Linux sched/rt,dl pinned push-candidate starvation loop — same scheduler-liveness class: a pinned task advertised but never runnable). Audit artifacts: security-audit-skill/linux-rust/run-674/.
 =======
 
+## run-676-survey — vfile chunked backing (queued, not started)
+
+VFile.data is one contiguous kmalloc up to VFILE_MAX (96 MiB) — order-N buddy allocation, fragmentation-sensitive exactly like the run-670 64 KiB tcp stages were. Redesign shape: fixed-size chunks (64 KiB) + per-file chunk table, converting the ~42 direct `.data` access sites (grep `\.data` in user.rs). Every consumer must move to chunked addressing: read/write/pread/pwrite paths, truncate/fallocate growth, memfd mmap fault-in (the frame-level mapping paths are the hard part — mmap currently expects contiguous backing?), copy_file_range, sendfile, xattr/seals interplay. No partial slice exists — half-converted is worse than unstarted; wants a fresh session with full context.
+
 ## run-675 — read-side sleeper-memory lifetime audit + three stale-root fixes
 
 Survey verdict: the blocked-task wakers (pipe/stdin/tcp/udp/unix/netlink/tun recv, poll/epoll writeback, wait4, sigwait, eventfd/timerfd, inotify, mqueue, sysv-msg, robust-futex, aio) already write through the SLEEPER's pml4 via translate/write_task_bytes — no raw cross-task VA writes remain — and no wake/copy path contains a yield window, so translate+write is BKL-atomic against process-context unmapping. The class's live residue was NOT in the wakers but in long-lived objects storing mm roots/frames beyond the owner's mm lifetime. Scoped audit (subagent verifier, full waker/mm-mutation inventory) confirmed three:
