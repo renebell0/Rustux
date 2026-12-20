@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**971 unique CVEs recorded.**
+**972 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1265,6 +1265,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-45837 | NT VM reserve/commit split: MEM_RESERVE RNG_RES ledger entries (VA held, placeholder prot… |  |
 | CVE-2026-45850 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-45850 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
+| CVE-2026-45853 | run-676 | free-side mismatch closed by construction: dispatch on band pointer range, never caller metadata; alloc-side rollback verified; TLB stale-translation reuse closed by generation-sy… |
 | CVE-2026-45866 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
 | CVE-2026-45899 | run-595 | fixed in-tree — read_node enforces entries <= eh_max <= cap + depth <= 5 + non-empty interior nodes (CVE-2022-48631); CVE-2026-31449 class was a REAL bug found by the host-side mo… |
 | CVE-2026-45899 | run-595 | fixed in-tree — read_node enforces entries <= eh_max <= cap + depth <= 5 + non-empty interior nodes (CVE-2022-48631); CVE-2026-31449 class was a REAL bug found by the host-side mo… |
