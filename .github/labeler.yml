@@ -25,7 +25,7 @@
 "area: boot":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/main.rs", "kernel/src/cpu.rs", "kernel/src/apic.rs", "kernel/src/acpi.rs", "kernel/src/boot.rs", "boot/**"]
-  - head-branch: [".*boot.*", ".*acpi.*", ".*smp.*", ".*apic.*"]
+  - head-branch: [".*boot.*", ".*acpi.*", ".*smp.*", ".*apic.*", ".*mkinitrd.*", ".*live-iso.*"]
 
 "area: mm":
   - changed-files:
@@ -35,7 +35,7 @@
 "area: sched":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/sched.rs", "kernel/src/task.rs", "kernel/src/futex.rs", "kernel/src/cgroup.rs"]
-  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*"]
+  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*", ".*load-metric.*"]
 
 "area: fs":
   - changed-files:
@@ -65,7 +65,7 @@
 "area: syscall":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/syscall.rs", "kernel/src/user.rs", "kernel/src/elf.rs"]
-  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*"]
+  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*", ".*robust-list.*", ".*ltp.*"]
 
 "area: security":
   - head-branch: [".*capabilit.*", ".*security.*", ".*seccomp.*", ".*landlock.*"]
@@ -103,3 +103,6 @@
 "area: build":
   - changed-files:
       - any-glob-to-any-file: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
+
+"area: core":
+  - head-branch: [".*rcu.*", ".*surgeon.*", ".*vsprintf.*", ".*printk.*"]
