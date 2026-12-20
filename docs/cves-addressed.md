@@ -780,6 +780,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-49889 | run-595 | fixed in-tree — read_node enforces entries <= eh_max <= cap + depth <= 5 + non-empty interior nodes (CVE-2022-48631); CVE-2026-31449 class was a REAL bug found by the host-side mo… |
 | CVE-2024-49992 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2024-49992 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2024-49992 | run-661 | fixed in-tree — per-file object_idr model (foreign DESTROY_DUMB/GEM_CLOSE -EINVAL, MAP_DUMB/ADDFB2 -ENOENT), mmap needs a held handle (-EACCES), drm_ioctl_permit flag table on eve… |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2024-50066 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
@@ -1356,6 +1359,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53322 | nvdriver-m2-bar0 | implemented in-tree — type-00 BAR32 sizing with quiet command verification, fail-closed BAR/command restoration, power-of-two/natural-alignment/checked-end validation, full-apertu… |
 | CVE-2026-53347 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-53347 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
 | CVE-2026-53352 | run-369 |  |
 | CVE-2026-53352 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-53402 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |

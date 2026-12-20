@@ -3330,3 +3330,201 @@ pub fn snd_rx_wait(prev: u16) -> bool {
     }
     true
 }
+
+// -------------------------------------------------------------------
+// virtio-gpu (run-648): modern transport (1af4:1050), controlq 0 +
+// cursorq 1. Probe negotiates no device features (2D only: no
+// virgl/blob/edid), reads GET_DISPLAY_INFO, and runs a boot
+// selftest resource (create 2D + attach backing + transfer +
+// set_scanout + flush + unref) so the datapath is proven even
+// before userspace GEM scanout. GEM dumb scanout reuses the same
+// command path via gpu_resource_create/gpu_scanout_flush.
+// -------------------------------------------------------------------
+
+const DEV_GPU: u16 = 0x1050;
+static mut GPU_CTRL: Option<Vq> = None;
+static mut GPU_CURSOR: Option<Vq> = None;
+static mut GPU_PAGE: u64 = 0;
+static mut GPU_W: u32 = 0;
+static mut GPU_H: u32 = 0;
+static mut GPU_NEXT_RESID: u32 = 1;
+
+/// One synchronous control command: request at page+0 (len bytes,
+/// already encoded by caller into the staging slice), response at
+/// page+2048 (resp_len). Returns the response type word.
+fn gpu_cmd(req_len: usize, resp_len: usize) -> Option<u32> {
+    let q = unsafe { (*core::ptr::addr_of_mut!(GPU_CTRL)).as_mut() }?;
+    let pa = unsafe { *core::ptr::addr_of!(GPU_PAGE) };
+    if pa == 0 || req_len > 2048 || resp_len > 2048 {
+        return None;
+    }
+    q.put_desc(0, pa, req_len as u32, DESC_NEXT, 1);
+    q.put_desc(1, pa + 2048, resp_len as u32, DESC_WRITE, 0);
+    if !q.poll_once(0) {
+        return None;
+    }
+    let va = mm::pmap(pa + 2048);
+    // SAFETY: response region the device just wrote.
+    let buf = unsafe { core::slice::from_raw_parts(va as *const u8, resp_len) };
+    klib::drm_gem::vgpu_resp_type(buf)
+}
+
+fn gpu_stage() -> &'static mut [u8] {
+    let pa = unsafe { *core::ptr::addr_of!(GPU_PAGE) };
+    // SAFETY: our staging page, single-threaded ioctl/init context.
+    unsafe { core::slice::from_raw_parts_mut(mm::pmap(pa) as *mut u8, 2048) }
+}
+
+pub fn gpu_present() -> bool {
+    unsafe { (*core::ptr::addr_of!(GPU_CTRL)).is_some() }
+}
+
+/// Create a 2D host resource over guest backing `phys..phys+size`
+/// (one mem entry; GEM backing is contiguous). Returns resid or 0.
+pub fn gpu_resource_create(fmt: u32, w: u32, h: u32, phys: u64, size: u32) -> u32 {
+    if !gpu_present() || w == 0 || h == 0 || size == 0 {
+        return 0;
+    }
+    let resid = unsafe {
+        let r = *core::ptr::addr_of!(GPU_NEXT_RESID);
+        *core::ptr::addr_of_mut!(GPU_NEXT_RESID) = r + 1;
+        r
+    };
+    let n = klib::drm_gem::vgpu_encode(
+        klib::drm_gem::VGPU_CMD_RESOURCE_CREATE_2D, resid, fmt, w, h, gpu_stage(),
+    );
+    let Some(n) = n else { return 0 };
+    if gpu_cmd(n, 24) != Some(klib::drm_gem::VGPU_RESP_OK_NODATA) {
+        return 0;
+    }
+    // ATTACH_BACKING: header 32B + one mem_entry 16B.
+    let stage = gpu_stage();
+    let Some(n) = klib::drm_gem::vgpu_encode(
+        klib::drm_gem::VGPU_CMD_RESOURCE_ATTACH_BACKING, resid, 1, 0, 0, stage,
+    ) else {
+        return 0;
+    };
+    if klib::drm_gem::vgpu_mem_entry(phys, size, &mut stage[n..]).is_none() {
+        return 0;
+    }
+    if gpu_cmd(n + 16, 24) != Some(klib::drm_gem::VGPU_RESP_OK_NODATA) {
+        gpu_resource_destroy(resid);
+        return 0;
+    }
+    resid
+}
+
+/// transfer_to_host + set_scanout(0) + flush for a live resource.
+pub fn gpu_scanout_flush(resid: u32, w: u32, h: u32) -> bool {
+    if !gpu_present() || resid == 0 {
+        return false;
+    }
+    for (cmd, a, b, c) in [
+        (klib::drm_gem::VGPU_CMD_TRANSFER_TO_HOST_2D, resid, w, h),
+        (klib::drm_gem::VGPU_CMD_SET_SCANOUT, 0, resid, w),
+        (klib::drm_gem::VGPU_CMD_RESOURCE_FLUSH, resid, w, h),
+    ] {
+        let d = if cmd == klib::drm_gem::VGPU_CMD_SET_SCANOUT { h } else { 0 };
+        let Some(n) = klib::drm_gem::vgpu_encode(cmd, a, b, c, d, gpu_stage()) else {
+            return false;
+        };
+        if gpu_cmd(n, 24) != Some(klib::drm_gem::VGPU_RESP_OK_NODATA) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn gpu_resource_destroy(resid: u32) {
+    if !gpu_present() || resid == 0 {
+        return;
+    }
+    if let Some(n) = klib::drm_gem::vgpu_encode(
+        klib::drm_gem::VGPU_CMD_RESOURCE_DETACH_BACKING, resid, 0, 0, 0, gpu_stage(),
+    ) {
+        let _ = gpu_cmd(n, 24);
+    }
+    if let Some(n) = klib::drm_gem::vgpu_encode(
+        klib::drm_gem::VGPU_CMD_RESOURCE_UNREF, resid, 0, 0, 0, gpu_stage(),
+    ) {
+        let _ = gpu_cmd(n, 24);
+    }
+}
+
+/// Probe virtio-gpu: modern caps, both queues before DRIVER_OK,
+/// GET_DISPLAY_INFO, boot selftest resource round-trip.
+pub fn gpu_probe() -> bool {
+    let Some((bus, dev, f)) = pci::find(VENDOR, DEV_GPU) else {
+        return false;
+    };
+    pci::command_or(bus, dev, f, pci::CMD_MEM_SPACE | pci::CMD_BUS_MASTER);
+    let Some(vc) = virtio_caps(bus, dev, f) else {
+        crate::log::printk(format_args!("rustux: virtio: gpu lacks a full cap set — skipped"));
+        return false;
+    };
+    if handshake_modern_feat(vc.common, 0).is_none() {
+        return false;
+    }
+    if cr16(vc.common + C_NQ) < 2 {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    }
+    let (Some(ctrl), Some(cursor)) = (
+        Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 0),
+        Vq::setup_modern(vc.common, vc.notify, vc.notify_mult, vc.isr, 1),
+    ) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    let Some(page) = kalloc::alloc_frames(0) else {
+        cw8(vc.common + C_STATUS, cr8(vc.common + C_STATUS) | S_FAIL);
+        return false;
+    };
+    cw8(vc.common + C_STATUS, S_ACK | S_DRV | S_FEATOK | S_DRVOK);
+    unsafe {
+        *core::ptr::addr_of_mut!(GPU_CTRL) = Some(ctrl);
+        *core::ptr::addr_of_mut!(GPU_CURSOR) = Some(cursor);
+        *core::ptr::addr_of_mut!(GPU_PAGE) = page;
+    }
+    // GET_DISPLAY_INFO (resp 408B fits the +2048 window).
+    let Some(n) = klib::drm_gem::vgpu_encode(
+        klib::drm_gem::VGPU_CMD_GET_DISPLAY_INFO, 0, 0, 0, 0, gpu_stage(),
+    ) else {
+        return false;
+    };
+    if gpu_cmd(n, klib::drm_gem::VGPU_DISPLAY_INFO_LEN)
+        != Some(klib::drm_gem::VGPU_RESP_OK_DISPLAY_INFO)
+    {
+        crate::log::printk(format_args!("rustux: virtio: gpu display-info refused"));
+        return false;
+    }
+    let resp = unsafe {
+        core::slice::from_raw_parts(
+            mm::pmap(page + 2048) as *const u8,
+            klib::drm_gem::VGPU_DISPLAY_INFO_LEN,
+        )
+    };
+    let Some((w, h, enabled)) = klib::drm_gem::vgpu_parse_display_info(resp) else {
+        return false;
+    };
+    unsafe {
+        *core::ptr::addr_of_mut!(GPU_W) = w;
+        *core::ptr::addr_of_mut!(GPU_H) = h;
+    }
+    // Selftest: 64x64 resource over a scratch page, full scanout
+    // round-trip, then destroy — proves create/attach/transfer/
+    // set_scanout/flush/detach/unref against the real device.
+    let mut ok = false;
+    if let Some(scratch) = kalloc::alloc_frames(2) {
+        let resid = gpu_resource_create(klib::drm_gem::VGPU_FMT_B8G8R8X8, 64, 64, scratch, 64 * 64 * 4);
+        if resid != 0 {
+            ok = gpu_scanout_flush(resid, 64, 64);
+            gpu_resource_destroy(resid);
+        }
+        kalloc::free_frames_order(scratch, 2);
+    }
+    crate::log::printk(format_args!(
+        "rustux: virtio: gpu scanout0 {w}x{h} enabled={enabled} selftest {ok}"
+    ));
+    ok
+}

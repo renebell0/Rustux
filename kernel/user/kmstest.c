@@ -1,6 +1,6 @@
 // kmstest — DRM/KMS modesetting ABI proof for /dev/dri/card0 (rung 31):
 // version/caps, resources, connector/encoder/crtc, addfb/getfb/rmfb,
-// setcrtc accept/reject ladder, no-GEM EOPNOTSUPP, ENOTTY on fb0.
+// setcrtc accept/reject ladder, GEM dumb smoke, ENOTTY on fb0.
 // Uses the real UAPI headers (<drm/drm.h>, <drm/drm_mode.h>) so the
 // ioctl numbers and struct layouts are checked against the system
 // headers, not local copies. check() convention; exit = failures.
@@ -43,6 +43,25 @@ static int get_fb0_xy(int *w, int *h) {
     return 0;
 }
 
+
+// The boot suite spawns every test ELF concurrently, but card0 has
+// one DRM master: serialize the card0 tests (kmstest/vgputest, any
+// instance) on mastership itself — SET_MASTER answers -EBUSY while
+// another file is master (drm_setmaster_ioctl), so retry until it
+// lands; closing the fd at the end hands mastership to the waiter.
+// (Lockfiles did not exclude here: neither an O_EXCL pid-steal file
+// nor a blocking flock kept the two tests apart in gate makeruns.)
+static int drm_acquire_master(int fd) {
+    for (int i = 0; i < 30000; i++) {
+        if (ioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0)
+            return 0;
+        if (errno != EBUSY)
+            return -1;
+        usleep(10000);
+    }
+    return -1;
+}
+
 int main(void) {
     int w = 0, h = 0;
     check(get_fb0_xy(&w, &h) == 0 && w > 0 && h > 0, "fb0 geometry readable");
@@ -51,6 +70,7 @@ int main(void) {
     int fd = open("/dev/dri/card0", O_RDWR);
     check(fd >= 0, "open /dev/dri/card0");
     if (fd < 0) return 1;
+    check(drm_acquire_master(fd) == 0, "acquire DRM master");
 
     // ---- DRM_IOCTL_VERSION -----------------------------------------
     struct drm_version ver;
@@ -67,8 +87,8 @@ int main(void) {
     // ---- DRM_IOCTL_GET_CAP ------------------------------------------
     struct drm_get_cap cap;
     cap.capability = DRM_CAP_DUMB_BUFFER; cap.value = 99;
-    check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 0,
-          "GET_CAP DUMB_BUFFER 0");
+    check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 1,
+          "GET_CAP DUMB_BUFFER 1");
     cap.capability = DRM_CAP_DUMB_PREFERRED_DEPTH; cap.value = 0;
     check(ioctl(fd, DRM_IOCTL_GET_CAP, &cap) == 0 && cap.value == 32,
           "GET_CAP DUMB_PREFERRED_DEPTH 32");
@@ -182,8 +202,8 @@ int main(void) {
     memset(&fb, 0, sizeof fb);
     fb.fb_id = 99;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == EINVAL,
-          "GETFB id 99 EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == ENOENT,
+          "GETFB id 99 ENOENT");
 
     struct drm_mode_fb_cmd add;
     memset(&add, 0, sizeof add);
@@ -280,8 +300,8 @@ int main(void) {
     // ---- RMFB ladder ---------------------------------------------------
     unsigned rmid = 99;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == EINVAL,
-          "RMFB 99 EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == ENOENT,
+          "RMFB 99 ENOENT");
     rmid = 1;
     errno = 0;
     check(ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmid) == -1 && errno == EBUSY,
@@ -302,8 +322,8 @@ int main(void) {
     memset(&fb, 0, sizeof fb);
     fb.fb_id = 1;
     errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == EINVAL,
-          "GETFB retired fb EINVAL");
+    check(ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb) == -1 && errno == ENOENT,
+          "GETFB retired fb ENOENT");
     memset(&set, 0, sizeof set);
     set.crtc_id = 1; set.fb_id = 1;
     set.set_connectors_ptr = (unsigned long)sc;
@@ -325,23 +345,18 @@ int main(void) {
     check(ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set) == 0,
           "SETCRTC re-enable ok");
 
-    // ---- No-GEM ops ------------------------------------------------------
+    // ---- GEM dumb (run-648; full matrix in vgputest) -------------------
     struct drm_mode_create_dumb dumb;
     memset(&dumb, 0, sizeof dumb);
     dumb.width = 64; dumb.height = 64; dumb.bpp = 32;
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) == -1 &&
-          errno == EOPNOTSUPP, "CREATE_DUMB EOPNOTSUPP");
-    struct drm_mode_fb_cmd2 fb2;
-    memset(&fb2, 0, sizeof fb2);
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb2) == -1 &&
-          errno == EOPNOTSUPP, "ADDFB2 EOPNOTSUPP");
-    struct drm_mode_map_dumb map;
-    memset(&map, 0, sizeof map);
-    errno = 0;
-    check(ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map) == -1 &&
-          errno == EOPNOTSUPP, "MAP_DUMB EOPNOTSUPP");
+    check(ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) == 0 &&
+          dumb.handle != 0 && dumb.pitch == 256 && dumb.size == 16384,
+          "CREATE_DUMB 64x64 ok");
+    struct drm_mode_destroy_dumb destroy;
+    memset(&destroy, 0, sizeof destroy);
+    destroy.handle = dumb.handle;
+    check(ioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy) == 0,
+          "DESTROY_DUMB ok");
 
     // ---- DRM ioctl on the wrong device ----------------------------------
     int fbfd = open("/dev/fb0", O_RDWR);
