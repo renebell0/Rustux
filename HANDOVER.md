@@ -2,7 +2,7 @@
 
 **Goal:** rebuild the Linux kernel in Rust as a drop-in replacement — not Rust-in-Linux support. Strategy: port `lib/` and subsystem units one at a time with differential verification (`rust-anything` record → diff → gate), adopt verified ports into `klib`, prove each under QEMU boot, audit, commit. Long tail leads to mm/sched/fs/net/drivers parity.
 
-**Last commit:** `f146addf` feat: run-678 console controlling-terminal handover. The per-rung sections below are the record; the CURRENT snapshot is the first one.
+**Last commit:** `7f1ab6fa` fix: run-678 CI boot media and suite shell membership. The per-rung sections below are the record; the CURRENT snapshot is the first one.
 
 **Naming:** the project/repo brand is Rustux; on-disk directory names may still be `linux-rust` (Windows checkout `C:\Users\Davy\Documents\GitHub\linux-rust`, audit artifact dir `security-audit-skill/linux-rust` — rename at leisure; git does not care). The kernel's eventual runtime identity (`uname` etc.) is a separate Linux-compatibility decision, independent of the project name.
 
@@ -25,11 +25,11 @@ VM toolchain: gcc 13.3, clang 18.1, QEMU 8.2.2+OVMF, mtools, cargo 1.100 (`~/.ca
 
 Gate bar: `rust-anything diff` 100% case match + `rust-anything gate` all checks. Then serial adoption: generator/extractor script → `klib/src/<mod>.rs` + `<mod>_tests.inc` → register in `klib/src/lib.rs` → boot proof in `kernel/src/main.rs` → `cargo test -p klib` + `make run` → scoped security-audit run → commit.
 
-## Port status — CURRENT (as of f146addf, 2026-12-20, run-678 era)
+## Port status — CURRENT (as of 7f1ab6fa, 2026-12-20, run-678 CI-repair era)
 
 This is the live snapshot; the dated blocks below are history.
 
-**Suite:** 192 tasks in the validation gate (`make run` exit 33 PASS, frames zero-leak); 122 root records in the initrd (lstest floor 122). Compiled-proof C tests are the regression spine — every hardening rung ships one.
+**Suite:** 191 tasks in the validation gate (`make run` exit 33 PASS, frames zero-leak); 121 root records in the initrd (lstest floor 121). Compiled-proof C tests are the regression spine — every hardening rung ships one.
 
 **CVE ledger:** 984 unique CVEs (`docs/cves-addressed.md`, regenerate with `python3 tools/cve-ledger.py` — the README narrative count must be bumped by hand when it changes).
 
@@ -49,6 +49,7 @@ This is the live snapshot; the dated blocks below are history.
 - Docs debris: literal `>>>>>>> prwork-*` lines in HANDOVER.md/cve-matrix.md/README.md — PRE-EXISTING maintainer web-merge artifacts, documented across multiple rungs as deliberately untouched (they are inert noise, not content errors).
 - dltest `DL donor boosts PI owner over OTHER` flake family — timing-sensitive, watch it.
 - suite-load validation flakes observed again during run-678, pre-existing and outside the ctty path: intermittent shmtest exit(3) plus one SysV shm frame leak (same owner site as run-677 final5), and rare equal-RR/rttest silence under heavy BKL/scheduler contention. They need their own scheduler/mm rung if they recur; do not attribute them to console ownership.
+- surgeon cross-site fuzz restore-path dependency — once sole-tenant quiescence is actually reached, site 0 can be in syscall/restore-critical text; NOP-ing it can make the later `/dev/surgeon` restore write impossible, so patch-mode checks cascade. This is a pre-existing test-harness/design residual (the same moving surgeontest-fuzz family already documented in run-565/593/628/636 and present in the pre-diff run-678 validation), now exposed rather than caused by removing the never-exiting suite login shell. It needs a dedicated surgeon-harness rung.
 
 **Environment:** this Ubuntu host IS the build+test machine (formerly "VM-3") — `make run` here is the native verification, no remote fetch. QEMU PASS = exit 33. Beware the documented batching hazard: `cd X && longjob &` backgrounds the whole chain — use absolute paths.
 
@@ -16913,3 +16914,12 @@ Compiled proof: munmaptest — pipe reader parks on an empty pipe, CLONE_VM sibl
 - Full-suite per-task inspection: the final boot still carries the documented moving base/load failures outside this surface (scheduler/runq/balancer, container/namespace, pkttest/pftest, fxtest, mnttest, dash/bash/busybox/dpkg pieces, pgtest, surgeontest fuzz); they vary between boots and match the families already declared above. One earlier attempt hit the pre-existing intermittent shmtest exit(3) plus one SysV frame leak, bit-identical to the run-677 final5 flake at the same shmget allocation site; another entered the already documented equal-RR/rttest scheduler-contention silence. The final clean boot had shmtest exit(0), rttest 0 failures, and exact zero-leak accounting. No cttytest/ttoutest/vhtest hidden exit(1).
 - Audit: /home/zorin/security-audit-skill/linux-rust/run-678/ quick scoped run completed; findings.json validator PASS with 0 findings, coverage-ledger validator PASS with 2 covered units, final coverage critic clean before and after the pid-1 anchor re-review, no confirmed or needs-validation security finding in scope. cve-now sweep dispositions recorded for CVE-2014-0196, CVE-2026-98752, CVE-2026-98773, CVE-2023-53176, CVE-2025-37814, CVE-2023-46277, CVE-2020-13753, CVE-2019-7303, CVE-2017-5226, and CVE-2019-10063; no published TIOCSCTTY/disassociate_ctty ownership CVE match, so upstream tty_jobctrl.c remained the oracle.
 - Residual semantic notes (not security findings): /dev/console auto-acquire intentionally diverges from upstream's noctty special case because Rustux has only one real console object; pty TIOCSCTTY is still a success no-op pending per-pair ctty state; CONSOLE_SID/FG_PGID are separate stores with a transient IRQ-visibility window; owner-exit signaling reuses the pre-existing Rustux vhangup approximation rather than exact upstream exit_session signaling; destructive cttytest gating on getpid()==1 is deterministic for the current solo image but should become an explicit argv/image marker if the boot spawner changes.
+
+## run-678-ci — boot-media capacity and suite-login shell repair
+
+- Gap found after the run-678 push: GitHub Actions QEMU boot never started because a clean rebuild made the kernel plus uncompressed initrd exactly exceed the 192 MiB generated ESP (`mcopy` disk-full). Separately, the conflict-marker repair history had reintroduced the root `-bash` initrd member removed by run-643; because flat archive members are spawnable, the noninteractive suite gained a job-control Stopped login shell that never exited and also prevented surgeon sole-tenant quiescence.
+- Fix: generated suite ESP is 224 MiB; the suite initrd drops exactly one pair `(kernel/user/bash, -bash)` while retaining payload `bin/bash` for bashtest's explicit exec; the interactive `INITRD_BASH`/`run-bash` profile is unchanged; lstest floor 122 -> 121 for exactly that one removed flat member.
+- Verification: mechanical HEAD-vs-working mkinitrd comparison 234 -> 233 pairs with exactly that pair removed and ordering preserved; final cpio has `bin/bash` once and root `-bash` zero times; `tools/check-mkinitrd.py` rc=0 and its five unit tests pass. Two local `make run` boots PASS (qemu exit 33), 191 tasks, frames 169260 -> 169260 zero leak, cttytest exit(0), no Stopped `-bash`.
+- Residual per-task inspection: both no-bash boots now reach surgeon fuzz scan; site 0 can mutate restore/syscall-critical text, causing restore/patch-mode cascades (`surgeontest exit(3)`/`exit(4)`). This is not a packaging-diff regression — no kernel executable code changed and the pre-diff run-678 final validation already carried the same documented surgeontest-fuzz failure family. Treat it as the queued surgeon-harness redesign residual above, not as evidence against the CI media fix.
+- Audit: `/home/zorin/security-audit-skill/linux-rust/run-678/ci-fix-audit/` quick scoped run complete; hunter 0 candidates, independent final critic CLEAN, findings validator PASS (0 findings), coverage-ledger validator PASS (2 units incl. explicit out-of-scope remainder), cve-now sweep recorded for archive-traversal/boot-image/login-terminal classes with all representative hits not applicable. No confirmed or needs-validation security finding in scope.
+
