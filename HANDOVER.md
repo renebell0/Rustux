@@ -2,7 +2,7 @@
 
 **Goal:** rebuild the Linux kernel in Rust as a drop-in replacement — not Rust-in-Linux support. Strategy: port `lib/` and subsystem units one at a time with differential verification (`rust-anything` record → diff → gate), adopt verified ports into `klib`, prove each under QEMU boot, audit, commit. Long tail leads to mm/sched/fs/net/drivers parity.
 
-**Last commit:** `b88bf9df` docs: run-676 — vmap band (order-0-backed contiguous kernel VA for large vfiles). The per-rung sections below are the record; the CURRENT snapshot is the first one.
+**Last commit:** `9c12fff5` docs: run-677 PRIME dma-buf handover, CVE ledger, and milestone. The per-rung sections below are the record; the CURRENT snapshot is the first one.
 
 **Naming:** the project/repo brand is Rustux; on-disk directory names may still be `linux-rust` (Windows checkout `C:\Users\Davy\Documents\GitHub\linux-rust`, audit artifact dir `security-audit-skill/linux-rust` — rename at leisure; git does not care). The kernel's eventual runtime identity (`uname` etc.) is a separate Linux-compatibility decision, independent of the project name.
 
@@ -25,15 +25,16 @@ VM toolchain: gcc 13.3, clang 18.1, QEMU 8.2.2+OVMF, mtools, cargo 1.100 (`~/.ca
 
 Gate bar: `rust-anything diff` 100% case match + `rust-anything gate` all checks. Then serial adoption: generator/extractor script → `klib/src/<mod>.rs` + `<mod>_tests.inc` → register in `klib/src/lib.rs` → boot proof in `kernel/src/main.rs` → `cargo test -p klib` + `make run` → scoped security-audit run → commit.
 
-## Port status — CURRENT (as of b88bf9df, 2026-12-20, run-676 era)
+## Port status — CURRENT (as of 9c12fff5, 2026-12-20, run-677 era)
 
 This is the live snapshot; the dated blocks below are history.
 
-**Suite:** 189 tasks in the validation gate (`make run` exit 33 PASS, frames zero-leak, ~272s TCG); 119 root records in the initrd (lstest floor 119). Compiled-proof C tests are the regression spine — every hardening rung ships one.
+**Suite:** 191 tasks in the validation gate (`make run` exit 33 PASS, frames zero-leak); 121 root records in the initrd (lstest floor 121). Compiled-proof C tests are the regression spine — every hardening rung ships one.
 
-**CVE ledger:** 972 unique CVEs (`docs/cves-addressed.md`, regenerate with `python3 tools/cve-ledger.py` — the README narrative count must be bumped by hand when it changes).
+**CVE ledger:** 977 unique CVEs (`docs/cves-addressed.md`, regenerate with `python3 tools/cve-ledger.py` — the README narrative count must be bumped by hand when it changes).
 
 **Just landed (this session, all gated/audited/pushed):**
+- run-677 — PRIME/dma-buf handle/fd sharing plus GEM object-memory hardening: cross-file dma-buf identities with fixed first-export accmodes, per-file PRIME caches, GETFB2 generation separation, dma-buf fd operations/mmap, and pinned/no-mwrite object metadata enforced through proc-mem, ptrace, process_vm, madvise, mremap, NT and userfaultfd paths. Two audit-confirmed pre-fix boundary violations were reproduced, fixed, independently verified, and regression-proven; primetest is in-suite.
 - run-675 — read-side copy-user lifetime audit: the blocked-task wakers were already correct (all writes through the sleeper's own pml4, no yield window mid-copy); the live bugs were three stale-mm-root holes in long-lived objects — vvar frame reusable by munmap (non-BKL tick writer), perf rings surviving fatal-signal deaths via inherited fds, io_uring timeout expiry posting into dead owners' rings. All fixed structurally; munmaptest compiled proof in-suite.
 - run-676 — vmap band: vmalloc-style contiguous kernel VA backed by order-0 frames for vfiles past 32 KiB; kills the order-N buddy fragmentation class for big tmpfs/memfd files (96 MiB was order-14). TLB discipline = generation counter + cr3 resync at outermost BKL acquire, no IPI shootdowns. bigvtest compiled proof in-suite.
 - Earlier in the campaign: run-670/671/672/673 (send-side syscall-boundary staging: tcp/tcp6/pipe+pty/unix), run-674 (the multi-session suite-wedge root cause — HELD_PREV scheduler pin starvation — fixed), PR #93 integrated (live SCHED_FIFO/RR + RT bandwidth throttling, externally contributed).
