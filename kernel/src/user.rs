@@ -4332,11 +4332,15 @@ pub struct Task {
     /// task, re-homed task) are dropped lazily at pop time, and
     /// reconcile re-adds any Runnable task that lost its entry.
     on_runq: bool,
-    /// SCHED_DEADLINE state (run-599): the policy this task runs
-    /// under — 0 OTHER, 3 BATCH, 5 IDLE, 6 DEADLINE (FIFO/RR are
-    /// rejected at the syscall: the scheduler has no RT classes).
-    /// sched_flags holds the accepted sched_attr flags (only
-    /// RESET_ON_FORK/RECLAIM/DL_OVERRUN for DL tasks, 0 otherwise).
+    /// Scheduling class state: sched_policy is 0 OTHER, 1 FIFO,
+    /// 2 RR, 3 BATCH, 5 IDLE, 6 DEADLINE. sched_priority is the
+    /// RT static priority (1..=99 for FIFO/RR, 0 otherwise,
+    /// run-654); rt_slice is the RR timeslice left in ticks
+    /// (FIFO never decrements it); rt_seq is the RT enqueue
+    /// sequence (0 = unstamped, stamped lazily at pick so wake
+    /// order among equal priorities is FIFO order).
+    /// sched_flags holds the accepted sched_attr flags
+    /// (RESET_ON_FORK for any class; RECLAIM/DL_OVERRUN DL-only).
     /// dl_runtime/dl_deadline/dl_period are the admitted static
     /// parameters (period 0 stored as dl_deadline, the implicit
     /// case); dl_bw is the admitted bandwidth in 2^20 units and the
@@ -4354,6 +4358,10 @@ pub struct Task {
     /// so the CBS wakeup rules run once when it is Runnable again
     /// (the ~70 wake sites set state directly; service is lazy).
     sched_policy: u32,
+    sched_priority: i32,
+    rt_slice: u32,
+    rt_seq: u64,
+    rt_last_tick: u64,
     sched_flags: u64,
     dl_runtime: u64,
     dl_deadline: u64,
@@ -9193,6 +9201,11 @@ fn runq_pop_valid(cpu: usize) -> Option<usize> {
                     && t.home_cpu as usize == cpu
                     && t.cpu_mask & (1u64 << cpu) != 0
                     && !pick_held(n)
+                    // A throttled RT task in the normal ring
+                    // must not leak through it (run-660); the
+                    // dropped entry is re-added by reconcile
+                    // and picks again once unthrottled.
+                    && !rt_task_throttled(t, cpu)
             })
         };
         if valid {
@@ -9268,7 +9281,10 @@ fn runq_steal(cpu: usize) -> Option<usize> {
             if t.home_cpu as usize != v {
                 continue;
             }
-            if t.cpu_mask & (1u64 << cpu) == 0 || pick_held(n) {
+            if t.cpu_mask & (1u64 << cpu) == 0
+                || pick_held(n)
+                || rt_task_throttled(t, cpu)
+            {
                 continue;
             }
             found = Some((pos, n));
@@ -14372,6 +14388,10 @@ fn load(img: &[u8]) -> Option<Task> {
         home_cpu: spawn_home,
         on_runq: false,
         sched_policy: 0,
+        sched_priority: 0,
+        rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
+        rt_seq: 0,
         sched_flags: 0,
         dl_runtime: 0,
         dl_deadline: 0,
@@ -19961,72 +19981,171 @@ pub fn sys_setpriority(which: u64, who: u64, prio: i64) -> u64 {
     0
 }
 
-/// sched_setparam(pid, param): changes only the static priority
-/// within the task's current policy — for every policy this
-/// kernel has (OTHER/BATCH/IDLE/DEADLINE) the priority must be 0,
-/// so this validates pid + pointer and stores nothing.
-pub fn sys_sched_setparam(pid: u64, param: u64) -> u64 {
-    const ESRCH_: u64 = (-3i64) as u64;
-    if !range_ok(param, 4) {
-        return EFAULT;
-    }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
-    // SAFETY: validated readable user range; sched_param is a
-    // lone i32 priority.
-    let pri = unsafe { (param as *const i32).read_unaligned() };
-    if pri != 0 {
-        return EINVAL;
-    }
-    0
+/// RT enqueue sequence source (run-654): monotonic stamps give
+/// equal-priority FIFO order. Stamped lazily in rt_pick (a task
+/// that blocked loses its stamp there, so a wake queues behind
+/// the equals already waiting — enqueue_task_rt tail order).
+static RT_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn rt_next_seq() -> u64 {
+    RT_SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1
 }
 
-/// sched_getparam(pid, param): writes {sched_priority:0}.
-pub fn sys_sched_getparam(pid: u64, param: u64) -> u64 {
-    const ESRCH_: u64 = (-3i64) as u64;
-    if !range_ok_w(param, 4) {
-        return EFAULT;
-    }
-    if pid != 0 && vpid_resolve(pid).is_none() {
-        return ESRCH_;
-    }
-    // SAFETY: validated writable user range.
-    unsafe { (param as *mut i32).write_unaligned(0) };
-    0
+/// RT bandwidth throttling (run-660): the root group's
+/// sched_rt_period_us / sched_rt_runtime_us sysctls (defaults
+/// 1000000 / 950000 = 95%, runtime -1 = no limit) and one
+/// rt_rq accrual per cpu (rt_time + period anchor, in us).
+/// No runtime sharing between cpus and no cgroup hierarchy:
+/// each cpu's RT class may use `runtime` of every `period`,
+/// then it is throttled (dequeued) until the period timer
+/// replenishes it, leaving the rest to SCHED_OTHER. Pure
+/// decision logic lives in klib::rt_sched (port-proven); the
+/// atomics here are only mutated under the BKL (tick, pick,
+/// sysctl write), so load/compute/store cannot tear against a
+/// concurrent updater in practice.
+static RT_PERIOD_US: core::sync::atomic::AtomicI64 =
+    core::sync::atomic::AtomicI64::new(klib::rt_sched::RT_PERIOD_DEFAULT_US as i64);
+static RT_RUNTIME_US: core::sync::atomic::AtomicI64 =
+    core::sync::atomic::AtomicI64::new(klib::rt_sched::RT_RUNTIME_DEFAULT_US as i64);
+static RT_BW_TIME_US: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+static RT_BW_ANCHOR_US: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+
+/// Monotonic us at tick granularity (HZ=100, one tick 10 ms):
+/// the accounting quantum of this throttle. Sub-tick periods
+/// are accepted by the sysctl but only take effect at tick
+/// resolution, unlike upstream's hrtimer.
+fn rt_bw_now_us() -> u64 {
+    crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed) * 10_000
 }
 
-/// sched_setscheduler(pid, policy, param): the legacy API — it
-/// can set OTHER/BATCH/IDLE (priority must be 0) but not
-/// SCHED_DEADLINE: sched_param carries no runtime/deadline/period,
-/// so upstream's __checkparam_dl fails it with EINVAL (use
-/// sched_setattr for DL). FIFO/RR EINVAL (no RT classes).
-/// Leaving DL through here releases the task's bandwidth, like
-/// leaving through sched_setattr.
-pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
-    const ESRCH_: u64 = (-3i64) as u64;
-    if !matches!(policy, 0 | 3 | 5) {
-        return EINVAL;
+fn rt_bw_pair() -> (i32, i32) {
+    (
+        RT_PERIOD_US.load(core::sync::atomic::Ordering::Relaxed) as i32,
+        RT_RUNTIME_US.load(core::sync::atomic::Ordering::Relaxed) as i32,
+    )
+}
+
+/// Replenish cpu's accrual to now (the period timer, lazily)
+/// and answer whether its RT class is throttled.
+fn rt_bw_throttled(cpu: usize) -> bool {
+    if cpu >= crate::smp::WORK_SLOTS {
+        return false;
     }
-    if !range_ok(param, 4) {
-        return EFAULT;
+    let (period, runtime) = rt_bw_pair();
+    let now = rt_bw_now_us();
+    let time = RT_BW_TIME_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let anchor = RT_BW_ANCHOR_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let (time, anchor) = klib::rt_sched::rt_replenish(time, anchor, now, period, runtime);
+    RT_BW_TIME_US[cpu].store(time, core::sync::atomic::Ordering::Relaxed);
+    RT_BW_ANCHOR_US[cpu].store(anchor, core::sync::atomic::Ordering::Relaxed);
+    klib::rt_sched::rt_throttled(time, period, runtime)
+}
+
+/// update_curr_rt: accrue `delta_us` of RT runtime on cpu.
+fn rt_bw_charge(cpu: usize, delta_us: u64) {
+    if cpu >= crate::smp::WORK_SLOTS {
+        return;
     }
-    let Some(i) = affinity_task_slot(pid) else {
-        return ESRCH_;
+    let (period, runtime) = rt_bw_pair();
+    let now = rt_bw_now_us();
+    let time = RT_BW_TIME_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let anchor = RT_BW_ANCHOR_US[cpu].load(core::sync::atomic::Ordering::Relaxed);
+    let (time, anchor) = klib::rt_sched::rt_replenish(time, anchor, now, period, runtime);
+    let time = if runtime == klib::rt_sched::RT_RUNTIME_INF {
+        0
+    } else {
+        time.saturating_add(delta_us)
     };
-    let pri = unsafe { (param as *const i32).read_unaligned() };
-    if pri != 0 {
-        return EINVAL;
+    RT_BW_TIME_US[cpu].store(time, core::sync::atomic::Ordering::Relaxed);
+    RT_BW_ANCHOR_US[cpu].store(anchor, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when task `t` must not be picked on `cpu` because the
+/// RT class there is throttled. DL is never throttled by this
+/// budget (its own admission/CBS governs it).
+fn rt_task_throttled(t: &Task, cpu: usize) -> bool {
+    klib::rt_sched::is_rt(t.sched_policy) && rt_bw_throttled(cpu)
+}
+
+/// sched_rt_handler write side for the two sysctls: validate
+/// the resulting pair (a period write stranding runtime above
+/// it is EINVAL, upstream's undo), apply, and reset every
+/// cpu's accrual (the __enable_runtime shape). False = EINVAL
+/// with state untouched.
+fn rt_sysctl_set(name: &[u8], value: i32) -> bool {
+    let (period, runtime) = rt_bw_pair();
+    let (period, runtime) = if name == b"sched_rt_period_us" {
+        (value, runtime)
+    } else {
+        (period, value)
+    };
+    if !klib::rt_sched::valid_rt_pair(period, runtime) {
+        return false;
     }
+    RT_PERIOD_US.store(period as i64, core::sync::atomic::Ordering::Relaxed);
+    RT_RUNTIME_US.store(runtime as i64, core::sync::atomic::Ordering::Relaxed);
+    let now = rt_bw_now_us();
+    for cpu in 0..crate::smp::WORK_SLOTS {
+        RT_BW_TIME_US[cpu].store(0, core::sync::atomic::Ordering::Relaxed);
+        RT_BW_ANCHOR_US[cpu].store(now, core::sync::atomic::Ordering::Relaxed);
+    }
+    true
+}
+
+/// Caller snapshot for the scheduling privilege rule: (uid,
+/// CAP_SYS_NICE held). uid==0 + ll_cap_allow is this kernel's
+/// capable() model (nice/setaffinity precedent).
+fn sched_caller() -> (u32, bool) {
+    unsafe {
+        (*core::ptr::addr_of!(TASKS))
+            .get((*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()])
+            .and_then(|s| s.as_ref())
+            .map(|t| (t.uid, t.uid == 0 && ll_cap_allow(t, CAP_SYS_NICE)))
+            .unwrap_or((u32::MAX, false))
+    }
+}
+
+/// Apply a non-DEADLINE policy/priority/reset change to slot `i`
+/// (setscheduler/setattr/setparam share this): privilege rule
+/// from klib::rt_sched (user_check_sched_setscheduler at
+/// RLIMIT_RTPRIO==0 — rlimits are not stored, prlimit reports
+/// infinity, so entering RT needs CAP_SYS_NICE; lowering inside
+/// RT and leaving RT are free for the owner), DL bandwidth
+/// release when leaving DEADLINE, fresh RR slice, tail requeue.
+/// `reset` is the new RESET_ON_FORK flag value.
+fn sched_apply(i: usize, policy: u32, priority: i32, reset: bool) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
+    const EPERM_: u64 = (-1i64) as u64;
+    let (cuid, privileged) = sched_caller();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
         return ESRCH_;
     };
+    let same_owner = cuid == t.uid || cuid == t.ruid;
+    if !privileged
+        && klib::rt_sched::needs_privilege(
+            t.sched_policy,
+            t.sched_priority,
+            policy,
+            priority,
+            t.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0,
+            reset,
+            same_owner,
+        )
+    {
+        return EPERM_;
+    }
     if t.sched_policy == SCHED_DEADLINE {
         DL_TOTAL_BW.fetch_sub(t.dl_bw, core::sync::atomic::Ordering::Relaxed);
     }
-    t.sched_policy = policy as u32;
-    t.sched_flags = 0;
+    t.sched_policy = policy;
+    t.sched_priority = priority;
+    t.sched_flags = if reset { SCHED_FLAG_RESET_ON_FORK } else { 0 };
+    t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+    t.rt_last_tick = 0;
+    t.rt_seq = 0; // requeue at the tail of the new priority
     t.dl_runtime = 0;
     t.dl_deadline = 0;
     t.dl_period = 0;
@@ -20035,11 +20154,106 @@ pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
     0
 }
 
-/// sched_getscheduler(pid): the target's stored policy (0 OTHER
-/// by default; 3 BATCH, 5 IDLE, 6 DEADLINE once sched_setattr
-/// admitted them).
+/// sched_setparam(pid, param): change only the static priority
+/// within the current policy — 1..=99 for FIFO/RR, 0 otherwise
+/// (EINVAL outside). Raising RT priority needs CAP_SYS_NICE;
+/// lowering does not. The reset-on-fork flag is preserved
+/// (SETPARAM_POLICY upstream).
+pub fn sys_sched_setparam(pid: u64, param: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
+    if (pid as u32 as i32) < 0 {
+        return EINVAL;
+    }
+    if !range_ok(param, 4) {
+        return EFAULT;
+    }
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    // SAFETY: validated readable user range; sched_param is a
+    // lone i32 priority.
+    let pri = unsafe { (param as *const i32).read_unaligned() };
+    let (policy, reset) = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let Some(t) = tasks.get(i).and_then(|s| s.as_ref()) else {
+            return ESRCH_;
+        };
+        (
+            t.sched_policy,
+            t.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0,
+        )
+    };
+    if !klib::rt_sched::valid_priority(policy, pri) {
+        return EINVAL;
+    }
+    if policy == SCHED_DEADLINE {
+        return 0; // priority 0 is the only DL setparam; no state change
+    }
+    sched_apply(i, policy, pri, reset)
+}
+
+/// sched_getparam(pid, param): writes the stored static
+/// priority (1..=99 for FIFO/RR, 0 otherwise).
+pub fn sys_sched_getparam(pid: u64, param: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
+    if (pid as u32 as i32) < 0 {
+        return EINVAL;
+    }
+    if !range_ok_w(param, 4) {
+        return EFAULT;
+    }
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let Some(t) = tasks.get(i).and_then(|s| s.as_ref()) else {
+        return ESRCH_;
+    };
+    // SAFETY: validated writable user range.
+    unsafe { (param as *mut i32).write_unaligned(t.sched_priority) };
+    0
+}
+
+/// sched_setscheduler(pid, policy, param): OTHER/BATCH/IDLE take
+/// priority 0; FIFO/RR take 1..=99 (run-654); SCHED_DEADLINE
+/// EINVALs (sched_param carries no runtime/deadline/period —
+/// use sched_setattr). The legacy SCHED_RESET_ON_FORK policy
+/// bit (0x40000000) sets the reset-on-fork flag. Entering RT
+/// needs CAP_SYS_NICE (RLIMIT_RTPRIO is not stored).
+pub fn sys_sched_setscheduler(pid: u64, policy: i64, param: u64) -> u64 {
+    const ESRCH_: u64 = (-3i64) as u64;
+    if (pid as u32 as i32) < 0 {
+        return EINVAL;
+    }
+    let reset = policy & klib::rt_sched::SCHED_RESET_ON_FORK as i64 != 0;
+    let policy = policy & !(klib::rt_sched::SCHED_RESET_ON_FORK as i64);
+    if !(0..=6).contains(&policy)
+        || !klib::rt_sched::valid_policy(policy as u32)
+        || policy as u32 == SCHED_DEADLINE
+    {
+        return EINVAL;
+    }
+    if !range_ok(param, 4) {
+        return EFAULT;
+    }
+    let Some(i) = affinity_task_slot(pid) else {
+        return ESRCH_;
+    };
+    let pri = unsafe { (param as *const i32).read_unaligned() };
+    if !klib::rt_sched::valid_priority(policy as u32, pri) {
+        return EINVAL;
+    }
+    sched_apply(i, policy as u32, pri, reset)
+}
+
+/// sched_getscheduler(pid): the stored policy, with the legacy
+/// SCHED_RESET_ON_FORK bit ORed in when the flag is set
+/// (upstream sys_sched_getscheduler).
 pub fn sys_sched_getscheduler(pid: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
+    if (pid as u32 as i32) < 0 {
+        return EINVAL;
+    }
     let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
     };
@@ -20047,24 +20261,26 @@ pub fn sys_sched_getscheduler(pid: u64) -> u64 {
     tasks
         .get(i)
         .and_then(|s| s.as_ref())
-        .map(|t| t.sched_policy as u64)
+        .map(|t| {
+            t.sched_policy as u64
+                | if t.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+                    klib::rt_sched::SCHED_RESET_ON_FORK as u64
+                } else {
+                    0
+                }
+        })
         .unwrap_or(ESRCH_)
 }
 
-/// sched_get_priority_max/min(policy): the ABI answers for the
-/// real policies — FIFO/RR span [1,99], the others are always 0.
-/// Unknown policies EINVAL.
+/// sched_get_priority_max/min(policy): FIFO/RR span [1,99], the
+/// other real policies are always 0, unknown policies EINVAL.
 fn sched_pri_bound(policy: i64, lo: bool) -> u64 {
-    match policy {
-        1 | 2 => {
-            if lo {
-                1
-            } else {
-                99
-            }
-        } // FIFO | RR
-        0 | 3 | 5 | 6 => 0, // OTHER|BATCH|IDLE|DEADLINE
-        _ => EINVAL,
+    if !(0..=6).contains(&policy) {
+        return EINVAL;
+    }
+    match klib::rt_sched::priority_bound(policy as u32, lo) {
+        Some(v) => v as u64,
+        None => EINVAL,
     }
 }
 
@@ -20076,26 +20292,38 @@ pub fn sys_sched_get_priority_min(policy: i64) -> u64 {
     sched_pri_bound(policy, true)
 }
 
-/// sched_rr_get_interval(pid, ts): there's no round-robin
-/// quantum — the honest interval is zero (a non-RR process).
+/// sched_rr_get_interval(pid, ts): the RR timeslice (100 ms =
+/// RR_TIMESLICE at HZ=100) for a SCHED_RR target, 0 (infinity)
+/// for FIFO and every non-RT policy — get_rr_interval_rt.
 pub fn sys_sched_rr_get_interval(pid: u64, ts: u64, compat: bool) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
+    if (pid as u32 as i32) < 0 {
+        return EINVAL;
+    }
     if !range_ok_w(ts, if compat { 8 } else { 16 }) {
         return EFAULT;
     }
-    if pid != 0 && vpid_resolve(pid).is_none() {
+    let Some(i) = affinity_task_slot(pid) else {
         return ESRCH_;
-    }
+    };
+    let policy = {
+        let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+        let Some(t) = tasks.get(i).and_then(|s| s.as_ref()) else {
+            return ESRCH_;
+        };
+        t.sched_policy
+    };
+    let ns = klib::rt_sched::rr_interval_ns(policy);
     if compat {
         // i386 timespec32 {i32 sec, i32 nsec} = 8 bytes.
         let Some(t) = cur_mut() else { return ESRCH_ };
-        write_task_u32(t.pml4, ts, 0);
-        write_task_u32(t.pml4, ts + 4, 0);
+        write_task_u32(t.pml4, ts, (ns / 1_000_000_000) as u32);
+        write_task_u32(t.pml4, ts + 4, (ns % 1_000_000_000) as u32);
     } else {
         // SAFETY: validated writable user range.
         unsafe {
-            (ts as *mut u64).write_unaligned(0);
-            ((ts + 8) as *mut u64).write_unaligned(0);
+            (ts as *mut u64).write_unaligned(ns / 1_000_000_000);
+            ((ts + 8) as *mut u64).write_unaligned(ns % 1_000_000_000);
         }
     }
     0
@@ -26594,6 +26822,14 @@ pub fn sys_sched_yield(ctx: &mut UCtx) -> u64 {
                     }
                 }
                 yielded = t.dl_throttled;
+            }
+                        // yield_task_rt: an RT task requeues behind its
+            // equal-priority peers; RR also refills its slice.
+            if klib::rt_sched::is_rt(t.sched_policy) {
+                t.rt_seq = rt_next_seq();
+                t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+                t.rt_last_tick = 0;
+    t.rt_last_tick = 0;
             }
             (t.cpu_mask, yielded)
         }
@@ -34988,7 +35224,20 @@ pub fn nt_thread_create(
         on_runq: false,
         // NT thread: inherits the creator's policy/params like a
         // clone, but no reservation (dl_bw 0) — same rule as fork().
-        sched_policy: p.sched_policy,
+        // RESET_ON_FORK resets the child to OTHER (run-654).
+        sched_policy: if p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_policy
+        },
+        sched_priority: if p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_priority
+        },
+        rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
+        rt_seq: 0,
         sched_flags: 0,
         dl_runtime: p.dl_runtime,
         dl_deadline: p.dl_deadline,
@@ -37128,6 +37377,49 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
+/// The writable /proc/sys/kernel leaves: the UTS string pair
+/// (run-612) and the RT bandwidth sysctls (run-660), all 0644.
+fn sysk_writable(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"hostname" | b"domainname" | b"sched_rt_period_us" | b"sched_rt_runtime_us"
+    )
+}
+
+/// proc_dointvec_minmax's value grammar, distilled: optional
+/// sign, decimal digits, optional trailing whitespace/newline;
+/// anything else (or a value outside i32) is EINVAL.
+fn parse_sysctl_int(input: &[u8]) -> Option<i32> {
+    let mut i = 0usize;
+    while i < input.len() && (input[i] == b' ' || input[i] == b'\t') {
+        i += 1;
+    }
+    let neg = i < input.len() && input[i] == b'-';
+    if neg || (i < input.len() && input[i] == b'+') {
+        i += 1;
+    }
+    let start = i;
+    let mut v: i64 = 0;
+    while i < input.len() && input[i].is_ascii_digit() {
+        v = v.checked_mul(10)?.checked_add((input[i] - b'0') as i64)?;
+        if v > i32::MAX as i64 + 1 {
+            return None;
+        }
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    while i < input.len() && matches!(input[i], b' ' | b'\t' | b'\n' | b'\r' | 0) {
+        i += 1;
+    }
+    if i != input.len() {
+        return None;
+    }
+    let v = if neg { -v } else { v };
+    i32::try_from(v).ok()
+}
+
 /// Apply one proc_dostring write to a writable /proc/sys/kernel
 /// OFD (hostname/domainname): validate the user range, apply to
 /// the caller's UTS namespace, refresh the snapshot frame so a
@@ -37149,7 +37441,7 @@ fn proc_sys_apply(
     if o.accmode == 0 {
         return EBADF; // O_RDONLY
     }
-    if name != b"hostname" && name != b"domainname" {
+    if !sysk_writable(name) {
         return EROFS_;
     }
     // An empty write is a no-op success (upstream !*lenp) — no
@@ -37169,7 +37461,24 @@ fn proc_sys_apply(
     unsafe {
         core::ptr::copy_nonoverlapping(buf as *const u8, prefix.as_mut_ptr(), take);
     }
-    let r = uts_sys_write(name, &prefix[..take], len as usize);
+    // The RT bandwidth sysctls take proc_dointvec_minmax, not
+    // proc_dostring: one signed decimal, range-checked against
+    // the live pair by rt_sysctl_set (EINVAL, state untouched).
+    // Root only, like the string pair (0644 + EPERM defence).
+    let r = if name == b"sched_rt_period_us" || name == b"sched_rt_runtime_us" {
+        if cur_mut().is_some_and(|t| t.uid != 0) {
+            -1 // EPERM
+        } else if len as usize > prefix.len() {
+            -22 // EINVAL: no valid int is this long
+        } else {
+            match parse_sysctl_int(&prefix[..take]) {
+                Some(v) if rt_sysctl_set(name, v) => len as i64,
+                _ => -22, // EINVAL
+            }
+        }
+    } else {
+        uts_sys_write(name, &prefix[..take], len as usize)
+    };
     if r < 0 {
         return r as u64;
     }
@@ -38212,7 +38521,7 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             // 0444 for the fixed uname strings; size 0 like every
             // generated proc file.
             st[2] = 1;
-            st[3] = if name == b"hostname" || name == b"domainname" {
+            st[3] = if sysk_writable(name) {
                 0o100644
             } else {
                 0o100444
@@ -40001,12 +40310,14 @@ const PROC_SFILES: [&[u8]; 3] = [b"msg", b"shm", b"sem"];
 /// uname strings. Every other upstream entry (hostname's ~150
 /// neighbours: panic, pid_max, random, ...) has no backing in
 /// Rustux and stays ENOENT.
-const PROC_SYSK_FILES: [&[u8]; 5] = [
+const PROC_SYSK_FILES: [&[u8]; 7] = [
     b"hostname",
     b"domainname",
     b"ostype",
     b"osrelease",
     b"version",
+    b"sched_rt_period_us",
+    b"sched_rt_runtime_us",
 ];
 
 /// Synthetic top-level files under /proc/asound.
@@ -42583,6 +42894,17 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                 }
                 // Fixed uname strings — same bytes sys_uname
                 // reports (sysname/release/version).
+                // RT bandwidth sysctls (run-660): proc_dointvec
+                // read side, "<value>\n".
+                b"sched_rt_period_us" | b"sched_rt_runtime_us" => {
+                    let (period, runtime) = rt_bw_pair();
+                    let v = if name == b"sched_rt_period_us" {
+                        period
+                    } else {
+                        runtime
+                    };
+                    s.printf(b"%d\n", &[Arg::I(v as i64)]);
+                }
                 b"ostype" => { s.puts(b"Rustux\n"); }
                 b"osrelease" => { s.puts(b"0.1.0\n"); }
                 b"version" => { s.puts(b"rustux kernel\n"); }
@@ -43578,7 +43900,7 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
             (0o100644, (-1i64) as u64, None)
         }
         ProcEnt::SysKernel(name) => {
-            let mode = if name == b"hostname" || name == b"domainname" {
+            let mode = if sysk_writable(name) {
                 0o100644
             } else {
                 0o100444
@@ -45524,7 +45846,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         )
         && !matches!(
             proc_parse(path),
-            Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
+            Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
         )
     {
         return EROFS;
@@ -45819,8 +46141,9 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
                 | Some(ProcEnt::Task(_, b"uid_map"))
                 | Some(ProcEnt::Task(_, b"gid_map"))
                 | Some(ProcEnt::Task(_, b"setgroups"))
-                | Some(ProcEnt::SysKernel(b"hostname"))
-                | Some(ProcEnt::SysKernel(b"domainname"))
+        ) || matches!(
+            proc_parse(path),
+            Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
         );
         if writing && !proc_writable {
             return EROFS;
@@ -45834,7 +46157,7 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
         if writing
             && matches!(
                 proc_parse(path),
-                Some(ProcEnt::SysKernel(b"hostname")) | Some(ProcEnt::SysKernel(b"domainname"))
+                Some(ProcEnt::SysKernel(name)) if sysk_writable(name)
             )
             && t.uid != 0
         {
@@ -57055,11 +57378,10 @@ fn dl_fork_check(p: &Task) -> Result<bool, u64> {
 const SCHED_ATTR_SIZE: u64 = 48;
 
 /// sched_getattr(pid, attr, size, flags): reports the target's
-/// stored scheduling parameters — policy/flags/deadline triple.
-/// size>=48 like Linux's minimum, zero-fills the caller's whole
-/// `size` window. nice/priority report 0: nice is validated but
-/// not stored (the pre-existing model), and DL tasks have no
-/// static priority.
+/// stored scheduling parameters — policy/flags/RT priority/
+/// deadline triple. size>=48 like Linux's minimum, zero-fills
+/// the caller's whole `size` window. nice reports 0: validated
+/// but not stored (the pre-existing model).
 pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     const ESRCH_: u64 = (-3i64) as u64;
     if flags != 0 || !(SCHED_ATTR_SIZE..=4096).contains(&size) {
@@ -57071,21 +57393,29 @@ pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     if !range_ok_w(attr, size) {
         return EFAULT;
     }
-    let (policy, sflags, runtime, deadline, period) = {
+    let (policy, sflags, priority, runtime, deadline, period) = {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
         let Some(t) = tasks.get(i).and_then(|s| s.as_ref()) else {
             return ESRCH_;
         };
-        (t.sched_policy, t.sched_flags, t.dl_runtime, t.dl_deadline, t.dl_period)
+        (
+            t.sched_policy,
+            t.sched_flags,
+            t.sched_priority,
+            t.dl_runtime,
+            t.dl_deadline,
+            t.dl_period,
+        )
     };
     // SAFETY: validated user window under cur cr3 — {size=48,
-    // policy, flags, nice=0, priority=0, runtime, deadline,
+    // policy, flags, nice=0, priority, runtime, deadline,
     // period}; the rest of the window stays zeroed.
     unsafe {
         core::ptr::write_bytes(attr as *mut u8, 0, size as usize);
         *(attr as *mut u32) = SCHED_ATTR_SIZE as u32;
         *((attr + 4) as *mut u32) = policy;
         *((attr + 8) as *mut u64) = sflags;
+        *((attr + 20) as *mut u32) = priority as u32;
         *((attr + 24) as *mut u64) = runtime;
         *((attr + 32) as *mut u64) = deadline;
         *((attr + 40) as *mut u64) = period;
@@ -57095,8 +57425,9 @@ pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
 
 /// sched_setattr(pid, attr, size, flags): the normal-class shapes
 /// (OTHER/BATCH/IDLE, nice in [-20,19], priority 0, no deadline
-/// fields, no attr flags) plus SCHED_DEADLINE, admitted through
-/// the klib deadline math. FIFO/RR still EINVAL (no RT classes).
+/// fields), FIFO/RR with priority 1..=99 (run-654), plus
+/// SCHED_DEADLINE, admitted through the klib deadline math.
+/// RESET_ON_FORK is the only attr flag outside DL.
 /// Error order follows upstream: shape EINVAL, capability and
 /// ownership EPERM, affinity-span EPERM, admission EBUSY.
 /// A DL task that leaves the class releases its bandwidth; a
@@ -57143,10 +57474,24 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     match policy {
         0 | 3 | 5 => {
             // OTHER | BATCH | IDLE: nice validated, not stored
-            // (pre-existing model); no deadline fields, no flags.
+            // (pre-existing model); no deadline fields; only the
+            // RESET_ON_FORK attr flag.
             if !(-20..=19).contains(&nice)
                 || priority != 0
-                || aflags != 0
+                || aflags & !SCHED_FLAG_RESET_ON_FORK != 0
+                || runtime != 0
+                || deadline != 0
+                || period != 0
+            {
+                return EINVAL;
+            }
+        }
+        1 | 2 => {
+            // FIFO | RR: priority 1..=99, no deadline fields,
+            // only RESET_ON_FORK; nice ignored (upstream only
+            // consults it for fair policies).
+            if !klib::rt_sched::valid_priority(policy, priority as i32)
+                || aflags & !SCHED_FLAG_RESET_ON_FORK != 0
                 || runtime != 0
                 || deadline != 0
                 || period != 0
@@ -57165,7 +57510,7 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
                 return EINVAL;
             }
         }
-        _ => return EINVAL, // FIFO | RR | unknown: no RT classes
+        _ => return EINVAL, // unknown policy
     }
     // u32::MAX when there's no resolvable caller — a syscall always
     // has one, and failing closed beats a phantom-root bypass.
@@ -57180,6 +57525,7 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
     if policy == SCHED_DEADLINE && cuid != 0 {
         return EPERM_;
     }
+    let (_, privileged) = sched_caller();
     let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
     let Some(t) = tasks.get_mut(i).and_then(|s| s.as_mut()) else {
         return ESRCH_;
@@ -57228,6 +57574,8 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
             DL_TOTAL_BW.fetch_add(new_bw, core::sync::atomic::Ordering::Relaxed);
         }
         t.sched_policy = SCHED_DEADLINE;
+        t.sched_priority = 0;
+        t.rt_seq = 0;
         t.sched_flags = aflags;
         t.dl_runtime = runtime;
         t.dl_deadline = deadline;
@@ -57238,13 +57586,33 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, size: u64, flags: u64) -> u64 {
             t.dl_admitted = true;
         }
     } else {
+        // RT/normal: same privilege rule as setscheduler
+        // (entering RT or raising priority needs CAP_SYS_NICE).
+        let reset = aflags & SCHED_FLAG_RESET_ON_FORK != 0;
+        if !privileged
+            && klib::rt_sched::needs_privilege(
+                old_policy,
+                t.sched_priority,
+                policy,
+                priority as i32,
+                t.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0,
+                reset,
+                cuid == t.uid || cuid == t.ruid,
+            )
+        {
+            return EPERM_;
+        }
         // Leaving DL (or staying normal-class) releases any held
         // bandwidth and clears the deadline triple.
         if old_policy == SCHED_DEADLINE {
             DL_TOTAL_BW.fetch_sub(old_bw, core::sync::atomic::Ordering::Relaxed);
         }
         t.sched_policy = policy;
-        t.sched_flags = 0;
+        t.sched_priority = priority as i32;
+        t.sched_flags = if reset { SCHED_FLAG_RESET_ON_FORK } else { 0 };
+        t.rt_slice = klib::rt_sched::RR_TIMESLICE_TICKS;
+    t.rt_last_tick = 0;
+        t.rt_seq = 0;
         t.dl_runtime = 0;
         t.dl_deadline = 0;
         t.dl_period = 0;
@@ -71809,6 +72177,148 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
     None
 }
 
+/// RT/DL class pick (run-654), ahead of the normal-class queues:
+/// class order DL > RT > OTHER/BATCH/IDLE, highest RT priority
+/// first, equal priorities in enqueue (rt_seq) order — so a
+/// running FIFO task is never preempted by an equal, and an RR
+/// task only loses the cpu at slice expiry (rt_tick_charge
+/// re-stamps it to the tail), yield, block, or a higher class/
+/// priority waking. Stamps are lazy: a non-Runnable RT/DL task
+/// loses its stamp here, so when it wakes it queues behind the
+/// equals already waiting. DL has no live CBS state on this
+/// base (run-599 admission only), so DL order here is FIFO
+/// among DL tasks; the live-DEADLINE rung's EDF pick replaces
+/// that half and must stay ahead of this RT order.
+/// DL is owned by dl_pick_edf above (live CBS on this base):
+/// rt_pick must never re-pick a DL task dl_pick_edf throttled,
+/// or the throttled spinner keeps the cpu forever (rebase
+/// semantic conflict, caught by dltest under TCG).
+/// Returns None when no RT task is runnable on this cpu —
+/// the normal FIFO/steal/fallback path then decides, unchanged.
+fn rt_pick(cpu: usize) -> Option<usize> {
+    let bit = 1u64 << cpu;
+    let best = {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for t in tasks.iter_mut().flatten() {
+            if klib::rt_sched::is_rt(t.sched_policy) {
+                if t.state != TaskState::Runnable {
+                    t.rt_seq = 0;
+                    // Blocked time is not runtime: without this
+                    // the first tick after a wake charges the
+                    // whole blocked stretch (clamped 1 s) to
+                    // the RR slice and the RT bandwidth accrual.
+                    t.rt_last_tick = 0;
+                } else if t.rt_seq == 0 {
+                    t.rt_seq = rt_next_seq();
+                }
+            }
+        }
+        let mut best: Option<usize> = None;
+        for (i, t) in tasks.iter().enumerate() {
+            let Some(t) = t else { continue };
+            if t.state != TaskState::Runnable
+                || t.cpu_mask & bit == 0
+                || !klib::rt_sched::is_rt(t.sched_policy)
+                || pick_held(i)
+                // Throttled RT class is dequeued on this cpu
+                // (run-660); DL above it still picks.
+                || rt_task_throttled(t, cpu)
+            {
+                continue;
+            }
+            let cand = klib::rt_sched::Candidate {
+                policy: t.sched_policy,
+                priority: t.sched_priority,
+                seq: t.rt_seq,
+            };
+            let wins = match best {
+                None => true,
+                Some(b) => {
+                    let bt = tasks[b].as_ref().unwrap();
+                    klib::rt_sched::beats(
+                        &cand,
+                        &klib::rt_sched::Candidate {
+                            policy: bt.sched_policy,
+                            priority: bt.sched_priority,
+                            seq: bt.rt_seq,
+                        },
+                    )
+                }
+            };
+            if wins {
+                best = Some(i);
+            }
+        }
+        best
+    }?;
+    // The winner leaves whatever normal queue held it (stale ring
+    // entries are dropped by runq_pop_valid's on_runq check).
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    if let Some(t) = tasks.get_mut(best).and_then(|s| s.as_mut()) {
+        if t.on_runq {
+            runq_remove(t.home_cpu as usize, best);
+            t.on_runq = false;
+        }
+    }
+    Some(best)
+}
+
+/// task_tick_rt for the task running on this cpu: FIFO has no
+/// timeslice; RR decrements and, at expiry with an equal-
+/// priority peer runnable, re-stamps to the tail so the pick
+/// rotates. Called from tick()/ap_tick() before pick_ready.
+fn rt_tick_charge(cur: usize) {
+    let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+    let Some(t) = tasks.get_mut(cur).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    if !klib::rt_sched::is_rt(t.sched_policy) {
+        return;
+    }
+    let is_rr = t.sched_policy == klib::rt_sched::SCHED_RR;
+    let prio = t.sched_priority;
+    let has_peer = is_rr && tasks.iter().enumerate().any(|(i, s)| {
+        i != cur
+            && s.as_ref().is_some_and(|o| {
+                o.state == TaskState::Runnable
+                    && klib::rt_sched::is_rt(o.sched_policy)
+                    && o.sched_priority == prio
+                    && o.cpu_mask & (1u64 << cpu::cpu_slot()) != 0
+                    && !pick_held(i)
+            })
+    });
+    // Charge by elapsed ticks, not by successful tick entries:
+    // contended ticks defer without charging, so a slice counted
+    // in entries can stretch far past the 100 ms quantum.
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let t = tasks[cur].as_mut().unwrap();
+    let elapsed = if t.rt_last_tick == 0 {
+        1
+    } else {
+        now.saturating_sub(t.rt_last_tick).clamp(1, 100)
+    };
+    t.rt_last_tick = now;
+    // update_curr_rt (run-660): the same elapsed charge feeds
+    // the RT bandwidth accrual, 10 ms per tick, FIFO and RR.
+    rt_bw_charge(cpu::cpu_slot(), elapsed * 10_000);
+    if !is_rr {
+        return;
+    }
+    let mut requeue = false;
+    for _ in 0..elapsed {
+        let (slice, rq) =
+            klib::rt_sched::rr_tick(t.sched_policy, t.rt_slice, has_peer);
+        t.rt_slice = slice;
+        requeue |= rq;
+        if rq {
+            break;
+        }
+    }
+    if requeue {
+        t.rt_seq = rt_next_seq();
+    }
+}
+
 /// Pick the next task for THIS cpu (run-15: per-cpu run queues).
 /// Reaps reapable zombies first — Exited tasks whose parent can't
 /// collect them (ppid==0 means orphaned, spawned, or already
@@ -71864,6 +72374,13 @@ fn pick_next() -> Option<usize> {
     if let Some(n) = dl_pick_edf(cpu) {
         return Some(n);
     }
+    // Class order (run-654): DL > RT > normal. A runnable DL/RT
+    // task affine here wins over every normal queue; when the
+    // running task itself is the best RT task this returns it,
+    // which is what makes FIFO non-preemptive among equals.
+    if let Some(n) = rt_pick(cpu) {
+        return Some(n);
+    }
     // Fast path: this cpu's own run queue (FIFO).
     if let Some(n) = runq_pop_valid(cpu) {
         return Some(n);
@@ -71909,6 +72426,7 @@ fn pick_next() -> Option<usize> {
                     && !dl_is_throttled(t)
                     && t.cpu_mask & bit != 0
                     && (!home_only || t.home_cpu as usize == slot)
+                    && !rt_task_throttled(t, slot)
             }) && !pick_held(i)
             {
                 return Some(i);
@@ -73509,6 +74027,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
         fxsave(t);
     }
     dl_service();
+    rt_tick_charge(cur);
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -73541,7 +74060,11 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
             // loop instead: an allowed cpu steals it at once.
             Some(t)
                 if t.state == TaskState::Runnable
-                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32)
+                    // A throttled RT cur with nothing else
+                    // runnable parks (idle) until replenishment
+                    // instead of resuming (run-660).
+                    && !rt_task_throttled(t, cpu::cpu_slot()) =>
             {
                 return &t.ctx
             }
@@ -74025,6 +74548,12 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
                     t.stime += 1;
                 }
             }
+            // RR slice charges on kernel time too (task_tick_rt
+            // runs regardless of frame): a syscall-heavy RR task
+            // must still rotate. Expiry only re-stamps it to the
+            // tail here; the next CPL3 tick / block / yield pick
+            // performs the actual switch.
+            rt_tick_charge(cur);
         }
         return img;
     }
@@ -74047,6 +74576,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         fxsave(t);
     }
     dl_service();
+    rt_tick_charge(cur);
     deliver_for(cur);
     let Some(n) = pick_ready() else {
         // Nothing else runnable: if cur survived delivery it's the
@@ -74064,8 +74594,12 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
         match tasks[cur].as_ref() {
             Some(t)
                 if t.state == TaskState::Runnable
-                    && !dl_is_throttled(t)
-                    && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32) =>
+                        && !dl_is_throttled(t)
+                        && klib::mig::affine(t.cpu_mask, cpu::cpu_slot() as u32)
+                        // A throttled RT cur with nothing else
+                        // runnable parks (idle) until replenishment
+                        // instead of resuming (run-660).
+                        && !rt_task_throttled(t, cpu::cpu_slot()) =>
             {
                 return &t.ctx
             }
@@ -74714,7 +75248,19 @@ pub fn fork(
         cpu_mask: p.cpu_mask,
         home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
         on_runq: false,
-        sched_policy: if dl_reset { 0 } else { p.sched_policy },
+        sched_policy: if dl_reset || p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_policy
+        },
+        sched_priority: if dl_reset || p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_priority
+        },
+        rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
+        rt_seq: 0,
         // Reset-on-fork is consumed by the fork (upstream clears
         // it in the child); a DL child never exists without reset,
         // and a non-DL parent can only carry this flag — so the
@@ -75267,7 +75813,19 @@ fn clone_vm(
         cpu_mask: p.cpu_mask,
         home_cpu: select_home_cpu(p.cpu_mask) as u8, // run-15: mint, don't inherit
         on_runq: false,
-        sched_policy: if dl_reset { 0 } else { p.sched_policy },
+        sched_policy: if dl_reset || p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_policy
+        },
+        sched_priority: if dl_reset || p.sched_flags & SCHED_FLAG_RESET_ON_FORK != 0 {
+            0
+        } else {
+            p.sched_priority
+        },
+        rt_slice: klib::rt_sched::RR_TIMESLICE_TICKS,
+        rt_last_tick: 0,
+        rt_seq: 0,
         // Same rule as fork(): the flag is consumed by the fork
         // and a child never inherits a bandwidth reservation.
         sched_flags: 0,
