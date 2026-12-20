@@ -17,7 +17,7 @@ before.
 3. Compiled proof preferred — a static-PIE C test
    (`kernel/user/<name>.c`, `check()` convention, exit = failures)
    catches ABI skew asm tests can't. Add to `USER_ELFS`, the mkinitrd
-   line, and bump the record count in `lstest.S` (currently 24).
+   line, and bump the record count in `lstest.S` (119 as of run-676 — check the file, it moves every rung).
 4. `make run` must print `boot test: PASS (qemu exit 33)`. Check
    per-task `pid N exit(...)` lines — the suite only gates on 33, a
    hidden exit(1) has slipped through before.

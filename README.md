@@ -193,7 +193,7 @@ Every rung is also security-reviewed: a scoped audit of the diff plus a
 check of that subsystem's published kernel CVEs — each gets a written
 verdict in [docs/cve-matrix.md](docs/cve-matrix.md) (structurally
 absent, explicitly mitigated, or a documented divergence), gathered
-into a flat ledger of 967 unique CVEs so far.
+into a flat ledger of 972 unique CVEs so far.
 
 **The pace, and what is still missing.** The git log is the honest
 measure of the pace — well over a thousand commits and hundreds of
