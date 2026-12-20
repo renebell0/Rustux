@@ -1,0 +1,230 @@
+name: Labeler backfill
+
+# Manually apply the area labels from .github/labeler.yml to pull requests
+# that already exist. Existing labels are never removed; only missing
+# area labels are added, and a summary is printed for every PR.
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "Which pull requests to label"
+        required: true
+        default: all
+        type: choice
+        options:
+          - open
+          - all
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyYAML
+        run: python3 -m pip install pyyaml
+      - name: Backfill area labels
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE: ${{ inputs.state }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          import yaml
+
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          TOKEN = os.environ["GITHUB_TOKEN"]
+          STATE = os.environ.get("STATE", "all")
+          API = "https://api.github.com"
+
+          if STATE not in ("open", "all"):
+              sys.exit(f"Invalid state: {STATE!r} (expected 'open' or 'all')")
+
+
+          def request(method, path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  API + path,
+                  data=data,
+                  method=method,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {TOKEN}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req) as resp:
+                  body = resp.read()
+                  return json.loads(body) if body else None
+
+
+          def paged(path):
+              items, page = [], 1
+              sep = "&" if "?" in path else "?"
+              while True:
+                  batch = request("GET", f"{path}{sep}per_page=100&page={page}")
+                  items.extend(batch)
+                  if len(batch) < 100:
+                      return items
+                  page += 1
+
+
+          def glob_regex(pattern):
+              i, out = 0, ""
+              while i < len(pattern):
+                  if pattern.startswith("**/", i):
+                      out += "(?:.*/)?"
+                      i += 3
+                  elif pattern.startswith("/**", i) and i + 3 == len(pattern):
+                      out += "(?:/.*)?"
+                      i += 3
+                  elif pattern.startswith("**", i):
+                      out += ".*"
+                      i += 2
+                  elif pattern[i] == "*":
+                      out += "[^/]*"
+                      i += 1
+                  elif pattern[i] == "?":
+                      out += "[^/]"
+                      i += 1
+                  elif pattern[i] == "[":
+                      j = pattern.find("]", i)
+                      if j == -1:
+                          out += re.escape(pattern[i])
+                          i += 1
+                      else:
+                          out += pattern[i:j + 1]
+                          i = j + 1
+                  else:
+                      out += re.escape(pattern[i])
+                      i += 1
+              return re.compile("^" + out + "$")
+
+
+          def as_list(value):
+              return value if isinstance(value, list) else [value]
+
+
+          def load_rules():
+              with open(".github/labeler.yml") as fh:
+                  raw = yaml.safe_load(fh) or {}
+              # Mirror actions/labeler: changed-files-labels-limit is a
+              # top-level guardrail, not a label. If more labels than the
+              # limit would come from changed files, all of them are
+              # skipped; head-branch labels still apply.
+              limit = raw.pop("changed-files-labels-limit", None)
+              rules = {}
+              for label, entries in raw.items():
+                  any_globs, all_globs, branches = [], [], []
+                  for entry in as_list(entries):
+                      if not isinstance(entry, dict):
+                          continue
+                      for changed in as_list(entry.get("changed-files", [])):
+                          if isinstance(changed, dict):
+                              # any-glob-to-any-file: at least one changed
+                              # file matches at least one glob.
+                              any_globs += [glob_regex(p) for p in as_list(
+                                  changed.get("any-glob-to-any-file", []))]
+                              # any-glob-to-all-files: every changed file
+                              # matches at least one glob (non-empty PR).
+                              all_globs += [glob_regex(p) for p in as_list(
+                                  changed.get("any-glob-to-all-files", []))]
+                      branches += [re.compile(p) for p in as_list(entry.get("head-branch", []))]
+                  rules[label] = (any_globs, all_globs, branches)
+              return rules, limit
+
+
+          def ensure_labels():
+              try:
+                  with open(".github/labels.yml") as fh:
+                      definitions = yaml.safe_load(fh) or []
+              except FileNotFoundError:
+                  return
+              existing = {label["name"] for label in paged(f"/repos/{REPO}/labels")}
+              for definition in definitions:
+                  if definition["name"] in existing:
+                      continue
+                  try:
+                      request("POST", f"/repos/{REPO}/labels", {
+                          "name": definition["name"],
+                          "color": str(definition.get("color", "ededed")),
+                          "description": definition.get("description", ""),
+                      })
+                      print(f"Created missing label: {definition['name']}")
+                  except urllib.error.HTTPError as err:
+                      print(f"Warning: could not create label {definition['name']}: HTTP {err.code}")
+
+
+          rules, changed_files_limit = load_rules()
+          ensure_labels()
+          prs = paged(f"/repos/{REPO}/pulls?state={STATE}")
+          print(f"Found {len(prs)} pull request(s) with state={STATE}")
+          matched_prs = added_total = errors = 0
+          for pr in prs:
+              number = pr["number"]
+              try:
+                  files = [f["filename"] for f in paged(f"/repos/{REPO}/pulls/{number}/files")]
+                  branch = pr.get("head", {}).get("ref", "")
+                  existing = {label["name"] for label in pr.get("labels", [])}
+                  changed_matched = [
+                      label for label, (any_globs, all_globs, branches) in rules.items()
+                      if any(g.match(path) for g in any_globs for path in files)
+                      or (files and all_globs and all(
+                          any(g.match(path) for g in all_globs) for path in files))
+                  ]
+                  if (changed_files_limit is not None
+                          and len(changed_matched) > changed_files_limit):
+                      print(f"#{number}: {len(changed_matched)} changed-files labels "
+                            f"exceed limit {changed_files_limit}, skipping them: "
+                            f"{changed_matched}")
+                      changed_matched = []
+                  matched = changed_matched + [
+                      label for label, (any_globs, all_globs, branches) in rules.items()
+                      if label not in changed_matched
+                      and any(b.search(branch) for b in branches)
+                  ]
+                  # Title keywords: "prefix:" and known terms, before needs-triage.
+                  title = pr.get("title", "").lower()
+                  prefix = title.split(":")[0].strip()
+                  if f"area: {prefix}" in rules and f"area: {prefix}" not in matched:
+                      matched.append(f"area: {prefix}")
+                  title_rules = {
+                      "area: sched": ["sched"], "area: gpu": ["drm"],
+                      "area: net": ["net", "tcp"], "area: fs": ["ext4"],
+                      "area: storage": ["nvme"], "area: drivers": ["usb", "evdev"],
+                      "area: syscall": ["syscall"], "area: windows": ["windows"],
+                      "area: virtio": ["virtio"], "area: boot": ["boot"],
+                      "area: mm": ["mm", "memfd", "shm"],
+                      "area: security": ["security"], "area: docs": ["docs"],
+                      "area: ci": ["ci"], "area: core": ["rcu", "crypto", "perf"],
+                  }
+                  for label, terms in title_rules.items():
+                      hit = any(t in re.split(r"[^a-z0-9]+", prefix) or re.search(rf"(?<![a-z0-9]){t}(?![a-z0-9])", title) for t in terms)
+                      if hit and label not in matched:
+                          matched.append(label)
+                  if not matched:
+                      matched = ["needs-triage"]
+                  missing = [label for label in matched if label not in existing]
+                  if missing:
+                      request("POST", f"/repos/{REPO}/issues/{number}/labels", {"labels": missing})
+                  matched_prs += bool(matched)
+                  added_total += len(missing)
+                  print(f"#{number} {pr['title']}: matched={matched} added={missing}")
+              except Exception as err:
+                  errors += 1
+                  print(f"#{number}: ERROR {err}")
+          print(f"Summary: {len(prs)} PR(s) scanned, {matched_prs} matched an area, "
+                f"{added_total} label(s) added, {errors} error(s). "
+                "Existing labels were left untouched.")
+          sys.exit(1 if errors else 0)
+          PY
