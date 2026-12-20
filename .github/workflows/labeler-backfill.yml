@@ -118,19 +118,30 @@ jobs:
           def load_rules():
               with open(".github/labeler.yml") as fh:
                   raw = yaml.safe_load(fh) or {}
+              # Mirror actions/labeler: changed-files-labels-limit is a
+              # top-level guardrail, not a label. If more labels than the
+              # limit would come from changed files, all of them are
+              # skipped; head-branch labels still apply.
+              limit = raw.pop("changed-files-labels-limit", None)
               rules = {}
               for label, entries in raw.items():
-                  globs, branches = [], []
+                  any_globs, all_globs, branches = [], [], []
                   for entry in as_list(entries):
                       if not isinstance(entry, dict):
                           continue
                       for changed in as_list(entry.get("changed-files", [])):
                           if isinstance(changed, dict):
-                              for key in ("any-glob-to-any-file", "any-glob-to-all-files"):
-                                  globs += [glob_regex(p) for p in as_list(changed.get(key, []))]
+                              # any-glob-to-any-file: at least one changed
+                              # file matches at least one glob.
+                              any_globs += [glob_regex(p) for p in as_list(
+                                  changed.get("any-glob-to-any-file", []))]
+                              # any-glob-to-all-files: every changed file
+                              # matches at least one glob (non-empty PR).
+                              all_globs += [glob_regex(p) for p in as_list(
+                                  changed.get("any-glob-to-all-files", []))]
                       branches += [re.compile(p) for p in as_list(entry.get("head-branch", []))]
-                  rules[label] = (globs, branches)
-              return rules
+                  rules[label] = (any_globs, all_globs, branches)
+              return rules, limit
 
 
           def ensure_labels():
@@ -154,7 +165,7 @@ jobs:
                       print(f"Warning: could not create label {definition['name']}: HTTP {err.code}")
 
 
-          rules = load_rules()
+          rules, changed_files_limit = load_rules()
           ensure_labels()
           prs = paged(f"/repos/{REPO}/pulls?state={STATE}")
           print(f"Found {len(prs)} pull request(s) with state={STATE}")
@@ -165,10 +176,22 @@ jobs:
                   files = [f["filename"] for f in paged(f"/repos/{REPO}/pulls/{number}/files")]
                   branch = pr.get("head", {}).get("ref", "")
                   existing = {label["name"] for label in pr.get("labels", [])}
-                  matched = [
-                      label for label, (globs, branches) in rules.items()
-                      if any(g.match(path) for g in globs for path in files)
-                      or any(b.search(branch) for b in branches)
+                  changed_matched = [
+                      label for label, (any_globs, all_globs, branches) in rules.items()
+                      if any(g.match(path) for g in any_globs for path in files)
+                      or (files and all_globs and all(
+                          any(g.match(path) for g in all_globs) for path in files))
+                  ]
+                  if (changed_files_limit is not None
+                          and len(changed_matched) > changed_files_limit):
+                      print(f"#{number}: {len(changed_matched)} changed-files labels "
+                            f"exceed limit {changed_files_limit}, skipping them: "
+                            f"{changed_matched}")
+                      changed_matched = []
+                  matched = changed_matched + [
+                      label for label, (any_globs, all_globs, branches) in rules.items()
+                      if label not in changed_matched
+                      and any(b.search(branch) for b in branches)
                   ]
                   # Title keywords: "prefix:" and known terms, before needs-triage.
                   title = pr.get("title", "").lower()

@@ -1,5 +1,5 @@
 # Area labels applied to pull requests by .github/workflows/labeler.yml
-# (actions/labeler). The 18 labels below are defined in .github/labels.yml
+# (actions/labeler). The 19 labels below are defined in .github/labels.yml
 # (name, color, description) and are created automatically by the label
 # sync, so no manual setup is needed:
 #   area: boot     5319e7  Boot, SMP, ACPI and early CPU setup
@@ -20,7 +20,20 @@
 #   area: docs     0075ca  Documentation
 #   area: ci       fbca04  Continuous integration and GitHub Actions
 #   area: build    d4c5f9  Build system and tooling
+#   area: core     5319e7  Core kernel infrastructure
 # To add a new area, add the label to .github/labels.yml and a rule below.
+#
+# Cross-cutting areas (klib, ports, tests, docs, ci, build) use
+# any-glob-to-all-files: they only apply when the whole PR is that kind
+# of change, so a kernel PR that also touches a test, a port, the
+# Makefile or a doc does not collect all of them. Their head-branch
+# patterns still label a PR that declares itself docs/, test/, etc.
+# Real subsystem areas keep any-glob-to-any-file.
+
+# Guardrail: if more than 5 labels would come from changed files, the
+# labeler skips all of them (branch-name labels still apply) instead
+# of flooding the PR.
+changed-files-labels-limit: 5
 
 "area: boot":
   - changed-files:
@@ -82,30 +95,33 @@
 
 "area: klib":
   - changed-files:
-      - any-glob-to-any-file: ["klib/**"]
-  - head-branch: [".*bitmap.*", ".*seq-buf.*", ".*rbtree.*"]
+      - any-glob-to-all-files: ["klib/**"]
+  - head-branch: ["^klib/.*", ".*bitmap.*", ".*seq-buf.*", ".*rbtree.*"]
 
 "area: ports":
   - changed-files:
-      - any-glob-to-any-file: ["ports/**"]
+      - any-glob-to-all-files: ["ports/**"]
+  - head-branch: ["^ports/.*"]
 
 "area: tests":
   - changed-files:
-      - any-glob-to-any-file: ["kernel/user/**", "test/**"]
-  - head-branch: [".*media-builder.*", ".*-tests$"]
+      - any-glob-to-all-files: ["kernel/user/**", "test/**"]
+  - head-branch: ["^tests?/.*", ".*media-builder.*", ".*-tests$"]
 
 "area: docs":
   - changed-files:
-      - any-glob-to-any-file: ["docs/**", "*.md"]
+      - any-glob-to-all-files: ["docs/**", "**/*.md"]
+  - head-branch: ["^docs/.*"]
 
 "area: ci":
   - changed-files:
-      - any-glob-to-any-file: [".github/**"]
+      - any-glob-to-all-files: [".github/**"]
   - head-branch: [".*ci-matrices.*", "^ci/.*"]
 
 "area: build":
   - changed-files:
-      - any-glob-to-any-file: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
+      - any-glob-to-all-files: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
+  - head-branch: ["^build/.*"]
 
 "area: core":
   - head-branch: [".*rcu.*", ".*surgeon.*", ".*vsprintf.*", ".*printk.*", ".*shash.*", ".*crypto.*", ".*perf-.*", ".*bitmap.*", ".*seq-buf.*", ".*rbtree.*"]
