@@ -245,9 +245,9 @@ int main(void)
     check(syscall(SYS_sched_setscheduler, 0, SCHED_DEADLINE, &prio) < 0
           && errno == EINVAL, "setscheduler DEADLINE EINVAL");
     check(syscall(SYS_sched_setscheduler, 0, SCHED_FIFO, &prio) < 0
-          && errno == EINVAL, "setscheduler FIFO EINVAL");
+          && errno == EINVAL, "setscheduler FIFO prio 0 EINVAL");
     check(syscall(SYS_sched_setscheduler, 0, SCHED_RR, &prio) < 0
-          && errno == EINVAL, "setscheduler RR EINVAL");
+          && errno == EINVAL, "setscheduler RR prio 0 EINVAL");
 
     // ---- invalid DL triples: __checkparam_dl EINVALs ----
     struct { uint64_t rt, dl, per; const char *msg; } bad[] = {

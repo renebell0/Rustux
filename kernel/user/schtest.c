@@ -74,7 +74,7 @@ int main(void) {
           "setscheduler OTHER ok");
     errno = 0;
     r = syscall(SYS_sched_setscheduler, 0, 1, &pri); // FIFO
-    check(r == -1 && errno == EINVAL, "setscheduler FIFO EINVAL");
+    check(r == -1 && errno == EINVAL, "setscheduler FIFO prio 0 EINVAL");
     errno = 0;
     r = syscall(SYS_sched_setscheduler, 999999, 0, &pri);
     check(r == -1 && errno == ESRCH, "setscheduler dead pid ESRCH");

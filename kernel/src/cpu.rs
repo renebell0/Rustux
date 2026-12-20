@@ -1065,7 +1065,7 @@ extern "win64" fn sched_tick_frame(f: &mut crate::user::UCtx) -> *const crate::u
     // retries it. A switch inside tick drops the lock at the resume
     // boundary — release_all here is then a no-op, and stays the
     // unlock for the no-switch return.
-    let r = if crate::smp::bkl_try_lock() {
+    let r = if crate::smp::bkl_try_lock_spin() {
         let r = crate::user::tick(f);
         crate::smp::bkl_release_all();
         r
@@ -1169,7 +1169,7 @@ extern "win64" fn ap_tick_frame(f: &mut crate::user::UCtx) -> *const crate::user
     }
     crate::smp::ap_user_tick_prelude();
     crate::apic::eoi();
-    let r = if crate::smp::bkl_try_lock() {
+    let r = if crate::smp::bkl_try_lock_spin() {
         let r = crate::user::ap_tick(f);
         crate::smp::bkl_release_all();
         r
