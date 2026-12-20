@@ -1,0 +1,52 @@
+name: Feature request
+description: Suggest a new feature or improvement for Rustux
+title: "[feature] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of the kernel does this touch? Pick "Other / not sure" if you do not know; triage will classify it.
+      options:
+        - "area: boot"
+        - "area: mm"
+        - "area: sched"
+        - "area: fs"
+        - "area: net"
+        - "area: drivers"
+        - "area: storage"
+        - "area: gpu"
+        - "area: syscall"
+        - "area: security"
+        - "area: windows"
+        - "area: virtio"
+        - "area: klib"
+        - "area: ports"
+        - "area: tests"
+        - "area: docs"
+        - "area: ci"
+        - "area: build"
+        - "Other / not sure (triage will classify it)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What problem does this solve, and why is it worth doing?
+      placeholder: "Right now Rustux cannot..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How should it work? Mention any Linux interface, syscall or driver this should match.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What other approaches did you consider, and why did you rule them out?
