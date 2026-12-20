@@ -1,0 +1,105 @@
+# Area labels applied to pull requests by .github/workflows/labeler.yml
+# (actions/labeler). The 18 labels below are defined in .github/labels.yml
+# (name, color, description) and are created automatically by the label
+# sync, so no manual setup is needed:
+#   area: boot     5319e7  Boot, SMP, ACPI and early CPU setup
+#   area: mm       b60205  Memory management and kernel allocator
+#   area: sched    d93f0b  Scheduler, futexes and cgroups
+#   area: fs       0e8a16  Filesystems and VFS
+#   area: net      1d76db  Networking stack and sockets
+#   area: drivers  0052cc  Device drivers
+#   area: storage  006b75  Block storage and disk drivers
+#   area: gpu      e99695  GPU and display drivers
+#   area: syscall  c5def5  System calls and user ABI
+#   area: security b60205  Security, capabilities and sandboxing
+#   area: windows  5319e7  Windows NT/PE compatibility
+#   area: virtio   84b6eb  Virtio devices
+#   area: klib     c2e0c6  Kernel library (klib)
+#   area: ports    fef2c0  Userspace ports
+#   area: tests    0e8a16  Tests and user test programs
+#   area: docs     0075ca  Documentation
+#   area: ci       fbca04  Continuous integration and GitHub Actions
+#   area: build    d4c5f9  Build system and tooling
+# To add a new area, add the label to .github/labels.yml and a rule below.
+
+"area: boot":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/main.rs", "kernel/src/cpu.rs", "kernel/src/apic.rs", "kernel/src/acpi.rs", "kernel/src/boot.rs", "boot/**"]
+  - head-branch: [".*boot.*", ".*acpi.*", ".*smp.*", ".*apic.*"]
+
+"area: mm":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/mm.rs", "kernel/src/vmm.rs", "kernel/src/heap.rs", "kernel/src/pagecache.rs"]
+  - head-branch: [".*mm.*", ".*vmm.*", ".*heap.*", ".*alloc.*"]
+
+"area: sched":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/sched.rs", "kernel/src/task.rs", "kernel/src/futex.rs", "kernel/src/cgroup.rs"]
+  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*"]
+
+"area: fs":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/ext4.rs", "kernel/src/vfs.rs", "kernel/src/fat.rs", "kernel/src/tmpfs.rs", "kernel/src/procfs.rs", "kernel/src/sysfs.rs", "kernel/src/devpts.rs"]
+  - head-branch: [".*ext[234].*", ".*fsync.*", ".*jbd.*", ".*tmpfs.*", ".*proc.*", ".*sysfs.*", ".*devpts.*"]
+
+"area: net":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/net.rs", "kernel/src/e1000.rs"]
+  - head-branch: [".*net.*", ".*tcp.*", ".*udp.*", ".*ipv[68].*", ".*socket.*"]
+
+"area: drivers":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/pci.rs", "kernel/src/uart.rs", "kernel/src/kbd.rs", "kernel/src/rtc.rs", "kernel/src/sound.rs", "kernel/src/fbcon.rs", "kernel/src/pio.rs"]
+  - head-branch: [".*usb.*", ".*xhci.*", ".*driver.*"]
+
+"area: storage":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/ahci.rs", "kernel/src/ata.rs", "kernel/src/nvme.rs"]
+  - head-branch: [".*nvme.*", ".*ahci.*", ".*ata.*", ".*block.*"]
+
+"area: gpu":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/nvdriver.rs"]
+  - head-branch: [".*drm.*", ".*kms.*", ".*gpu.*", ".*virtio-gpu.*"]
+
+"area: syscall":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/syscall.rs", "kernel/src/user.rs", "kernel/src/elf.rs"]
+  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*"]
+
+"area: security":
+  - head-branch: [".*capabilit.*", ".*security.*", ".*seccomp.*", ".*landlock.*"]
+
+"area: windows":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/nt.rs", "kernel/src/pe.rs"]
+  - head-branch: [".*windows.*", ".*nt-.*", ".*pe-.*"]
+
+"area: virtio":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/virtio.rs"]
+  - head-branch: [".*virtio.*"]
+
+"area: klib":
+  - changed-files:
+      - any-glob-to-any-file: ["klib/**"]
+
+"area: ports":
+  - changed-files:
+      - any-glob-to-any-file: ["ports/**"]
+
+"area: tests":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/user/**", "test/**"]
+
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**"]
+
+"area: build":
+  - changed-files:
+      - any-glob-to-any-file: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
