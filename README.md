@@ -1,5 +1,11 @@
 # Rustux
 
+<p>
+  <a href="https://github.com/rustuxdev/Rustux/actions/workflows/rust.yml"><img alt="CI" src="https://github.com/rustuxdev/Rustux/actions/workflows/rust.yml/badge.svg" height="28"></a>
+  <a href="https://github.com/rustuxdev/Rustux/blob/main/LICENSE"><img alt="License: GPL-2.0" src="https://img.shields.io/github/license/rustuxdev/Rustux.svg?style=for-the-badge&amp;labelColor=000000" height="28"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-kernel-000000.svg?style=for-the-badge&amp;logo=Rust&amp;labelColor=000000" height="28">
+</p>
+
 <p align="center">
   <a href="https://youtu.be/2G_8bwKKcFk">
     <img src="https://img.youtube.com/vi/2G_8bwKKcFk/maxresdefault.jpg" width="880"
