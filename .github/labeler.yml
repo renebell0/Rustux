@@ -1,0 +1,79 @@
+"area: boot":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/main.rs", "kernel/src/cpu.rs", "kernel/src/apic.rs", "kernel/src/smp.rs", "kernel/src/acpi.rs", "kernel/src/amlparse.rs", "kernel/src/bios.rs", "kernel/bios.ld", "boot-*.sh"]
+  - head-branch: [".*boot.*", ".*smp.*", ".*acpi.*"]
+
+"area: mm":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/mm.rs", "kernel/src/kalloc.rs"]
+  - head-branch: [".*mm-.*", ".*swap.*", ".*memory.*"]
+
+"area: sched":
+  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*", ".*rt-.*"]
+
+"area: fs":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/ext2.rs", "kernel/src/cpio.rs"]
+  - head-branch: [".*ext[234].*", ".*fsync.*", ".*jbd.*", ".*tmpfs.*", ".*proc.*", ".*sysfs.*", ".*devpts.*"]
+
+"area: net":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/net.rs", "kernel/src/e1000.rs"]
+  - head-branch: [".*net.*", ".*tcp.*", ".*udp.*", ".*ipv[68].*", ".*socket.*"]
+
+"area: drivers":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/pci.rs", "kernel/src/uart.rs", "kernel/src/kbd.rs", "kernel/src/rtc.rs", "kernel/src/sound.rs", "kernel/src/fbcon.rs", "kernel/src/pio.rs"]
+  - head-branch: [".*usb.*", ".*xhci.*", ".*driver.*"]
+
+"area: storage":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/ahci.rs", "kernel/src/ata.rs", "kernel/src/nvme.rs"]
+  - head-branch: [".*nvme.*", ".*ahci.*", ".*ata.*", ".*block.*"]
+
+"area: gpu":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/nvdriver.rs"]
+  - head-branch: [".*drm.*", ".*kms.*", ".*gpu.*", ".*virtio-gpu.*"]
+
+"area: syscall":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/syscall.rs", "kernel/src/user.rs", "kernel/src/elf.rs"]
+  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*"]
+
+"area: security":
+  - head-branch: [".*capabilit.*", ".*security.*", ".*seccomp.*", ".*landlock.*"]
+
+"area: windows":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/nt.rs", "kernel/src/pe.rs"]
+  - head-branch: [".*windows.*", ".*nt-.*", ".*pe-.*"]
+
+"area: virtio":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/src/virtio.rs"]
+  - head-branch: [".*virtio.*"]
+
+"area: klib":
+  - changed-files:
+      - any-glob-to-any-file: ["klib/**"]
+
+"area: ports":
+  - changed-files:
+      - any-glob-to-any-file: ["ports/**"]
+
+"area: tests":
+  - changed-files:
+      - any-glob-to-any-file: ["kernel/user/**", "test/**"]
+
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**"]
+
+"area: build":
+  - changed-files:
+      - any-glob-to-any-file: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
