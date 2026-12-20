@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**970 unique CVEs recorded.**
+**971 unique CVEs recorded.**
 
 ## klib ports
 
@@ -376,6 +376,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-33909 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2021-33909 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2021-3491 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
+| CVE-2021-3640 | run-675 | all three holes closed structurally: vvar frame unregistered before free (ordering invariant shared with free_user_mappings); perf rings detached centrally in reap before mm_relea… |
 | CVE-2021-3759 | run-484 | fixed in-tree — compat param on all three ctl impls; compat_ipc_parse_version (IPC_64 0x100 stripped globally, STAT/SET+bit -> ENOSYS, _64 layouts deferred); compat STAT writes ol… |
 | CVE-2021-3759 | run-485 | no CVE carrier — syscall-coverage rung; cve-now `sysv ipc compat syscall` sweep carried run-484's results (CVE-2021-3759 memcg-only, CVE-2022-49867 WWAN) — no new class |
 | CVE-2021-3759 | run-489 | fixed in-tree — sys_ipc dispatch vs Linux ipc/syscall.c: SEMCTL arg read THROUGH ptr (NULL->EINVAL, u32 get_user), MSGRCV v0 ipc_kludge {msgp u32,msgtyp i32} vs v!=0 mtype=fifth,… |
