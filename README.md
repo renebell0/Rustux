@@ -208,7 +208,15 @@ writes with writeback (the JBD2 journal motor exists in
 `kernel/src/jbd2.rs` and is verified against Linux's own
 `e2fsck`/`debugfs`, but the ext writer/VFS wiring is not on `main`
 yet — it is in flight in open PRs, as are cgroups v2, swap,
-and KMS/virtio-gpu beyond the GOP framebuffer). Those are structural rungs, not syscalls — they
+and cgroups/swap). DRM/KMS modesetting over the GOP scanout landed
+(run-577, `/dev/dri/card0`); run-648 adds GEM dumb buffers
+(CREATE/MAP/DESTROY_DUMB, ADDFB2/GETFB2, MAP_SHARED aliasing) and a
+real virtio-gpu 2D driver behind it — display-info, host resources,
+transfer/set-scanout/flush on SETCRTC — and run-661 adds per-file GEM
+handles plus DRM master/auth (GET_MAGIC/AUTH_MAGIC, SET/DROP_MASTER,
+renderD128) so clients are isolated from each other's buffers.
+Remaining GPU work: virgl/3D, blob resources, atomic modeset,
+PRIME/dmabuf. Those are structural rungs, not syscalls — they
 are where the work goes next.
 
 ## A second personality: native Windows `.exe`, no Wine
