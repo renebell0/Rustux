@@ -193,7 +193,7 @@ Every rung is also security-reviewed: a scoped audit of the diff plus a
 check of that subsystem's published kernel CVEs — each gets a written
 verdict in [docs/cve-matrix.md](docs/cve-matrix.md) (structurally
 absent, explicitly mitigated, or a documented divergence), gathered
-into a flat ledger of 972 unique CVEs so far.
+into a flat ledger of 977 unique CVEs so far.
 
 **The pace, and what is still missing.** The git log is the honest
 measure of the pace — well over a thousand commits and hundreds of
@@ -214,9 +214,12 @@ and cgroups/swap). DRM/KMS modesetting over the GOP scanout landed
 real virtio-gpu 2D driver behind it — display-info, host resources,
 transfer/set-scanout/flush on SETCRTC — and run-661 adds per-file GEM
 handles plus DRM master/auth (GET_MAGIC/AUTH_MAGIC, SET/DROP_MASTER,
-renderD128) so clients are isolated from each other's buffers.
-Remaining GPU work: virgl/3D, blob resources, atomic modeset,
-PRIME/dmabuf. Those are structural rungs, not syscalls — they
+renderD128) so clients are isolated from each other's buffers, and
+run-677 adds PRIME/dma-buf export/import (`PRIME_HANDLE_TO_FD` /
+`PRIME_FD_TO_HANDLE`) with shared object storage, per-file identity
+caching, dma-buf fd operations, poll, mmap aliasing, and object-memory
+capability hardening. Remaining GPU work: virgl/3D, blob resources,
+and atomic modeset. Those are structural rungs, not syscalls — they
 are where the work goes next.
 
 ## A second personality: native Windows `.exe`, no Wine
@@ -454,7 +457,8 @@ works of GPL-2.0-only kernel code.
 | **Dec 20** | **The scheduler starvation deadlock behind the long-running suite wedge is fixed (run-674).** A cpu monopolized by a pure userspace spinner never cleared its switch-window task pin, so the pinned sibling could never run on any cpu again — fork a spinner and your parent freezes mid-`wait`. The user-frame tick now provably ends the window and releases the pin; `dltest` completes instead of wedging the suite, and a compiled `spinwait` proof guards the shape. |
 | **Dec 20** | **Read-side copy-user lifetime audit closed three stale-root holes (run-675).** Every blocked-task waker already wrote through the sleeper's own page tables — the live bugs were in long-lived objects outliving the mm: munmap could free the vvar frame while the 100 Hz tick kept writing into it, perf rings survived fatal-signal deaths through inherited fds, and io_uring timeout expiry posted into dead owners' rings. All three fixed structurally; `munmaptest` proves the munmap-mid-sleep shape. |
 | **Dec 20** | **Large tmpfs/memfd files no longer die of fragmentation (run-676).** A new vmalloc-style kernel band backs any vfile past 32 KiB with order-0 frames behind a contiguous kernel VA — a 96 MiB file used to need one contiguous order-14 buddy block that fragmented memory could never supply. Exec, mmap and every other consumer see the same contiguous bytes; small files stay slab-packed. `bigvtest` proves byte-exact multi-megabyte integrity with zero frame leaks. |
-| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 967 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
+| **Dec 20** | **PRIME/dma-buf buffer sharing lands — and the audit closes two real object-capability bugs before commit (run-677).** GEM objects can now cross file boundaries as dma-buf fds: `PRIME_HANDLE_TO_FD` / `PRIME_FD_TO_HANDLE` implement first-export access modes, per-file identity caches, distinct generations, `/proc/self/fd` naming, lseek/poll/fstat/mmap, and independent object lifetime while orphaned dma-buf fds pin storage. The scoped audit reproduced two serious pre-fix holes — a read-only dma-buf could be written through proc-mem, upgraded by mprotect, zeroed by DONTNEED and evicted through swap paths, and a GETFB2-redisclosed handle could inherit a stale writable dma-buf identity on a nominally read-only re-export. The fix persists pinned/no-mwrite object metadata across mmap, mprotect, ptrace/proc-mem/process_vm, madvise, mremap, NT commit/decommit and userfaultfd paths, and drops the GEM object cache at final handle close while preserving independent dma-buf identities. `primetest` passes in-suite; the final QEMU gate is exit 33 with zero frame leaks, and the virtio-gpu differential harness is 665/665 exact. |
+| **Every rung** | A scoped security audit plus a cve.now sweep of that subsystem's published kernel CVEs — 977 unique CVEs recorded in [docs/cves-addressed.md](docs/cves-addressed.md) so far. |
 
 ## Acknowledgements
 - **Linus Torvalds** — for the Linux kernel itself

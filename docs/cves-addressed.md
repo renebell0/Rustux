@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**972 unique CVEs recorded.**
+**977 unique CVEs recorded.**
 
 ## klib ports
 
@@ -596,6 +596,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53052 | mount(165) + umount2(166) + mount table: real MOUNTS table (16 slots, seeded rustux-root… | noexec + devtmpfs) recording point-path/fstype/source/minted mount_id/MS_* flags; longest-prefix coverage drives ST_RDONLY enforcement — mount_ro() gates every mutation under a co… |
 | CVE-2023-53055 | run-499 | fixed in-tree — ABI v1 surface both ABIs (nr445 collision: surgeon test hook moved to nr400); LANDLOCKS[16] ruleset table {handled_fs ABI-v1 bits only, rules[16] PATH_BENEATH, ref… |
 | CVE-2023-53082 | run-549 | fixed in-tree — WORK_Q[9][32] per-cpu rings under one WORK_LOCK, queue_work_to pinned + queue_work round-robin over all online cpus, work_drain picks ring by current_cpu(), AP_API… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2023-53088 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-53133 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
 | CVE-2023-53329 | ports-workqueue | queue-ordering/throttle state machine faithful to master 28a23309c incl. inactive-backlog ordering rule; documented scope: single pool/pwq, no flush colors/unbound/BH/hotplug — co… |
@@ -1305,6 +1308,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46141 | NVMe-MSI-X rung: I/O CQ interrupt delivery — msix_cap 64-bit BAR fix (type bits 0b100 rec… |  |
 | CVE-2026-46141 | NVMe-MSI-X rung: I/O CQ interrupt delivery — msix_cap 64-bit BAR fix (type bits 0b100 rec… |  |
 | CVE-2026-46150 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46279 | ports-buddy | merge/split/type-accounting faithful to master 28a23309c incl. the buddy_pfn-written-even-when-invalid subtlety; harness scope documented: no rmqueue_fallback, single zone, pagebl… |
 | CVE-2026-46315 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
 | CVE-2026-46315 | run-487 | fixed in-tree — waitid gained compat param (x86-64 arm false, int80 284 true); new waitid_sig_rec emits the i386 siginfo_t layout (signo@0, code@8, pid@12, uid@16, status@20, utim… |
@@ -1378,6 +1387,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |
 | CVE-2026-63886 | ports-smallutils | distilled verbatim incl. all three base64 variants and padding edge cases; byte_rev_table byte-compared vs upstream (256/256); selftest verifies bsearch index/NULL semantics, bcd… |
 | CVE-2026-63910 | CLONE_FILES: shared fd table via FDTABS (users refcount) ledger — files_struct analogue;… | fd_install-then-touch race family: a shared-table close() UAFs the post-install kernel access — structurally absent: IF-masked single-CPU syscalls make slot-fill to syscall-return… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-63913 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
@@ -1465,6 +1477,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-68187 | run-376 | fixed in-tree — `pe.rs` checked header offsets + `opt_size >= 112` + `entry_rva < size` + `raw_len` page-span clamp; `elf.rs` upfront `PT_LOAD` (`filesz <= memsz`, checked extents… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-68294 | run-105 |  |
 | CVE-2026-68294 | run-105 |  |
 | CVE-2026-68294 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
@@ -1790,6 +1805,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98994 | run-371 | CVE-2026-43472 (`unshare(CLONE_NEWNS)` `unshare_fs()` transactional `fs_struct` handling), CVE-2026-99170 & CVE-2026-98988 (mount-namespace copy cover invariants — unpriv vector b… |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
 | CVE-2026-98996 | Detached-mount API (open_tree 428 / move_mount 429 / fspick 433 / mount_setattr 442): FdK… |  |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-99016 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
 | CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
 | CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
