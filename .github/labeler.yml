@@ -30,27 +30,27 @@
 "area: mm":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/mm.rs", "kernel/src/vmm.rs", "kernel/src/heap.rs", "kernel/src/pagecache.rs"]
-  - head-branch: [".*mm.*", ".*vmm.*", ".*heap.*", ".*alloc.*"]
+  - head-branch: [".*mm.*", ".*vmm.*", ".*heap.*", ".*alloc.*", ".*userfaultfd.*", ".*memfd.*", ".*shmall.*", ".*shm-.*"]
 
 "area: sched":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/sched.rs", "kernel/src/task.rs", "kernel/src/futex.rs", "kernel/src/cgroup.rs"]
-  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*", ".*load-metric.*"]
+  - head-branch: [".*sched.*", ".*futex.*", ".*cgroup.*", ".*load-metric.*", ".*percpu.*", ".*migration.*", ".*runqueue.*"]
 
 "area: fs":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/ext4.rs", "kernel/src/vfs.rs", "kernel/src/fat.rs", "kernel/src/tmpfs.rs", "kernel/src/procfs.rs", "kernel/src/sysfs.rs", "kernel/src/devpts.rs"]
-  - head-branch: [".*ext[234].*", ".*fsync.*", ".*jbd.*", ".*tmpfs.*", ".*proc.*", ".*sysfs.*", ".*devpts.*"]
+  - head-branch: [".*ext[234].*", ".*fsync.*", ".*jbd.*", ".*tmpfs.*", ".*proc.*", ".*sysfs.*", ".*devpts.*", ".*partitions.*", ".*statx.*", ".*fstest.*", "^rung/sys$"]
 
 "area: net":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/net.rs", "kernel/src/e1000.rs"]
-  - head-branch: [".*net.*", ".*tcp.*", ".*udp.*", ".*ipv[68].*", ".*socket.*"]
+  - head-branch: [".*net.*", ".*tcp.*", ".*udp.*", ".*ipv[68].*", ".*socket.*", ".*slirp.*", ".*dns.*", ".*dual-stack.*", ".*e1000.*"]
 
 "area: drivers":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/pci.rs", "kernel/src/uart.rs", "kernel/src/kbd.rs", "kernel/src/rtc.rs", "kernel/src/sound.rs", "kernel/src/fbcon.rs", "kernel/src/pio.rs"]
-  - head-branch: [".*usb.*", ".*xhci.*", ".*driver.*"]
+  - head-branch: [".*usb.*", ".*xhci.*", ".*driver.*", ".*evdev.*", ".*input.*"]
 
 "area: storage":
   - changed-files:
@@ -65,10 +65,10 @@
 "area: syscall":
   - changed-files:
       - any-glob-to-any-file: ["kernel/src/syscall.rs", "kernel/src/user.rs", "kernel/src/elf.rs"]
-  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*", ".*robust-list.*", ".*ltp.*"]
+  - head-branch: [".*syscall.*", ".*io-uring.*", ".*ptrace.*", ".*namespace.*", ".*robust-list.*", ".*ltp.*", ".*iouring.*", ".*pidfd.*", ".*oa2test.*"]
 
 "area: security":
-  - head-branch: [".*capabilit.*", ".*security.*", ".*seccomp.*", ".*landlock.*"]
+  - head-branch: [".*capabilit.*", ".*security.*", ".*seccomp.*", ".*landlock.*", ".*cve-.*"]
 
 "area: windows":
   - changed-files:
@@ -83,6 +83,7 @@
 "area: klib":
   - changed-files:
       - any-glob-to-any-file: ["klib/**"]
+  - head-branch: [".*bitmap.*", ".*seq-buf.*", ".*rbtree.*"]
 
 "area: ports":
   - changed-files:
@@ -91,6 +92,7 @@
 "area: tests":
   - changed-files:
       - any-glob-to-any-file: ["kernel/user/**", "test/**"]
+  - head-branch: [".*media-builder.*", ".*-tests$"]
 
 "area: docs":
   - changed-files:
@@ -99,10 +101,11 @@
 "area: ci":
   - changed-files:
       - any-glob-to-any-file: [".github/**"]
+  - head-branch: [".*ci-matrices.*", "^ci/.*"]
 
 "area: build":
   - changed-files:
       - any-glob-to-any-file: ["Makefile", "Cargo.toml", "Cargo.lock", "kernel/Cargo.toml", "tools/**"]
 
 "area: core":
-  - head-branch: [".*rcu.*", ".*surgeon.*", ".*vsprintf.*", ".*printk.*"]
+  - head-branch: [".*rcu.*", ".*surgeon.*", ".*vsprintf.*", ".*printk.*", ".*shash.*", ".*crypto.*", ".*perf-.*", ".*bitmap.*", ".*seq-buf.*", ".*rbtree.*"]

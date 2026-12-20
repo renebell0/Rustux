@@ -170,6 +170,27 @@ jobs:
                       if any(g.match(path) for g in globs for path in files)
                       or any(b.search(branch) for b in branches)
                   ]
+                  # Title keywords: "prefix:" and known terms, before needs-triage.
+                  title = pr.get("title", "").lower()
+                  prefix = title.split(":")[0].strip()
+                  if f"area: {prefix}" in rules and f"area: {prefix}" not in matched:
+                      matched.append(f"area: {prefix}")
+                  title_rules = {
+                      "area: sched": ["sched"], "area: gpu": ["drm"],
+                      "area: net": ["net", "tcp"], "area: fs": ["ext4"],
+                      "area: storage": ["nvme"], "area: drivers": ["usb", "evdev"],
+                      "area: syscall": ["syscall"], "area: windows": ["windows"],
+                      "area: virtio": ["virtio"], "area: boot": ["boot"],
+                      "area: mm": ["mm", "memfd", "shm"],
+                      "area: security": ["security"], "area: docs": ["docs"],
+                      "area: ci": ["ci"], "area: core": ["rcu", "crypto", "perf"],
+                  }
+                  for label, terms in title_rules.items():
+                      hit = any(t in re.split(r"[^a-z0-9]+", prefix) or re.search(rf"(?<![a-z0-9]){t}(?![a-z0-9])", title) for t in terms)
+                      if hit and label not in matched:
+                          matched.append(label)
+                  if not matched:
+                      matched = ["needs-triage"]
                   missing = [label for label in matched if label not in existing]
                   if missing:
                       request("POST", f"/repos/{REPO}/issues/{number}/labels", {"labels": missing})
