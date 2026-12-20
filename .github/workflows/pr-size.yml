@@ -1,0 +1,39 @@
+name: PR size
+
+# Label pull requests by size, ignoring generated and vendored files.
+on:
+  - pull_request_target
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: codelytv/pr-size-labeler@v1
+        with:
+          xs_label: "size/XS"
+          xs_max_size: "10"
+          s_label: "size/S"
+          s_max_size: "100"
+          m_label: "size/M"
+          m_max_size: "500"
+          l_label: "size/L"
+          l_max_size: "1000"
+          xl_label: "size/XL"
+          fail_if_xl: "false"
+          files_to_ignore: |
+            Cargo.lock
+            **/Cargo.lock
+            vendor/**
+            *.img
+            **/*.img
+            *.elf
+            **/*.elf
+            initrd.cpio
+            **/initrd.cpio
+            esp.img
+            **/esp.img
