@@ -7175,13 +7175,18 @@ const MAX_OFDS: usize = 768;
 /// that plus the suite's own scratch files.
 const MAX_VFILES: usize = 8192;
 const MAX_VDIRS: usize = 2048;
-/// Per-file ceiling — an honest ENOSPC, not an unbounded grow. 96MiB
-/// covers the chromium .deb (~77MB — the 32MiB cap killed
-/// its download 17KiB past the ceiling, run-666); the pow2 rounding lands on one 128MiB order-15
-/// block either way. Interim until the chunked-backing redesign: large
-/// files still want physically contiguous memory, so under fragmentation
-/// a big grow can ENOSPC early — the ceiling is not a guarantee.
-const VFILE_MAX: usize = 96 << 20;
+// No per-file ceiling (run-686, issue #90 bug 6): the 96MiB cap
+// run-666 set was explicitly interim until chunked backing, and
+// run-676's order-0 vmap band removed the contiguity rationale —
+// yet a single apt partial file still ENOSPC'd at 96MiB on a
+// mostly-empty 1.3GB tmpfs /run. Linux tmpfs has no per-file cap
+// either: shmem bounds a file by the mount's max_blocks and by
+// memory itself (mm/shmem.c shmem_acct_blocks -> ENOSPC). A VFile
+// is likewise bounded by its mount's size ceiling
+// (tmpfs_grow_ok/tmpfs_write_cap_for) and by the frame pool —
+// vfile_grow answers ENOSPC when the backing allocation fails.
+// The cap never bounded total memory anyway (MAX_VFILES slots
+// could each hold 96MiB), so dropping it changes no DoS class.
 
 /// A scratch file: kmalloc'd contents + a fixed name slot. `unlinked`
 /// survives removal while fds still name it — Linux's open-unlink
@@ -7332,9 +7337,9 @@ fn vfile(i: usize) -> Option<&'static mut VFile> {
 /// preserved (run-571 — the old code forced 0755 on everything, so
 /// a copied-up 0600 /etc/shadow became world-readable+executable);
 /// setuid/setgid/sticky are dropped (no copied-up file should gain
-/// them). The copy is bounded by VFILE_MAX (the caller caps at
-/// MAX_FILE too), an already-copied path is a no-op success rather
-/// than a second VFile leaking the first buffer, and cap is set to
+/// them). The caller caps the copy at MAX_FILE; an already-copied
+/// path is a no-op success rather than a second VFile leaking the
+/// first buffer, and cap is set to
 /// the allocation so later writes grow from a true baseline instead
 /// of reallocating on first touch.
 /// run-676: vfile backing past the cut goes through the vmap band —
@@ -7368,9 +7373,6 @@ fn vfile_buf_free(p: *mut u8, cap: usize) {
 }
 
 pub fn root_copy_up(path: &[u8], data: &[u8], mode: u16) -> bool {
-    if data.len() > VFILE_MAX {
-        return false;
-    }
     if vfile_find(path).is_some() {
         return true;
     }
@@ -8333,23 +8335,11 @@ pub fn fd_getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen: u64
 }
 
 /// Grow a VFile's buffer to at least `need` bytes — zeroed fresh
-/// region, old bytes copied, old buffer kfree'd. ENOSPC past the cap.
+/// region, old bytes copied, old buffer kfree'd. ENOSPC when the
+/// mount ceiling or the frame pool refuses (run-686: no per-file
+/// cap — see the MAX_VFILES comment).
 fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     const ENOSPC_: u64 = (-28i64) as u64;
-    // The cap check outranks the capacity short-cut: cap is pow2-rounded
-    // past VFILE_MAX by the previous grow, so testing after the early
-    // return lets a file ride its rounding slack past the ceiling —
-    // pre-fix a >64MiB file grew freely to 128MiB-16 (the 32MiB ENOSPC
-    // the chromium download hit only ever fired inside a 16-byte-wide
-    // need window).
-    if need > VFILE_MAX {
-        let nm = core::str::from_utf8(&v.name[..v.nlen.min(96)]).unwrap_or("?");
-        crate::log::printk(format_args!(
-            "rustux: vfile ENOSPC: {nm} need {need} > max (len {})",
-            v.len
-        ));
-        return ENOSPC_;
-    }
     if need <= v.cap {
         return 0;
     }
@@ -8380,10 +8370,16 @@ fn vfile_grow(v: &mut VFile, need: usize) -> u64 {
     // into the neighbour chunk; needs under the slab cut-off keep the
     // plain 4KiB request since a sub-4096 allocation lands on a
     // permanently cache-held slab page rather than a reusable block.
-    let ncap = if need + 16 <= 4096 {
-        4096
-    } else {
-        (need + 16).next_power_of_two() - 16
+    // Checked sizing: with no per-file cap, an absurd need (write at
+    // a 2^62 lseek offset, truncate to 1<<62) reaches here — it must
+    // answer ENOSPC, never overflow-panic or wrap into a small cap
+    // the copy then overruns.
+    let Some(ncap) = need
+        .checked_add(16)
+        .and_then(|n| n.checked_next_power_of_two())
+        .map(|n| if n <= 4096 { 4096 } else { n - 16 })
+    else {
+        return ENOSPC_;
     };
     let p = vfile_buf_alloc(ncap);
     if p.is_null() {
@@ -49564,10 +49560,12 @@ static INO_COOKIE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64
 
 /// Shared truncate core: shrink drops len; grow zero-fills the gap
 /// (vfile_grow's fresh capacity is pre-zeroed; same-cap regrow is
-/// not — write_bytes covers both). EFBIG past the per-file ceiling.
+/// not — write_bytes covers both). EFBIG past MAX_LFS_FILESIZE
+/// (i64::MAX, the shmem sb limit); a merely-huge length ENOSPCs in
+/// vfile_grow when the mount/frame pool refuses it.
 fn vfile_truncate(v: &mut VFile, len: u64) -> u64 {
     const EFBIG_: u64 = (-27i64) as u64;
-    if len > VFILE_MAX as u64 {
+    if len > i64::MAX as u64 {
         return EFBIG_;
     }
     let need = len as usize;

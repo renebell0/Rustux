@@ -1,7 +1,7 @@
 //! vmap — kernel virtual band backing large allocations with order-0
 //! frames (run-676).
 //!
-//! Large contiguous kmalloc requests (vfile data up to 96 MiB) need
+//! Large contiguous kmalloc requests (large vfile data) need
 //! order-N buddy blocks that fragmentation makes unavailable long
 //! before memory actually runs out. This band gives such users a
 //! contiguous KERNEL virtual range backed page-by-page by order-0
