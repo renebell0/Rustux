@@ -4900,7 +4900,7 @@ static mut OFD_DEL: [u8; MAX_OFDS] = [0; MAX_OFDS];
 /// and bumps each named OFD.
 #[derive(Clone, Copy)]
 struct FdTab {
-    users: u8,
+    users: u32,
     /// Per-fd O_CLOEXEC bits — fd-level state, so dup clears it and
     /// fcntl F_SETFD owns it; exec closes every set fd. MAX_FDS=16
     /// fits a u16.
@@ -4971,6 +4971,12 @@ fn fdtab_release(i: u8) {
     }
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(FDTABS) };
     let tb = &mut ts[i as usize];
+    if tb.users == 0 {
+        // Release without a matching share is a lifetime bug — leak the
+        // ref rather than wrap the counter (usertab_release precedent).
+        debug_assert!(false, "fdtab release without a live reference");
+        return;
+    }
     tb.users -= 1;
     if tb.users != 0 {
         return;
@@ -5008,7 +5014,7 @@ pub fn fd_telemetry() -> (usize, usize, usize, usize, usize) {
 /// sigaction on one thread is visible to every sharer.
 #[derive(Clone, Copy)]
 struct SigTab {
-    users: u8,
+    users: u32,
     handlers: [u64; 31],
     /// rt_sigaction sa_flags per signal (SA_SIGINFO/NODEFER/
     /// RESETHAND are the honored bits).
@@ -5066,6 +5072,12 @@ fn sigtab_release(i: u8) {
         return;
     }
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(SIGTABS) };
+    if ts[i as usize].users == 0 {
+        // Release without a matching share is a lifetime bug — leak the
+        // ref rather than wrap the counter (usertab_release precedent).
+        debug_assert!(false, "release without a live reference");
+        return;
+    }
     ts[i as usize].users -= 1;
 }
 
@@ -5075,7 +5087,7 @@ fn sigtab_release(i: u8) {
 /// real cwd lands. Same ledger discipline as FDTABS/SIGTABS.
 #[derive(Clone, Copy)]
 struct FsTab {
-    users: u8,
+    users: u32,
     umask: u16,
     /// Working directory — the canonical flat name ("" = root).
     /// CLONE_FS shares it, so a sibling chdir moves the group.
@@ -5142,6 +5154,12 @@ fn fstab_release(i: u8) {
         return;
     }
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(FSTABS) };
+    if ts[i as usize].users == 0 {
+        // Release without a matching share is a lifetime bug — leak the
+        // ref rather than wrap the counter (usertab_release precedent).
+        debug_assert!(false, "release without a live reference");
+        return;
+    }
     ts[i as usize].users -= 1;
 }
 /// utsname namespace table — CLONE_NEWUTS. Same users-counted
@@ -5149,7 +5167,7 @@ fn fstab_release(i: u8) {
 /// or CLONE_NEWUTS duplicates it, last user zeroes it. Slot 0 is the
 /// boot namespace, lazily seeded and pinned (users never reaches 0).
 struct UtsTab {
-    users: u8,
+    users: u32,
     nlen: u8,
     dlen: u8,
     node: [u8; 64],
@@ -5240,6 +5258,12 @@ fn utstab_release(i: u8) {
     {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
         let tb = &mut ts[i as usize];
+        if tb.users == 0 {
+            // Release without a matching share is a lifetime bug — leak
+            // the ref rather than wrap the counter (usertab precedent).
+            debug_assert!(false, "release without a live reference");
+            return;
+        }
         tb.users -= 1;
         if tb.users == 0 {
             dead_owner = tb.owner;
@@ -5326,7 +5350,7 @@ fn uts_sys_write(name: &[u8], input: &[u8], total: usize) -> i64 {
 /// key/name/id resolution filters on it. Same users-counted
 /// discipline as UTS; slot 0 is the pinned boot namespace.
 struct IpcTab {
-    users: u8,
+    users: u32,
     /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
     /// reads it; boot slot owned by the init userns (0).
     owner: u8,
@@ -5383,7 +5407,7 @@ fn ipctab_share(i: u8) {
 /// 127.0.0.1/8 was ever assigned — it appears on the FIRST up and
 /// stays across a later down, like the host oracle shows.
 struct NetTab {
-    users: u8,
+    users: u32,
     /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
     /// reads it; boot slot owned by the init userns (0).
     owner: u8,
@@ -5448,8 +5472,31 @@ fn nettab_release(i: u8) {
     {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
         let tb = &mut ts[i as usize];
+        if tb.users == 0 {
+            // A release with no matching share is a lifetime bug. Never
+            // let it wrap the refcount — leaking the ref is fail-closed
+            // beside the alternative of slot identity corruption (the
+            // usertab_release precedent).
+            debug_assert!(false, "netns release without a live reference");
+            return;
+        }
         tb.users -= 1;
         if tb.users == 0 {
+            if i == 0 {
+                // Slot 0 (the root netns) is immortal: init plus every
+                // root task and socket pin it for the whole boot. Even
+                // if accounting upstream of this invariant is wrong,
+                // clearing the slot kills root loopback and strands
+                // every network task — restore the permanent pin rather
+                // than exposing that window (the run-686 u8-wrap
+                // failure mode; usertab_release does the same).
+                crate::log::printk(format_args!(
+                    "rustux: netns: root namespace refcount reached zero; preserving permanent pin\n"
+                ));
+                crate::log::drain_task();
+                tb.users = 1;
+                return;
+            }
             dead_owner = tb.owner;
             *tb = NET_EMPTY;
         }
@@ -5577,6 +5624,12 @@ fn ipctab_release(i: u8) {
     let zero = {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
         let tb = &mut ts[i as usize];
+        if tb.users == 0 {
+            // Release without a matching share is a lifetime bug — leak
+            // the ref rather than wrap the counter (usertab precedent).
+            debug_assert!(false, "release without a live reference");
+            return;
+        }
         tb.users -= 1;
         if tb.users == 0 {
             dead_owner = tb.owner;
@@ -5608,7 +5661,7 @@ fn ipc_cur() -> u8 {
 /// the visible tree retagged to the fresh identity. Same
 /// users-counted discipline; slot 0 pinned boot namespace.
 struct MntTab {
-    users: u8,
+    users: u32,
     /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
     /// reads it; boot slot owned by the init userns (0).
     owner: u8,
@@ -5660,6 +5713,12 @@ fn mnttab_release(i: u8) {
     let zero = {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
         let tb = &mut ts[i as usize];
+        if tb.users == 0 {
+            // Release without a matching share is a lifetime bug — leak
+            // the ref rather than wrap the counter (usertab precedent).
+            debug_assert!(false, "release without a live reference");
+            return;
+        }
         tb.users -= 1;
         if tb.users == 0 {
             dead_owner = tb.owner;
@@ -5696,7 +5755,7 @@ fn mnt_cur() -> u8 {
 /// boundary. Root ns is identity (vpid == pid). Flat only: nesting
 /// inside a non-root ns EINVALs (documented slice-1 limitation).
 struct PidTab {
-    users: u8,
+    users: u32,
     /// Next ns-local pid to mint — 1 is the namespace init.
     next_vpid: u64,
     /// Owning user-namespace slot (run-608, U1) — NS_GET_USERNS
@@ -5749,6 +5808,12 @@ fn pidtab_release(i: u8) {
     {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
         let tb = &mut ts[i as usize];
+        if tb.users == 0 {
+            // Release without a matching share is a lifetime bug — leak
+            // the ref rather than wrap the counter (usertab precedent).
+            debug_assert!(false, "release without a live reference");
+            return;
+        }
         tb.users -= 1;
         if tb.users == 0 {
             dead_owner = tb.owner;
@@ -5861,7 +5926,7 @@ fn user_root() -> u8 {
 /// creator belongs to at creation), so /proc/<pid>/cgroup inside it
 /// renders "/" for a member of that group.
 struct CgTab {
-    users: u8,
+    users: u32,
     root: u8,
 }
 const CGTAB_EMPTY: CgTab = CgTab { users: 0, root: 0 };
@@ -6122,6 +6187,12 @@ fn cgstab_release(i: u8) {
     }
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(CGTABS) };
     let tb = &mut ts[i as usize];
+    if tb.users == 0 {
+        // Release without a matching share is a lifetime bug — leak
+        // the ref rather than wrap the counter (usertab precedent).
+        debug_assert!(false, "release without a live reference");
+        return;
+    }
     tb.users -= 1;
     if tb.users == 0 {
         *tb = CGTAB_EMPTY;
@@ -19717,7 +19788,7 @@ fn task_group_busy(t: &Task) -> bool {
 /// current->fs->users == 1 — no CLONE_FS sharer in ANY thread group
 /// (and an Exited-but-unreaped sharer still holds its ref). 0 for a
 /// released sentinel, so the != 1 check fails closed.
-fn fs_users(t: &Task) -> u8 {
+fn fs_users(t: &Task) -> u32 {
     if t.fsi == FSI_NONE {
         return 0;
     }
@@ -60218,6 +60289,7 @@ const SOCK_CLOEXEC: u64 = 0o2000000;
 pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
     const EAFNOSUPPORT: u64 = (-97i64) as u64;
     const ENFILE_: u64 = (-23i64) as u64;
+    const ENOBUFS_: u64 = (-105i64) as u64;
     if ty & !(0x7 | SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
         return EINVAL;
     }
@@ -60414,6 +60486,9 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        if !tcp6_rings_claim(si) {
+            return ENOBUFS_;
+        }
         let sockns = net_cur();
         nettab_share(sockns);
         socks[si] = Some(Tcp6Sock {
@@ -60440,7 +60515,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             v6only: false,
             o: SockO::default(),
         });
-        tcp6_rxb(si).fill(0);
+        // vmap ring pages are pre-zeroed.
         FdKind::Tcp6(si)
     } else if base == 2 {
         let socks = unsafe { &mut *core::ptr::addr_of_mut!(UDPSOCKS) };
@@ -60471,6 +60546,9 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
         let Some(si) = socks.iter().position(Option::is_none) else {
             return ENFILE_;
         };
+        if !tcp_rings_claim(si) {
+            return ENOBUFS_;
+        }
         let sockns = net_cur();
         nettab_share(sockns);
         socks[si] = Some(TcpSock {
@@ -60506,7 +60584,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             l6: [0; 16],
             p6: [0; 16],
         });
-        tcp_rxb(si).fill(0);
+        // vmap::alloc zeroes the ring pages — no fill(0) needed.
         FdKind::Tcp(si)
     };
     ofds[oi] = Some(OpenFile {
@@ -67826,7 +67904,13 @@ fn pkt_send(t: &mut Task, si: usize, buf: u64, len: u64, sa: u64, alen: u64) -> 
 // keyed construction as the wire selftest.
 
 /// Bounds: endpoints, per-conn stream buffer, accept backlog.
-const MAX_TCPS: usize = 16;
+/// The slot table is global across net namespaces; run-686 widens
+/// it 16 -> 64 now that the stream rings are vmap-allocated per
+/// active slot instead of statically multiplied by the slot count
+/// (the old table pinned 2 MiB of contiguous-order static memory
+/// whether or not any connection existed, and 16 slots was a real
+/// ENFILE ceiling under full-suite pressure).
+const MAX_TCPS: usize = 64;
 const TCP_RX_CAP: usize = 65536;
 /// Per-connection send ring — pow2 so sequence numbers index it
 /// directly (`seq & (CAP-1)`); holds unacked + unsent bytes.
@@ -67958,21 +68042,60 @@ struct TcpSock {
 /// Per-connection stream buffers, separate from the socket struct so
 /// the `TcpSock` literals at connect/accept time don't materialize
 /// TCP_RX_CAP bytes on the kstack — a large-cap literal overflows
-/// KSTACK_SIZE outright. Slot reuse re-zeros via fill(0) on alloc.
-static mut RXBUF: [[u8; TCP_RX_CAP]; MAX_TCPS] = [[0; TCP_RX_CAP]; MAX_TCPS];
+/// KSTACK_SIZE outright.
+///
+/// Run-686: the rings live in the vmap band, one contiguous 32-page
+/// allocation per ACTIVE slot (rx at base, tx at base + TCP_RX_CAP),
+/// order-0-frame backed — no contiguous physical memory cost, idle
+/// slots cost nothing, and vmap::alloc zeroes every page so a reused
+/// slot never sees a predecessor's bytes. A zero entry means the slot
+/// holds no ring allocation.
+static mut CONNBUF: [usize; MAX_TCPS] = [0; MAX_TCPS];
 
-fn tcp_rxb(i: usize) -> &'static mut [u8; TCP_RX_CAP] {
-    unsafe { &mut (*core::ptr::addr_of_mut!(RXBUF))[i] }
+/// vmap pages per connection ring pair: 16 rx + 16 tx at 4 KiB pages.
+const TCP_RING_PAGES: u64 = ((TCP_RX_CAP + TCP_TX_CAP) / 4096) as u64;
+
+fn connbuf() -> &'static mut [usize; MAX_TCPS] {
+    unsafe { &mut *core::ptr::addr_of_mut!(CONNBUF) }
 }
 
-/// Send rings — same layout rationale as RXBUF (off the kstack).
-/// Indexed by sequence number modulo TCP_TX_CAP: the byte with
-/// sequence number `q` lives at `txb[q & (CAP-1)]`, valid while
-/// q is in [snd_una, snd_tail).
-static mut TXBUF: [[u8; TCP_TX_CAP]; MAX_TCPS] = [[0; TCP_TX_CAP]; MAX_TCPS];
+fn tcp_rxb(i: usize) -> &'static mut [u8; TCP_RX_CAP] {
+    unsafe { &mut *(connbuf()[i] as *mut [u8; TCP_RX_CAP]) }
+}
 
+/// Send rings — indexed by sequence number modulo TCP_TX_CAP: the byte
+/// with sequence number `q` lives at `txb[q & (CAP-1)]`, valid while
+/// q is in [snd_una, snd_tail).
 fn tcp_txb(i: usize) -> &'static mut [u8; TCP_TX_CAP] {
-    unsafe { &mut (*core::ptr::addr_of_mut!(TXBUF))[i] }
+    unsafe { &mut *((connbuf()[i] + TCP_RX_CAP) as *mut [u8; TCP_TX_CAP]) }
+}
+
+/// Claim-failure counter — the end-of-run network stats print this so
+/// an ENOBUFS wave under memory pressure is visible rather than silent.
+static TCP_RING_FAIL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Allocate the vmap ring pair for a slot about to be minted. False
+/// means the band or frames are exhausted — the mint must fail or the
+/// SYN must be dropped; the slot stays ring-free.
+fn tcp_rings_claim(i: usize) -> bool {
+    let p = crate::vmap::alloc(TCP_RING_PAGES);
+    if p.is_null() {
+        TCP_RING_FAIL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
+    connbuf()[i] = p as usize;
+    true
+}
+
+/// Release a dead slot's ring pair. Every path that clears a slot
+/// to None must run this exactly once — the frame-leak gate counts
+/// these pages.
+fn tcp_rings_release(i: usize) {
+    let p = connbuf()[i];
+    if p != 0 {
+        crate::vmap::free(p as *mut u8, TCP_RING_PAGES);
+        connbuf()[i] = 0;
+    }
 }
 
 static mut TCPSOCKS: [Option<TcpSock>; MAX_TCPS] = [const { None }; MAX_TCPS];
@@ -68533,6 +68656,7 @@ fn tcp_free(ci: usize) {
     let parent = socks[ci].as_ref().map_or(usize::MAX, |k| k.parent);
     let cns = socks[ci].as_ref().map(|k| k.ns);
     socks[ci] = None;
+    tcp_rings_release(ci);
     if let Some(x) = cns {
         nettab_release(x);
     }
@@ -68860,6 +68984,9 @@ pub fn tcp_rx(
         if kids >= TCP_BACKLOG {
             return; // backlog bound — honest drop
         }
+        if !tcp_rings_claim(ci) {
+            return; // band/frames exhausted — drop; the peer's SYN retransmits
+        }
         let isn = tcp_isn(src_ip, dport, sport);
         // sk_clone inheritance — Linux's accepted socket keeps
         // the listener's SO_*TIMEO (sk_rcvtimeo rides the copy).
@@ -68912,7 +69039,7 @@ pub fn tcp_rx(
             l6: ll6,
             p6: if lv6 { v4mapped_of(src_ip) } else { [0; 16] },
         });
-        tcp_rxb(ci).fill(0);
+        // vmap ring pages are pre-zeroed.
         // SYN-ACK from the child: seq=isn, ack=their seq+1.
         let _ = crate::e1000::tcp_tx(
             src_mac,
@@ -69005,7 +69132,7 @@ pub fn tcp_rx6(
 /// an 8-slot TCP table was therefore too small for a supported
 /// concurrent workload even though every endpoint is loopback.
 const MAX_SOCKS6: usize = 16;
-const MAX_TCPS6: usize = 16;
+const MAX_TCPS6: usize = 64;
 /// Per-connection loopback stream buffer — one MTU-ish ring per
 /// slot, small on purpose: the v4 TCP_RX_CAP is 64 KiB because the
 /// wire can deliver it; loopback v6 has no such producer.
@@ -69150,11 +69277,39 @@ struct Tcp6Sock {
 
 /// Per-connection loopback stream buffers, separate from the socket
 /// struct so the `Tcp6Sock` literals at connect/accept time don't
-/// materialize TCP6_RX_CAP bytes on the kstack.
-static mut RXBUF6: [[u8; TCP6_RX_CAP]; MAX_TCPS6] = [[0; TCP6_RX_CAP]; MAX_TCPS6];
+/// materialize TCP6_RX_CAP bytes on the kstack. Run-686: one vmap
+/// page per active slot, claimed at mint and released at free —
+/// idle slots cost nothing and the widened 64-slot table has no
+/// static memory multiplier.
+static mut CONNBUF6: [usize; MAX_TCPS6] = [0; MAX_TCPS6];
+
+/// TCP6_RX_CAP is exactly one 4 KiB page.
+const TCP6_RING_PAGES: u64 = (TCP6_RX_CAP / 4096) as u64;
+
+fn connbuf6() -> &'static mut [usize; MAX_TCPS6] {
+    unsafe { &mut *core::ptr::addr_of_mut!(CONNBUF6) }
+}
 
 fn tcp6_rxb(i: usize) -> &'static mut [u8; TCP6_RX_CAP] {
-    unsafe { &mut (*core::ptr::addr_of_mut!(RXBUF6))[i] }
+    unsafe { &mut *(connbuf6()[i] as *mut [u8; TCP6_RX_CAP]) }
+}
+
+fn tcp6_rings_claim(i: usize) -> bool {
+    let p = crate::vmap::alloc(TCP6_RING_PAGES);
+    if p.is_null() {
+        TCP_RING_FAIL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
+    connbuf6()[i] = p as usize;
+    true
+}
+
+fn tcp6_rings_release(i: usize) {
+    let p = connbuf6()[i];
+    if p != 0 {
+        crate::vmap::free(p as *mut u8, TCP6_RING_PAGES);
+        connbuf6()[i] = 0;
+    }
 }
 
 static mut TCPSOCKS6: [Option<Tcp6Sock>; MAX_TCPS6] = [const { None }; MAX_TCPS6];
@@ -70093,6 +70248,7 @@ fn tcp6_free(ci: usize) {
     tcp6_sweep_waiters(ci);
     let ns = tcp6_socks()[ci].as_ref().map(|k| k.ns);
     tcp6_socks()[ci] = None;
+    tcp6_rings_release(ci);
     if let Some(x) = ns {
         nettab_release(x);
     }
@@ -70249,6 +70405,7 @@ fn tcp6_sock_close(si: usize) {
             tcp6_sweep_waiters(si);
             let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
             tcp6_socks()[si] = None;
+            tcp6_rings_release(si);
             if let Some(x) = ns {
                 nettab_release(x);
             }
@@ -70258,6 +70415,7 @@ fn tcp6_sock_close(si: usize) {
             tcp6_sweep_waiters(si);
             let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
             tcp6_socks()[si] = None;
+            tcp6_rings_release(si);
             if let Some(x) = ns {
                 nettab_release(x);
             }
@@ -70266,6 +70424,7 @@ fn tcp6_sock_close(si: usize) {
             tcp6_sweep_waiters(si);
             let ns = tcp6_socks()[si].as_ref().map(|k| k.ns);
             tcp6_socks()[si] = None;
+            tcp6_rings_release(si);
             if let Some(x) = ns {
                 nettab_release(x);
             }
@@ -70506,6 +70665,9 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
         if socks[li].as_ref().map(|l| l.blen).unwrap_or(0) >= TCP_BACKLOG {
             return ECONNREFUSED;
         }
+        if !tcp6_rings_claim(ci) {
+            return (-105i64) as u64; // ENOBUFS — ring band/frames exhausted
+        }
         let laddr = socks[li].as_ref().map(|l| l.addr).unwrap_or(ANY6);
         let lns = socks[li].as_ref().map(|l| l.ns).unwrap_or(0);
         let lv6 = socks[li].as_ref().map(|l| l.v6only).unwrap_or(true);
@@ -70537,7 +70699,7 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
             v6only: lv6,
             o: SockO::default(),
         });
-        tcp6_rxb(ci).fill(0);
+        // vmap ring pages are pre-zeroed.
         if let Some(k) = socks[si].as_mut() {
             k.peer_ip = dip;
             k.peer_port = dport;
@@ -72731,13 +72893,20 @@ fn tcp_kill_accept_queue(si: usize) {
                 if c.parent != si {
                     continue; // slot recycled mid-sweep
                 }
+                let cgen = c.gen;
                 if !c.dead && c.state != TcpState::Closed {
                     let _ = tcp_seg(c, crate::net::TCP_RST, &[]);
                 }
                 // The RST's loopback drain can free+realloc this
                 // slot before we free it — re-check identity
-                // (same guard tcp_retx uses).
-                if socks[ci].as_ref().is_some_and(|c| c.parent == si) {
+                // (same guard tcp_retx uses). The gen matters, not
+                // just the parent: a fresh child of the SAME listener
+                // reminted into this slot mid-drain is an innocent
+                // connection, not our victim.
+                if socks[ci]
+                    .as_ref()
+                    .is_some_and(|c| c.parent == si && c.gen == cgen)
+                {
                     tcp_free(ci);
                 }
             }
@@ -72858,7 +73027,17 @@ fn tcp_sock_close(si: usize) {
     match act {
         A::Free => {
             tcp_sweep_waiters(si);
+            // Capture before clearing: the socket pinned its netns
+            // at mint (Linux sock_net lifetime) — freeing without
+            // releasing leaked one ref per directly-freed socket
+            // (v6's close arms have always done this; the v4 arm
+            // was missing it — fixed in run-686 with the ring release).
+            let cns = socks[si].as_ref().map(|k| k.ns);
             socks[si] = None;
+            tcp_rings_release(si);
+            if let Some(x) = cns {
+                nettab_release(x);
+            }
         }
         A::Orphan | A::Fin(_) => {
             // The last fd is gone — arm the close clock so a stalled
@@ -76324,7 +76503,7 @@ pub fn stall_task_dump(idle_ticks: u64) {
         }
     }
     crate::log::printk(format_args!(
-        "  e1000 irqs={} rx_irqs={} frames={} udemux={} ubad={} utx={} utxf={} urx={} udrop={}",
+        "  e1000 irqs={} rx_irqs={} frames={} udemux={} ubad={} utx={} utxf={} urx={} udrop={} ringfail={} n0u={}",
         crate::e1000::IRQS.load(core::sync::atomic::Ordering::Relaxed),
         crate::e1000::RX_IRQS.load(core::sync::atomic::Ordering::Relaxed),
         crate::e1000::RX_FRAMES.load(core::sync::atomic::Ordering::Relaxed),
@@ -76334,6 +76513,8 @@ pub fn stall_task_dump(idle_ticks: u64) {
         crate::e1000::UDP_TX_FAIL.load(core::sync::atomic::Ordering::Relaxed),
         UDP_RX_HIT.load(core::sync::atomic::Ordering::Relaxed),
         UDP_RX_DROP.load(core::sync::atomic::Ordering::Relaxed),
+        TCP_RING_FAIL.load(core::sync::atomic::Ordering::Relaxed),
+        unsafe { (*core::ptr::addr_of!(NETTABS))[0].users },
     ));
     crate::log::drain_task();
 }
