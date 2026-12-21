@@ -15192,6 +15192,76 @@ fn range_add(t: &mut Task, lo: u64, hi: u64, fl: u8) -> bool {
     true
 }
 
+fn shm_ref(seg: usize) {
+    let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
+    if let Some(s) = &mut segs[seg] {
+        s.refs = s.refs.saturating_add(1);
+    }
+}
+
+/// Guarded replicated shm-ledger append, same invariant as
+/// ledger_push: every CLONE_VM sharer carries one entry and one ref
+/// for the single mm-wide mapping, so a full sibling table means the
+/// replication invariant already broke — never write past the fixed array.
+fn shm_ledger_push(s: &mut Task, lo: u64, hi: u64, seg: u8) {
+    if s.nshms < MAX_SHM_VMAS {
+        s.shms[s.nshms] = (lo, hi, seg);
+        s.nshms += 1;
+        shm_ref(seg as usize);
+    } else {
+        crate::log::printk(format_args!(
+            "rustux: user: SHM-LEDGER-DIVERGENCE append on full table lo={:#x} hi={:#x}",
+            lo, hi
+        ));
+    }
+}
+
+/// Append one shm VMA to every task sharing this mm. Capacity is
+/// pre-checked across the replicated mm before the first mutation so a
+/// divergent full sibling cannot leave the mapping half-registered:
+/// false means no ledger entry and no segment ref was added anywhere.
+fn shm_ledger_add(t: &mut Task, lo: u64, hi: u64, seg: u8) -> bool {
+    if lo >= hi {
+        return true;
+    }
+    if t.nshms >= MAX_SHM_VMAS {
+        return false;
+    }
+    let pml4 = t.pml4;
+    let mut full = false;
+    mm_each_sharer(pml4, |s| full |= s.nshms >= MAX_SHM_VMAS);
+    if full {
+        return false;
+    }
+    mm_each_sharer(pml4, |s| shm_ledger_push(s, lo, hi, seg));
+    true
+}
+
+fn shm_remove_exact_local(s: &mut Task, lo: u64, hi: u64, seg: u8) -> bool {
+    let Some(i) = (0..s.nshms).find(|&i| s.shms[i] == (lo, hi, seg)) else {
+        return false;
+    };
+    shm_unref(seg as usize);
+    s.shms[i] = s.shms[s.nshms - 1];
+    s.nshms -= 1;
+    true
+}
+
+/// Replicate an exact-entry removal. Identical ledgers make the tuple
+/// present in every sharer; a miss is divergence evidence, not a reason
+/// to corrupt the remaining copies by guessing at an index.
+fn shm_remove_exact_replicated(t: &mut Task, lo: u64, hi: u64, seg: u8) {
+    let pml4 = t.pml4;
+    mm_each_sharer(pml4, |s| {
+        if !shm_remove_exact_local(s, lo, hi, seg) {
+            crate::log::printk(format_args!(
+                "rustux: user: SHM-LEDGER-DIVERGENCE missing exact entry lo={:#x} hi={:#x}",
+                lo, hi
+            ));
+        }
+    });
+}
+
 /// Compact `t`'s range table after a rewrite — drops empty entries
 /// and merges adjacent intervals with identical flags, so repeated
 /// split cycles can't permanently consume the bounded table.
@@ -15620,10 +15690,9 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
     let mut perf_slot: Option<(usize, u32)> = None;
     if flags & MAP_SHARED != 0 {
         // Shared anonymous: real support via SHMSEGS — the frames are
-        // segment-owned, so every fork aliases the same pages. Still
-        // ENODEV under a CLONE_VM-shared mm (a second thread's
-        // mapping would corrupt the per-task VMA ledger) and always
-        // ENODEV file-backed (no writeback exists to write against).
+        // segment-owned, so every fork aliases the same pages. Shared-mm
+        // sharers are coherent through the replicated shm ledger; only
+        // file-backed shared memory stays ENODEV (no writeback exists).
         if flags & MAP_ANON == 0 {
             // One exception precedes the ENODEV: secretmem refuses
             // PROT_EXEC outright (EPERM, host-verified — upstream's
@@ -15677,9 +15746,6 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -
                 Err(e) => return e,
             }
         } else {
-            if mm_is_shared(t.pml4) {
-                return ENODEV;
-            }
             return shm_mmap(t, addr, len, prot, flags);
         }
     }
@@ -16215,27 +16281,33 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     // direct static-to-slot copy) and fill every field through a
     // borrow — a `let mut s = ShmSeg {...}` local would put the
     // 32 KiB frames[] on the kstack and overflow it.
-    let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
-    shmseg_reserve(segs, seg);
     let leaf = prot_leaf(prot);
-    let mut mapped = 0usize;
-    {
-        let Some(s) = segs[seg].as_mut() else {
-            unreachable!("just-reserved shm slot");
-        };
-        for (i, slot) in s.frames.iter_mut().enumerate().take(npages) {
-            let Some(f) = kalloc::alloc_frame() else {
-                break;
+    let mapped = {
+        let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
+        shmseg_reserve(segs, seg);
+        let mut mapped = 0usize;
+        {
+            let Some(s) = segs[seg].as_mut() else {
+                unreachable!("just-reserved shm slot");
             };
-            if map_frame(t, va + (i as u64) * PAGE, f, leaf) {
-                *slot = f;
-                mapped = i + 1;
-            } else {
-                kalloc::free_frame(f);
-                break;
+            for (i, slot) in s.frames.iter_mut().enumerate().take(npages) {
+                let Some(f) = kalloc::alloc_frame() else {
+                    break;
+                };
+                if map_frame(t, va + (i as u64) * PAGE, f, leaf) {
+                    *slot = f;
+                    mapped = i + 1;
+                } else {
+                    kalloc::free_frame(f);
+                    break;
+                }
+            }
+            if mapped == npages {
+                s.nframes = npages as u32;
             }
         }
-    }
+        mapped
+    };
     if mapped < npages {
         // Roll back: unmap_page frees each mapped frame — the VMA
         // isn't registered yet, so shm_owns correctly treats them as
@@ -16247,38 +16319,66 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
         }
         flush_tlb();
         // The reserved slot goes back to empty for the next mint.
+        let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
         segs[seg] = None;
         return ENOMEM;
     }
-    {
-        let Some(s) = segs[seg].as_mut() else {
-            unreachable!("just-reserved shm slot");
-        };
-        s.nframes = npages as u32;
-        s.refs = 1;
+    if !shm_ledger_add(t, va, va + len, seg as u8) {
+        // Atomic capacity failure: no sharer received a ledger entry,
+        // so these frames are still task-owned for rollback exactly as
+        // in the partial-map path above.
+        let mut v = va;
+        while v < va + len {
+            unmap_page(t, v);
+            v += PAGE;
+        }
+        flush_tlb();
+        let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
+        segs[seg] = None;
+        return ENOMEM;
     }
-    t.shms[t.nshms] = (va, va + len, seg as u8);
-    t.nshms += 1;
     range_add(t, va, va + len, prot_rng(prot) | RNG_SHARED);
     va
 }
 
-/// Drop the segment refs of every shm VMA fully covered by [lo,hi) —
-/// munmap and the MAP_FIXED replace path use it. Partial overlaps
-/// keep their VMA (the pages are already leaf-cleared; the frames
-/// still belong to the segment).
-fn shm_unmap_range(t: &mut Task, lo: u64, hi: u64) {
+fn shm_unmap_range_local(t: &mut Task, lo: u64, hi: u64) -> usize {
     let mut w = 0usize;
+    let mut dropped = 0usize;
     for i in 0..t.nshms {
         let (vlo, vhi, seg) = t.shms[i];
         if vlo >= lo && vhi <= hi {
             shm_unref(seg as usize);
+            dropped += 1;
             continue;
         }
         t.shms[w] = t.shms[i];
         w += 1;
     }
     t.nshms = w;
+    dropped
+}
+
+/// Drop the segment refs of every shm VMA fully covered by [lo,hi) —
+/// munmap and the MAP_FIXED replace path use it. Partial overlaps
+/// keep their VMA (the pages are already leaf-cleared; the frames
+/// still belong to the segment). Replicated across mm sharers because
+/// the page-table unmap itself is mm-wide.
+fn shm_unmap_range(t: &mut Task, lo: u64, hi: u64) {
+    let pml4 = t.pml4;
+    let mut expect = None;
+    mm_each_sharer(pml4, |s| {
+        let n = shm_unmap_range_local(s, lo, hi);
+        if let Some(e) = expect {
+            if n != e {
+                crate::log::printk(format_args!(
+                    "rustux: user: SHM-LEDGER-DIVERGENCE unmap count {n} != {e} lo={:#x} hi={:#x}",
+                    lo, hi
+                ));
+            }
+        } else {
+            expect = Some(n);
+        }
+    });
 }
 
 // --- SysV shared memory: shmget/shmat/shmctl/shmdt ------------------
@@ -16490,44 +16590,45 @@ pub fn sys_shmat(id: u64, addr: u64, shmflg: u64) -> u64 {
     // Register the VMA before mapping: a partial-map rollback then
     // takes the normal shm-aware unmap path — unmap_page checks
     // shm_owns and never frees segment-owned frames.
-    t.shms[t.nshms] = (va, va + len, slot as u8);
-    t.nshms += 1;
+    if !shm_ledger_add(t, va, va + len, slot as u8) {
+        return ENOMEM_;
+    }
     let mapped = {
         let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
-        let Some(s) = &segs[slot] else {
-            t.nshms -= 1;
-            return EINVAL;
-        };
-        let mut m = 0usize;
-        for (i, f) in s.frames.iter().take(s.nframes as usize).enumerate() {
-            let va = va + (i as u64) * PAGE;
-            let ok = if t.is_compat {
-                map_frame32(t, va, *f, leaf)
-            } else {
-                map_frame(t, va, *f, leaf)
-            };
-            if !ok {
-                break;
+        let mut m = usize::MAX;
+        if let Some(s) = &segs[slot] {
+            m = 0;
+            for (i, f) in s.frames.iter().take(s.nframes as usize).enumerate() {
+                let va = va + (i as u64) * PAGE;
+                let ok = if t.is_compat {
+                    map_frame32(t, va, *f, leaf)
+                } else {
+                    map_frame(t, va, *f, leaf)
+                };
+                if !ok {
+                    break;
+                }
+                m = i + 1;
             }
-            m = i + 1;
         }
         m
     };
+    if mapped == usize::MAX {
+        // shm_id_resolve already proved the slot live, so this is only
+        // the impossible divergence guard. Keep the mutable unref path
+        // outside the immutable table borrow above.
+        shm_remove_exact_replicated(t, va, va + len, slot as u8);
+        return EINVAL;
+    }
     if mapped as u64 * PAGE < len {
         let mut v = va;
         while v < va + (mapped as u64) * PAGE {
             unmap_page(t, v);
             v += PAGE;
         }
-        t.nshms -= 1;
+        shm_remove_exact_replicated(t, va, va + len, slot as u8);
         flush_tlb();
         return ENOMEM_;
-    }
-    {
-        let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
-        if let Some(s) = &mut segs[slot] {
-            s.refs += 1;
-        }
     }
     range_add(t, va, va + len, prot_rng(prot) | RNG_SHARED);
     va
@@ -16538,13 +16639,12 @@ pub fn sys_shmat(id: u64, addr: u64, shmflg: u64) -> u64 {
 /// VMA doesn't count (it was never a shmat).
 pub fn sys_shmdt(addr: u64) -> u64 {
     let Some(t) = cur_mut() else { return EINVAL };
-    let Some(i) = (0..t.nshms).find(|&i| {
-        let (lo, hi, _) = t.shms[i];
-        addr >= lo && addr < hi
+    let Some((lo, hi, seg)) = (0..t.nshms).find_map(|i| {
+        let (lo, hi, seg) = t.shms[i];
+        (addr >= lo && addr < hi).then_some((lo, hi, seg))
     }) else {
         return EINVAL;
     };
-    let (lo, hi, seg) = t.shms[i];
     {
         let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
         match &segs[seg as usize] {
@@ -16560,9 +16660,7 @@ pub fn sys_shmdt(addr: u64) -> u64 {
         unmap_page(t, v);
         v += PAGE;
     }
-    shm_unref(seg as usize);
-    t.shms[i] = t.shms[t.nshms - 1];
-    t.nshms -= 1;
+    shm_remove_exact_replicated(t, lo, hi, seg);
     range_clip(t, lo, hi);
     flush_tlb();
     0

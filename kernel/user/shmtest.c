@@ -11,6 +11,7 @@
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sched.h>
 
 static int fails;
 #define check(c, msg) do { \
@@ -50,7 +51,41 @@ static long shmdt(const void *addr) {
     return syscall(SYS_shmdt, addr);
 }
 
+#define CLONE_VM        0x00000100
+
+static volatile int cv_go, cv_done, cv_bad;
+static volatile unsigned long cv_va, cv_anon;
+static char cv_stack[65536] __attribute__((aligned(16)));
+
+static int shm_cv_thread(void *arg) {
+    (void)arg;
+    while (!cv_go) syscall(SYS_sched_yield);
+    unsigned char *p = (unsigned char *)cv_va;
+    if (p == 0) {
+        cv_bad = 1;
+    } else {
+        if (p[0] != 0x6d) cv_bad = 2;
+        if (munmap(p, 4096) != 0) cv_bad = 3;
+    }
+    unsigned char *q = (unsigned char *)cv_anon;
+    if (q != 0) {
+        if (q[0] != 0x53 && !cv_bad) cv_bad = 4;
+        if (munmap(q, 4096) != 0 && !cv_bad) cv_bad = 5;
+    }
+    cv_done = 1;
+    // clone(2)'s libc wrapper would route a return through exit(3),
+    // which flushes the stdio FILE shared through CLONE_VM and can eat
+    // the parent's later proof output. Exit as a raw thread/process
+    // instead; the parent observes the volatile result and waitpid.
+    syscall(SYS_exit, 0);
+    return 0;
+}
+
 int main(void) {
+    // Unbuffered like the other fault/clone proofs: the CLONE_VM
+    // sibling shares every stdio byte, and the suite evidence must not
+    // depend on flush timing inside a shared-memory proof.
+    setvbuf(stdout, NULL, _IONBF, 0);
     printf("shmtest: sysv shmget/shmat/shmctl/shmdt checks\n");
 
     // Keyed mint + lookup.
@@ -170,6 +205,65 @@ int main(void) {
           "stale id -> EINVAL (gen mismatch)");
     if (p3 >= 0) shmctl(p3, IPC_RMID, 0);
 
+    // CLONE_VM shm-ledger replication: the thread split happens
+    // BEFORE this attach, so a per-task copy of shms[] cannot know it.
+    // The attach is nevertheless mm-wide: both siblings must carry the
+    // VMA/ref, and a sibling munmap must drop every replicated ref while
+    // the attacher is still alive (not only when the attacher exits).
+    cv_go = 0;
+    cv_done = 0;
+    cv_bad = 0;
+    cv_va = 0;
+    cv_anon = 0;
+    long cvthr = clone(shm_cv_thread, cv_stack + sizeof(cv_stack),
+                       CLONE_VM, 0, 0, 0, 0);
+    check(cvthr >= 0, "CLONE_VM shm sibling clone");
+    long cvid = -1;
+    char *cva = (void *)-1;
+    if (cvthr >= 0) {
+        cvid = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+        check(cvid >= 0, "shared-mm proof segment mints");
+        if (cvid >= 0) {
+            cva = shmat(cvid, 0, 0);
+            check(cva != (void *)-1, "shared-mm post-split shmat");
+        }
+    }
+    if (cva != (void *)-1) {
+        cva[0] = 0x6d;
+        cv_va = (unsigned long)cva;
+        unsigned char cds[112];
+        memset(cds, 0, sizeof cds);
+        check(shmctl(cvid, IPC_STAT, cds) == 0 &&
+                  *(uint64_t *)(cds + 88) == 2,
+              "post-split shmat replicated to both siblings");
+        unsigned char *sa = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                                 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        check(sa != MAP_FAILED, "shared-anon mmap inside shared mm");
+        if (sa != MAP_FAILED) {
+            sa[0] = 0x53;
+            cv_anon = (unsigned long)sa;
+        }
+        cv_go = 1;
+        while (!cv_done) syscall(SYS_sched_yield);
+        check(cv_bad == 0, "sibling munmap of post-split shm");
+        memset(cds, 0, sizeof cds);
+        check(shmctl(cvid, IPC_STAT, cds) == 0 &&
+                  *(uint64_t *)(cds + 88) == 0,
+              "sibling munmap drops every replicated shm ref");
+        int cvst = 0;
+        check(waitpid(cvthr, &cvst, 0) == cvthr,
+              "shared-mm sibling reaped");
+        if (cv_anon != 0)
+            munmap((void *)cv_anon, 4096);
+        // Pre-fix cleanup only: the attacher's stale unreplicated entry
+        // still owns one ref there. Post-fix this correctly EINVALs.
+        shmdt(cva);
+    } else if (cvthr >= 0) {
+        cv_go = 1;
+        while (!cv_done) syscall(SYS_sched_yield);
+    }
+    if (cvid >= 0) shmctl(cvid, IPC_RMID, 0);
+
     // SHMALL: the system-wide shared-pages ceiling is 65536
     // pages (256 MiB). The suite runs tests in parallel, so
     // other tasks may hold live shared pages right now (ipctest
@@ -240,10 +334,14 @@ int main(void) {
               errno == ENOSPC,
           "one page past the cap -> ENOSPC");
     errno = 0;
-    check(mmap(0, 16 << 20, PROT_READ | PROT_WRITE,
-               MAP_SHARED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
-              errno == ENOMEM,
+    void *xm = mmap(0, 16 << 20, PROT_READ | PROT_WRITE,
+                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int xerr = errno;
+    if (xm != MAP_FAILED) munmap(xm, 16 << 20);
+    check(xm == MAP_FAILED && xerr == ENOMEM,
           "shared-anon mmap past the cap -> ENOMEM");
+    if (!(xm == MAP_FAILED && xerr == ENOMEM))
+        printf("shmtest: cap mmap ret=%p errno=%d\n", xm, xerr);
     for (int i = 0; i < minted; i++)
         if (fill[i] >= 0) shmctl(fill[i], IPC_RMID, 0);
     if (rem_id >= 0) shmctl(rem_id, IPC_RMID, 0);
@@ -253,9 +351,13 @@ int main(void) {
     long after = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     check(after >= 0, "mint works again after RMID drain");
     if (after >= 0) shmctl(after, IPC_RMID, 0);
+    errno = 0;
     void *am = mmap(0, 4096, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int aerr = errno;
     check(am != MAP_FAILED, "shared-anon mmap works after drain");
+    if (am == MAP_FAILED)
+        printf("shmtest: post-drain mmap errno=%d\n", aerr);
     if (am != MAP_FAILED) munmap(am, 4096);
 
     printf("shmtest: %d failure%s\n", fails, fails == 1 ? "" : "s");
