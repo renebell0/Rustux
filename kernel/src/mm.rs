@@ -499,7 +499,7 @@ pub fn reload_cr3() {
 }
 
 /// Highest block order, as in Linux mm: orders 0..=MAX_ORDER-1 give blocks
-/// of up to 2^15 pages = 128 MiB — the 96MiB VFILE_MAX pow2 rounding fits.
+/// of up to 2^15 pages = 128 MiB.
 pub const MAX_ORDER: usize = 16;
 
 /// 64-bit canary stamped at `block_phys + 8` while a block sits on

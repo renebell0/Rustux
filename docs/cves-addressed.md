@@ -1406,6 +1406,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
 | CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
 | CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
+| CVE-2026-43330 | run-686 | fixed in-tree — same allocation-size/rounding family as run-666 (CVE-2026-43330, already in ledger): grow sizing is checked_add + checked_next_power_of_two so an absurd need ENOSP… |
+| CVE-2026-43330 | run-686 | fixed in-tree — same allocation-size/rounding family as run-666 (CVE-2026-43330, already in ledger): grow sizing is checked_add + checked_next_power_of_two so an absurd need ENOSP… |
+| CVE-2026-43330 | run-686 | fixed in-tree — same allocation-size/rounding family as run-666 (CVE-2026-43330, already in ledger): grow sizing is checked_add + checked_next_power_of_two so an absurd need ENOSP… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
