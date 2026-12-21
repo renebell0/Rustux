@@ -195,14 +195,18 @@ int main(void) {
     check(fcntl(t0, F_SETFL, fcntl(t0, F_GETFL) | O_ASYNC) >= 0 &&
           (fcntl(t0, F_GETFL) & O_ASYNC) != 0, "tun O_ASYNC arms");
     {
-        int sp3[2];
+        int sp3[2], ak3[2];
         check(pipe(sp3) == 0, "tun sync pipe");
+        check(pipe(ak3) == 0, "tun injector arm pipe");
         pid_t k3 = fork();
         if (k3 == 0) {
             close(sp3[1]);
+            close(ak3[0]);
             char r;
             if (read(sp3[0], &r, 1) != 1) _exit(9);
-            usleep(200000);
+            if (write(ak3[1], "a", 1) != 1) _exit(11);
+            close(ak3[1]);
+            usleep(500000);
             /* a tun push drop (TUNBUSY race, full queue) is honest
                tx loss invisible to sendto — inject unconditionally
                so the wake proof doesn't depend on one frame landing */
@@ -217,6 +221,7 @@ int main(void) {
             _exit(0);
         }
         close(sp3[0]);
+        close(ak3[1]);
         /* Drain t0's queue post-arm/pre-poll: TUN_QD is only 4 deep
            and tun_push_g drops a full queue WITHOUT wakeq_note
            (Linux's full-ring drop emits no event), so stale frames
@@ -229,13 +234,26 @@ int main(void) {
         }
         char g = 'g';
         if (write(sp3[1], &g, 1) != 1) _exit(8);
+        struct pollfd apd = { ak3[0], POLLIN, 0 };
+        char za = 0;
+        int injector_armed = poll(&apd, 1, 5000) == 1 &&
+                             read(ak3[0], &za, 1) == 1;
+        close(ak3[0]);
+        check(injector_armed, "tun injector armed");
         pfd.fd = t0;
         pfd.events = POLLIN;
         pfd.revents = 0;
         int pr3;
-        do { pr3 = poll(&pfd, 1, 4000); } while (pr3 < 0 && errno == EINTR);
-        check(pr3 == 1 && (pfd.revents & POLLIN),
-              "tun poll wakes on async arrival");
+        do { pr3 = poll(&pfd, 1, 10000); } while (pr3 < 0 && errno == EINTR);
+        int wakeok = pr3 == 1 && (pfd.revents & POLLIN);
+        check(wakeok, "tun poll wakes on async arrival");
+        if (!wakeok) {
+            char db[112];
+            snprintf(db, sizeof(db),
+                     "tuntest: async wake diag pr=%d revents=%x armed=%d io=%d\n",
+                     pr3, (unsigned)pfd.revents, injector_armed, io_hits);
+            say(db);
+        }
         usleep(50000);
         /* >= 1 not == 1: the wake proof injects x3 so one frame's
            honest loss can't sink it — each arrival fires its own

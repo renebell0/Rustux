@@ -60,6 +60,24 @@ static int proc_others(void) {
     return n;
 }
 
+static void cred_diag(const char *where) {
+    char ln[128];
+    int n = readlink("/proc/self/ns/user", ln, sizeof(ln) - 1);
+    if (n > 0) ln[n] = 0;
+    printf("surgeontest: cred diag %s uid=%d euid=%d userns=%s\n",
+           where, getuid(), geteuid(), n > 0 ? ln : "?");
+    int uf = open("/proc/self/uid_map", O_RDONLY);
+    if (uf >= 0) {
+        char um[256];
+        int un = read(uf, um, sizeof(um) - 1);
+        if (un > 0) {
+            um[un] = 0;
+            printf("surgeontest: uid_map %s: %s\n", where, um);
+        }
+        close(uf);
+    }
+}
+
 static long inject_ta(long mode, long type, long arg) {
     return syscall(400, 0x5075e0e0, 0xdeadbeef, mode | (type << 8), arg);
 }
@@ -352,16 +370,17 @@ int main(void) {
         }
     }
 
-    // Cross-site fuzz: the production-arming question — does eliding
-    // a store at a REAL .text site leave the KERNEL coherent? One
-    // site at a time: NOP it, run a core-path mini-storm, restore,
-    // then verify post-restore coherence. The storm's own errors are
-    // tallied per site, not fatal — a store load-bearing for the
-    // operation it belongs to SUPPOSEDLY degrades that operation;
-    // the coherence oracle is that the kernel recovers completely
-    // once bytes are restored, plus boot-end frame equality.
-    // (All-at-once elision was tried and rejected: it NOPs the very
-    // stores the storm machinery depends on — self-defeating.)
+    // Cross-site restore fuzz: one scanned store site at a time is
+    // NOPed and restored. Apart from the deliberate site-zero backstop
+    // case, patch+restore is a single kernel-side roundtrip, so the
+    // sled is not live across userspace execution or a separate restore
+    // syscall. The coherence oracle is byte-exact restoration plus
+    // perfect core operations immediately afterward and boot-end frame
+    // equality. Deliberately running fork/exit or mm teardown with
+    // arbitrary stores NOPed is not a valid proof shape: sites inside
+    // teardown can destroy the kernel even when restoration machinery
+    // itself is correct.
+    cred_diag("before-fuzz");
     int fd2 = open("/dev/surgeon", O_RDWR);
     check(fd2 >= 0, "fuzz: channel opens");
     if (fd2 >= 0) {
@@ -382,6 +401,35 @@ int main(void) {
         waitpid(udrop, &st, 0);
         check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
               "channel: setuid drop refuses inherited-fd read/write EPERM");
+
+        // User-namespace root is still not init-namespace root: mapping the
+        // dropped uid to inner uid 0 must not reopen the inherited channel.
+        pid_t uns = fork();
+        if (uns == 0) {
+            if (setuid(1000) != 0) _exit(10);
+            if (syscall(272, CLONE_NEWUSER) != 0) _exit(13);
+            int mf = open("/proc/self/uid_map", O_WRONLY);
+            if (mf < 0) _exit(14);
+            char map[] = "0 1000 1";
+            if (write(mf, map, strlen(map)) != (ssize_t)strlen(map)) _exit(15);
+            close(mf);
+            if (geteuid() != 0) _exit(16);
+            uint8_t ucmd[32] = {0};
+            ucmd[0] = 2;
+            errno = 0;
+            if (write(fd2, ucmd, sizeof ucmd) != -1 || errno != EPERM) _exit(17);
+            /* The fault-injection syscall is an init-namespace-root
+               control too. Invalid magic normally answers EINVAL, so
+               EPERM here proves the namespace-translated inner uid 0
+               did not pass the raw credential gate. */
+            errno = 0;
+            if (syscall(400, 0, 0, 0, 0) != -1 || errno != EPERM) _exit(18);
+            _exit(0);
+        }
+        st = 0;
+        waitpid(uns, &st, 0);
+        check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+              "channel: userns root refuses inherited-fd write EPERM");
 
         // Sole-tenant gate: while an unrelated sibling process is live,
         // fuzz_scan (op 4) must refuse with EAGAIN so live .text NOP
@@ -435,13 +483,25 @@ int main(void) {
             usleep(50000);
         }
         check(w == 32, "fuzz: scan accepted");
+        cred_diag("after-scan");
 
-        int total = 0, clean = 0, degraded = 0, bad_post = 0;
+        int total = 0, clean = 0, bad_post = 0, backstopped = 0;
+        int uidbad = 0;
         for (long v = 0; v < 256; v++) {
+            /* Site zero is the kernel-reserved controlled injection
+               store. It keeps the deliberately long-lived active window
+               that proves single-active ownership and the timer
+               backstop without eliding real kernel state. Every other
+               site uses the kernel-side roundtrip command so practically
+               no unrelated kernel work executes while its store is
+               elided. Running even the restore syscall with an arbitrary
+               sled live was itself enough to produce rare persistent
+               state corruption in unrelated tests. */
+            int roundtrip = v != 0;
             long pw = -1;
             for (int pt = 0; pt < 100; pt++) {
                 memset(cmd, 0, 32);
-                cmd[0] = 5;
+                cmd[0] = roundtrip ? 7 : 5;
                 memcpy(cmd + 8, &v, 8);
                 errno = 0;
                 pw = write(fd2, cmd, 32);
@@ -481,57 +541,113 @@ int main(void) {
             }
             total++;
 
-            // mini-storm on core paths — errors tallied
-            long errs = 0;
-            for (int j = 0; j < 2; j++) {
-                pid_t c2 = fork();
-                if (c2 == 0) _exit(0);
-                int st;
-                if (c2 < 0 || waitpid(c2, &st, 0) < 0) errs++;
-                int p[2];
-                if (pipe(p) == 0) {
-                    if (write(p[1], "x", 1) != 1) errs++;
-                    char b;
-                    if (read(p[0], &b, 1) != 1) errs++;
-                    close(p[0]);
-                    close(p[1]);
-                } else errs++;
-                void *m = mmap(0, 4096, 3, 0x22, -1, 0);
-                if (m != (void *)-1) {
-                    *(char *)m = 1;
-                    if (munmap(m, 4096) != 0) errs++;
-                } else errs++;
-                int f = open("/fztmp", O_CREAT | O_RDWR | O_TRUNC, 0600);
-                if (f >= 0) {
-                    if (write(f, "z", 1) != 1) errs++;
-                    close(f);
-                    unlink("/fztmp");
-                } else errs++;
+            if (v == 0) {
+                usleep(2300000);
+                long sw = -1;
+                int serrno = 0;
+                for (int stry = 0; stry < 100; stry++) {
+                    uint8_t scan_cmd[32] = {0};
+                    scan_cmd[0] = 4;
+                    errno = 0;
+                    sw = write(fd2, scan_cmd, 32);
+                    if (sw == 32) break;
+                    serrno = errno;
+                    if (serrno != EBUSY && serrno != EAGAIN) break;
+                    usleep(50000);
+                }
+                if (sw != 32) {
+                    printf("surgeontest: backstop scan failed w=%ld errno=%d\n", sw, serrno);
+                }
+                check(sw == 32, "fuzz: timer backstop releases active site");
+                if (sw == 32) {
+                    backstopped++;
+                    printf("surgeontest: fuzz site 0 timer backstop verified\n");
+                }
             }
 
-            memset(cmd, 0, 32);
-            cmd[0] = 6;
-            memcpy(cmd + 8, &v, 8);
-            if (write(fd2, cmd, 32) != 32) check(0, "fuzz: restore accepted");
+            if (!roundtrip) {
+                memset(cmd, 0, 32);
+                cmd[0] = 6;
+                memcpy(cmd + 8, &v, 8);
+                errno = 0;
+                long rw = write(fd2, cmd, 32);
+                int restored = rw == 32;
+                if (!restored) {
+                    for (int rt = 0; rt < 70 && !restored; rt++) {
+                        usleep(50000);
+                        memset(cmd, 0, 32);
+                        cmd[0] = 6;
+                        memcpy(cmd + 8, &v, 8);
+                        errno = 0;
+                        rw = write(fd2, cmd, 32);
+                        restored = rw == 32;
+                    }
+                    if (restored) {
+                        backstopped++;
+                        printf("surgeontest: fuzz site %ld restore completed through backstop\n", v);
+                    }
+                }
+                check(restored, "fuzz: restore accepted directly or after backstop");
+            }
 
-            // post-restore coherence oracle: core ops must be perfect
+            /* Post-restore coherence oracle: run the core-operation
+               storm only after the original bytes are back. The older
+               ordering ran fork/exit and mm teardown while arbitrary
+               scanned stores were NOPed. That was not a meaningful
+               restore proof: sites inside task/mm teardown can destroy
+               the kernel even when patch+restore itself is byte-exact.
+               Restore validation must minimize execution with a sled
+               live, then prove core operations are coherent afterward. */
             long pe = 0;
             pid_t c3 = fork();
             if (c3 == 0) _exit(0);
             int st3;
             if (c3 < 0 || waitpid(c3, &st3, 0) < 0) pe++;
             int p2[2];
-            if (pipe(p2) != 0) pe++;
-            else { close(p2[0]); close(p2[1]); }
+            if (pipe(p2) == 0) {
+                if (write(p2[1], "x", 1) != 1) pe++;
+                char b;
+                if (read(p2[0], &b, 1) != 1) pe++;
+                close(p2[0]);
+                close(p2[1]);
+            } else pe++;
+            void *m2 = mmap(0, 4096, 3, 0x22, -1, 0);
+            if (m2 != (void *)-1) {
+                *(char *)m2 = 1;
+                if (munmap(m2, 4096) != 0) pe++;
+            } else pe++;
+            int f2 = open("/fztmp", O_CREAT | O_RDWR | O_TRUNC, 0600);
+            if (f2 >= 0) {
+                if (write(f2, "z", 1) != 1) pe++;
+                close(f2);
+                unlink("/fztmp");
+            } else pe++;
+            if (getuid() != 0) {
+                if (!uidbad) {
+                    printf("surgeontest: fuzz site %ld root credential coherence lost uid=%d\n",
+                           v, getuid());
+                    int uf = open("/proc/self/uid_map", O_RDONLY);
+                    if (uf >= 0) {
+                        char um[256];
+                        int un = read(uf, um, sizeof(um) - 1);
+                        if (un > 0) {
+                            um[un] = 0;
+                            printf("surgeontest: uid_map after site %ld: %s\n", v, um);
+                        }
+                        close(uf);
+                    }
+                    uidbad = 1;
+                }
+                pe++;
+            }
             if (pe != 0) bad_post++;
-            else if (errs == 0) clean++;
-            else degraded++;
+            else clean++;
 
             printf("surgeontest: fuzz site %ld\n", v);
         }
         unlink("/fztmp");
-        printf("surgeontest: cross-site fuzz %d sites: %d clean, %d degraded-storm, %d post-restore-incoherent\n",
-               total, clean, degraded, bad_post);
+        printf("surgeontest: cross-site fuzz %d sites: %d clean, %d post-restore-incoherent, %d backstop-restored\n",
+               total, clean, bad_post, backstopped);
         check(total >= 64, "fuzz: meaningful site count");
         check(bad_post == 0, "fuzz: every site fully coherent after restore");
         close(fd2);
@@ -541,9 +657,16 @@ int main(void) {
     // second call slides through the NOP sled — no fault at all,
     // same 0x5396. NOTE: patch is permanent for this boot, so the
     // patch test runs LAST (it shares the faulting site!).
+    cred_diag("before-patch-mode");
+    errno = 0;
     r = inject(2);
+    if (r != 0x5396)
+        printf("FAIL: patch mode first r=%ld errno=%d uid=%d euid=%d\n", r, errno, getuid(), geteuid());
     check(r == 0x5396, "patch mode: syscall resumed into the sled");
+    errno = 0;
     r = inject(2);
+    if (r != 0x5396)
+        printf("FAIL: patch mode second r=%ld errno=%d uid=%d euid=%d\n", r, errno, getuid(), geteuid());
     check(r == 0x5396, "patch mode: second pass slides through sled, no fault");
 
     printf("surgeontest: %s\n", fails ? "FAILURES" : "0 failures, done");

@@ -755,12 +755,13 @@ struct ProcMap {
     leaf: u8,
     /// Target userns slot, frozen at open.
     ns: u8,
-    /// Opener's userns slot, kuid, kgid, and effective-cap bool —
-    /// file_ns_capable walks from the TARGET ns up to this ns.
+    /// Opener's userns slot, kuid, kgid, and frozen effective
+    /// capability set — file_ns_capable walks from the TARGET ns up
+    /// to this ns and tests CAP_SETUID/CAP_SETGID specifically.
     opener_ns: u8,
     opener_euid: u32,
     opener_egid: u32,
-    opener_cap_eff: bool,
+    opener_caps: u64,
 }
 const PROC_MAP_NONE: ProcMap = ProcMap {
     leaf: u8::MAX,
@@ -768,7 +769,7 @@ const PROC_MAP_NONE: ProcMap = ProcMap {
     opener_ns: 0,
     opener_euid: 0,
     opener_egid: 0,
-    opener_cap_eff: false,
+    opener_caps: 0,
 };
 
 /// The object an fd slot names — Linux's inode-level identity.
@@ -5188,6 +5189,13 @@ fn uts_root() -> u8 {
         ts[0].domain[..6].copy_from_slice(b"(none)");
         ts[0].dlen = 6;
         ts[0].users = 1;
+        // The boot slot's owner (init userns) is pinned like every
+        // other table's owner — the pin is what lets a table slot
+        // outlive its creator's user namespace without the owner
+        // ever dangling (upstream: ns_common holds a refcounted
+        // user_ns pointer for the namespace's life).
+        user_root();
+        usertab_share(0);
     }
     0
 }
@@ -5213,6 +5221,10 @@ fn utstab_dup(src: u8, owner: u8) -> Option<u8> {
         owner,
         ..ts[src as usize]
     };
+    // Pin the owning userns for the table's lifetime — otherwise the
+    // owner slot can be released and reallocated while NS_GET_USERNS
+    // still names it, resurrecting or misattributing the namespace.
+    usertab_share(owner);
     Some(i)
 }
 
@@ -5224,11 +5236,18 @@ fn utstab_release(i: u8) {
     if i == UTSI_NONE {
         return;
     }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
-        *tb = UTS_EMPTY;
+    let mut dead_owner = USERNI_NONE;
+    {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(UTSTABS) };
+        let tb = &mut ts[i as usize];
+        tb.users -= 1;
+        if tb.users == 0 {
+            dead_owner = tb.owner;
+            *tb = UTS_EMPTY;
+        }
+    }
+    if dead_owner != USERNI_NONE {
+        usertab_release(dead_owner);
     }
 }
 
@@ -5322,6 +5341,8 @@ fn ipc_root() -> u8 {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
     if ts[0].users == 0 {
         ts[0].users = 1;
+        user_root();
+        usertab_share(0);
     }
     0
 }
@@ -5341,6 +5362,7 @@ fn ipctab_alloc() -> Option<u8> {
 fn ipctab_dup(_src: u8, owner: u8) -> Option<u8> {
     let i = ipctab_alloc()?;
     unsafe { (*core::ptr::addr_of_mut!(IPCTABS))[i as usize].owner = owner };
+    usertab_share(owner);
     Some(i)
 }
 
@@ -5389,6 +5411,8 @@ fn net_root() -> u8 {
         ts[0].users = 1;
         ts[0].lo_up = true;
         ts[0].lo_addr = true;
+        user_root();
+        usertab_share(0);
     }
     0
 }
@@ -5408,6 +5432,7 @@ fn nettab_alloc() -> Option<u8> {
 fn nettab_dup(_src: u8, owner: u8) -> Option<u8> {
     let i = nettab_alloc()?;
     unsafe { (*core::ptr::addr_of_mut!(NETTABS))[i as usize].owner = owner };
+    usertab_share(owner);
     Some(i)
 }
 
@@ -5419,11 +5444,18 @@ fn nettab_release(i: u8) {
     if i == NETI_NONE {
         return;
     }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
-        *tb = NET_EMPTY;
+    let mut dead_owner = USERNI_NONE;
+    {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(NETTABS) };
+        let tb = &mut ts[i as usize];
+        tb.users -= 1;
+        if tb.users == 0 {
+            dead_owner = tb.owner;
+            *tb = NET_EMPTY;
+        }
+    }
+    if dead_owner != USERNI_NONE {
+        usertab_release(dead_owner);
     }
 }
 
@@ -5541,11 +5573,13 @@ fn ipctab_release(i: u8) {
     if i == IPCI_NONE {
         return;
     }
+    let mut dead_owner = USERNI_NONE;
     let zero = {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(IPCTABS) };
         let tb = &mut ts[i as usize];
         tb.users -= 1;
         if tb.users == 0 {
+            dead_owner = tb.owner;
             *tb = IPC_EMPTY;
             true
         } else {
@@ -5554,6 +5588,9 @@ fn ipctab_release(i: u8) {
     };
     if zero {
         ipcns_purge(i);
+    }
+    if dead_owner != USERNI_NONE {
+        usertab_release(dead_owner);
     }
 }
 
@@ -5585,6 +5622,8 @@ fn mnt_root() -> u8 {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
     if ts[0].users == 0 {
         ts[0].users = 1;
+        user_root();
+        usertab_share(0);
     }
     0
 }
@@ -5605,6 +5644,7 @@ fn mnttab_alloc() -> Option<u8> {
 fn mnttab_dup(_src: u8, owner: u8) -> Option<u8> {
     let i = mnttab_alloc()?;
     unsafe { (*core::ptr::addr_of_mut!(MNTTABS))[i as usize].owner = owner };
+    usertab_share(owner);
     Some(i)
 }
 
@@ -5616,17 +5656,22 @@ fn mnttab_release(i: u8) {
     if i == MNTI_NONE {
         return;
     }
+    let mut dead_owner = USERNI_NONE;
     let zero = {
         let ts = unsafe { &mut *core::ptr::addr_of_mut!(MNTTABS) };
         let tb = &mut ts[i as usize];
         tb.users -= 1;
         if tb.users == 0 {
+            dead_owner = tb.owner;
             *tb = MNT_EMPTY;
             true
         } else {
             false
         }
     };
+    if dead_owner != USERNI_NONE {
+        usertab_release(dead_owner);
+    }
     if zero && i != 0 {
         for slot in mounts().iter_mut() {
             if slot.as_ref().is_some_and(|m| m.ns == i && !m.detached) {
@@ -5671,6 +5716,8 @@ fn pidns_root() -> u8 {
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
     if ts[0].users == 0 {
         ts[0].users = 1;
+        user_root();
+        usertab_share(0);
     }
     0
 }
@@ -5678,12 +5725,16 @@ fn pidns_root() -> u8 {
 fn pidtab_alloc(owner: u8) -> Option<u8> {
     pidns_root();
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
-    ts.iter().position(|x| x.users == 0).map(|i| {
+    let r = ts.iter().position(|x| x.users == 0).map(|i| {
         ts[i] = PIDT_EMPTY;
         ts[i].users = 1;
         ts[i].owner = owner;
         i as u8
-    })
+    });
+    if r.is_some() {
+        usertab_share(owner);
+    }
+    r
 }
 
 fn pidtab_share(i: u8) {
@@ -5694,11 +5745,18 @@ fn pidtab_release(i: u8) {
     if i == PIDNI_NONE {
         return;
     }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
-        *tb = PIDT_EMPTY;
+    let mut dead_owner = USERNI_NONE;
+    {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(PIDTABS) };
+        let tb = &mut ts[i as usize];
+        tb.users -= 1;
+        if tb.users == 0 {
+            dead_owner = tb.owner;
+            *tb = PIDT_EMPTY;
+        }
+    }
+    if dead_owner != USERNI_NONE {
+        usertab_release(dead_owner);
     }
 }
 
@@ -5730,7 +5788,7 @@ const USER_EXT_EMPTY: UserExtent = UserExtent {
 const USER_MAX_EXTENTS: usize = 8;
 const USERNI_NONE: u8 = u8::MAX;
 struct UserTab {
-    users: u8,
+    users: u32,
     /// Parent userns slot (u8::MAX = none, init ns only).
     parent: u8,
     /// Creator's kuid at creation (ns->owner).
@@ -5823,18 +5881,42 @@ fn cg_root() -> u8 {
 }
 
 fn usertab_share(i: u8) {
+    if i == USERNI_NONE {
+        return;
+    }
     unsafe { (*core::ptr::addr_of_mut!(USERTABS))[i as usize].users += 1 };
 }
 
 fn usertab_release(i: u8) {
-    if i == USERNI_NONE {
-        return;
-    }
-    let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
-    let tb = &mut ts[i as usize];
-    tb.users -= 1;
-    if tb.users == 0 {
+    let mut cur = i;
+    while cur != USERNI_NONE {
+        let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
+        let tb = &mut ts[cur as usize];
+        if tb.users == 0 {
+            // A release with no matching share is a lifetime bug. Never
+            // let it clear or wrap a namespace slot — leaking the ref is
+            // fail-closed beside the alternative of identity corruption.
+            debug_assert!(false, "userns release without a live reference");
+            return;
+        }
+        tb.users -= 1;
+        if tb.users != 0 {
+            return;
+        }
+        let parent = tb.parent;
+        if cur == 0 {
+            // Slot 0 is the immortal init namespace: even if accounting
+            // upstream of this invariant is wrong, clearing its identity
+            // map would turn every later uid translation into overflow.
+            // Restore the permanent pin rather than exposing that window.
+            crate::log::printk(format_args!(
+                "rustux: userns: init namespace refcount reached zero; preserving permanent pin\n"
+            ));
+            tb.users = 1;
+            return;
+        }
         *tb = USER_EMPTY;
+        cur = parent;
     }
 }
 
@@ -5842,21 +5924,28 @@ fn usertab_release(i: u8) {
 /// flag inherited from the parent. Maps start empty (R2).
 fn usertab_alloc_new(parent: u8, owner: u32) -> Option<u8> {
     user_root();
+    // A child namespace structurally depends on its parent for uid/gid
+    // translation and capability walk-ups. Pin that parent for the
+    // child's lifetime; otherwise a nested namespace can outlive a
+    // parent slot and later walk into a reused, unrelated namespace.
+    usertab_share(parent);
     let ts = unsafe { &mut *core::ptr::addr_of_mut!(USERTABS) };
     let parent_flag = ts[parent as usize].setgroups_allowed;
-    ts.iter().position(|x| x.users == 0).map(|i| {
-        ts[i] = UserTab {
-            users: 1,
-            parent,
-            owner,
-            uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
-            gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
-            n_uid: 0,
-            n_gid: 0,
-            setgroups_allowed: parent_flag,
-        };
-        i as u8
-    })
+    let Some(i) = ts.iter().position(|x| x.users == 0) else {
+        usertab_release(parent);
+        return None;
+    };
+    ts[i] = UserTab {
+        users: 1,
+        parent,
+        owner,
+        uid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+        gid_ext: [USER_EXT_EMPTY; USER_MAX_EXTENTS],
+        n_uid: 0,
+        n_gid: 0,
+        setgroups_allowed: parent_flag,
+    };
+    Some(i as u8)
 }
 
 fn cgstab_alloc(root: u8) -> Option<u8> {
@@ -26117,7 +26206,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             } else {
                 ns_owner(k, i)
             };
-            anon_fd(FdKind::NsFd { k: NSK_USER, i: oi }, false)
+            nsfd_anon(NSK_USER, oi, false)
         }
         0xb702 => {
             let FdKind::NsFd { k, i } = &o.kind else {
@@ -26131,7 +26220,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if parent == u8::MAX {
                 return EINVAL;
             }
-            anon_fd(FdKind::NsFd { k: NSK_USER, i: parent }, false)
+            nsfd_anon(NSK_USER, parent, false)
         }
         0xb703 => {
             let FdKind::NsFd { k, .. } = &o.kind else {
@@ -33562,6 +33651,11 @@ pub fn sys_getuid() -> u64 {
 /// geteuid(107): effective uid — the same slot as the real one.
 pub fn sys_geteuid() -> u64 {
     sys_getuid()
+}
+/// Raw init-user-namespace root authority for kernel-internal object
+/// gates; unlike geteuid, never translated through a child userns map.
+pub fn init_ns_root() -> bool {
+    cur_mut().is_some_and(|t| t.userni == 0 && t.uid == 0)
 }
 /// getgid(104)/getegid(108): the gid triple, translated into the
 /// caller's userns the same way (overflow 65534 when unmapped).
@@ -45108,8 +45202,8 @@ fn proc_fd_dir_slot(path: &[u8]) -> Option<usize> {
 /// (writer != opener) is covered by the second walk; its exact
 /// upstream matrix is needs_validation, but every probed cell
 /// matches this form.
-fn file_ns_capable(opener_ns: u8, opener_cap_eff: bool, writer_ns: u8, target_ns: u8) -> bool {
-    if !opener_cap_eff {
+fn file_ns_capable(opener_ns: u8, opener_caps: u64, writer_ns: u8, target_ns: u8, cap: u32) -> bool {
+    if cap > CAP_LAST_CAP || opener_caps & (1u64 << cap) == 0 {
         return false;
     }
     let mut ns = target_ns;
@@ -45244,7 +45338,9 @@ fn user_map_parse(buf: &[u8], out: &mut [UserExtent; USER_MAX_EXTENTS]) -> (u64,
 fn new_idmap_permitted(
     m: &ProcMap,
     writer_ns: u8,
-    writer_cap_eff: bool,
+    writer_caps: u64,
+    writer_euid: u32,
+    writer_egid: u32,
     target_ns: u8,
     is_gid: bool,
     exts: &[UserExtent],
@@ -45255,8 +45351,20 @@ fn new_idmap_permitted(
         return false;
     }
     if exts.len() == 1 && exts[0].count == 1 {
-        let own = if is_gid { m.opener_egid } else { m.opener_euid };
-        if exts[0].lower == own {
+        // Upstream judges the WRITER's own euid/egid
+        // (current_cred()), not the fd opener's — a passed fd must
+        // not let a different-uid writer install or lock a map in
+        // the opener's name. The comparison is upstream's
+        // make_kuid(parent, lower_first) == euid: `lower` is in
+        // PARENT-ns coordinates, so it must be translated through
+        // the parent map before comparing against the writer's
+        // kuid — raw equality only coincides for the init parent's
+        // identity map, and a numerically-colliding delegated map
+        // would otherwise pass an id the writer does not own.
+        // An unmapped parent id translates to None and denies,
+        // exactly like upstream's INVALID_UID.
+        let own = if is_gid { writer_egid } else { writer_euid };
+        if user_lower_translate(parent, exts[0].lower, 1, is_gid) == Some(own) {
             if !is_gid {
                 return true;
             }
@@ -45265,14 +45373,16 @@ fn new_idmap_permitted(
             }
         }
     }
-    // Privileged path: CAP_SETUID/CAP_SETGID in the parent ns
-    // (writer's caps walked up to the parent) AND the opener's
-    // creds privileged for the parent ns.
+    // Privileged path: CAP_SETUID/CAP_SETGID specifically — upstream
+    // new_idmap_permitted requires the exact cap in the parent ns,
+    // not any capability bit. In this kernel's real bitset model a
+    // lone-cap daemon (say CAP_NET_BIND_SERVICE only) must NOT pass.
+    let cap = if is_gid { CAP_SETGID } else { CAP_SETUID };
     let mut writer_ok = false;
     let mut ns = parent;
     loop {
         if ns == writer_ns {
-            writer_ok = writer_cap_eff;
+            writer_ok = cap <= CAP_LAST_CAP && writer_caps & (1u64 << cap) != 0;
             break;
         }
         let p = tabs[ns as usize].parent;
@@ -45281,7 +45391,7 @@ fn new_idmap_permitted(
         }
         ns = p;
     }
-    writer_ok && file_ns_capable(m.opener_ns, m.opener_cap_eff, writer_ns, parent)
+    writer_ok && file_ns_capable(m.opener_ns, m.opener_caps, writer_ns, parent, cap)
 }
 
 /// /proc/<pid>/{uid_map,gid_map} write (R16 order): no-parent
@@ -45304,7 +45414,9 @@ fn proc_map_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64, is_gid: bo
     const EINVAL_: u64 = (-22i64) as u64;
     let Some(writer) = cur_mut() else { return EINVAL_ };
     let writer_ns = writer.userni;
-    let writer_cap_eff = writer.cap_eff;
+    let writer_caps = writer.cap_effective;
+    let writer_euid = writer.uid;
+    let writer_egid = writer.egid;
     // The target ns is frozen in the fd at open (R4): the target
     // task may have unshared since, but the file still names the
     // ns it was opened on. The slot is pinned for the fd's life.
@@ -45339,7 +45451,7 @@ fn proc_map_write(m: &ProcMap, data: &[u8], total_len: u64, pos: u64, is_gid: bo
     if n == 0 {
         return EINVAL_;
     }
-    if !new_idmap_permitted(m, writer_ns, writer_cap_eff, target_ns, is_gid, &exts[..n]) {
+    if !new_idmap_permitted(m, writer_ns, writer_caps, writer_euid, writer_egid, target_ns, is_gid, &exts[..n]) {
         return EPERM_;
     }
     // Translate each written lower (parent-ns coordinates) to a
@@ -45497,14 +45609,18 @@ fn proc_open(path: &[u8]) -> Option<FdKind> {
                         .and_then(|s| s.as_ref())
                         .map(|t| t.userni)
                         .unwrap_or(0);
-                    usertab_share(tns);
-                    ProcMap {
-                        leaf: leaf_id,
-                        ns: tns,
-                        opener_ns: o.userni,
-                        opener_euid: o.uid,
-                        opener_egid: o.egid,
-                        opener_cap_eff: o.cap_eff,
+                    if tns == USERNI_NONE {
+                        PROC_MAP_NONE
+                    } else {
+                        usertab_share(tns);
+                        ProcMap {
+                            leaf: leaf_id,
+                            ns: tns,
+                            opener_ns: o.userni,
+                            opener_euid: o.uid,
+                            opener_egid: o.egid,
+                            opener_caps: o.cap_effective,
+                        }
                     }
                 }
                 None => PROC_MAP_NONE,
@@ -56247,6 +56363,19 @@ fn anon_fd(kind: FdKind, cloexec: bool) -> u64 {
     fdt(t).fds[fi] = Some(oi as u16);
     cloexec_set(t, fi, cloexec);
     fi as u64
+}
+
+/// Mint an nsfs fd with its own namespace reference. ioctl-created
+/// ns fds are independent pins: the source fd stays open, so without
+/// this share its close would release a reference it never took and
+/// could retire even the pinned init user namespace early.
+fn nsfd_anon(k: u8, i: u8, cloexec: bool) -> u64 {
+    nsfd_share(k, i);
+    let r = anon_fd(FdKind::NsFd { k, i }, cloexec);
+    if r == EBADF || r == EMFILE {
+        nsfd_release(k, i);
+    }
+    r
 }
 
 /// pidfd_open(pid, flags): an anon-inode fd that names a task —
@@ -68549,6 +68678,18 @@ fn tcp_rx_conn(
             }
         }
         TcpState::Estab | TcpState::CloseWait | TcpState::FinWait => {
+            // A retransmitted SYN-ACK means the passive side never got
+            // our final ACK. Pure duplicate SYN-ACKs carry no payload or
+            // FIN, so the generic out-of-order dup-ACK path below would
+            // not answer them; re-ACK here and let the passive side
+            // finish into the accept backlog.
+            if flags & (crate::net::TCP_SYN | crate::net::TCP_ACK)
+                == crate::net::TCP_SYN | crate::net::TCP_ACK
+                && ack == k.snd_nxt
+                && seq.wrapping_add(1) == k.rcv_nxt
+            {
+                let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+            }
             // Sender bookkeeping ahead of data handling: the window
             // right edge max-tracks ack+wnd over every ACK-bearing
             // segment, and a valid cumulative ACK advances snd_una,
@@ -68759,7 +68900,7 @@ pub fn tcp_rx(
             blen: 0,
             parent: li,
             orphan: false,
-            ctl_at: 0,
+            ctl_at: crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed),
             ctl_tries: 0,
             dead: false,
             err: 0,
@@ -68861,10 +69002,12 @@ pub fn tcp_rx6(
 // Linux defaults to 0), SOCK_RAW, and extension headers.
 
 /// Max AF_INET6 UDP / TCP sockets — same fixed-table discipline as
-/// MAX_SOCKS / MAX_TCPS, halved for the TCP side: loopback pairs
-/// are small and the RXBUF6 rings are 4 KiB each.
-const MAX_SOCKS6: usize = 8;
-const MAX_TCPS6: usize = 8;
+/// MAX_SOCKS / MAX_TCPS. The suite legitimately overlaps inet6test's
+/// open triple, tcp6blasttest's loopback pair, and dual6test's triple;
+/// an 8-slot TCP table was therefore too small for a supported
+/// concurrent workload even though every endpoint is loopback.
+const MAX_SOCKS6: usize = 16;
+const MAX_TCPS6: usize = 16;
 /// Per-connection loopback stream buffer — one MTU-ish ring per
 /// slot, small on purpose: the v4 TCP_RX_CAP is 64 KiB because the
 /// wire can deliver it; loopback v6 has no such producer.
@@ -69282,15 +69425,19 @@ fn udp6_send_core(t: &mut Task, si: usize, pay: &[u8], sa: u64, alen: u64, _nosi
         return (-32i64) as u64; // EPIPE — write-shut, no SIGPIPE for dgram
     }
     // NET-ns: a non-root namespace has no route to the wire —
-    // loopback ::1 is the one reachable destination per-namespace.
-    // Mapped loopback (::ffff:127.0.0.1) is loopback too.
+    // loopback ::1 is the one reachable destination per-namespace,
+    // and only while that namespace's lo device is UP. Mapped
+    // loopback (::ffff:127.0.0.1) is loopback too.
     {
         let socks = unsafe { &*core::ptr::addr_of!(UDPSOCKS6) };
-        if socks[si].as_ref().is_some_and(|k| k.ns != 0)
-            && dip != LOOPBACK6
-            && v4mapped(&dip) != Some([127, 0, 0, 1])
-        {
-            return ENETUNREACH;
+        if let Some(k) = socks[si].as_ref() {
+            let lo = dip == LOOPBACK6 || v4mapped(&dip) == Some([127, 0, 0, 1]);
+            if k.ns != 0 && !lo {
+                return ENETUNREACH;
+            }
+            if lo && !net_lo_up(k.ns) {
+                return ENETUNREACH; // lo down
+            }
         }
     }
     // Auto-bind on first send, like Linux.
@@ -70301,16 +70448,19 @@ pub fn fd_connect(ctx: &mut UCtx, fd: u64, sa: u64, len: u64) -> u64 {
                 return EADDRNOTAVAIL;
             }
         }
-        // NET-ns: a non-root namespace has no wire route — but its
-        // loopback is up, so ::1 peers connect per-namespace.
-        // Mapped loopback (::ffff:127.0.0.1) is loopback too.
+        // NET-ns: a non-root namespace has no wire route — its ::1
+        // peers connect per-namespace, and only while its lo device
+        // is UP. Mapped loopback (::ffff:127.0.0.1) is loopback too.
         {
             let socks = unsafe { &*core::ptr::addr_of!(TCPSOCKS6) };
-            if socks[si].as_ref().is_some_and(|k| k.ns != 0)
-                && dip != LOOPBACK6
-                && v4mapped(&dip) != Some([127, 0, 0, 1])
-            {
-                return (-101i64) as u64; // ENETUNREACH
+            if let Some(k) = socks[si].as_ref() {
+                let lo = dip == LOOPBACK6 || v4mapped(&dip) == Some([127, 0, 0, 1]);
+                if k.ns != 0 && !lo {
+                    return (-101i64) as u64; // ENETUNREACH
+                }
+                if lo && !net_lo_up(k.ns) {
+                    return (-101i64) as u64; // ENETUNREACH — lo down
+                }
             }
         }
         // Non-loopback destinations have no route yet — no IPv6
@@ -70623,6 +70773,8 @@ fn tcp_retx() {
     let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
     let mut stale = [usize::MAX; MAX_TCPS];
     let mut nstale = 0;
+    let mut synrecv_stale = [(usize::MAX, 0u64); MAX_TCPS];
+    let mut nsynrecv = 0;
     for (si, s) in tcp_socks().iter_mut().enumerate() {
         let Some(k) = s.as_mut() else { continue };
         if k.dead {
@@ -70679,6 +70831,60 @@ fn tcp_retx() {
                 );
                 if let Some(k) = s.as_mut() {
                     if k.state == TcpState::SynSent && k.port == sp && k.peer_port == dp {
+                        k.ctl_at = now;
+                        k.ctl_tries += 1;
+                        TCP_RETRANS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            TcpState::SynRecv => {
+                if k.ctl_tries >= MAX_TRIES {
+                    // A half-open child has no fd owner. If neither the
+                    // initial SYN-ACK nor its retransmits completed the
+                    // handshake, retire it instead of pinning a slot forever.
+                    k.dead = true;
+                    k.state = TcpState::Closed;
+                    synrecv_stale[nsynrecv] = (si, k.gen);
+                    nsynrecv += 1;
+                    continue;
+                }
+                if now.wrapping_sub(k.ctl_at) < RTO0 << k.ctl_tries {
+                    continue;
+                }
+                let (pm, pi, sp, dp, sn, an, xns, sg) = (
+                    k.peer_mac,
+                    k.peer_ip,
+                    k.port,
+                    k.peer_port,
+                    k.snd_nxt.wrapping_sub(1),
+                    k.rcv_nxt,
+                    k.ns,
+                    k.gen,
+                );
+                // SYN-ACK loss is real even when the final ACK was the
+                // segment lost: without this retransmit the passive side
+                // never reaches the accept backlog while connect() has
+                // already succeeded. Loopback tx can re-enter the demux,
+                // so re-verify the slot after the call exactly like the
+                // active-SYN arm.
+                let _ = crate::e1000::tcp_tx(
+                    pm,
+                    pi,
+                    sp,
+                    dp,
+                    sn,
+                    an,
+                    crate::net::TCP_SYN | crate::net::TCP_ACK,
+                    &[],
+                    1460,
+                    xns,
+                );
+                if let Some(k) = s.as_mut() {
+                    // tcp_tx can synchronously drain loopback traffic
+                    // that frees and reallocates this index. Only the
+                    // unchanged generation may be charged with the retry;
+                    // a same-port replacement is a different connection.
+                    if k.state == TcpState::SynRecv && k.gen == sg {
                         k.ctl_at = now;
                         k.ctl_tries += 1;
                         TCP_RETRANS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -70865,6 +71071,15 @@ fn tcp_retx() {
         // and reallocated i — only kill a slot that's still a dead
         // orphan, never a fresh connection holding the same index.
         if matches!(tcp_socks()[i].as_ref(), Some(k) if k.dead && k.orphan) {
+            tcp_free(i);
+        }
+    }
+    for (i, gen) in synrecv_stale[..nsynrecv].iter().copied() {
+        // Same re-check for timed-out half-open children: they never
+        // had an fd owner, so parent != MAX is the exact ownership
+        // shape accept would later clear. The generation rules out a
+        // freed+reallocated slot.
+        if matches!(tcp_socks()[i].as_ref(), Some(k) if k.gen == gen && k.dead && k.parent != usize::MAX) {
             tcp_free(i);
         }
     }
@@ -75879,6 +76094,7 @@ fn progress_watchdog() {
 }
 
 fn tick_services() {
+    crate::surgeon::fuzz_backstop_tick();
     progress_watchdog();
     dl_service(); // DL replenishments / CBS wakeup rules
     poll_expire(); // timed poll waits age one tick

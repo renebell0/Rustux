@@ -39,8 +39,10 @@ static int fails = 0;
 #define CLONE_NEWNET 0x40000000
 static int xunshare(int f) { return syscall(272, f); }
 
+static int socket_retry(int type);
+
 static int bind_udp(int port) {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = socket_retry(SOCK_DGRAM);
     if (fd < 0) return -1;
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
@@ -54,8 +56,22 @@ static int bind_udp(int port) {
     return fd;
 }
 
+/* The fixed AF_INET tables can be transiently full while the other
+   networking proofs overlap at boot; ENFILE is a resource retry,
+   not a semantic failure (same harness pattern as dual6test). */
+static int socket_retry(int type) {
+    for (int attempt = 0; attempt < 200; attempt++) {
+        errno = 0;
+        int fd = socket(AF_INET, type, 0);
+        if (fd >= 0) return fd;
+        if (errno != ENFILE) return -1;
+        usleep(50000);
+    }
+    return -1;
+}
+
 static int bind_tcp(int port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket_retry(SOCK_STREAM);
     if (fd < 0) return -1;
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
@@ -215,6 +231,7 @@ static int nl_setlink(int fd, int seq, int index, const char *name, int up) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     // root-ns baseline: bind 45678, a second bind must conflict
     int root1 = bind_udp(45678);
     check(root1 >= 0);
@@ -415,6 +432,27 @@ int main(void) {
             int cr00 = connect(tc0, (struct sockaddr *)&td0, sizeof(td0));
             check(cr00 == -1 && errno == ENETUNREACH);
             close(tc0);
+            // IPv6 loopback follows the same device gate as IPv4:
+            // ::1 UDP sends and TCP connects are ENETUNREACH while
+            // this fresh namespace's lo is still DOWN.
+            int u60 = socket(AF_INET6, SOCK_DGRAM, 0);
+            check(u60 >= 0);
+            struct sockaddr_in6 d6;
+            memset(&d6, 0, sizeof(d6));
+            d6.sin6_family = AF_INET6;
+            d6.sin6_port = htons(45682);
+            d6.sin6_addr = in6addr_loopback;
+            errno = 0;
+            ssize_t ss60 = u60 >= 0 ? sendto(u60, &msgb, 1, 0,
+                                             (struct sockaddr *)&d6, sizeof(d6)) : -1;
+            check(ss60 == -1 && errno == ENETUNREACH);
+            if (u60 >= 0) close(u60);
+            int t60 = socket(AF_INET6, SOCK_STREAM, 0);
+            check(t60 >= 0);
+            errno = 0;
+            int cr60 = t60 >= 0 ? connect(t60, (struct sockaddr *)&d6, sizeof(d6)) : -1;
+            check(cr60 == -1 && errno == ENETUNREACH);
+            if (t60 >= 0) close(t60);
             char rb0[4096];
             int rn0 = read_file("/proc/net/route", rb0, sizeof(rb0));
             check(rn0 == 0);
@@ -531,7 +569,17 @@ int main(void) {
             check(cr3 == 0); // loopback connect succeeds in-ns
             // loopback is synchronous here — the backlog is
             // populated by the time connect returns.
-            int acc = accept(tl, 0, 0);
+            int acc = -1;
+            int fl = fcntl(tl, F_GETFL, 0);
+            int nb = fl >= 0 && fcntl(tl, F_SETFL, fl | O_NONBLOCK) == 0;
+            check(nb);
+            if (nb) {
+                for (int t = 0; t < 100 && acc < 0; t++) {
+                    acc = accept(tl, 0, 0);
+                    if (acc < 0) usleep(50000);
+                }
+                fcntl(tl, F_SETFL, fl);
+            }
             check(acc >= 0);
             if (acc >= 0) {
                 char w = 'T';

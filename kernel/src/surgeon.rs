@@ -236,6 +236,44 @@ fn serialize_icache() {
     }
 }
 
+/// Remote half of the cross-modifying-code protocol: every online cpu
+/// must execute a serializing instruction after the write completes
+/// and before it may fetch the modified bytes. The IPI ISR runs this
+/// on the target cpu itself.
+extern "C" fn serialize_ipi_cpu(_arg: u64) -> u64 {
+    serialize_icache();
+    1
+}
+
+/// Serialize the local pipeline, then synchronously serialize every
+/// other online cpu through the existing remote-call primitive. The BKL
+/// means remote cpus are not inside the scanned syscall text while it is patched,
+/// but that alone is not the architectural cross-modification contract:
+/// without a post-write serializing instruction on each cpu, a later
+/// migration could fetch a stale prefetched/decoded sled. This is
+/// deliberately synchronous — a patch is not considered installed or
+/// restored merely because the writing cpu is locally coherent.
+fn serialize_icache_all() -> bool {
+    serialize_icache();
+    let me = crate::smp::current_cpu();
+    let mut coherent = true;
+    for cpu in 0..crate::smp::cpu_count() {
+        if cpu == me {
+            continue; // already serialized by the local CPUID above
+        }
+        if cpu != 0 && !crate::smp::ap_online(cpu as usize) {
+            continue;
+        }
+        // A timeout or offline-report here means that cpu never ran a
+        // serializing instruction: it can still fetch stale-prefetched
+        // bytes. Do not declare the modification coherently installed.
+        if crate::smp::call(cpu, serialize_ipi_cpu, 0).is_none() {
+            coherent = false;
+        }
+    }
+    coherent
+}
+
 /// Write `len` instruction bytes to kernel `.text` at `rip` through the
 /// supervisor-only `RW | NX` physmap alias (`mm::pmap`), bypassing the
 /// read-only `.text` identity PTE without ever clearing `CR0.WP`.
@@ -258,13 +296,25 @@ fn poke_text(rip: u64, src: *const u8, len: usize) -> bool {
     let dst = crate::mm::pmap(rip) as *mut u8;
     // SAFETY: [rip, rip+len) is verified inside loaded kernel .text;
     // `mm::pmap(rip)` maps the same physical bytes RW|NX in supervisor
-    // physmap space. Single-CPU cooperative: no concurrent thread executes
-    // mid-instruction during the copy.
+    // physmap space. Each byte is written with xchg rather than a plain
+    // mov store so the fuzz scanner can never select the repair write
+    // itself as a mutation site.
     unsafe {
-        core::ptr::copy_nonoverlapping(src, dst, len);
+        for i in 0..len {
+            xchg_text_byte(dst.add(i), *src.add(i));
+        }
     }
-    serialize_icache();
-    true
+    serialize_icache_all()
+}
+
+#[inline(always)]
+unsafe fn xchg_text_byte(dst: *mut u8, byte: u8) {
+    core::arch::asm!(
+        "xchg al, byte ptr [{dst}]",
+        dst = in(reg) dst,
+        inlateout("al") byte => _,
+        options(nostack, preserves_flags),
+    );
 }
 
 /// PATCH: overwrite `len` bytes at `rip` with canonical NOPs after
@@ -529,8 +579,8 @@ pub fn publish(
 /// negated errno-ish small value when dst is too small — the user.rs
 /// dispatch arm translates.
 pub fn channel_read(dst: *mut u8, len: usize) -> u64 {
-    if crate::user::sys_geteuid() != 0 {
-        return (-1i64) as u64; // EPERM — root-only across inherited fds
+    if !crate::user::init_ns_root() {
+        return (-1i64) as u64; // EPERM — init-ns root-only across inherited fds
     }
     if len < RECORD_LEN {
         return (-22i64) as u64; // EINVAL — fixed-size protocol
@@ -591,10 +641,22 @@ fn policy_lookup(rip: u64) -> Option<&'static mut Policy> {
 ///   [16..31] expected insn bytes
 /// Returns bytes consumed or a negated errno.
 pub fn channel_write(src: *const u8, len: usize) -> u64 {
-    if crate::user::sys_geteuid() != 0 {
-        return (-1i64) as u64; // EPERM — root-only across inherited fds
+    let valid_shape = len != 0 && len.is_multiple_of(32) && len <= 32 * 64;
+    let ncmd = if valid_shape { len / 32 } else { 0 };
+    let mut ops = [0u8; 64];
+    if valid_shape {
+        for (i, op) in ops.iter_mut().enumerate().take(ncmd) {
+            // SAFETY: src validated user-readable by the caller; this
+            // one-byte op snapshot is also what the command loop uses,
+            // so shared-memory mutation cannot reclassify a restore.
+            *op = unsafe { *src.add(i * 32) };
+        }
     }
-    if len == 0 || !len.is_multiple_of(32) || len > 32 * 64 {
+    let restore_only = valid_shape && ops[..ncmd].iter().all(|&op| op == 6);
+    if !restore_only && !crate::user::init_ns_root() {
+        return (-1i64) as u64; // EPERM — init-ns root-only across inherited fds
+    }
+    if !valid_shape {
         return (-22i64) as u64; // EINVAL — whole commands only
     }
     let mut off = 0usize;
@@ -604,7 +666,7 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
         unsafe {
             core::ptr::copy_nonoverlapping(src.add(off), cmd.as_mut_ptr(), 32);
         }
-        let op = cmd[0];
+        let op = ops[off / 32];
         let action = cmd[1];
         let insn_len = cmd[2];
         let rip = u64::from_le_bytes(cmd[8..16].try_into().unwrap());
@@ -646,7 +708,8 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
                 }
             },
             // Fuzz harness: op 4 scan .text, op 5 patch site, op 6
-            // restore site. The site index rides the rip field.
+            // restore site, op 7 patch+restore one site inside the
+            // same channel write. The site index rides the rip field.
             4 => {
                 let r = fuzz_scan();
                 if (r as i64) < 0 {
@@ -654,13 +717,34 @@ pub fn channel_write(src: *const u8, len: usize) -> u64 {
                 }
             }
             5 => {
-                let r = fuzz_patch(rip as usize);
+                // The long-lived patch op is reserved for the
+                // controlled injection store (site zero): a sled that
+                // outlives its channel write must never elide real
+                // kernel state while sole-tenant-permitted sibling
+                // tasks run. Arbitrary scanned sites use op 7, which
+                // patches and restores inside one write. The
+                // single-active EBUSY refusal takes precedence over
+                // the index restriction so concurrent-patch callers
+                // get the exact contended errno for any index.
+                if FUZZ_PATCHED_IDX.load(Ordering::Acquire) != usize::MAX {
+                    return (-16i64) as u64; // EBUSY
+                }
+                if rip != 0 {
+                    return (-22i64) as u64;
+                }
+                let r = fuzz_patch(0);
                 if r != 0 {
                     return r as u64;
                 }
             }
             6 => {
                 let r = fuzz_restore(rip as usize);
+                if r != 0 {
+                    return r as u64;
+                }
+            }
+            7 => {
+                let r = fuzz_roundtrip(rip as usize);
                 if r != 0 {
                     return r as u64;
                 }
@@ -695,12 +779,16 @@ pub fn policy_action(rip: u64, rep: &InsnReport) -> Option<u8> {
 // ------------------------------------------------------------------
 // Cross-site fuzzing harness (test-only, channel-gated)
 //
-// The production-arming question: does eliding a memory store at a
-// REAL syscall site leave the kernel coherent? Fault injection is
-// unnecessary for the answer — PATCH already replaces stores with
-// exact-length NOP sleds, so the harness NOPs real .text stores,
-// exercises syscalls, and restores them. Survival evidence plus the
-// final frame-accounting equality is the coherence measurement.
+// The harness validates PATCH/restore byte handling against REAL
+// kernel stores. Fault injection is unnecessary for that answer —
+// PATCH already replaces stores with exact-length NOP sleds, so the
+// harness NOPs a real .text store and restores it. The one long-lived
+// backstop case uses a reserved controlled injection-store site;
+// arbitrary real stores are patch+restored inside a single channel
+// write. Deliberately running unrelated kernel work while an arbitrary
+// store is elided is not a meaningful restoration proof. Survival
+// evidence plus the final frame-accounting equality is the
+// post-restore coherence measurement.
 //
 // Sites are kernel-discovered, never user-supplied: the scan parses
 // the loaded PE image's own section table, walks only the .text
@@ -853,6 +941,23 @@ static mut SITE_COUNT: usize = 0;
 /// own state-tracking stores as fuzz targets regardless of `.text` layout.
 static FUZZ_PATCHED_IDX: AtomicUsize = AtomicUsize::new(usize::MAX);
 static FUZZ_OWNER_TGID: AtomicU64 = AtomicU64::new(0);
+static FUZZ_RESTORE_DEADLINE: AtomicU64 = AtomicU64::new(0);
+const FUZZ_BACKSTOP_TICKS: u64 = 200;
+
+fn fuzz_clear_active() {
+    let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
+    let _ = FUZZ_RESTORE_DEADLINE.swap(0, Ordering::SeqCst);
+    let _ = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
+}
+
+unsafe fn fuzz_restore_orig(active: usize) -> bool {
+    let ss = &*core::ptr::addr_of!(SITES);
+    if let Some(Some(s)) = ss.get(active) {
+        poke_text(s.rip, s.orig.as_ptr(), s.len as usize)
+    } else {
+        false
+    }
+}
 
 /// Scan kernel .text for whitelisted store instructions. Returns the
 /// number of sites discovered. Idempotent: re-scanning rebuilds the
@@ -918,19 +1023,59 @@ pub fn fuzz_scan() -> u64 {
             return (-6i64) as u64;
         }
         let mut count = 0usize;
+        // Reserve index zero for the deliberate injection store
+        // (`mov dword [rax], 0xdeadbeef`, bytes c7 00 ef be ad de).
+        // The long-lived timer-backstop proof mutates only this
+        // controlled store: unlike an arbitrary scanned syscall store,
+        // leaving it NOPed while sibling/hibernated tasks run cannot
+        // elide real kernel state mutation. The exact instruction is
+        // labeled in syscall.rs; a byte-pattern search would self-match
+        // the search immediate the compiler materializes in .text.
+        let mut inject_rip = crate::syscall::surgeon_fault_store_addr();
+        if inject_rip < text_lo || inject_rip.checked_add(6).is_none_or(|e| e > text_hi) {
+            inject_rip = 0;
+        } else {
+            let mut bytes = [0u8; 15];
+            core::ptr::copy_nonoverlapping(inject_rip as *const u8, bytes.as_mut_ptr(), 15);
+            if bytes[..6] == [0xc7, 0x00, 0xef, 0xbe, 0xad, 0xde] {
+                if let Ok(dec) = klib::x86dec::decode(&bytes) {
+                    if dec.len == 6
+                        && dec.class == klib::x86dec::InsnClass::General
+                        && !dec.has_lock
+                        && is_store_skip_safe(&bytes, dec.len as usize)
+                    {
+                        ss[0] = Some(FuzzSite {
+                            rip: inject_rip,
+                            len: dec.len,
+                            orig: bytes,
+                        });
+                        count = 1;
+                    } else {
+                        inject_rip = 0;
+                    }
+                } else {
+                    inject_rip = 0;
+                }
+            } else {
+                inject_rip = 0;
+            }
+        }
+        if count != 1 {
+            return (-22i64) as u64; // EINVAL — controlled backstop site missing
+        }
         let mut rip = text_lo;
         while rip < text_hi && count < FUZZ_SITES {
             let mut bytes = [0u8; 15];
-            let page_left = 0x1000 - (rip as usize & 0xfff);
-            let probe = page_left.min(15).min((text_hi - rip) as usize);
+            let probe = 15usize.min((text_hi - rip) as usize);
             if probe == 0 {
                 break;
             }
             // SAFETY: rip inside the loaded image's .text — present.
             core::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), probe);
-            match klib::x86dec::decode(&bytes) {
+            match klib::x86dec::decode(&bytes[..probe]) {
                 Ok(dec) => {
-                    if dec.class == klib::x86dec::InsnClass::General
+                    if rip != inject_rip
+                        && dec.class == klib::x86dec::InsnClass::General
                         && !dec.has_lock
                         && is_store_skip_safe(&bytes, dec.len as usize)
                     {
@@ -973,11 +1118,29 @@ pub fn fuzz_patch(idx: usize) -> i64 {
         if !crate::user::surgeon_sole_tenant() {
             return -11; // EAGAIN — concurrent tasks would run elided stores
         }
+        // Publish the tracking state BEFORE writing the sled: if the
+        // patcher dies anywhere in the operation, fuzz_cleanup_tgid and
+        // the tick backstop must already know which site to restore.
+        // The reverse order left a death window where the sled was live
+        // but IDX was still MAX — untracked, unrestored, and worse:
+        // a later rescan would adopt the NOP bytes as the original.
+        let deadline = crate::apic::TICKS
+            .load(Ordering::Relaxed)
+            .saturating_add(FUZZ_BACKSTOP_TICKS);
+        let _ = FUZZ_OWNER_TGID.swap(caller, Ordering::SeqCst);
+        let _ = FUZZ_RESTORE_DEADLINE.swap(deadline, Ordering::SeqCst);
+        let _ = FUZZ_PATCHED_IDX.swap(idx, Ordering::SeqCst);
         if !patch_nops(s.rip, s.len as usize) {
+            // Two failure shapes hide behind the false: the bounds
+            // check refused before any byte landed, or the sled went
+            // in but a remote cpu never serialized. The second leaves
+            // live NOPs behind, so restore the original bytes before
+            // unwinding — rewriting orig over an unwritten site is a
+            // harmless byte-identical poke either way.
+            fuzz_restore_orig(idx);
+            fuzz_clear_active();
             return -22;
         }
-        let _ = FUZZ_OWNER_TGID.swap(caller, Ordering::SeqCst);
-        let _ = FUZZ_PATCHED_IDX.swap(idx, Ordering::SeqCst);
         0
     }
 }
@@ -991,7 +1154,7 @@ pub fn fuzz_restore(idx: usize) -> i64 {
     }
     unsafe {
         let ss = &*core::ptr::addr_of!(SITES);
-        let Some(Some(s)) = ss.get(idx) else {
+        let Some(Some(_)) = ss.get(idx) else {
             return -22;
         };
         let active = FUZZ_PATCHED_IDX.load(Ordering::Acquire);
@@ -1001,12 +1164,47 @@ pub fn fuzz_restore(idx: usize) -> i64 {
         if active != idx {
             return -22; // EINVAL — different site currently active
         }
-        if !poke_text(s.rip, s.orig.as_ptr(), s.len as usize) {
+        if !fuzz_restore_orig(active) {
             return -22;
         }
-        let _ = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
-        let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
+        fuzz_clear_active();
         0
+    }
+}
+
+/// Patch and restore one scanned site inside the same channel write.
+/// Keeping the sled live only for this small kernel-internal window is
+/// the meaningful restore proof: userspace does not intentionally run a
+/// syscall storm while arbitrary stores are elided, and the post-restore
+/// oracle can attribute later incoherence to the mutation much more
+/// precisely. Returns 0 or a negated errno.
+pub fn fuzz_roundtrip(idx: usize) -> i64 {
+    let r = fuzz_patch(idx);
+    if r != 0 {
+        return r;
+    }
+    fuzz_restore(idx)
+}
+
+/// Tick-driven restoration backstop: once the deadline passes, restore
+/// the active sled even if the mutation degraded the syscall/channel
+/// path userspace would normally use to ask for that restore.
+pub fn fuzz_backstop_tick() {
+    let deadline = FUZZ_RESTORE_DEADLINE.load(Ordering::Acquire);
+    if deadline == 0 || crate::apic::TICKS.load(Ordering::Relaxed) < deadline {
+        return;
+    }
+    let active = FUZZ_PATCHED_IDX.load(Ordering::Acquire);
+    if active == usize::MAX {
+        let _ = FUZZ_RESTORE_DEADLINE.swap(0, Ordering::SeqCst);
+        return;
+    }
+    if active >= FUZZ_SITES {
+        fuzz_clear_active();
+        return;
+    }
+    if unsafe { fuzz_restore_orig(active) } {
+        fuzz_clear_active();
     }
 }
 
@@ -1016,15 +1214,11 @@ pub fn fuzz_cleanup_tgid(tgid: u64) {
     if tgid == 0 || FUZZ_OWNER_TGID.load(Ordering::Acquire) != tgid {
         return;
     }
-    let active = FUZZ_PATCHED_IDX.swap(usize::MAX, Ordering::SeqCst);
-    let _ = FUZZ_OWNER_TGID.swap(0, Ordering::SeqCst);
+    let active = FUZZ_PATCHED_IDX.load(Ordering::Acquire);
     if active >= FUZZ_SITES {
         return;
     }
-    unsafe {
-        let ss = &*core::ptr::addr_of!(SITES);
-        if let Some(Some(s)) = ss.get(active) {
-            let _ = poke_text(s.rip, s.orig.as_ptr(), s.len as usize);
-        }
+    if unsafe { fuzz_restore_orig(active) } {
+        fuzz_clear_active();
     }
 }

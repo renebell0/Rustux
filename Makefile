@@ -489,6 +489,8 @@ INITRD_TOUT := initrd-ttout.cpio
 ESP_TOUT    := esp-ttout.img
 INITRD_CTTY := initrd-ctty.cpio
 ESP_CTTY    := esp-ctty.img
+INITRD_TCPRETX := initrd-tcpretx.cpio
+ESP_TCPRETX    := esp-tcpretx.img
 
 # TOSTOP/SIGTTOU gate test: a SOLO initrd — with TOSTOP armed, every
 # task of the console's session writing from a background pgrp is
@@ -550,6 +552,28 @@ run-ctty: $(ESP_CTTY)
 	status=$$?; \
 	if [ $$status -eq 33 ]; then echo "ctty boot test: PASS (qemu exit 33)"; \
 	else echo "ctty boot test: FAIL (qemu exit $$status)"; exit 1; fi
+
+# TCP control-plane retransmission proof: also SOLO. A QEMU socket
+# netdev connects the guest to tools/tcpretx_peer.py, which speaks
+# Ethernet/ARP/DHCP/ICMP/TCP in user space. The peer deliberately
+# withholds one final ACK to force the guest listener's SYN-ACK
+# retransmission, then retransmits a SYN-ACK itself to force the
+# guest connector's duplicate final ACK. This cannot run in the
+# shared suite because the controlled peer is external orchestration.
+$(INITRD_TCPRETX): kernel/user/tcpretxtest.elf tools/mkinitrd.py
+	python3 tools/mkinitrd.py kernel/user/tcpretxtest.elf tcpretxtest > $@
+
+$(ESP_TCPRETX): $(KERNEL) $(INITRD_TCPRETX)
+	dd if=/dev/zero of=$@ bs=1M count=64
+	mformat -i $@ ::
+	mmd -i $@ ::/EFI
+	mmd -i $@ ::/EFI/BOOT
+	mcopy -i $@ $(KERNEL) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(INITRD_TCPRETX) ::/initrd.cpio
+
+run-tcpretx: RUSTFLAGS = $(DEMO_RUSTFLAGS)
+run-tcpretx: $(ESP_TCPRETX) tools/tcpretx_peer.py
+	python3 tools/tcpretx_peer.py $(ESP_TCPRETX) /tmp/qemu-tcpretx.log
 
 INITRD_DEMO := initrd-demo.cpio
 ESP_DEMO    := esp-demo.img

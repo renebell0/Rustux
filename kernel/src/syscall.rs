@@ -401,6 +401,19 @@ user_terminate:
     pop rbp
     pop rbx
     ret
+
+    // Deliberate surgeon fault-injection store. Keeping the exact
+    // faulting instruction behind a global label lets the surgeon fuzz
+    // scanner reserve it as the controlled long-lived backstop site —
+    // byte-pattern searches are unsafe here because the search pattern
+    // itself is materialized in .text as an immediate.
+    .globl surgeon_fault_store
+surgeon_fault_store:
+    mov rax, 0x0000deadbeef0000
+    .globl surgeon_fault_store_insn
+surgeon_fault_store_insn:
+    mov dword ptr [rax], 0xdeadbeef
+    ret
 "
 );
 
@@ -418,6 +431,8 @@ unsafe extern "win64" {
     fn kframe_yield();
     fn kframe_restore(sp: u64) -> !;
     fn int80_entry();
+    fn surgeon_fault_store();
+    fn surgeon_fault_store_insn();
     /// Resume a task ctx: cr3 = pml4, rsp = ctx, pop GPRs, iretq.
     /// Never returns — the caller's stack is abandoned.
     pub fn sched_iret(ctx: *const user::UCtx, pml4: u64) -> !;
@@ -440,6 +455,20 @@ pub fn entry_addr() -> u64 {
 /// hold — the per-slot table entry without the cpu_slot() indirection.
 pub fn stub_addr(slot: usize) -> u64 {
     entry_tbl()[slot]
+}
+
+/// Runtime address of the exact deliberate faulting store used by
+/// syscall 400 type 0. The surgeon scanner uses the label rather than
+/// a byte-pattern search whose own immediate would self-match.
+pub fn surgeon_fault_store_addr() -> u64 {
+    surgeon_fault_store_insn as *const () as u64
+}
+
+fn surgeon_fault_inject() {
+    // SAFETY: the asm helper deliberately dereferences the invalid
+    // non-canonical address 0xdeadbeef0000. Surviving only when the
+    // surgeon skips/patches that one store is the test.
+    unsafe { surgeon_fault_store() }
 }
 
 fn entry_tbl() -> [u64; 9] {
@@ -3782,7 +3811,7 @@ static mut WX_DATA_RET: [u8; 4] = [0xc3, 0x90, 0x90, 0x90];
 fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
     const EPERM: u64 = (-1i64) as u64;
     const EINVAL: u64 = (-22i64) as u64;
-    if user::sys_getuid() != 0 {
+    if !user::init_ns_root() {
         return EPERM;
     }
     if magic1 != 0x5075_e0e0 || magic2 != 0xdead_beef {
@@ -3810,11 +3839,7 @@ fn sys_surgeon_inject(magic1: u64, magic2: u64, mode: u64, arg: u64) -> u64 {
     ));
     match ftype {
         // type 0: plain store to unmapped memory — SKIP/PATCH eligible.
-        0 => unsafe {
-            // SAFETY: deliberately dereferencing an unmapped address IS
-            // the test — this instruction is supposed to fault.
-            core::ptr::write_volatile(0x0000_dead_beef_0000usize as *mut u32, 0xdead_beef);
-        },
+        0 => surgeon_fault_inject(),
         // type 1: LOAD from unmapped memory — a correct surgeon REFUSES
         // skip/patch (stale destination register = corruption) and
         // kills the task. Control must never reach the return.

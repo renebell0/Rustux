@@ -40,7 +40,7 @@ static long sys_setns(long fd, long fl) { return syscall(308, fd, fl); }
 
 #define CLONE_NEWNS      0x00020000
 #define CLONE_NEWCGROUP  0x02000000
-#define NS_GET_NSTYPE    0xb701
+#define NS_GET_NSTYPE    0xb703
 
 #define CG "/sys/fs/cgroup"
 

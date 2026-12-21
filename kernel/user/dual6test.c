@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -104,7 +105,7 @@ int main(void) {
     errno = 0;
     check(getsockopt(u4, IPPROTO_IPV6, IPV6_V6ONLY, &one, &(socklen_t){sizeof(one)}) < 0 &&
           errno == ENOPROTOOPT, "get V6ONLY on AF_INET -> ENOPROTOOPT");
-    /* u4 is done — free its UDP slot (the global table holds 8). */
+    /* u4 is done — free its UDP slot (the global table holds 16). */
     close(u4);
 
     /* --- UDP bind: mapped, any, loopback, rejects --- */
@@ -277,18 +278,44 @@ int main(void) {
     sa.sin6_family = AF_INET6;
     sa.sin6_port = htons(19106);
     sa.sin6_addr = in6addr_loopback;
-    check(connect(ct, (struct sockaddr *)&sa, sizeof(sa)) == 0,
-          "TCP6 connect ::1");
+    /* The fixed AF_INET6 tables can be transiently full while the
+       other networking proofs overlap at boot. ENFILE is a resource
+       retry, not a semantic failure of this connect; never enter a
+       blocking accept unless connect actually succeeded. */
+    int cr = -1;
+    int cerr = 0;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        errno = 0;
+        cr = connect(ct, (struct sockaddr *)&sa, sizeof(sa));
+        if (cr == 0) break;
+        cerr = errno;
+        if (cerr != ENFILE) break;
+        usleep(50000);
+    }
+    errno = cerr;
+    check(cr == 0, "TCP6 connect ::1");
     alen = sizeof(peer);
     memset(&peer, 0, sizeof(peer));
-    check(getpeername(ct, (struct sockaddr *)&peer, &alen) == 0 &&
+    check(cr == 0 && getpeername(ct, (struct sockaddr *)&peer, &alen) == 0 &&
           peer.sin6_family == AF_INET6 &&
           ntohs(peer.sin6_port) == 19106 &&
           memcmp(&peer.sin6_addr, &in6addr_loopback, 16) == 0,
           "TCP6 getpeername reports ::1");
     alen = sizeof(peer);
     memset(&peer, 0, sizeof(peer));
-    int at = accept(lt, (struct sockaddr *)&peer, &alen);
+    int at = -1;
+    if (cr == 0) {
+        int fl = fcntl(lt, F_GETFL, 0);
+        int nb = fl >= 0 && fcntl(lt, F_SETFL, fl | O_NONBLOCK) == 0;
+        check(nb, "TCP6 accept nonblocking guard");
+        if (nb) {
+            for (int attempt = 0; attempt < 100 && at < 0; attempt++) {
+                at = accept(lt, (struct sockaddr *)&peer, &alen);
+                if (at < 0) usleep(50000);
+            }
+            fcntl(lt, F_SETFL, fl);
+        }
+    }
     check(at >= 0, "TCP6 accept");
     check(peer.sin6_family == AF_INET6 &&
           is_mapped_any(&peer) &&

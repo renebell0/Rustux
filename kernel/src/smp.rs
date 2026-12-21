@@ -1130,35 +1130,36 @@ pub fn call(cpu: u32, f: extern "C" fn(u64) -> u64, arg: u64) -> Option<u64> {
         return None;
     }
     let c = cpu as usize;
+    // AP_APICID is indexed by cpu_id. start() records the BSP's real
+    // APIC id in slot 0 precisely so a caller running on an AP does not
+    // self-read its own LAPIC here and IPI itself instead of the BSP.
+    // Only remote slots treat a zero record as "not online". Validate
+    // before posting: returning early with fn still in the slot would
+    // poison every later call to this cpu.
+    let apic_id = ap_apic_id(c);
+    if c != 0 && apic_id == 0 {
+        return None;
+    }
     // Wait for the slot to drain — a previous call() that timed out
     // may have left fn posted with its IPI still in flight; overwriting
     // arg/fn under it would run the stale request with new operands.
-    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
     let hz = crate::rtc::tsc_hz();
     let budget = if hz != 0 { hz / 20 } else { 400_000_000 };
+    let drain0 = unsafe { core::arch::x86_64::_rdtsc() };
     while CALL_FN[c].load(Ordering::Acquire) != 0 {
-        if unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) >= budget {
+        if unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(drain0) >= budget {
             return None;
         }
         core::hint::spin_loop();
     }
+    // The ack budget starts only after the slot is really ours. Sharing
+    // one t0 across the drain made a slow prior ack consume the new
+    // call's entire wait, so one transient timeout could cascade into
+    // spurious timeouts long after the target had recovered.
+    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
     let prev = CALL_DONE[c].load(Ordering::Acquire);
     CALL_ARG[c].store(arg, Ordering::Relaxed);
     CALL_FN[c].store(f as usize as u64, Ordering::Release);
-    // c==0 is the BSP: lapic_id() is its own APIC ID — legitimately
-    // 0 on QEMU, and ipi_vec to it self-delivers (the echo test
-    // proved it). Only remote slots treat 0 as "not online".
-    let apic_id = if c == 0 {
-        apic::lapic_id()
-    } else {
-        // AP_APICID is indexed by cpu_id (ap_entry stores at
-        // slot = cpu_id), matching ap_apic_id's contract.
-        let id = ap_apic_id(c);
-        if id == 0 {
-            return None;
-        }
-        id
-    };
     apic::ipi_vec(apic_id, apic::IRQ_IPI as u8);
     while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < budget {
         if CALL_DONE[c].load(Ordering::Acquire) != prev {

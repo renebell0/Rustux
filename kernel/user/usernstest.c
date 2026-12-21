@@ -138,16 +138,29 @@ static pid_t spawn_mapped_child(struct child_ctx *c, int (*body)(int *cf)) {
 static int write_maps(pid_t pid, unsigned lower, int with_deny) {
     char p[64], m[64];
     int e;
+    long w;
     map_path(p, sizeof p, pid, "uid_map");
     snprintf(m, sizeof m, "0 %u 1", lower);
-    if (write_path(p, m, &e) != (long)strlen(m) || e != 0) return -1;
+    w = write_path(p, m, &e);
+    if (w != (long)strlen(m) || e != 0) {
+        printf("write_maps diag: pid=%d uid_map w=%ld e=%d\n", (int)pid, w, e);
+        return -1;
+    }
     if (with_deny) {
         map_path(p, sizeof p, pid, "setgroups");
-        if (write_path(p, "deny", &e) != 4 || e != 0) return -1;
+        w = write_path(p, "deny", &e);
+        if (w != 4 || e != 0) {
+            printf("write_maps diag: pid=%d setgroups w=%ld e=%d\n", (int)pid, w, e);
+            return -1;
+        }
     }
     map_path(p, sizeof p, pid, "gid_map");
     snprintf(m, sizeof m, "0 %u 1", lower);
-    if (write_path(p, m, &e) != (long)strlen(m) || e != 0) return -1;
+    w = write_path(p, m, &e);
+    if (w != (long)strlen(m) || e != 0) {
+        printf("write_maps diag: pid=%d gid_map w=%ld e=%d\n", (int)pid, w, e);
+        return -1;
+    }
     return 0;
 }
 
@@ -288,6 +301,20 @@ static int body_nsioctl(int *cf) {
 // Mapped child with a TWO-extent parent map: spawns B itself and
 // writes B's maps — a lower range crossing both extents EPERMs
 // (single-extent containment), a range inside one extent lands.
+// Nested-namespace parent-lifetime probe: the child enters B and
+// then waits while the root parent writes B's map. `nest_pipe` is
+// opened before the clone so both sides inherit the same OFDs.
+static int nest_pipe[2] = { -1, -1 };
+static int body_nested_parent_pin(int *cf) {
+    (void)cf;
+    int f = 0;
+    if (sys_unshare(CLONE_NEWUSER) != 0) return f + 1;
+    char b = 0;
+    if (read(nest_pipe[0], &b, 1) != 1) return f + 1;
+    close(nest_pipe[0]);
+    return f;
+}
+
 static int body_two_extent(int *cf) {
     (void)cf;
     int f = 0, e = 0;
@@ -313,6 +340,7 @@ static int body_two_extent(int *cf) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     char buf[256];
     int e;
 
@@ -581,6 +609,141 @@ int main(void) {
             check(write_path(mp, "0 0 1", &e) == 5);
             int cf = -1;
             check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- J: ioctl-created nsfds are independent pins --------------
+    // NS_GET_PARENT/NS_GET_USERNS hand out a new fd while the source
+    // fd remains open. Each such fd must take its own namespace ref;
+    // otherwise every close releases a reference it never took. Enough
+    // of those unbalanced closes depress the pinned init-userns count
+    // until later ordinary task exits reset the identity map, making
+    // even root's getuid() read overflowuid 65534.
+    {
+        struct child_ctx cx;
+        pid_t p = spawn_mapped_child(&cx, body_rootchild);
+        check(p > 0);
+        if (p > 0) {
+            check(write_maps(p, 0, 1) == 0);
+            char up[64];
+            snprintf(up, sizeof up, "/proc/%d/ns/user", (int)p);
+            int bad = 0;
+            for (int n = 0; n < 300; n++) {
+                int ufd = open(up, O_RDONLY);
+                if (ufd < 0) { bad = 1; break; }
+                int par = ioctl(ufd, NS_GET_PARENT);
+                if (par < 0) {
+                    close(ufd);
+                    bad = 1;
+                    break;
+                }
+                close(par);
+                close(ufd);
+            }
+            check(!bad);
+            check(getuid() == 0 && geteuid() == 0);
+            int mf = open("/proc/self/uid_map", O_RDONLY);
+            check(mf >= 0);
+            if (mf >= 0) {
+                char um[64];
+                int un = read(mf, um, sizeof(um) - 1);
+                check(un > 0);
+                close(mf);
+            }
+            int cf = -1;
+            check(release_child(&cx, &cf) == 0);
+        }
+    }
+
+    // ---- K: a child namespace pins its parent for its lifetime ---
+    // A is mapped with outer uids 0 and 1. Its child unshares B and
+    // thereby drops the only task reference to A. Linux's seq_ns rule
+    // validly refuses a grandparent's uid_map write to B, so the pin
+    // oracle is the namespace chain itself: while only B's nsfd keeps
+    // B alive after the child exits, NS_GET_PARENT must still reach A,
+    // and A must still reach the init namespace. If B does not pin A,
+    // A is cleared (or reused) and that chain breaks.
+    {
+        check(pipe(nest_pipe) == 0);
+        if (nest_pipe[0] >= 0) {
+            struct child_ctx cx;
+            pid_t p = spawn_mapped_child(&cx, body_nested_parent_pin);
+            check(p > 0);
+            if (p > 0) {
+                char mp[64];
+                const char *two = "0 0 1\n1 1 1";
+                map_path(mp, sizeof mp, p, "uid_map");
+                check(write_path(mp, two, &e) == (long)strlen(two));
+                map_path(mp, sizeof mp, p, "setgroups");
+                check(write_path(mp, "deny", &e) == 4);
+                map_path(mp, sizeof mp, p, "gid_map");
+                check(write_path(mp, two, &e) == (long)strlen(two));
+                char go = 'x';
+                check(write(cx.rd, &go, 1) == 1);
+                close(cx.rd);
+
+                /* Wait until the child's live user namespace has depth
+                   two: B -> A -> init. Keep only the B fd; the temporary
+                   parent fds are closed before the child exits so they
+                   cannot be what keeps A alive. */
+                int bfd = -1;
+                for (int n = 0; n < 400 && bfd < 0; n++) {
+                    char up[64];
+                    snprintf(up, sizeof up, "/proc/%d/ns/user", (int)p);
+                    int uf = open(up, O_RDONLY);
+                    if (uf >= 0) {
+                        int pa = ioctl(uf, NS_GET_PARENT);
+                        if (pa >= 0) {
+                            int root = ioctl(pa, NS_GET_PARENT);
+                            if (root >= 0) {
+                                close(root);
+                                bfd = uf;
+                            }
+                            close(pa);
+                        }
+                        if (bfd != uf) close(uf);
+                    }
+                    if (bfd < 0) usleep(5000);
+                }
+                if (bfd < 0)
+                    printf("nested pin diag: B -> A -> init chain never appeared\n");
+                check(bfd >= 0);
+
+                check(write(nest_pipe[1], "y", 1) == 1);
+                close(nest_pipe[1]);
+                int got = -1;
+                unsigned char rb = 0;
+                if (read(cx.wr, &rb, 1) == 1) got = rb;
+                close(cx.wr);
+                int st;
+                check(waitpid(p, &st, 0) == p);
+                if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0 && got == 0))
+                    printf("nested pin diag: child st=%x exit=%d got=%d\n",
+                           st, WIFEXITED(st) ? WEXITSTATUS(st) : -1, got);
+                check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && got == 0);
+
+                /* The task is gone. bfd alone pins B; B must still pin A,
+                   and A must still chain to init. */
+                if (bfd >= 0) {
+                    int pa = ioctl(bfd, NS_GET_PARENT);
+                    if (pa < 0)
+                        printf("nested pin diag: parent after child exit errno=%d\n", errno);
+                    check(pa >= 0);
+                    if (pa >= 0) {
+                        int root = ioctl(pa, NS_GET_PARENT);
+                        if (root < 0)
+                            printf("nested pin diag: grandparent after child exit errno=%d\n", errno);
+                        check(root >= 0);
+                        if (root >= 0) close(root);
+                        close(pa);
+                    }
+                    close(bfd);
+                }
+            } else {
+                close(nest_pipe[1]);
+            }
+            close(nest_pipe[0]);
+            nest_pipe[0] = nest_pipe[1] = -1;
         }
     }
 
