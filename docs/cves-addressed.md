@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1008 unique CVEs recorded.**
+**1011 unique CVEs recorded.**
 
 ## klib ports
 
@@ -195,9 +195,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-0206 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2014-1895 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2014-2383 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
-| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
-| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
-| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2014-3153 | CLOCK_REALTIME absolute-deadline semantics — four ABI sites accepted CLOCK_REALTIME then… |  |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
@@ -370,9 +370,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2019-11478 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
-| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
-| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
-| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2019-11478 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2019-11478 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2019-11478 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-13233 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
@@ -649,6 +649,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-32233 | run-608 | fixed in-tree — the rung + gate fixes in 64b47742: ProcMap struct + PROC_MAP_NONE moved out of enum FdKind; sys_unshare dup owner args (t.userni, the fork paths' convention); fd_w… |
 | CVE-2023-3389 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2023-3389 | run-562 | fixed in-tree — no heap request objects (fixed 8-slot pend table, SQE copied once at park), OFD-index + pipe-id guards on retry, slot cleared before -ECANCELED post, CQ full bumps… |
+| CVE-2023-3812 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
 | CVE-2023-4091 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-4091 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2023-42573 | run-98 | root-ns isolation, fork-share, copy-independence all live-proven; frames zero-leak, qemu exit 33 |
@@ -1289,6 +1290,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143664 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143672 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
 | CVE-2026-143672 | run-584 | fixed in-tree — pure load.rs (no alloc, no unsafe), lazy 5 s advancement on read, PROC_GFILES 18→19 (lstest.S floor already 105 in base); 3 hardening fixes pre-commit (saturating… |
+| CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
+| CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
+| CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-19669 | run-364 |  |
@@ -2087,6 +2091,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99249 | run-657 | zap_pid_ns freezable-wait and cgroup-freezer exiting-task stalls — N/A by construction: no freezer, no zap wait; init waitpid(-1)-reaps adopted orphans promptly, kernel change onl… |
 | CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-99250 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-99281 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
 | CVE-2026-99336 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-99370 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
 | CVE-2026-99370 | xattr-family rung (188-199): XATTRS[48] global name->value table keyed by vfile slot — {n… | stale-attr inheritance class (xattr_purge on slot death — proven by unlink->recreate->ENODATA); metadata OOB classes (CVE-2018-12233 JFS ea_get, CVE-2023-54125 ntfs3, CVE-2026-996… |
