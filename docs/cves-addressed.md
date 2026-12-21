@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**989 unique CVEs recorded.**
+**1007 unique CVEs recorded.**
 
 ## klib ports
 
@@ -189,6 +189,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2014-0196 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2014-0206 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2014-1895 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2014-2383 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
@@ -246,9 +249,17 @@ by hand; append to the matrix and regenerate.
 | CVE-2016-5195 | fork/wait4/getpid + full-ctx syscall stub | eager deep copy of user space — no COW, so the 5195 COW-breakage race class is structurally absent; child ctx = parent syscall UCtx with rax=0, parent gets pid (user-only regs, no… |
 | CVE-2016-5195 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
 | CVE-2016-5195 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
+| CVE-2016-5195 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
+| CVE-2016-5195 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
 | CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2016-5195 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2016-5696 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
+| CVE-2016-5728 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
+| CVE-2016-6130 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2016-6753 | process groups + sessions + job control: Task.pgid/sid/did_exec, TaskState::Stopped, Wait… | run-63 scoped audit: 4 confirmed all fixed — (c1) no-runnable teardown/hang: Stopped made "no runnable != run over" false, and hlt-idle kernel frames skipped poll_expire/rx_drain/… |
 | CVE-2016-6786 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2016-6786 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
@@ -297,6 +308,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2017-4915 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2017-5226 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2017-5426 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
 | CVE-2017-6001 | perf_event_open(298): counting-mode subset — PERFS[8] objects behind FdKind::Perf; attr i… |  |
 | CVE-2017-6001 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
@@ -329,6 +342,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-18397 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2018-18559 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2018-18710 | cdrom-ioctl rung: /dev/sr0 grows the CDROM* family — the CD is an AHCI ATAPI device on SA… |  |
+| CVE-2018-18955 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
+| CVE-2018-18955 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
+| CVE-2018-18955 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
+| CVE-2018-18955 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
 | CVE-2018-19824 | run-541 | fixed in-tree — sound.rs card/PCM registry + static minor scheme; virtio-snd modern probe (PCM_INFO stream fold per HDA nid); dev_init mints controlC/pcmC nodes for probed streams… |
 | CVE-2018-19824 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2018-19824 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
@@ -337,6 +354,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-3665 | FPU resume fix: resume_ctx lacked fxrstor | the tick/IRQ resume path set CUR_I/cr3/ctx but never restored the incoming task's fx image -- a timer switch left the PREVIOUS task's live xmm registers in the FPU, so a resuming… |
 | CVE-2018-3665 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2018-3665 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
+| CVE-2018-5390 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2018-6003 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-7169 | run-431 |  |
@@ -345,7 +363,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-9383 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
+| CVE-2019-11478 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-13233 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
@@ -361,11 +382,15 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-5188 | installed-apt rung: glibc DNS/NSS chain shipped (libnss_dns/libnss_files/libresolv + etc/… |  |
 | CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2019-7303 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-8998 | run-538 | fixed in-tree — PROC_GFILES+iomem emitting upstream %08llx-%08llx : name rows from the retained boot memory map; MapEnt gained a kind byte (RAM/ACPI_TBL/ACPI_NVS/PMEM/RESERVED) cl… |
 | CVE-2019-9579 | File handles (name_to_handle_at 303 / open_by_handle_at 304): struct file_handle ABI {byt… |  |
 | CVE-2019-9857 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
 | CVE-2020-10713 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
 | CVE-2020-10713 | run-574 | fixed in-tree — kernel/user/gptwrite.c: gpt_write() protective MBR + primary/backup GPT, ESP type C12A7328-… + Linux root 0FC63DAF-…, first usable 34 / last usable total-34, check… |
+| CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2020-13753 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2020-25221 | process_vm+cfr+clock+affinity rung (310/311/326/227/221/203): process_vm — shared engine… | kernel/src/user.rs (process_vm + sys_process_vm_readv/writev + CfrSrc + sys_copy_file_range + sys_clock_settime + sys_fadvise64 + sys_sched_setaffinity), kernel/src/rtc.rs (set_wa… |
@@ -377,6 +402,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2020-29534 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
 | CVE-2020-29534 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
 | CVE-2020-29661 | unconditional SIGTTOU gate on background TIOCSPGRP: run-91 gate core factored into shared… | 29661 n/a by construction: the Linux bug is a missing lock around a refcounted tty freed mid-jobctl-op; Rustux's console is a static singleton and pgrp/sid/FG_PGID are plain integ… |
+| CVE-2020-8428 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2020-8428 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2021-0230 | run-539 | fixed in-tree — PROC_NFILES+snmp with upstream's six-section header+values layout; real AtomicU64 MIB counters at choke points (connect/passive-open/segment/retrans/rst/csum sites… |
 | CVE-2021-20322 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
@@ -391,9 +417,13 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-33909 | run-581 | fixed in-tree — verbatim seq_write strict `<` (exact fill overflows) + verbatim seq_mangle_path; d_path model end-anchored with ENAMETOOLONG; vbin/bstr follow upstream save_arg/ge… |
 | CVE-2021-3491 | io_uring (io_uring_setup 425 / io_uring_enter 426 / io_uring_register 427): synchronous-c… |  |
 | CVE-2021-3640 | run-675 | all three holes closed structurally: vvar frame unregistered before free (ordering invariant shared with free_user_mappings); perf rings detached centrally in reap before mm_relea… |
+| CVE-2021-3640 | run-675 | all three holes closed structurally: vvar frame unregistered before free (ordering invariant shared with free_user_mappings); perf rings detached centrally in reap before mm_relea… |
 | CVE-2021-3759 | run-484 | fixed in-tree — compat param on all three ctl impls; compat_ipc_parse_version (IPC_64 0x100 stripped globally, STAT/SET+bit -> ENOSYS, _64 layouts deferred); compat STAT writes ol… |
 | CVE-2021-3759 | run-485 | no CVE carrier — syscall-coverage rung; cve-now `sysv ipc compat syscall` sweep carried run-484's results (CVE-2021-3759 memcg-only, CVE-2022-49867 WWAN) — no new class |
 | CVE-2021-3759 | run-489 | fixed in-tree — sys_ipc dispatch vs Linux ipc/syscall.c: SEMCTL arg read THROUGH ptr (NULL->EINVAL, u32 get_user), MSGRCV v0 ipc_kludge {msgp u32,msgtyp i32} vs v!=0 mtype=fifth,… |
+| CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-4002 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -415,6 +445,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2021-47123 | run-562 | fixed in-tree — no heap request objects (fixed 8-slot pend table, SQE copied once at park), OFD-index + pipe-id guards on retry, slot cleared before -ECANCELED post, CQ full bumps… |
 | CVE-2021-47130 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2021-47130 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2021-47200 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -452,7 +485,10 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-0435 | run-382 | fixed in-tree — deferred `release_pidns()` to `Task::reap()` (matching Linux `release_task -> put_pid`); offloaded `PGRP_CONTS` (IRQ-masked), `KILL_CONTS`, `SIGQ_CONTS`, and `PROC… |
 | CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2022-0435 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2022-0492 | run-614 | audited: 0 confirmed, 0 fixed; name cap 32 ENAMETOOLONG, dot/dotdot/empty rejected, interface-file collision EEXIST, pids.max checked arithmetic capped u32::MAX, freeze EOPNOTSUPP… |
+| CVE-2022-0492 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2022-0847 | pipes: pipe/pipe2 + blocking IPC over fork | ring is a dedicated kernel frame — zeroed, never aliases page cache, no buffer flags at all (Dirty Pipe class structurally absent); endpoints counted per-OFD so dup/fork share cor… |
 | CVE-2022-0847 | real Debian package install: busybox dpkg-deb -x extracts hello-traditional_2.10-6 (ar +… |  |
 | CVE-2022-0847 | rseq(334) registration + sendfile(40): per-task rseq_va (not fork-inherited, exec-cleared… | 0847 architecturally absent: Dirty Pipe was uninit flags in pipe_buffer letting partial writes merge into shared page-cache pages; Rustux pipes are private kernel rings and sendfi… |
@@ -468,6 +504,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-2585 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2022-2590 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
 | CVE-2022-2590 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
+| CVE-2022-2590 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
+| CVE-2022-2590 | run-665 | fixed in-tree — mm_each_sharer replicates every ledger mutation across all live sharers of the pml4 inside the five primitives (range_add/clip/compact/protect/seal) plus the inlin… |
+| CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-2590 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -520,6 +561,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-49080 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-49080 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2022-49080 | sched+ioprio+numa gate rung (142-148/187/200/237-239/251/252): sched_{set,get}param — par… | kernel/src/user.rs (sched_* + ioprio_* + readahead + tkill + mbind + mempolicy trio), kernel/src/syscall.rs (dispatch 142-148/187/200/237-239/251/252), Makefile (ESP 96->128MiB —… |
 | CVE-2022-49100 | virtio-console rung (/dev/hvc0): virtio.rs gains the virtio-serial channel — transitional… |  |
@@ -534,6 +578,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49340 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
 | CVE-2022-49349 | run-377 | fixed in-tree — `checked_add`/`checked_mul` across `PartIo`/`DiskIo`/`MemIo` and all block offsets; power-of-2 `inode_size <= bs` & `desc_size`, `first_data_block < blocks`, `g <… |
 | CVE-2022-49349 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
+| CVE-2022-49402 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49443 | clone3+close_range+epoll_pwait2 rung (435/436/441): sys_clone3 parses the 88B clone_args… | kernel/src/user.rs (sys_clone3 + fd_close_range + fd_epoll_pwait2), kernel/src/syscall.rs (NR 435/436/441), kernel/user/cl3test.c, Makefile, lstest.S floor 59->60 |
 | CVE-2022-49488 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
@@ -549,6 +594,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-49892 | run-407 | fixed in-tree — `ring_writable` + full `POS\ |
 | CVE-2022-49892 | run-493 | fixed in-tree — statfs_path/sys_fstatfs compat:bool -> fmt:u8 (0=native 120B, 1=i386 statfs 64B, 2=statfs64 packed 84B); all mount-API nrs unified across ABIs reuse the same path-… |
 | CVE-2022-49973 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
+| CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2022-50014 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -600,8 +648,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-42573 | run-98 | root-ns isolation, fork-share, copy-independence all live-proven; frames zero-leak, qemu exit 33 |
 | CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-46277 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-52138 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… |  |
 | CVE-2023-52504 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
+| CVE-2023-52504 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2023-52646 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2023-52646 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
 | CVE-2023-52654 | run-492 | fixed in-tree — 24 arms wired (fadvise64_64 272 already had a pre-existing arm, split from 250: fadvise64 keeps 32-bit off_t a1..a4, _64 variant pos64-packs loff_t offset ecx:edx… |
@@ -612,11 +663,14 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-52736 | run-588 | fixed in-tree — klib/src/snd_pcm.rs pure model (refine with first-value channel/rate choice, sw defaults, state machine, saturating delay/avail, 10 unit tests) + sound.rs ring eng… |
 | CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2023-52761 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2023-52772 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2023-52772 | recvmsg+SCM_RIGHTS rung (fd passing): recvmsg NR 47 (was a silent =>0 stub in the uid-fam… |  |
 | CVE-2023-52791 | preemptive round-robin scheduler | every switch is a UCtx resume (15 GPRs + iret frame) — launch/preemption/exit share one path; dedicated 0xf0 stub saves the FULL register file; cs&3==0 ticks never switch (58090 c… |
 | CVE-2023-52839 | virtio-net IRQ-RX rung (MSI-X on the legacy interface): probe_io returns the function's p… |  |
+| CVE-2023-52872 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2023-52879 | pty open-count accounting hardening — the documented run-138 flake family root-caused and… | fd-table/vfile identity-confusion class (an index into the wrong table row reaching a lifecycle op — the flatten().position() class; CLOSED: both remaining sites converted, commen… |
 | CVE-2023-52903 | run-405 | fixed in-tree — `EVENTFD_GEN` `e.gen == u.efd_gen` guard, `&mut Uring`-free `io_uring_enter` with `sq.dropped` + `cq.overflow` accounting, zero-initialized `REGISTER_PROBE` (`nr_a… |
 | CVE-2023-52903 | run-562 | fixed in-tree — no heap request objects (fixed 8-slot pend table, SQE copied once at park), OFD-index + pipe-id guards on retry, slot cleared before -ECANCELED post, CQ full bumps… |
@@ -630,8 +684,14 @@ by hand; append to the matrix and regenerate.
 | CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2023-53084 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2023-53088 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2023-53133 | run-414 | MSG_WAITALL` soft-lockup classes — n/a: no MPTCP; same defensive shape via deadline-bounded parks, never a spin), CVE-2023-53133 / CVE-2022-49973 / CVE-2024-53122 / CVE-2024-26638… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2023-53176 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
@@ -819,6 +879,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-49992 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
 | CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2024-49992 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2024-49992 | run-661 | fixed in-tree — per-file object_idr model (foreign DESTROY_DUMB/GEM_CLOSE -EINVAL, MAP_DUMB/ADDFB2 -ENOENT), mmap needs a held handle (-EACCES), drm_ioctl_permit flag table on eve… |
 | CVE-2024-49992 | run-661 | fixed in-tree — per-file object_idr model (foreign DESTROY_DUMB/GEM_CLOSE -EINVAL, MAP_DUMB/ADDFB2 -ENOENT), mmap needs a held handle (-EACCES), drm_ioctl_permit flag table on eve… |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2024-50066 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
@@ -849,6 +912,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-53142 | run-624 | N/A by construction — the diff only changes which permission bits the packager records in the cpio archive; no kernel code, no filename handling, no new mode surface (0644/0755/06… |
 | CVE-2024-53142 | run-624 | N/A by construction — the diff only changes which permission bits the packager records in the cpio archive; no kernel code, no filename handling, no new mode surface (0644/0755/06… |
 | CVE-2024-53151 | legacy BIOS boot rung: Multiboot2 front end — kernel also builds for x86_64-unknown-none… |  |
+| CVE-2024-53168 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2024-56548 | loop-device rung: /dev/loop-control (misc 10:237, LOOP_CTL_GET_FREE 0x4C82 answers first… | window-bound class (off/lim saturating_sub+min — span<=backing); lifetime class (fixed in-run: OFD pin prevents VFile slot aliasing); recursion class (Dev backing EINVAL — no loop… |
 | CVE-2024-56610 | run-552 | fixed in-tree — kthr_preempt in IRQ_APTIMER suspends via isr_sp + KTHR_PREEMPTED, poll/preempt resume paths, eoi-before-switch + owned-EOI, irq_exit/enter depth pairing |
 | CVE-2024-56642 | UDP sockets: socket/bind/sendto/recvfrom + live RX path | sockaddr_in is fully zeroed before fields (47597 uninit-struct class structurally absent); synchronous endpoint teardown at last-fd-close — no deferred-cleanup UAF (56642 n/a); rx… |
@@ -886,6 +950,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-21866 | seccomp(317) + prctl arms (PR_GET_SECCOMP 21 / PR_SET_SECCOMP 22 / PR_SET_NO_NEW_PRIVS 38… |  |
 | CVE-2025-21881 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
 | CVE-2025-21881 | userfaultfd(323) + UFFDIO_{API,REGISTER,UNREGISTER,WAKE,COPY,ZEROPAGE}: real missing-page… | huge-range fill livelock (CONFIRMED + FIXED in audit run-97: uffd_fill originally stepped every 4K page of [dst,dst+len) rescanning the task table — a REGISTER'd ~47-bit range + o… |
+| CVE-2025-21884 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
+| CVE-2025-21884 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
+| CVE-2025-21884 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
 | CVE-2025-21887 | writable file layer: VFile/Ram OFDs (O_CREAT/O_EXCL/O_TRUNC/O_APPEND), write/read/pread/l… | self-review catches FIXED pre-commit: write(fd,buf,0) at pos>len allocated+extended the file (now early-0 like Linux); fd_pread on an empty VFile took null.add(0) (now n==0 early… |
 | CVE-2025-21927 | NVMe storage rung: nvme.rs — PCI MMIO probe (1b36:0010, QEMU's newer id; 0004 fallback),… |  |
 | CVE-2025-21927 | NVMe write rung: nvme.rs gains write_range — OP_WRITE (0x01) NVM command mirroring the au… |  |
@@ -912,6 +979,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2025-37814 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2025-37833 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2025-37882 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2025-37882 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
@@ -933,6 +1003,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38195 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2025-38195 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2025-38222 | ext-family + virtio-blk rung: ext3/ext4 read support in ext2.rs — incompat whitelist (JOU… |  |
+| CVE-2025-38233 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2025-38234 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2025-38234 | futex_waitv+fchmodat2 rung (449/452): sys_futex_waitv validates the {val,uaddr,flags,res}… | stale-sleeper-read class (documented: waiters re-read under sleeper pml4 at wake via translate_r — a mid-wait unmap makes the wake miss, deny-side; Linux copies kernel-side); user… |
 | CVE-2025-38236 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
@@ -953,6 +1024,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-38465 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2025-38465 | netlink rung (NETLINK_ROUTE): socket(AF_NETLINK=16, SOCK_RAW\ | user-oob-write class (fixed in-run: getsockname wrote 8B into a 4B socklen_t* — kernel->user stack overwrite); portid-stamp class (fixed in-run: reply nlmsg_pid = destination pid,… |
 | CVE-2025-38485 | run-403 | fixed in-tree — capability-gated `nt_terminate_thread` (`0`/`-2`/self `task_exit`, dead-handle `STATUS_SUCCESS` preserving exit code, live `NTH_THREAD` two-phase teardown + `NT_TH… |
+| CVE-2025-38489 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
 | CVE-2025-38528 | run-642 | CVE-2026-31630 checked, safe by construction — port implements ipv6_addr_is_isatap byte-for-byte vs include/net/addrconf.h:528, pinned by klib test isatap_dotted_quad_tail (%pI6c… |
@@ -1013,6 +1085,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40038 | Ring 0 Surgeon Phase B — SKIP/PATCH self-surgery on whitelisted stores. Survivable CPL0 f… |  |
 | CVE-2025-40038 | klib::x86dec — x86-64 instruction length/class decoder + static patch verifier for Ring 0… |  |
 | CVE-2025-40042 | run-370 |  |
+| CVE-2025-40042 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2025-40047 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2025-40047 | waitid (247): the siginfo-reporting wait — idtype P_ALL/P_PID/P_PGID/P_PIDFD maps to wait… | kernel/src/user.rs (WaitId* WaitOn + WEXITED/WNOWAIT + waitid_report/collect/waitid + wake arms in child_change/exit_bookkeeping/setpgid), kernel/src/syscall.rs (dispatch 247, u32… |
 | CVE-2025-40072 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
@@ -1027,12 +1100,16 @@ by hand; append to the matrix and regenerate.
 | CVE-2025-40292 | virtio-net socket wiring rung (NIC abstraction): e1000.rs becomes the NIC-agnostic IP sta… |  |
 | CVE-2025-40295 | partition-minors rung (sd1/vd1/nvme0n1pN nodes): user.rs gains DEV_PARTS[32] registry + d… |  |
 | CVE-2025-40341 | run-516 | fixed in-tree — signal() BSD install on SigTab (SA_RESETHAND\ |
+| CVE-2025-40341 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2025-68146 | run-413 | fixed in-tree — `may_hardlink` (owner-or-write-permission-or-uid-0) evaluated on the RESOLVED inode in `fs_linkat` before slot allocation with EPERM, `may_follow_link` enforced on… |
 | CVE-2025-68146 | run-415 | fixed in-tree — `may_open_protected_regular` level-1 semantics in `fd_open` after DAC passes: write-accmode opens of foreign regular files inside tracked sticky+other-write dirs a… |
 | CVE-2025-68219 | run-409 | fixed in-tree — `uid == 0` `EPERM` gates on `clock_settime`/`settimeofday` (`CAP_SYS_TIME`) + `sethostname`/`setdomainname`/`fsconfig`/`fsmount` (`CAP_SYS_ADMIN`, at use time acro… |
 | CVE-2025-68247 | POSIX per-process timers (timer_create 222 / timer_settime 223 / timer_gettime 224 / time… |  |
 | CVE-2025-68263 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
 | CVE-2025-68263 | SysV SHM rung (29/30/31/67): syscall layer over the existing SHMSEGS machinery — ShmSeg g… | rmid gate), STAT zero-fills 112B shmid_ds + stamps {key,mode,seq,size,nattch}, SET writes mode, LOCK/UNLOCK inert |
+| CVE-2025-68265 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
+| CVE-2025-68265 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
+| CVE-2025-68265 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
 | CVE-2025-68736 | run-500 | fixed in-tree — VERSION→2, LL_FS_KNOWN bits 0..=13; REFER cross-parent gate; EACCES checks precede EXDEV; no-gain ceiling runs for every link/rename because flat path-string rules… |
 | CVE-2025-68736 | run-503 | fixed in-tree — VERSION→5, LL_FS_KNOWN bits 0..=15, IOCTL_DEV in LL_FILE_RIGHTS/out of LL_DIR_ONLY; sys_ioctl hook_file_ioctl equivalent (ofd_is_device: Stdin/Console/Tun/Dev-S_IF… |
 | CVE-2025-68736 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
@@ -1090,6 +1167,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139011 | run-587 | fixed in-tree — best-effort GHC.HR reset + BOHC handoff (OOS, wait BOS clear) before programming ports; CAP.SSS sets PxCMD.SUD + bounded link-up wait; DISK_SECTORS u64 + saturatin… |
 | CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-139064 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-139087 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-139087 | run-597 | in-tree — see scope column; `freeable` pre-check (simple map + size within single-indirect capacity) before any `dir_remove` in unlink (last link), rmdir and truncate-shrink, so a… |
 | CVE-2026-139201 | run-575 | ported in-tree — ports/lib-bitmap-str (record→diff→gate, 1782/1782 exact, gate passed size 2.9x) + klib::bitmap_str adopted (zero unsafe, PrintWindow sink, caller scratch, -ENOMEM… |
@@ -1106,10 +1185,13 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-139401 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
+| CVE-2026-139451 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2026-139678 | ports-rwsem | distilled single-threaded interleaving documented: blocking instantaneous, harness controls jiffies, wake delivery modeled; stripped spinning/owner-tracking explicit; 444/444 corp… |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-139789 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
 | CVE-2026-142818 | run-527 | fixed in-tree — ProcEnt::IpcDir/IpcFile + PROC_SFILES{msg,shm,sem} with upstream-verified seq_show formats (shm/msg/sem.c fetched line-exact); real key/id=(gen<<16)\ |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-142818 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-142842 | run-621 | FAST_COMMIT rejected in supported(), num_fc_blks parsed but never drives geometry, no fast-commit path exists — all three CVEs closed by design (no code path reaches them); recove… |
@@ -1118,6 +1200,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-142842 | run-644 | fixed in-tree — journal connected to mount/write/sync/umount path with Linux RECOVER lifecycle; host oracle 17/17 on real ext3/ext4 images (crash-after-commit replays exactly 1 tx… |
 | CVE-2026-142843 | ports-genalloc | verbatim bit ops (set/clear_bits_ll CAS->check+op exact single-threaded, bitmap_set/clear_ll remain counts, FIND_NEXT_BIT first-word-mask quirk), all 5 algos (first_fit, first_fit… |
 | CVE-2026-142843 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
+| CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-142872 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-142897 | run-579 | fixed in-tree — port `ports/bitmap-alloc/` (extracted `lib/bitmap.c:753-816` span, 11 scalar wrappers, safe-Rust port; `BITS_TO_LONGS(UINT_MAX)` verified 67108864 words, node igno… |
@@ -1146,6 +1230,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143176 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-143196 | run-522 | fixed in-tree — nl_route_reply rewritten to upstream dispatch semantics; single-get RTM_GETLINK (ifi_index/IFLA_IFNAME); unmodelled GET dumps -> DONE-only; ACK{0} precedes dump me… |
 | CVE-2026-143202 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-143202 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143202 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
@@ -1158,6 +1243,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
 | CVE-2026-143259 | run-599 | fixed/protected in-tree — CVE-2026-143259 class absent: dead tasks unresolvable (task_slot_by_pid requires !proc_dead → ESRCH) and exit release zeroes dl_bw (idempotent); exited-t… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-143259 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
@@ -1186,6 +1274,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143517 | run-586 | reset-failure class (CVE-2026-143288 nvme-loop reset-fail UAF — n/a, fabrics/loop target; the local lesson still applies: reset() returns false on a refused step and never frees q… |
 | CVE-2026-143532 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-143532 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143532 | run-600 | fixed in-tree — socket(AF_INET6) mints v6-flagged Udp/TcpSock, IPV6_V6ONLY (IPPROTO_IPV6/41 opt 26, default 0, v4 -> ENOPROTOOPT), shared resolve_inet_dest (mapped+V6ONLY -> EADDR… |
 | CVE-2026-143560 | run-573 | NOEXEC_SEAL EINVAL); NOEXEC_SEAL births seals 0x20 alone + mode 0666 (plain 0777); F_ADD_SEALS(EXEC) lands 0x3e (drags SHRINK\ |
@@ -1197,6 +1286,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-19669 | run-364 |  |
+| CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-19669 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-22980 | run-556 | fixed in-tree — cpu-owner BKL + per-cpu recursion depth, TTAS interruptible spin (IF=1 between polls keeps IPI service alive), trylock-only IRQ clients with NEED_RESCHED defer+rep… |
@@ -1212,6 +1303,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-23127 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23127 | shm-anon rung: MAP_SHARED\ | refcount-lifecycle class (double-free in shm_mmap rollback — unmap_page freed mapped frames then s.frames freed again; fixed by single-free-path); ownership-attribution class (ran… |
 | CVE-2026-23211 | ports-errseq | verbatim bit arithmetic (SHIFT=12, SEEN=0x1000, MASK=0xfff, CTR_INC=0x2000); selftest covers set-clears-SEEN, ctr increments only when prior value was SEEN, WARN rejection (err=0,… |
 | CVE-2026-23226 | ports-repin-drift | xas_find shifted-node offset correction + xas_shrink parent-null order verified faithful to master via re-recorded digest corpora (891/891, 819/819, 666/666); maple-tree zero-chan… |
@@ -1220,6 +1314,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23238 | loop-device rung: /dev/loop-control (misc 10:237, LOOP_CTL_GET_FREE 0x4C82 answers first… | window-bound class (off/lim saturating_sub+min — span<=backing); lifetime class (fixed in-run: OFD pin prevents VFile slot aliasing); recursion class (Dev backing EINVAL — no loop… |
 | CVE-2026-23248 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
 | CVE-2026-23248 | run-572 | fixed in-tree — sampling mode in user.rs/cpu.rs, PerfRing reserve/write with zeroed-gap wrap + detach on unmapped page, wakeup latch + perf_wake_drain + fasync SIGIO, perf_munmap_… |
+| CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-23248 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -1234,6 +1331,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
 | CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
 | CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | run-653 | fixed/protected in-tree — owner TID validated live + same-mm before queueing (bogus/dead -ESRCH, foreign -EPERM), word only via range_ok_w, bounded cycle-safe walk refuses deadloc… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
+| CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
 | CVE-2026-23371 | sched-deadline-live | fixed/protected in-tree — CVE-2026-143259 class absent: exit/leave bandwidth release unchanged and idempotent, live CBS state cleared on leave/exit including dl_bw=0 rounding, dea… |
@@ -1301,6 +1404,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43269 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
 | CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
+| CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
+| CVE-2026-43330 | run-666 | fixed in-tree — cap check moved ahead of the capacity short-cut (deterministic ENOSPC at the first write crossing the ceiling regardless of pow2 slack), dead duplicate removed, VF… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
@@ -1318,6 +1423,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-45837 | NT VM reserve/commit split: MEM_RESERVE RNG_RES ledger entries (VA held, placeholder prot… |  |
 | CVE-2026-45850 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-45850 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
+| CVE-2026-45853 | run-676 | free-side mismatch closed by construction: dispatch on band pointer range, never caller metadata; alloc-side rollback verified; TLB stale-translation reuse closed by generation-sy… |
 | CVE-2026-45853 | run-676 | free-side mismatch closed by construction: dispatch on band pointer range, never caller metadata; alloc-side rollback verified; TLB stale-translation reuse closed by generation-sy… |
 | CVE-2026-45866 | TOSTOP + SIGTTOU tty write gate: tty_tostop_gate() in sys_write's console arm — backgroun… | run-65 scoped audit: 0 confirmed — irq_save single-threaded critical section kills the TOCTOU class; SIGTTOU-storm DoS bounded (one TASKS sweep + one kill_pgrp sweep per gated wri… |
 | CVE-2026-45899 | run-595 | fixed in-tree — read_node enforces entries <= eh_max <= cap + depth <= 5 + non-empty interior nodes (CVE-2022-48631); CVE-2026-31449 class was a REAL bug found by the host-side mo… |
@@ -1358,6 +1464,12 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46201 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-46215 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
@@ -1386,6 +1498,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-52923 | run-402 | fixed in-tree — `sem_id_resolve_ns(a.semid, ns)` + `sem_undo_all(cpid, cipci)` in `exit_bookkeeping_body` before `release_ipc` & `wait4` wake; `ipcns_purge(i)` reclaiming `SHMSEGS… |
 | CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-52923 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-52923 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -1420,6 +1537,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-53347 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
 | CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
+| CVE-2026-53347 | run-648 | fixed in-tree — checked geometry (ENOMEM over cap), fb2 validated against object, frames free only when handle dead AND fb_refs==0, owns_phys guards unmap/teardown/fork, mmap len<… |
 | CVE-2026-53352 | run-369 |  |
 | CVE-2026-53352 | run-378 | fixed in-tree — upfront ELF/PE/`PT_INTERP` validation + pre-allocated `fdtab_dup`/`sigtab_dup`/`pml4`, `de_thread` PID/VPID exchange + leader parentage adoption + `zap_group_threa… |
 | CVE-2026-53402 | run-387 | fixed in-tree — `checked_mul` `stride >= width` & `size >= stride * 4 * height` in `from_desc` + `fb_byte_len`, `scroll_rows` `self.size` bound, full `GRID.fill(BLANK)` on `alt_sc… |
@@ -1440,6 +1559,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-63910 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-63913 | tcp/ipv4 (mini) | exact seq+ack required on every transition (no blind RST/state jumps — 63913 class out); option walk bounded, wscale never shifted (31495); seq state fully initialized (72020); do… |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-63952 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
@@ -1451,6 +1573,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
 | CVE-2026-63981 | run-610 | all N/A by construction — CVE-2026-99201: no rhashtable, no hashed net pointers; /proc/net/netlink exposes only synthetic slot ids (i+1), never a kernel address, now additionally… |
+| CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
+| CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-63981 | run-664 | fixed in-tree — teardown frees frames in place through borrows and clears slots by overwrite (no by-value moves anywhere), mints build in place: shmseg_reserve byte-copies a stati… |
 | CVE-2026-64024 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
@@ -1468,6 +1592,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64109 | af_unix rung (local IPC sockets): socket(AF_UNIX=1, SOCK_STREAM\ | name-parse class (bounded 3..=110 len gate, len+full-bytes name equality — abstract/path can't collide, zeroed marshal = no padding disclosure); peer-boundary class (kernel-owned… |
 | CVE-2026-64109 | run-389 | fixed in-tree — per-family `shut: u8` mask with `inet_shutdown`/`unix_shutdown` arm parity (ENOTCONN-latch, listener hangup on RCV bit, SYN_SENT abort+fallthrough, unix always-0 +… |
 | CVE-2026-64115 | run-368 | fixed in-tree — wake_tcp_recv+epoll_edge+wake_pollers on shutdown RD arm (ENOTCONN-proof placement), parent cleared at accept-mint, listener close sweeps whole accept queue parent… |
+| CVE-2026-64214 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2026-64262 | run-492 | fixed in-tree — 24 arms wired (fadvise64_64 272 already had a pre-existing arm, split from 250: fadvise64 keeps 32-bit off_t a1..a4, _64 variant pos64-packs loff_t offset ecx:edx… |
 | CVE-2026-64283 | memfd rung (anon files + sealing): memfd_create NR 319 mints an O_RDWR Ram-backed VFile b… | kernel/src/user.rs (VFile fields + mint + fcntl arms + 3 write gates + link suffix), kernel/src/syscall.rs (NR 319), kernel/user/memfdtest.c, Makefile |
 | CVE-2026-64294 | mremap+madvise+mincore rung (25/28/27): sys_mremap — MAYMOVE/FIXED EINVAL ladder, uncommi… |  |
@@ -1508,6 +1633,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-64560 | REALTIME deadline rebasing on clock_settime + TFD_TIMER_CANCEL_ON_SET — the run-348 docum… |  |
 | CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-64580 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-66484 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
 | CVE-2026-66484 | sh-resolves-dash + initrd-integrity rung: /bin/sh is now real Debian dash on live AND ins… |  |
 | CVE-2026-66485 | run-571 | fixed in-tree — builder now fail-closed (dup/traversal/absolute/reserved names, odd argc, bad mode:, non-regular sources, >4 GiB filesize wrap, >256 MiB archive, gzip bomb, >256 B… |
@@ -1527,6 +1654,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-68187 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-68187 | run-376 | fixed in-tree — `pe.rs` checked header offsets + `opt_size >= 112` + `entry_rva < size` + `raw_len` page-span clamp; `elf.rs` upfront `PT_LOAD` (`filesz <= memsz`, checked extents… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-68266 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
@@ -1645,6 +1775,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-80824 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-80895 | run-543 | fixed in-tree — stub_irq_ipi gate at 0xf6 + IRQ_IPI dispatch arm + apic::ipi_vec fixed-vector sender; cpu::load_ap_tables() lgdt/data/CS-return/lidt on AP before any IRQ can land… |
 | CVE-2026-80901 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-80901 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -1655,6 +1788,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-82474 | credentials block + execveat (102/104-108/113-120/125/126/322): Task gains a real uid — s… |  |
 | CVE-2026-86086 | run-671 | fixed in-tree — v6 send payload staged at syscall boundary (raw-VA no-translate shape was worse than pre-670 v4); wake_tcp6_recv cross-task copy converted to write_task_bytes on t… |
+| CVE-2026-86086 | run-671 | fixed in-tree — v6 send payload staged at syscall boundary (raw-VA no-translate shape was worse than pre-670 v4); wake_tcp6_recv cross-task copy converted to write_task_bytes on t… |
+| CVE-2026-86086 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-86086 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
 | CVE-2026-87043 | virtio-rng entropy rung: DEV_RNG 0x1005 transitional probe through probe_io/handshake/Vq:… |  |
@@ -1674,6 +1809,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89560 | run-510 | fixed in-tree — VERSION→12 (CAPABILITY_USE deliberately EINVAL: no capable() model exists); attr 56B with handled_permissions@48 + tail>56; NAMESPACE_USE=bit0 only known permissio… |
 | CVE-2026-89560 | run-566 | fixed in-tree — VERSION→13, CAPABILITY_USE=bit1, RULE_CAPABILITY type 4 (24B attr, upstream validation order ENOMSG/EINVAL, CAP_LAST_CAP=40 mask, bits above ignored), LandlockRs.c… |
 | CVE-2026-89560 | run-627 | CVE-2026-99514 N/A by construction — no release_inode/sb_delete/inode_refs/landlock_superblock in kernel/src (flat ruleset store, no superblock refcount model, single-CPU IF-maske… |
+| CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
+| CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-89564 | af-inet6-restored (rung 01 verdicts restored run-658) | CVE-2026-89564 (multicast skb->sk UAF via bpf_sk_assign/early demux): class absent — no multicast routing, no BPF, no skb->sk prefetch; UDP6 demux copies payload by value into a o… |
 | CVE-2026-89595 | fanotify_init(300)/fanotify_mark(301): bounded FAN_CLASS_NOTIF\ | permission-event lifetime classes (CVE-2026-89600 stack file_range UAF, CVE-2026-46150 cross-group mark bypass — absent: no permission classes exist, EOPNOTSUPP); mark-namespace d… |
@@ -1696,6 +1833,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2026-89736 | run-559 | fixed in-tree — reap_all s.take() before t.reap() (visibility removed before fd release fires wake_pollers); run_over Poll/Pselect/Epoll waits checked via wait_revives_externally… |
 | CVE-2026-89747 | run-672 | fixed in-tree — both PipeWrite arm sites (fd_write pipe path, pty_write) stage at syscall boundary; waker copies staged kernel memory, never the sleeper's pages; exactly-once life… |
+| CVE-2026-89747 | run-672 | fixed in-tree — both PipeWrite arm sites (fd_write pipe path, pty_write) stage at syscall boundary; waker copies staged kernel memory, never the sleeper's pages; exactly-once life… |
+| CVE-2026-89747 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-89747 | run-673 | fixed in-tree — both UnixSend arm sites stage at syscall boundary; waker copies staged memory; exactly-once across waker/sweep/timeout/pend_one; seqpacket atomicity now structural |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
 | CVE-2026-89757 | process_madvise+mlock rung (440/149-152/325): fd_process_madvise — flags/advice outside {… |  |
@@ -1708,6 +1847,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-89768 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-89771 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-89771 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
+| CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
+| CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
 | CVE-2026-89791 | run-679 | fixed/protected in-tree — CVE-2026-52923 n/a (no checkpoint/restore next_id or IDR; bounded slots plus generation-checked ids), CVE-2022-49080 n/a (no mempolicy/mbind/shared_polic… |
@@ -1766,7 +1908,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-97617 | run-638 | all N/A by construction — no NBCON console kthreads (synchronous polled UART/fbcon under BKL/irqsave), no console list/handover/SRCU (single static Console fan-out), no ftrace/tra… |
 | CVE-2026-97903 | run-524 | fixed in-tree — ProcEnt::NetDir/NetFile + PROC_NFILES{arp,dev,route}; DEV_STATS per-ifindex counters at driver choke points (rx drains, tx_once/net_tx, LO_Q+lo_drain); route mirro… |
 | CVE-2026-97906 | ports-bootconfig | verbatim node tree (u16 next/child/parent/data, VALUE flag bit packing, XBC_NODE_MAX=8192), in-place parser (NUL-terminating tokens, strim trailing+leading, skip_comment stops at… |
+| CVE-2026-97938 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
+| CVE-2026-97938 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
+| CVE-2026-97938 | run-685 | fixed/protected in-tree — CVE-2018-18955 class (nested userns idmap privesc): exact-bit capability gate plus upstream make_kuid-translated writer comparison; lifetime class: owner… |
 | CVE-2026-97942 | run-373 | fixed in-tree — `cpu::init` arms `EFER.NXE` + `CR0.WP` (`0x10000`) pre-CR3; `PHYSMAP` 2 MiB leaves gain `NX`; `surgeon::enforce_wx` + `mm::set_kernel_range_prot` split PE sections… |
+| CVE-2026-97942 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2026-97984 | run-383 | fixed in-tree — `checked_add` + `<= u16::MAX` ceiling across all 5 packet builders and `u16::try_from` in `csum4` with boot-time `net::wire_bounds_selftest()`; RSDP v2 `Length >=… |
 | CVE-2026-97986 | run-591 | 98205 n/a by construction — EVIOCSABS returns EINVAL, no absinfo struct ever touched (already ledgered); 74683 n/a — no EVIOCGMASK/EVIOCSMASK ioctls, no mask array (already ledger… |
 | CVE-2026-97986 | run-620 | N/A or immune by construction — records marshalled from a zeroed 24-byte struct with every byte written (the CVE-2026-74673 shape); device-supplied sizes/ids bounded at each use;… |
@@ -1782,6 +1928,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98087 | run-554 | fixed in-tree — CUR_I per-cpu array via cpu::cpu_slot() TSC_AUX resolver, Task.cpu hard-pin affinity field, pick_next Runnable filter by affinity; behaviorally no-op v1 (all cpu 0… |
 | CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
 | CVE-2026-98087 | run-563 | fixed in-tree — one FIFO RunQueue per cpu slot (runq.rs), Task.home_cpu + on_runq dedupe, least-loaded placement at spawn, reconcile repair pass, work stealing only from len>=2 vi… |
+| CVE-2026-98087 | run-674 | liveness not memory-safety: no UAF — the pin itself exists to prevent one, and the audit verified the CPL3-provably-past-the-switch-window clear cannot reopen the reap race (INTR_… |
 | CVE-2026-98087 | run-674 | liveness not memory-safety: no UAF — the pin itself exists to prevent one, and the audit verified the CPL3-provably-past-the-switch-window clear cannot reopen the reap race (INTR_… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
 | CVE-2026-98099 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
@@ -1815,6 +1962,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98300 | rung-12 | fixed in-tree — build_tcp6 (checked_add lens, >u16 reject, zeroed checksum field before csum6 per CVE-2025-38432 discipline, zero->0xffff per RFC 8200 s8.1), ip6_demux (csum6 befo… |
 | CVE-2026-98545 | run-386 | fixed in-tree — `mm::pmap(pa)` + `checked_add` in `msix_set`/`msix_cap`, header-type `bar_max` + 64-bit BAR bound + 256-bit `seen` bus bitmap in `pci::scan_bus`, `sectors_d(d)` +… |
 | CVE-2026-98556 | run-384 | fixed in-tree — single-post `poll_once(0)` in `net_ctrl`, `qsz.is_power_of_two()` + `(phys >> 12) <= u32::MAX`, `slot < 4` ctrl gate, posted-descriptor bitmasks + bounded drains a… |
+| CVE-2026-98558 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
+| CVE-2026-98558 | run-683 | fixed/protected in-tree — smp/IPI race class: callers BKL-serialized single-sender, early validation fixes wrong-target/self-IPI; livepatch/text-patching concurrency class: byte-a… |
 | CVE-2026-98595 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2026-98595 | run-565 | new leaves render only initialized counters/socket rows (no pointers, no hash-table order, no kernel addresses); parse_icmp requires len>=8 + valid checksum (CVE-2016-8399 class c… |
 | CVE-2026-98621 | ports-checksum | verbatim alignment ladder (odd-byte high position, u16 step, 4-byte word loop with deferred carry, OR-trick fold, odd-start byte swap), little-endian byte loads model C unaligned… |
@@ -1832,7 +1981,13 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98752 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98752 | vhangup(153) + console ctty re-acquire: the last unwired classic NR. uid!=0 EPERM (CAP_SY… |  |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
+| CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2026-98773 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
@@ -1872,7 +2027,11 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
+| CVE-2026-98999 | run-677 | fixed/protected in-tree — CVE-2026-63910 n/a/protected (no dma-buf tracepoint; fds publish only after the dma-buf OFD exists), CVE-2026-46215 n/a (no GEM_CHANGE_HANDLE), CVE-2026-… |
 | CVE-2026-99016 | run-380 | fixed in-tree — `load_data_sels` restores `wrmsr(MSR_GS_BASE, t.gs_base)` after `cpu::load_gs(...)` whenever `t.gs_sel == 0` (fixing all ~20 Windows PE32+ `.exe` tests while prese… |
+| CVE-2026-99053 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
 | CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
 | CVE-2026-99077 | run-616 | checked N/A by construction — CVE-2026-99077 needs a route-exception cache (none in Rustux), CVE-2024-57974 needs a rehash window (linear scan under BKL), LKML socketless PMTU nee… |
@@ -1886,6 +2045,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-99170 | run-606 | CVE-2026-98985 / CVE-2026-99170 / CVE-2026-98987 / CVE-2026-99844 (mount-ns family — N/A or already closed in the reviewed base; no matching live shape in the diff) + CVE-2024-216… |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
 | CVE-2026-99172 | POSIX message queues (mq_open 240 / mq_unlink 241 / mq_timedsend 242 / mq_timedreceive 24… |  |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
+| CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-99172 | run-611 | fixed in-tree — IPC_INFO/MSG_INFO (msginfo, Rustux limits), MSG_STAT/ANY, SEM_INFO/STAT/ANY (seminfo), SHM_INFO/SHM_STAT/ANY (shminfo 5x longs 40B + shm_info usage), all ns-filter… |
 | CVE-2026-99186 | run-374 | fixed in-tree — `cpu::init` probes `CPUID.(EAX=7,ECX=0)` (`max_leaf >= 7`) and arms `CR4.SMEP` (bit 20) + `CR4.UMIP` (bit 11); `+smep,+umip` enabled across `Makefile` QEMU targets… |
