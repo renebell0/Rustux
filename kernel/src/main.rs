@@ -191,163 +191,40 @@ pub(crate) fn boot_map() -> &'static [mm::MapEnt] {
 /// the walk, so a hostile or damaged root cannot exhaust the kernel
 /// stack, the vfile table, or the heap.
 /// GPT partition walk for one disk whose protective MBR carries
-/// 0xEE: validate the header (signature, size, header CRC), bound
-/// the entry array inside the disk, verify the entry-array CRC,
-/// then fill `parts` by GPT entry index — part number = index+1,
-/// so a sparse table keeps Linux's pN numbering. Only indices
-/// 1..=15 fit the /dev minor nibble; later entries are skipped.
-/// Nothing registers on a bad header or CRC — a malformed table
-/// yields no nodes rather than wrong ones.
-/// True iff `[first, first + count)` (`count > 0`) overlaps any live
-/// `(s, c, _)` slot already recorded in `parts`.
-fn part_overlaps(parts: &[(u64, u64, u64)], first: u64, count: u64) -> bool {
-    let Some(end) = first.checked_add(count) else {
-        return true;
-    };
-    for &(s, c, _) in parts {
-        if c == 0 {
-            continue;
-        }
-        let Some(se) = s.checked_add(c) else {
-            return true;
-        };
-        if first < se && s < end {
-            return true;
-        }
-    }
-    false
-}
-
+/// 0xEE — the validated walk lives in `ext2::gpt_partitions`
+/// (run-652, shared with device mount); this wrapper keeps the
+/// boot scan's log lines. Only indices 1..=15 fit the /dev minor
+/// nibble; later entries are validated but not registered.
 fn gpt_scan(io: &dyn ext2::BlockIo, total: u64, parts: &mut [(u64, u64, u64); 15]) {
-    let mut hdr = [0u8; 512];
-    if !io.read(512, &mut hdr) {
-        crate::log::printk(format_args!("rustux: gpt: lba1 read failed"));
-        return;
-    }
-    if &hdr[..8] != b"EFI PART" {
-        crate::log::printk(format_args!(
-            "rustux: gpt: bad sig {:02x}{:02x}{:02x}{:02x}",
-            hdr[0], hdr[1], hdr[2], hdr[3]));
-        return;
-    }
-    let rd32 = |o: usize| u32::from_le_bytes(hdr[o..o + 4].try_into().unwrap());
-    let rd64 = |o: usize| u64::from_le_bytes(hdr[o..o + 8].try_into().unwrap());
-    let hsz = rd32(12) as usize;
-    if !(92..=512).contains(&hsz) {
-        return;
-    }
-    let want_crc = rd32(16);
-    let mut h = [0u8; 512];
-    h[..hsz].copy_from_slice(&hdr[..hsz]);
-    h[16..20].copy_from_slice(&[0; 4]);
-    if !klib::crc::crc32_le(!0, &h[..hsz]) != want_crc {
-        crate::log::printk(format_args!(
-            "rustux: gpt: hdr crc got={:#x} want={:#x}",
-            !klib::crc::crc32_le(!0, &h[..hsz]), want_crc));
-        return;
-    }
-    let my_lba = rd64(24);
-    let elba = rd64(72);
-    let nent = rd32(80) as u64;
-    let esz = rd32(84) as u64;
-    let first_usable = rd64(40);
-    let last_usable = rd64(48);
-    // UEFI 2.10 §5.3.2 / Linux `is_gpt_valid`: `MyLBA` at LBA 1 must be 1,
-    // `SizeOfPartitionEntry` must be `128 * 2^n` (`128..=1024`), `first_usable`
-    // and `elba` must stay clear of LBA 0..1 (protective MBR + primary GPT
-    // header), and the entry array `[elba, elba_end_lba)` must not overlap
-    // `[first_usable, last_usable]`.
-    let Some(ebytes) = nent.checked_mul(esz) else {
-        return;
-    };
-    let elba_sectors = ebytes.div_ceil(512);
-    let Some(elba_end) = elba.checked_add(elba_sectors) else {
-        return;
-    };
-    if my_lba != 1
-        || !(128..=1024).contains(&esz)
-        || !esz.is_power_of_two()
-        || nent == 0
-        || nent > 4096
-        || ebytes > (1 << 19)
-        || elba < 2
-        || elba.checked_mul(512).and_then(|o| o.checked_add(ebytes)).is_none_or(|t| t > total)
-        || first_usable < 2
-        || last_usable < first_usable
-        || last_usable.checked_add(1).is_none_or(|l| l > total / 512)
-        || (elba <= last_usable && first_usable < elba_end)
-    {
-        return;
-    }
-    // Stream the array in 1024B (2-sector) chunks: because `esz` is a
-    // power of two in `128..=1024`, every entry sits wholly inside one
-    // 1024B chunk without straddling a boundary.
-    let escrc = rd32(88);
-    let mut crc = !0u32;
-    let mut off = 0u64;
-    let mut chunk = [0u8; 1024];
-    let mut registered = 0u32;
-    let mut io_ok = true;
-    while off < ebytes {
-        let take = (ebytes - off).min(1024) as usize;
-        let read_len = take.div_ceil(512) * 512;
-        if !io.read(elba * 512 + off, &mut chunk[..read_len]) {
-            io_ok = false;
-            break;
-        }
-        crc = klib::crc::crc32_le(crc, &chunk[..take]);
-        let mut i = off / esz;
-        while i < nent && i * esz + esz <= off + take as u64 {
-            let ein = (i * esz - off) as usize;
-            let e = &chunk[ein..ein + esz as usize];
-            if !e[..16].iter().all(|b| *b == 0) {
-                let first =
-                    u64::from_le_bytes(e[32..40].try_into().unwrap());
-                let last =
-                    u64::from_le_bytes(e[40..48].try_into().unwrap());
-                if last >= first
-                    && first >= first_usable
-                    && last <= last_usable
-                    && !last
-                        .checked_add(1)
-                        .is_none_or(|l| l > total / 512)
-                {
-                    let count = last - first + 1;
-                    if part_overlaps(parts, first, count) {
-                        parts.fill((0, 0, 0));
-                        crate::log::printk(format_args!(
-                            "rustux: gpt: overlapping partition entry {} — table rejected",
-                            i + 1
-                        ));
-                        return;
-                    }
-                    let pidx = i + 1;
-                    if pidx <= 15 {
-                        parts[(pidx - 1) as usize] = (
-                            first,
-                            count,
-                            u32::from_le_bytes(e[0..4].try_into().unwrap())
-                                as u64,
-                        );
-                        registered += 1;
-                    }
-                }
+    match ext2::gpt_partitions(io, total, parts) {
+        ext2::GptScan::Ok(registered, nent) => {
+            if registered > 0 {
+                crate::log::printk(format_args!(
+                    "rustux: gpt: {registered} partition(s) registered ({nent} entries)"
+                ));
             }
-            i += 1;
         }
-        off += take as u64;
-    }
-    if !io_ok || !crc != escrc {
-        parts.fill((0, 0, 0));
-        crate::log::printk(format_args!(
-            "rustux: gpt: entry-array CRC mismatch — table rejected"
-        ));
-        return;
-    }
-    if registered > 0 {
-        crate::log::printk(format_args!(
-            "rustux: gpt: {registered} partition(s) registered ({nent} entries)"
-        ));
+        ext2::GptScan::ReadFail => {
+            crate::log::printk(format_args!("rustux: gpt: lba1 read failed"));
+        }
+        ext2::GptScan::BadSig(b) => {
+            crate::log::printk(format_args!(
+                "rustux: gpt: bad sig {:02x}{:02x}{:02x}{:02x}",
+                b[0], b[1], b[2], b[3]));
+        }
+        ext2::GptScan::HdrCrc(got, want) => {
+            crate::log::printk(format_args!(
+                "rustux: gpt: hdr crc got={got:#x} want={want:#x}"));
+        }
+        ext2::GptScan::BadHeader => {}
+        ext2::GptScan::Overlap(n) => {
+            crate::log::printk(format_args!(
+                "rustux: gpt: overlapping partition entry {n} — table rejected"));
+        }
+        ext2::GptScan::EntryCrc => {
+            crate::log::printk(format_args!(
+                "rustux: gpt: entry-array CRC mismatch — table rejected"));
+        }
     }
 }
 
@@ -2574,7 +2451,7 @@ extern "C" fn rustux_main_inner() -> ! {
                         && start >= 1
                         && count != 0
                         && end_bytes.is_some_and(|eb| eb <= total)
-                        && !part_overlaps(&parts, start, count)
+                        && !ext2::part_overlaps(&parts, start, count)
                     {
                         parts[slot] = (start, count, ptype as u64);
                     }
@@ -2596,7 +2473,17 @@ extern "C" fn rustux_main_inner() -> ! {
                     _ => 65,      // virtio-scsi — sd's extended majors
                 };
                 user::dev_part_add(tmajor, tdrv, slot + 1, start, count);
-                if let Some(m) = ext2::mount(&io, base, size) {
+                // run-644: mount with JBD2 recovery — a dirty
+                // journal replays before the fs is walked/copied up,
+                // like a Linux RW root mount; failed replay refuses.
+                let mut io_mut = ext2::DiskIo { disk: d };
+                if let Some((m, rec)) = ext2::mount_recover(&mut io_mut, base, size, crate::rtc::wall_now().0) {
+                    if rec.replayed_txns > 0 || rec.torn {
+                        crate::log::printk(format_args!(
+                            "rustux: jbd2: disk {d} recovery replayed={} blocks={} torn={}",
+                            rec.replayed_txns, rec.replayed_blocks, rec.torn
+                        ));
+                    }
                     let part = ext2::PartIo { dev: &io, base, size };
                     let mut n = 0u32;
                     let walked = ext2::dir_walk(&part, &m.sb, 2, |_e| {

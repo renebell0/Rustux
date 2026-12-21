@@ -783,6 +783,13 @@ enum FdKind {
     /// RAM-backed scratch file — VFILES[i]. The OFD owns no copy;
     /// unlink marks the VFile and the last close frees it.
     Ram(usize),
+    /// A regular file on the one live RW ext mount (run-680),
+    /// named by its on-disk inode number. Data lives on the
+    /// device; writes run the mount's data= ordering through
+    /// ext2::journaled_file_write, reads overlay the pending
+    /// transaction blocks. The mount state is global (one RW ext
+    /// mount, EBUSY otherwise), so the OFD needs no mount ref.
+    ExtFile(u32),
     /// A directory — the canonical path it names ("" = root).
     /// pos is the index of the next stream entry getdents64 should
     /// emit — Linux dir offsets are opaque cookies, ours just
@@ -2974,6 +2981,7 @@ fn kind_tag(k: &FdKind) -> &'static str {
         FdKind::Console => "Console",
         FdKind::File(_) => "File",
         FdKind::Ram(_) => "Ram",
+        FdKind::ExtFile(_) => "ExtFile",
         FdKind::Dir(_) => "Dir",
         FdKind::Pipe { .. } => "Pipe",
         FdKind::Udp(_) => "Udp",
@@ -19072,8 +19080,12 @@ pub fn sys_settimeofday(tv: u64, tz: u64, compat: bool) -> u64 {
 pub fn sys_syncfs(fd: u64) -> u64 {
     let Some(t) = cur_mut() else { return EBADF };
     match ofd(t, fd).map(|o| &o.kind) {
-        Some(FdKind::File(_)) | Some(FdKind::Ram(_)) | Some(FdKind::Dir(_)) => {
+        Some(FdKind::File(_))
+        | Some(FdKind::Ram(_))
+        | Some(FdKind::Dir(_))
+        | Some(FdKind::ExtFile(_)) => {
             crate::writeback::wb_flush_engine();
+            ext_checkpoint_pending();
             0
         }
         Some(FdKind::Dev(i)) => match vfile(*i) {
@@ -25853,6 +25865,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
                 FdKind::Perf(_) => 0u64,
                 FdKind::Mount(_) | FdKind::FsCtx(_) => 0u64,
                 FdKind::File(d) => d.len().saturating_sub(o.pos) as u64,
+                FdKind::ExtFile(ino) => ext_file_size(*ino).unwrap_or(0).saturating_sub(o.pos as u64),
                 FdKind::Proc { len, .. } => len.saturating_sub(o.pos) as u64,
                 // cgroupfs interface files render on read, kernfs-
                 // style: FIONREAD is the rendered length past the
@@ -27837,6 +27850,25 @@ fn ofd_stat_shape(kind: &FdKind) -> (u64, u64, u64) {
                 .map_or(0, |i| i as u64 + 1);
             (0o100644, d.len() as u64, ino)
         }
+        FdKind::ExtFile(ino) => {
+            // On-disk inode: mode/size from the fs (pending size
+            // wins), ino is the real ext inode number.
+            let (mode, size) = ext_state()
+                .as_ref()
+                .and_then(|st| {
+                    let dev = crate::ext2::DiskIo { disk: st.disk };
+                    let m = crate::ext2::mount(&dev, st.base, st.size)?;
+                    let part = crate::ext2::PartIo {
+                        dev: &dev,
+                        base: st.base,
+                        size: st.size,
+                    };
+                    crate::ext2::inode(&part, &m.sb, *ino)
+                        .map(|n| (n.mode as u64, ext_file_size(*ino).unwrap_or(n.size)))
+                })
+                .unwrap_or((0o100644, 0));
+            (mode, size, *ino as u64)
+        }
         FdKind::Ram(i) => {
             let arc_n = (unsafe { *core::ptr::addr_of!(INITRD) })
                 .map_or(0, |a| crate::cpio::entries(a).count());
@@ -28965,6 +28997,466 @@ fn tmpfs_stamp_root(mount_path: &[u8], mode: u32, uid: u32, gid: u32) -> Option<
 /// of an existing mount and re-parses `data` into its ceilings
 /// (Linux remount-with-size). MS_BIND/MOVE/REC etc. are real
 /// subtree mechanics -> EINVAL.
+//
+// run-644 JBD2 wiring + run-680 data= modes: the one live RW ext
+// mount. `blocks` is the deferred transaction (mount superblock
+// block first, then the latest file write's blocks): journaled
+// blocks are durable in the log and replay after a crash; held
+// blocks (data=writeback data) exist only here until checkpoint.
+// sync/fsync/clean umount write them home + checkpoint; a forced
+// umount drops them uncheckpointed — the crash shape. A new file
+// write checkpoints the previous transaction first (the journal
+// motor refuses begin() on a dirty log; conservative checkpointing
+// keeps every mode's crash shape, just earlier). One RW ext mount
+// at a time (EBUSY otherwise); RO/norecovery/plain-ext2 mounts
+// create no state and serve no file data (declared).
+struct ExtMountState {
+    disk: usize,
+    base: u64,
+    size: u64,
+    mode: crate::ext2::DataMode,
+    path: [u8; 128],
+    plen: usize,
+    blocks: [Option<crate::ext2::PendingBlock>; crate::ext2::MAX_PENDING_BLOCKS],
+    nblocks: usize,
+    /// (ino, size) of the pending write — reads/stat see the new
+    /// size before the inode block reaches home.
+    dirty_size: Option<(u32, u64)>,
+}
+static mut EXT_MOUNT: Option<ExtMountState> = None;
+/// Scratch for journaled_file_write's outcome (~33 KiB — static,
+/// never on the 48 KiB kernel stack; BKL serializes writers).
+static mut EXT_TXN: crate::ext2::FileWriteTxn = crate::ext2::FileWriteTxn::EMPTY;
+
+fn ext_state() -> &'static mut Option<ExtMountState> {
+    unsafe { &mut *core::ptr::addr_of_mut!(EXT_MOUNT) }
+}
+
+/// Checkpoint the pending transaction (sync/fsync/clean umount),
+/// keeping the mount live. True when nothing was pending or the
+/// checkpoint landed.
+fn ext_checkpoint_pending() -> bool {
+    let Some(st) = ext_state().as_mut() else {
+        return true;
+    };
+    if st.nblocks == 0 {
+        return true;
+    }
+    let mut list: [(u64, &[u8]); crate::ext2::MAX_PENDING_BLOCKS] =
+        [(0, &[]); crate::ext2::MAX_PENDING_BLOCKS];
+    for (i, b) in st.blocks[..st.nblocks].iter().enumerate() {
+        let b = b.as_ref().unwrap();
+        list[i] = (b.phys, &b.data[..b.blen as usize]);
+    }
+    let mut dev = crate::ext2::DiskIo { disk: st.disk };
+    let ok = crate::ext2::journal_checkpoint_blocks(
+        &mut dev,
+        st.base,
+        st.size,
+        &list[..st.nblocks],
+    );
+    if ok {
+        st.blocks = [const { None }; crate::ext2::MAX_PENDING_BLOCKS];
+        st.nblocks = 0;
+        st.dirty_size = None;
+    }
+    ok
+}
+
+/// Relative path under the live ext mount point, or None when
+/// `path` is not under it. Some("") is the mount root itself.
+fn ext_rel(path: &[u8]) -> Option<&[u8]> {
+    let st = ext_state().as_ref()?;
+    let mp = &st.path[..st.plen];
+    if path == mp {
+        return Some(&[]);
+    }
+    if path.len() > mp.len() && &path[..mp.len()] == mp && path[mp.len()] == b'/' {
+        return Some(&path[mp.len() + 1..]);
+    }
+    None
+}
+
+/// (ino, inode) for a path under the live ext mount.
+fn ext_lookup_path(path: &[u8]) -> Option<(u32, crate::ext2::Inode)> {
+    let rel = ext_rel(path)?;
+    let st = ext_state().as_ref()?;
+    let dev = crate::ext2::DiskIo { disk: st.disk };
+    let m = crate::ext2::mount(&dev, st.base, st.size)?;
+    let part = crate::ext2::PartIo {
+        dev: &dev,
+        base: st.base,
+        size: st.size,
+    };
+    let ino = crate::ext2::lookup_path(&part, &m.sb, rel)?;
+    let node = crate::ext2::inode(&part, &m.sb, ino)?;
+    Some((ino, node))
+}
+
+/// Effective size of an ext file (pending write wins over home).
+fn ext_file_size(ino: u32) -> Option<u64> {
+    let st = ext_state().as_ref()?;
+    if let Some((i, sz)) = st.dirty_size {
+        if i == ino {
+            return Some(sz);
+        }
+    }
+    let dev = crate::ext2::DiskIo { disk: st.disk };
+    let m = crate::ext2::mount(&dev, st.base, st.size)?;
+    let part = crate::ext2::PartIo {
+        dev: &dev,
+        base: st.base,
+        size: st.size,
+    };
+    crate::ext2::inode(&part, &m.sb, ino).map(|n| n.size)
+}
+
+/// open() arm for paths under the live ext mount. None = not our
+/// path (fall through to the flat namespace); Some = decided.
+/// Existing regular files and directories only: create/unlink/
+/// truncate-freeing are the ext2w writer rungs (#53/#56), answered
+/// EOPNOTSUPP here rather than silently landing in RAM.
+fn ext_open_kind(path: &[u8], flags: u64, acc: u64, uid: u32) -> Option<Result<FdKind, u64>> {
+    const EISDIR_: u64 = (-21i64) as u64;
+    const EEXIST_: u64 = (-17i64) as u64;
+    const EACCES_: u64 = (-13i64) as u64;
+    const ELOOP_: u64 = (-40i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    let rel = ext_rel(path)?;
+    if rel.is_empty() {
+        return None; // the mount root dir itself: flat Dir arm
+    }
+    let Some((ino, node)) = ext_lookup_path(path) else {
+        return Some(Err(if flags & O_CREAT != 0 {
+            EOPNOTSUPP_
+        } else {
+            ENOENT
+        }));
+    };
+    if node.is_dir() {
+        if acc != 0 || flags & O_CREAT != 0 {
+            return Some(Err(EISDIR_));
+        }
+        return Some(Ok(FdKind::Dir(DirPath::of(path))));
+    }
+    if !node.is_file() {
+        // Symlink/device inode on disk: target resolution and
+        // device dispatch for ext inodes are not wired yet.
+        return Some(Err(ELOOP_));
+    }
+    if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+        return Some(Err(EEXIST_));
+    }
+    if flags & O_TRUNC != 0 && acc != 0 {
+        return Some(Err(EOPNOTSUPP_)); // truncate-freeing: #53
+    }
+    // DAC approximation: inode uid/gid are not parsed yet, so a
+    // non-root opener is judged by the other-class bits.
+    if uid != 0 {
+        let need = (if acc != 1 { 4u16 } else { 0 }) | (if acc != 0 { 2u16 } else { 0 });
+        if node.mode & need != need {
+            return Some(Err(EACCES_));
+        }
+    }
+    Some(Ok(FdKind::ExtFile(ino)))
+}
+
+/// read() on an ext file: home blocks overlaid with the pending
+/// transaction (journal/writeback data is visible before it is
+/// durable — page-cache coherence), holes read as zeroes.
+fn ext_file_read(o: &mut OpenFile, ino: u32, buf: u64, len: u64) -> u64 {
+    const EIO_: u64 = (-5i64) as u64;
+    if o.accmode == 1 {
+        return EBADF;
+    }
+    let Some(size) = ext_file_size(ino) else {
+        return EIO_; // mount gone under an open fd (declared)
+    };
+    let pos = o.pos as u64;
+    if pos >= size || len == 0 {
+        return 0;
+    }
+    let want = len.min(size - pos) as usize;
+    if !range_ok_w(buf, want as u64) {
+        return EFAULT;
+    }
+    let Some(st) = ext_state().as_ref() else { return EIO_ };
+    let dev = crate::ext2::DiskIo { disk: st.disk };
+    let Some(m) = crate::ext2::mount(&dev, st.base, st.size) else {
+        return EIO_;
+    };
+    let part = crate::ext2::PartIo {
+        dev: &dev,
+        base: st.base,
+        size: st.size,
+    };
+    let Some(node) = crate::ext2::inode(&part, &m.sb, ino) else {
+        return EIO_;
+    };
+    let bs = m.sb.block_size() as u64;
+    let mut done = 0usize;
+    let mut blk = [0u8; 4096];
+    while done < want {
+        let at = pos + done as u64;
+        let l = (at / bs) as u32;
+        let within = (at % bs) as usize;
+        let take = ((bs as usize) - within).min(want - done);
+        let phys = match crate::ext2::block_map(&part, &m.sb, &node, l) {
+            Some(p) => p,
+            None => return if done > 0 { done as u64 } else { EIO_ },
+        };
+        if phys == 0 {
+            blk[..take].fill(0);
+        } else if let Some(pb) = st.blocks[..st.nblocks]
+            .iter()
+            .flatten()
+            .find(|b| b.phys == phys)
+        {
+            blk[..take].copy_from_slice(&pb.data[within..within + take]);
+        } else {
+            use crate::ext2::BlockIo as _;
+            if !dev.read(st.base + phys * bs + within as u64, &mut blk[..take]) {
+                return if done > 0 { done as u64 } else { EIO_ };
+            }
+        }
+        // SAFETY: buf validated writable for `want` bytes above.
+        unsafe {
+            core::ptr::copy_nonoverlapping(blk.as_ptr(), (buf as *mut u8).add(done), take);
+        }
+        done += take;
+    }
+    o.pos += done;
+    done as u64
+}
+
+/// write() on an ext file: chunked journaled_file_write under the
+/// mount's data= mode; each chunk checkpoints the previous
+/// transaction first and becomes the new pending list.
+fn ext_file_write(o: &mut OpenFile, ino: u32, buf: u64, len: u64) -> u64 {
+    const EIO_: u64 = (-5i64) as u64;
+    const EINVAL_: u64 = (-22i64) as u64;
+    const EOPNOTSUPP_: u64 = (-95i64) as u64;
+    if o.accmode == 0 {
+        return EBADF;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if !range_ok(buf, len) {
+        return EFAULT;
+    }
+    if o.append {
+        match ext_file_size(ino) {
+            Some(sz) => o.pos = sz as usize,
+            None => return EIO_,
+        }
+    }
+    let mut done = 0usize;
+    let mut kb = [0u8; 4096];
+    while (done as u64) < len {
+        let take = ((len - done as u64) as usize).min(kb.len());
+        // SAFETY: buf validated readable for `len` bytes above.
+        unsafe {
+            core::ptr::copy_nonoverlapping((buf as *const u8).add(done), kb.as_mut_ptr(), take);
+        }
+        if !ext_checkpoint_pending() {
+            return if done > 0 { done as u64 } else { EIO_ };
+        }
+        let Some(st) = ext_state().as_mut() else {
+            return if done > 0 { done as u64 } else { EIO_ };
+        };
+        let (disk, base, size, mode) = (st.disk, st.base, st.size, st.mode);
+        let mut dev = crate::ext2::DiskIo { disk };
+        let (sec, _) = crate::rtc::wall_now();
+        let at = (o.pos + done) as u64;
+        let txn = unsafe { &mut *core::ptr::addr_of_mut!(EXT_TXN) };
+        match crate::ext2::journaled_file_write(
+            &mut dev, base, size, ino, at, &kb[..take], mode, sec, txn,
+        ) {
+            Ok(()) => {
+                let (blocks, n, new_size) = (txn.blocks, txn.n, txn.new_size);
+                let st = ext_state().as_mut().unwrap();
+                st.blocks = blocks;
+                st.nblocks = n;
+                st.dirty_size = Some((ino, new_size));
+                done += take;
+            }
+            Err(e) => {
+                if done > 0 {
+                    break;
+                }
+                return match e {
+                    crate::ext2::FileWriteErr::Inval => EINVAL_,
+                    crate::ext2::FileWriteErr::Unsupported => EOPNOTSUPP_,
+                    crate::ext2::FileWriteErr::Io => EIO_,
+                };
+            }
+        }
+    }
+    o.pos += done;
+    done as u64
+}
+
+/// Global disk index + optional partition number for a
+/// block-device source name, by transport. Whole device
+/// (`/dev/vda`) scans for an ext fs; a partition name
+/// (`/dev/vda1`, `/dev/sda2`, `/dev/nvme0n1p1`, run-652) resolves
+/// exactly that GPT/MBR partition, like Linux. Partition 0 and
+/// trailing garbage are unknown sources (ENODEV).
+fn ext_disk_for_src(src: &[u8]) -> Option<(usize, Option<u32>)> {
+    let name = src.strip_prefix(b"/dev/").or_else(|| src.strip_prefix(b"dev/"))?;
+    let (base, part): (&[u8], Option<u32>) = 'parse: {
+        for stem in [&b"vda"[..], &b"sda"[..], &b"nvme0n1p"[..]] {
+            if let Some(rest) = name.strip_prefix(stem) {
+                if rest.is_empty() {
+                    // nvme0n1p with no number is not a device; the
+                    // whole-device stem is nvme0n1 (handled below).
+                    if stem == b"nvme0n1p" {
+                        return None;
+                    }
+                    break 'parse (stem, None);
+                }
+                if rest.iter().all(|c| c.is_ascii_digit()) {
+                    let mut n: u32 = 0;
+                    for &c in rest {
+                        n = n.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+                    }
+                    if n == 0 {
+                        return None;
+                    }
+                    let stem = if stem == b"nvme0n1p" { &b"nvme0n1"[..] } else { stem };
+                    break 'parse (stem, Some(n));
+                }
+            }
+        }
+        if name == b"nvme0n1" {
+            break 'parse (&b"nvme0n1"[..], None);
+        }
+        return None;
+    };
+    let disk = match base {
+        b"vda" => (0..crate::ext2::disk_count())
+            .find(|&d| crate::ext2::transport(d) == (2, 0))?,
+        b"nvme0n1" => (0..crate::ext2::disk_count())
+            .find(|&d| crate::ext2::transport(d) == (3, 0))?,
+        _ => {
+            // sda: major 8 drv 0: ATA first, AHCI when no ATA disk.
+            (0..crate::ext2::disk_count())
+                .find(|&d| matches!(crate::ext2::transport(d), (0, 0) | (1, 0)))?
+        }
+    };
+    Some((disk, part))
+}
+
+/// Mount an ext2/3/4 filesystem with JBD2 recovery (run-644) and
+/// a real data= mode (run-680): the mode is retained in the mount
+/// state and drives every file write under the mount point.
+/// Errno: ENODEV unknown source, EINVAL no ext fs / family mismatch
+/// / bad option / data= on a journal-less fs (Linux MOPT_NO_EXT2),
+/// EBUSY a RW ext mount is already live, EIO replay/commit failure.
+fn ext_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> Result<(), u64> {
+    const EINVAL_: u64 = (-22i64) as u64;
+    const ENODEV_: u64 = (-19i64) as u64;
+    const EBUSY_: u64 = (-16i64) as u64;
+    const EIO_: u64 = (-5i64) as u64;
+    let Some(opts) = crate::ext2::parse_ext_opts(data) else {
+        return Err(EINVAL_);
+    };
+    let norecovery = opts.norecovery;
+    let Some((disk, part)) = ext_disk_for_src(src) else {
+        return Err(ENODEV_);
+    };
+    let readonly = flags & 0x1 != 0; // MS_RDONLY
+    if !readonly && ext_state().is_some() {
+        return Err(EBUSY_);
+    }
+    let mut dev = crate::ext2::DiskIo { disk };
+    // Partition source: exactly that partition (ENODEV when the
+    // table has no such entry, EINVAL when it holds no ext fs).
+    // Whole-device source: scan whole + partitions (GPT or MBR).
+    let (base, size, m) = match part {
+        Some(n) => {
+            let Some((base, size)) = crate::ext2::find_partition(&dev, n) else {
+                return Err(ENODEV_);
+            };
+            let Some(m) = crate::ext2::mount(&dev, base, size) else {
+                return Err(EINVAL_);
+            };
+            (base, size, m)
+        }
+        None => {
+            let Some(found) = crate::ext2::find_ext(&mut dev) else {
+                return Err(EINVAL_);
+            };
+            found
+        }
+    };
+    let journal = m.sb.has_journal();
+    let family_ok = match fstype {
+        b"ext2" => !journal,
+        b"ext3" => journal,
+        _ => true, // ext4 mounts the whole family
+    };
+    if !family_ok {
+        return Err(EINVAL_);
+    }
+    // data= names a journaling mode; on a journal-less fs Linux
+    // rejects it (MOPT_NO_EXT2 in fs/ext4/super.c).
+    if opts.mode_given && !journal {
+        return Err(EINVAL_);
+    }
+    if journal && !norecovery {
+        // Recovery before exposure; failed replay refuses RW.
+        if crate::ext2::mount_recover(&mut dev, base, size, crate::rtc::wall_now().0).is_none() {
+            return Err(EIO_);
+        }
+    }
+    if readonly || !journal || norecovery {
+        return Ok(());
+    }
+    // RW journaled mount: commit the superblock mount-count update
+    // to the log now, defer home+checkpoint to sync/umount.
+    let bs = m.sb.block_size() as usize;
+    let phys = crate::ext2::super_block_nr(&m.sb);
+    let mut block = [0u8; 4096];
+    use crate::ext2::BlockIo as _;
+    if !dev.read(base + phys * bs as u64, &mut block[..bs]) {
+        return Err(EIO_);
+    }
+    let soff = (1024 % bs) + 52; // s_mnt_count
+    let count = u16::from_le_bytes([block[soff], block[soff + 1]]);
+    block[soff..soff + 2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
+    let ioff = (1024 % bs) + 96; // s_feature_incompat |= RECOVER
+    let inc = u32::from_le_bytes(block[ioff..ioff + 4].try_into().unwrap()) | 0x4;
+    block[ioff..ioff + 4].copy_from_slice(&inc.to_le_bytes());
+    crate::ext2::fix_super_csum(&m.sb, &mut block[..bs]);
+    let (sec, _) = crate::rtc::wall_now();
+    if !crate::ext2::journal_commit_block(&mut dev, base, size, phys, &block[..bs], sec) {
+        return Err(EIO_);
+    }
+    let mut path = [0u8; 128];
+    path[..tgt.len()].copy_from_slice(tgt);
+    let mut blocks = [const { None }; crate::ext2::MAX_PENDING_BLOCKS];
+    blocks[0] = Some(crate::ext2::PendingBlock {
+        phys,
+        blen: bs as u16,
+        journaled: true,
+        data: block,
+    });
+    *ext_state() = Some(ExtMountState {
+        disk,
+        base,
+        size,
+        mode: opts.mode,
+        path,
+        plen: tgt.len(),
+        blocks,
+        nblocks: 1,
+        dirty_size: None,
+    });
+    Ok(())
+}
+
 pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8]) -> u64 {
     const EPERM_: u64 = (-1i64) as u64;
     const ENOENT_: u64 = (-2i64) as u64;
@@ -29048,6 +29540,23 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
                 base,
             )
         };
+        // Ext remount (run-680): data= re-parses as an overlay —
+        // given mode replaces the live one, absent keeps it (Linux
+        // remount data= change, fs/ext4/super.c). Bad option fails
+        // the remount before anything mutates.
+        let is_ext_mnt = {
+            let m = mounts()[i].as_ref().unwrap();
+            matches!(&m.fstype[..m.fnlen as usize], b"ext2" | b"ext3" | b"ext4")
+        };
+        let ext_mode = if is_ext_mnt {
+            match crate::ext2::parse_ext_opts(data) {
+                Some(o) if o.mode_given => Some(o.mode),
+                Some(_) => None,
+                None => return EINVAL_,
+            }
+        } else {
+            None
+        };
         let st = (flags & (0x1 | 0x2 | 0x4 | 0x8 | 0x400 | 0x800)) as u32;
         let opts = if is_tmp || is_ram {
             let pages = crate::kalloc::total_frames();
@@ -29060,6 +29569,13 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
         };
         let m = mounts()[i].as_mut().unwrap();
         m.flags = st;
+        if let Some(mode) = ext_mode {
+            if let Some(es) = ext_state().as_mut() {
+                if &es.path[..es.plen] == p {
+                    es.mode = mode;
+                }
+            }
+        }
         if let Some(o) = opts {
             m.max_blocks = o.max_blocks;
             m.max_inodes = o.max_inodes;
@@ -29081,20 +29597,42 @@ pub fn sys_mount(src: &[u8], tgt: &[u8], fstype: &[u8], flags: u64, data: &[u8])
     // get_fs_type), so a bogus type on an already-mounted target
     // is ENODEV, not EBUSY (cgtest's bad-fstype probe).
     let is_ramfs = fstype == b"ramfs";
+    let is_ext = matches!(fstype, b"ext2" | b"ext3" | b"ext4");
     // cgroup2 (run-614) mounts alongside tmpfs/ramfs: the unified
     // hierarchy's fstype, magic 0x63677270 ("cgrp").
-    if fstype != b"tmpfs" && !is_ramfs && fstype != b"cgroup2" {
+    if fstype != b"tmpfs" && !is_ramfs && !is_ext && fstype != b"cgroup2" {
         return ENODEV_; // unknown fstype to the mounter
     }
     if mount_exact(p).is_some() {
         return EBUSY_;
     }
+    if is_ext && (p.len() > 128 || src.len() > 32) {
+        return ENAMETOOLONG_;
+    }
     // Parse the option string before minting anything: a bad
-    // tmpfs option fails the mount (EINVAL), like Linux.
+    // tmpfs option fails the mount (EINVAL), like Linux. The ext
+    // arm runs recovery + the journaled mount transaction here,
+    // before the mount entry exists.
     let pages = crate::kalloc::total_frames();
-    let opts = match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
-        Ok(o) => o,
-        Err(e) => return e as u64,
+    let opts = if is_ext {
+        if let Err(e) = ext_mount(src, p, fstype, flags, data) {
+            return e;
+        }
+        crate::tmpfs::TmpfsOpts {
+            max_blocks: u64::MAX,
+            max_inodes: u64::MAX,
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+            has_uid: false,
+            has_gid: false,
+            is_ramfs: false,
+        }
+    } else {
+        match crate::tmpfs::parse_opts(data, pages, is_ramfs) {
+            Ok(o) => o,
+            Err(e) => return e as u64,
+        }
     };
     if p.len() > 128 || src.len() > 32 {
         return ENAMETOOLONG_;
@@ -29225,6 +29763,20 @@ pub fn sys_umount2(tgt: &[u8], flags: u64) -> u64 {
                 d.ctime = s;
                 d.ctime_ns = ns;
             }
+        }
+    }
+    // run-644: clean umount checkpoints the pending journal
+    // transaction; MNT_FORCE drops it uncheckpointed (crash shape,
+    // next mount replays). Only the mount that owns it.
+    if ext_state()
+        .as_ref()
+        .is_some_and(|e| &e.path[..e.plen] == p)
+    {
+        if flags & 0x1 != 0 {
+            *ext_state() = None; // crash shape: pending dropped
+        } else {
+            ext_checkpoint_pending();
+            *ext_state() = None;
         }
     }
     mounts()[i] = None;
@@ -37918,6 +38470,10 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         o.pos = pos;
         return r;
     }
+    if let FdKind::ExtFile(ino) = &o.kind {
+        let ino = *ino;
+        return ext_file_read(o, ino, buf, len);
+    }
     if let FdKind::Kmsg = &o.kind {
         if o.accmode == 1 {
             return EBADF; // O_WRONLY
@@ -37932,8 +38488,8 @@ pub fn fd_read(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
     match &o.kind {
         FdKind::Stdin => tty_input_read(t, ctx, buf, len, o.nonblock),
         FdKind::Console => EBADF,
-        // Unreachable — ProcMem/Kmsg early-dispatch above the match.
-        FdKind::ProcMem(_) | FdKind::Kmsg => EBADF,
+        // Unreachable — ProcMem/Kmsg/ExtFile early-dispatch above.
+        FdKind::ProcMem(_) | FdKind::Kmsg | FdKind::ExtFile(_) => EBADF,
         FdKind::Dev(i) => {
             if o.accmode == 1 {
                 return EBADF; // O_WRONLY
@@ -38562,6 +39118,10 @@ pub fn fd_write(ctx: &mut UCtx, fd: u64, buf: u64, len: u64) -> u64 {
         }
         o.pos += len as usize;
         return len;
+    }
+    if let FdKind::ExtFile(ino) = &o.kind {
+        let ino = *ino;
+        return ext_file_write(o, ino, buf, len);
     }
     if let FdKind::Tcp(i) = &o.kind {
         return tcp_send(ctx, *i, buf, len, false, o.nonblock);
@@ -39405,6 +39965,14 @@ pub fn fill_stat(path: &[u8], nofollow: bool) -> Result<[u64; 18], u64> {
             (v.mtime, v.mtime_ns),
             (v.ctime, v.ctime_ns),
         );
+    } else if let Some((ino, node)) = ext_lookup_path(path) {
+        // Under the live ext mount (run-680): stat the on-disk
+        // inode; pending size wins over home.
+        st[1] = ino as u64;
+        st[2] = if node.is_dir() { 2 } else { 1 };
+        st[3] = node.mode as u64;
+        st[6] = ext_file_size(ino).unwrap_or(node.size);
+        st[8] = st[6].div_ceil(512);
     } else if let Some(pe) = proc_parse(path) {
         // The exe link stats its target like a followed symlink;
         // the generated files show Linux's 0444/size-0 proc shape.
@@ -42219,6 +42787,17 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
                         s.puts(b",noexec");
                     }
                     s.puts(b",relatime");
+                    // Live ext mount: its data= mode, like Linux
+                    // show_options (run-680; always shown, not only
+                    // when it differs from the mkfs default).
+                    if matches!(&m.fstype[..m.fnlen as usize], b"ext2" | b"ext3" | b"ext4") {
+                        if let Some(es) = ext_state().as_ref() {
+                            if es.path[..es.plen] == m.path[..m.n as usize] {
+                                s.puts(b",data=");
+                                s.putmem(es.mode.name());
+                            }
+                        }
+                    }
                     if &m.fstype[..m.fnlen as usize] == b"tmpfs" {
                         // tmpfs ceilings, in the mount-option form
                         // (Linux shows size= in bytes). mnttest's
@@ -45074,6 +45653,19 @@ fn fd_link_name(kind: &FdKind, out: &mut [u8]) -> usize {
                 s.puts(b"/deleted");
             }
         }
+        FdKind::ExtFile(_) => {
+            // The OFD carries only the inode; the link names the
+            // mount point it lives under (exact dentry not stored).
+            match ext_state().as_ref() {
+                Some(st) => {
+                    s.putc(b'/');
+                    s.putmem(&st.path[..st.plen]);
+                }
+                None => {
+                    s.puts(b"/deleted");
+                }
+            }
+        }
         FdKind::Ram(i) | FdKind::Dev(i) => {
             let v = unsafe { &*core::ptr::addr_of!(VFILES) }
                 .get(*i)
@@ -46841,7 +47433,15 @@ pub fn fd_open(path: &[u8], flags: u64, mode: u64) -> u64 {
     {
         return EROFS;
     }
-    let kind = if let Some(i) = vfile_find(path) {
+    let kind = if let Some(r) = ext_open_kind(path, flags, acc, t.uid) {
+        // Under the live ext mount (run-680): on-disk inodes win
+        // over the flat namespace below the mount point — the
+        // mount shadows RAM/archive names under it, like Linux.
+        match r {
+            Ok(k) => k,
+            Err(e) => return e,
+        }
+    } else if let Some(i) = vfile_find(path) {
         // RAM file wins over the archive — mount-shadowing order.
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
             return EEXIST;
@@ -49490,6 +50090,15 @@ pub fn fd_fsync(fd: u64, datasync: bool) -> u64 {
         | FdKind::Dir(_)
         | FdKind::Proc { .. }
         | FdKind::ProcMem(_) => 0,
+        // Ext file: fsync checkpoints the pending transaction —
+        // data + metadata home, journal clean, in every data= mode.
+        FdKind::ExtFile(_) => {
+            if ext_checkpoint_pending() {
+                0
+            } else {
+                (-5i64) as u64 // EIO
+            }
+        }
         _ => EINVAL,
     }
 }
@@ -49499,6 +50108,7 @@ pub fn fd_fsync(fd: u64, datasync: bool) -> u64 {
 /// Linux's sync() never fails: always 0.
 pub fn sys_sync() -> u64 {
     crate::writeback::wb_flush_engine();
+    ext_checkpoint_pending();
     blk_flush_all();
     0
 }
@@ -49552,6 +50162,7 @@ pub fn fd_sync_range(fd: u64, offset: i64, nbytes: i64, flags: u32) -> u64 {
         FdKind::File(_)
         | FdKind::Ram(_)
         | FdKind::Dir(_)
+        | FdKind::ExtFile(_)
         | FdKind::Proc { .. }
         | FdKind::ProcMem(_) => fd_fsync(fd, false),
         FdKind::Dev(i) => match vfile(*i) {
@@ -49634,6 +50245,7 @@ pub fn fd_lseek(fd: u64, off: i64, whence: u64) -> u64 {
         // zero-length "end" (SEEK_END is meaningless for a memory
         // window; Linux's mem_lseek is fixed-sizeless too).
         FdKind::ProcMem(_) => 0,
+        FdKind::ExtFile(ino) => ext_file_size(*ino).unwrap_or(0) as usize,
         FdKind::Ram(i) => match vfile(*i) {
             // secretmem is unseekable upstream (no llseek) — ESPIPE
             // (host-verified), for every whence.
@@ -49683,6 +50295,14 @@ pub fn fd_pread(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     }
     if matches!(o.kind, FdKind::Path { .. }) {
         return EBADF; // path fds carry no stream — EBADF like Linux
+    }
+    if let FdKind::ExtFile(ino) = &o.kind {
+        let ino = *ino;
+        let saved = o.pos;
+        o.pos = pos as usize;
+        let r = ext_file_read(o, ino, buf, len);
+        o.pos = saved;
+        return r;
     }
     if let FdKind::Dev(i) = &o.kind {
         let i = *i;
@@ -49760,6 +50380,14 @@ pub fn fd_pwrite(fd: u64, buf: u64, len: u64, pos: i64) -> u64 {
     };
     if let Some((kbuf, name)) = sys {
         return proc_sys_apply(o, kbuf, name, buf, len, false);
+    }
+    if let FdKind::ExtFile(ino) = &o.kind {
+        let ino = *ino;
+        let saved = o.pos;
+        o.pos = pos as usize;
+        let r = ext_file_write(o, ino, buf, len);
+        o.pos = saved;
+        return r;
     }
     match &o.kind {
         FdKind::File(_) => EBADF,
@@ -52136,8 +52764,9 @@ fn ofd_revents(pend: u32, oi: u16, events: u16, pid: u64) -> u16 {
         }
         // mem is always io-ready like a regular file — no blocking
         // state exists (unmapped VAs answer EIO at io time, never
-        // at poll). dma-buf poll likewise never blocks.
-        FdKind::ProcMem(_) | FdKind::DmaBuf { .. } => POLLIN | POLLOUT,
+        // at poll). dma-buf poll likewise never blocks, and a
+        // regular file on the ext mount is always ready, like Ram.
+        FdKind::ProcMem(_) | FdKind::DmaBuf { .. } | FdKind::ExtFile(_) => POLLIN | POLLOUT,
         FdKind::Nl(i) => {
             if nl_q(*i).iter().any(|g| g.is_some()) {
                 POLLIN
@@ -77939,8 +78568,11 @@ fn ttou_gate() -> u64 {
 /// name to its index, 2 copies index's name to user buf, 3 is the
 /// count. The registry is the fstypes this kernel can serve:
 /// the seeded ramfs namespace, tmpfs, ramfs (both mountable),
-/// proc, devtmpfs, ext2 (the disk adapter parses it), and cgroup2.
-const SYSFS_FS: [&[u8]; 7] = [b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs", b"cgroup2"];
+/// proc, devtmpfs, ext2 (the disk adapter parses it), cgroup2,
+/// and ext3/ext4 (the journaled mounts, run-644).
+const SYSFS_FS: [&[u8]; 9] = [
+    b"rustux", b"tmpfs", b"proc", b"devtmpfs", b"ext2", b"ramfs", b"cgroup2", b"ext3", b"ext4",
+];
 
 pub fn sys_sysfs(option: u64, a2: u64, a3: u64, name: Option<&[u8]>) -> u64 {
     const EINVAL_: u64 = (-22i64) as u64;

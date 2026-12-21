@@ -93,3 +93,9 @@ pub mod nvme {
         false
     }
 }
+
+/// IEEE crc32 (GPT) via the real klib, !0 seed convention:
+/// stored CRC = !klib_crc32_le(data).
+pub fn klib_crc32_le(data: &[u8]) -> u32 {
+    klib::crc::crc32_le(!0, data)
+}
