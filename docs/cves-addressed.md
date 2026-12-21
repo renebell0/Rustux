@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1007 unique CVEs recorded.**
+**1008 unique CVEs recorded.**
 
 ## klib ports
 
@@ -195,6 +195,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-0206 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2014-1895 | mseal+cachestat rung (462/451): sys_mseal — flags!=0/unaligned EINVAL, len0 trivial, ENOE… | gate-coverage class (fixed in-run: four of eight mutator sites lost in an aborted apply — compiled proof caught EPERM checks passing; all sites verified); seal-strip class (RNG_SE… |
 | CVE-2014-2383 | chroot (161): FsTab gains a shared `root` (CLONE_FS-shared like cwd — siblings share the… |  |
+| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-2851 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2014-3153 | CLOCK_REALTIME absolute-deadline semantics — four ABI sites accepted CLOCK_REALTIME then… |  |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
@@ -367,6 +370,9 @@ by hand; append to the matrix and regenerate.
 | CVE-2019-10063 | run-678 | fixed/protected in-tree — CVE-2014-0196 n/a (no n_tty write/LECHO race machinery); CVE-2026-98752 and CVE-2026-98773 n/a (no tty_port shutdown or cdc-acm URB lifecycle); CVE-2023-… |
 | CVE-2019-10125 | Linux AIO (io_setup 206 / io_destroy 207 / io_submit 208 / io_cancel 209 / io_getevents 2… |  |
 | CVE-2019-11478 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
+| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2019-11478 | run-686 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-11810 | sigaltstack+NR-fix rung (131/274/164/306/316): NR_RENAMEAT2 was misnumbered 276 (tee) — r… |  |
 | CVE-2019-13233 | unshare(272) + modify_ldt(154) + pkey trio (329-331): unshare dissociates shared task tab… |  |
