@@ -89,7 +89,38 @@ static int ip_udp(unsigned char *p, const unsigned char src[4],
     return tot;
 }
 
+/* Bounded read: poll up to ms for POLLIN, then one read. -2 on
+   timeout/no-frame — the suite-hang discipline: no read whose data
+   depends on an honestly-lossy injection or a forked child may ever
+   block without a bound. */
+static ssize_t read_bounded(int fd, unsigned char *b, size_t l, int ms) {
+    struct pollfd bp = { fd, POLLIN, 0 };
+    int pr;
+    do { pr = poll(&bp, 1, ms); } while (pr < 0 && errno == EINTR);
+    if (pr != 1 || !(bp.revents & POLLIN)) return -2;
+    return read(fd, b, l);
+}
+
+/* Inject + bounded read with retries: one tun push drop (TUNBUSY
+   IRQ race, full 4-deep queue) is honest loss — retry absorption
+   keeps the proof about delivery, not about one frame's luck.
+   5 x 400ms worst case; all frames carry identical payloads so
+   leftovers can't skew content checks. */
+static ssize_t inj_read(int ti, const char *pay, int paylen, int fd,
+                        unsigned char *b, size_t l) {
+    for (int tr = 0; tr < 5; tr++) {
+        if (tx_udp(ti, pay, paylen) != paylen) return -3;
+        ssize_t n = read_bounded(fd, b, l, 400);
+        if (n != -2) return n;
+    }
+    return -2;
+}
+
 int main(void) {
+    /* fork can fail under suite task-table pressure; a sync-pipe
+       write with no reader must report EPIPE through the checks,
+       not kill the test on default-disposition SIGPIPE */
+    signal(SIGPIPE, SIG_IGN);
     unsigned char buf[1600];
     struct ifreq ifr;
     struct pollfd pfd;
@@ -128,7 +159,7 @@ int main(void) {
     int avail = 0;
     check(ioctl(t0, FIONREAD, &avail) == 0 && avail > 20,
           "FIONREAD packet len");
-    n = read(t0, buf, sizeof(buf));
+    n = read_bounded(t0, buf, sizeof(buf), 2000);
     check(n >= 33 && buf[0] >> 4 == 4 && buf[9] == 17 &&
           buf[16] == 10 && buf[17] == 200 && buf[18] == 0 &&
           buf[19] == 9 && memcmp(buf + 28, "ping0", 5) == 0,
@@ -155,8 +186,15 @@ int main(void) {
     check(write(t0, buf, pl) == pl, "tun write injected packet");
     memset(&sa, 0, sizeof(sa));
     socklen_t sl = sizeof(sa);
-    n = recvfrom(rx, buf, sizeof(buf), 0,
-                 (struct sockaddr *)&sa, &sl);
+    {
+        struct pollfd rp = { rx, POLLIN, 0 };
+        int prx;
+        do { prx = poll(&rp, 1, 2000); } while (prx < 0 && errno == EINTR);
+        n = -2;
+        if (prx == 1 && (rp.revents & POLLIN))
+            n = recvfrom(rx, buf, sizeof(buf), 0,
+                         (struct sockaddr *)&sa, &sl);
+    }
     check(n == 9 && memcmp(buf, "hello-tun", 9) == 0 &&
           ((unsigned char *)&sa.sin_addr.s_addr)[0] == 10 &&
           ((unsigned char *)&sa.sin_addr.s_addr)[1] == 200,
@@ -179,11 +217,49 @@ int main(void) {
     close(rp[1]);
     check(read(rp[0], buf, 1) == 1, "child parked on read");
     close(rp[0]);
-    check(tx_udp(0, "wake", 4) == 4, "udp wakes the reader");
-    int st = 0;
-    waitpid(kid, &st, 0);
-    check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+    /* a tun push drop (TUNBUSY IRQ-race, full queue) is honest tx
+       loss invisible to sendto — a single injection can genuinely
+       never land, and the child's blocking read plus the parent's
+       blocking waitpid turn that into a full-suite hang. Re-inject
+       on a bounded WNOHANG loop exactly like the wakeq proof below
+       already does: the proof is "a parked reader is woken by an
+       arriving frame", not "one particular frame always arrives". */
+    int st = 0, wdone = 0;
+    for (int tr = 0; tr < 30 && !wdone && kid > 0; tr++) {
+        check(tx_udp(0, "wake", 4) == 4, "udp wakes the reader");
+        for (int wq = 0; wq < 2 && !wdone; wq++) {
+            usleep(50000);
+            wdone = waitpid(kid, &st, WNOHANG) == kid;
+        }
+    }
+    /* 30/30 injections lost means the kernel regressed — but a
+       blocking fallback waitpid would hang the whole suite on the
+       failure path, reporting nothing. Kill + reap instead: the
+       FAIL line prints and every later proof still runs. */
+    /* kid can be -1 here: fork failure under task-table pressure
+       means no child exists at all — and kill(-1, SIGKILL) would
+       mass-signal every process. Guard the pid strictly. */
+    if (!wdone && kid > 0) {
+        kill(kid, SIGKILL);
+        waitpid(kid, &st, 0);
+    }
+    check(wdone, "blocked reader woke within bounded injection");
+    check(wdone && WIFEXITED(st) && WEXITSTATUS(st) == 0,
           "blocked read delivered the packet");
+    /* retries can leave duplicate frames queued behind the one the
+       child read — drain them nonblocking so later proofs start
+       from an empty tun queue */
+    {
+        int fl0 = fcntl(t0, F_GETFL);
+        if (fl0 >= 0 && fcntl(t0, F_SETFL, fl0 | O_NONBLOCK) == 0) {
+            unsigned char db[200];
+            while (read(t0, db, sizeof(db)) > 0) {}
+            check(fcntl(t0, F_SETFL, fl0) == 0,
+                  "drain restoring flags");
+        } else {
+            check(0, "drain arming O_NONBLOCK");
+        }
+    }
 
     /* wakeq proof on the TUN queue: a fork'd UDP->tun0 frame lands
        while the parent parks in poll(); the deferred drain wakes
@@ -222,6 +298,7 @@ int main(void) {
         }
         close(sp3[0]);
         close(ak3[1]);
+        check(k3 > 0, "wakeq injector forked");
         /* Drain t0's queue post-arm/pre-poll: TUN_QD is only 4 deep
            and tun_push_g drops a full queue WITHOUT wakeq_note
            (Linux's full-ring drop emits no event), so stale frames
@@ -233,7 +310,7 @@ int main(void) {
             fcntl(t0, F_SETFL, fl3);
         }
         char g = 'g';
-        if (write(sp3[1], &g, 1) != 1) _exit(8);
+        if (k3 > 0 && write(sp3[1], &g, 1) != 1) _exit(8);
         struct pollfd apd = { ak3[0], POLLIN, 0 };
         char za = 0;
         int injector_armed = poll(&apd, 1, 5000) == 1 &&
@@ -259,11 +336,11 @@ int main(void) {
            honest loss can't sink it — each arrival fires its own
            SIGIO legitimately */
         check(io_hits >= 1, "tun SIGIO delivered");
-        n = read(t0, buf, sizeof(buf));
+        n = read_bounded(t0, buf, sizeof(buf), 2000);
         check(n >= 29 && memcmp(buf + 28, "async-tun", 9) == 0,
               "tun async packet read");
         char d = 'd';
-        if (write(sp3[1], &d, 1) != 1) _exit(8);
+        if (k3 > 0 && write(sp3[1], &d, 1) != 1) _exit(8);
         close(sp3[1]);
         int st3 = 0;
         pid_t wr3;
@@ -290,8 +367,9 @@ int main(void) {
             _exit(rc == 0 ? 0 : 10);
         }
         close(sp4[0]);
+        check(k4 > 0, "tunsetiff child forked");
         char g = 'g';
-        if (write(sp4[1], &g, 1) != 1) _exit(8);
+        if (k4 > 0 && write(sp4[1], &g, 1) != 1) _exit(8);
         pfd.fd = tw;
         pfd.events = POLLOUT;
         pfd.revents = 0;
@@ -300,7 +378,7 @@ int main(void) {
         check(pr4 == 1 && (pfd.revents & POLLOUT),
               "TUNSETIFF wakes parked poller");
         char rel = 'r';
-        if (write(sp4[1], &rel, 1) != 1) _exit(8);
+        if (k4 > 0 && write(sp4[1], &rel, 1) != 1) _exit(8);
         close(sp4[1]);
         int st4 = 0;
         pid_t wr4;
@@ -314,8 +392,7 @@ int main(void) {
     int t1 = tun_open();
     check(t1 >= 0 && tun_iff(t1, IFF_TUN, "p0") == 0,
           "tun1 TUNSETIFF with PI");
-    check(tx_udp(1, "pi", 2) == 2, "udp to tun1 subnet sent");
-    n = read(t1, buf, sizeof(buf));
+    n = inj_read(1, "pi", 2, t1, buf, sizeof(buf));
     check(n >= 26 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0x08 &&
           buf[3] == 0 && buf[4] >> 4 == 4 && buf[13] == 17 &&
           buf[20] == 10 && buf[21] == 200 && buf[22] == 1,
@@ -325,8 +402,7 @@ int main(void) {
     int t2 = tun_open();
     check(t2 >= 0 && tun_iff(t2, IFF_TAP | IFF_NO_PI, "p1") == 0,
           "tap TUNSETIFF");
-    check(tx_udp(2, "tap", 3) == 3, "udp to tap subnet sent");
-    n = read(t2, buf, sizeof(buf));
+    n = inj_read(2, "tap", 3, t2, buf, sizeof(buf));
     check(n >= 47 && buf[12] == 0x08 && buf[13] == 0x00 &&
           buf[14] >> 4 == 4 && buf[30] == 10 && buf[31] == 200 &&
           buf[32] == 2 && memcmp(buf + 42, "tap", 3) == 0,
@@ -349,8 +425,15 @@ int main(void) {
     pl = ip_udp(fr + 14, src2, me, 8888, 6666, "hello-tap", 9);
     check(write(t2, fr, 14 + pl) == 14 + pl,
           "tap write injected frame");
-    n = recvfrom(rx2, buf, sizeof(buf), 0,
-                 (struct sockaddr *)&sa, &sl);
+    {
+        struct pollfd rp2 = { rx2, POLLIN, 0 };
+        int prx2;
+        do { prx2 = poll(&rp2, 1, 2000); } while (prx2 < 0 && errno == EINTR);
+        n = -2;
+        if (prx2 == 1 && (rp2.revents & POLLIN))
+            n = recvfrom(rx2, buf, sizeof(buf), 0,
+                         (struct sockaddr *)&sa, &sl);
+    }
     check(n == 9 && memcmp(buf, "hello-tap", 9) == 0 &&
           ((unsigned char *)&sa.sin_addr.s_addr)[1] == 200 &&
           ((unsigned char *)&sa.sin_addr.s_addr)[2] == 2,
@@ -362,8 +445,7 @@ int main(void) {
     int t3 = tun_open();
     check(t3 >= 0 && tun_iff(t3, IFF_TUN | IFF_NO_PI, "z") == 0,
           "reopen after close");
-    check(tx_udp(0, "x", 1) == 1, "send to reopened subnet");
-    n = read(t3, buf, sizeof(buf));
+    n = inj_read(0, "x", 1, t3, buf, sizeof(buf));
     check(n >= 29 && buf[19] == 9, "reopened tun reads again");
     close(t1); close(t2); close(t3);
 
