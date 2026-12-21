@@ -330,9 +330,15 @@ int main(void) {
               *(uint64_t *)(si + 8) == 65536,
           "SHM_INFO used_ids / shm_tot 65536 at the cap");
     errno = 0;
-    check(shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600) == -1 &&
-              errno == ENOSPC,
+    /* the probe must own its result: concurrent tests free shared
+       pages mid-fill, so the cap can undershoot and this mint
+       unexpectedly SUCCEED — an unowned success id is a real
+       1-page segment leak at boot end (run-690 root cause:
+       refs=0 rmid=0 correct-persistence segment, never RMID'd) */
+    long probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+    check(probe == -1 && errno == ENOSPC,
           "one page past the cap -> ENOSPC");
+    if (probe >= 0) shmctl(probe, IPC_RMID, 0);
     errno = 0;
     void *xm = mmap(0, 16 << 20, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);

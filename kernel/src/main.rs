@@ -2968,6 +2968,12 @@ extern "C" fn rustux_main_inner() -> ! {
             kdirect!(con, "rustux: leakprobe3: run pfn={} len={} owner {}:{}",
                 pfn, len, file, line);
         }
+        // shm frame delta: dump every live segment — refs/rmid/cpid
+        // discriminate pin-drop imbalance from missing-RMID
+        // persistence in one capture (run-690).
+        if o1.0 != objs0.0 {
+            user::shm_dump_live(&mut con);
+        }
         if total_runs as usize > nr {
             kdirect!(con, "rustux: leakprobe3: {} changed runs total, first {} shown",
                 total_runs, nr);

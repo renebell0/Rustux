@@ -207,6 +207,11 @@ struct ShmSeg {
     mode: u32,
     rmid: bool,
     gen: u16,
+    /// Creator pid — zero-cost forensic for the intermittent
+    /// end-of-boot frame leak: the leakprobe dump names which
+    /// test's segment survived, discriminating missing-RMID
+    /// persistence from a pin/drop imbalance.
+    cpid: u64,
 }
 
 const SHMSEG_EMPTY: Option<ShmSeg> = None;
@@ -228,6 +233,7 @@ static SHMSEG_SOME_ZERO: Option<ShmSeg> = Some(ShmSeg {
     mode: 0,
     rmid: false,
     gen: 0,
+    cpid: 0,
 });
 
 /// Reserve `segs[i]` with the zeroed template via a direct
@@ -250,6 +256,28 @@ fn shmseg_reserve(segs: &mut [Option<ShmSeg>; MAX_SHM_SEGS], i: usize) {
 /// ((gen << 16) | slot) — a freed-then-reused slot never answers
 /// a stale id. Bumped on each shmget mint.
 static mut SHMGEN: [u16; MAX_SHM_SEGS] = [0; MAX_SHM_SEGS];
+
+/// End-of-boot forensic for the intermittent shm frame leak: dump
+/// every live segment's refs/rmid/nframes/key/creator. refs>0 means
+/// a VMA ref was never dropped (pin/drop imbalance); refs==0&&!rmid
+/// means correct persistence nobody accounted (test artifact);
+/// refs==0&&rmid means the dead-condition itself failed to fire.
+pub fn shm_dump_live(con: &mut crate::Console) {
+    let segs = unsafe { &*core::ptr::addr_of!(SHMSEGS) };
+    for (i, s) in segs.iter().enumerate() {
+        let Some(s) = s else { continue };
+        // direct write, not the printk ring: a pathological leak
+        // dumps up to MAX_SHM_SEGS lines and the 64-descriptor ring
+        // would drop them exactly when there is the most to say.
+        crate::log::emit_direct(
+            con,
+            format_args!(
+                "rustux: shmseg-live: slot={} sysv={} refs={} rmid={} nframes={} key={:#x} size={} cpid={}",
+                i, s.sysv as u8, s.refs, s.rmid as u8, s.nframes, s.key, s.size, s.cpid
+            ),
+        );
+    }
+}
 
 /// Live shared-segment pages for /proc/vmstat nr_shmem — sums every
 /// SHMSEGS slot's populated frames (sysv and shared-anon alike,
@@ -16449,6 +16477,9 @@ fn shm_mmap(t: &mut Task, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     let mapped = {
         let segs = unsafe { &mut *core::ptr::addr_of_mut!(SHMSEGS) };
         shmseg_reserve(segs, seg);
+        if let Some(s) = segs[seg].as_mut() {
+            s.cpid = t.pid;
+        }
         let mut mapped = 0usize;
         {
             let Some(s) = segs[seg].as_mut() else {
@@ -16640,6 +16671,12 @@ pub fn sys_shmget(key: u64, size: u64, shmflg: u64) -> u64 {
     // clearing the slot.
     gens[slot] = gens[slot].wrapping_add(1);
     shmseg_reserve(segs, slot);
+    if let Some(s) = segs[slot].as_mut() {
+        s.cpid = {
+            let ci = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
+            unsafe { &*core::ptr::addr_of!(TASKS) }.get(ci).and_then(|x| x.as_ref()).map(|t| t.pid).unwrap_or(0)
+        };
+    }
     let mut got = 0usize;
     {
         let Some(s) = segs[slot].as_mut() else {
