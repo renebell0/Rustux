@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1011 unique CVEs recorded.**
+**1013 unique CVEs recorded.**
 
 ## klib ports
 
@@ -1293,6 +1293,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
 | CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
 | CVE-2026-143711 | run-688 | not-applicable by architecture + protected in-tree — CVE-2026-143711 class (tun NAPI receive queue unbounded growth to memory-exhaustion DoS): the rustux tun queue is a fixed-cap… |
+| CVE-2026-145930 | run-691 | protected-by-design for the starvation class — voluntary preemption windows in long kernel work are the upstream mitigation shape; CVE-2026-145930 (DirtyWrap) reviewed — structura… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-17588 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-19669 | run-364 |  |
@@ -1420,6 +1421,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-43330 | run-686 | fixed in-tree — same allocation-size/rounding family as run-666 (CVE-2026-43330, already in ledger): grow sizing is checked_add + checked_next_power_of_two so an absurd need ENOSP… |
 | CVE-2026-43330 | run-686 | fixed in-tree — same allocation-size/rounding family as run-666 (CVE-2026-43330, already in ledger): grow sizing is checked_add + checked_next_power_of_two so an absurd need ENOSP… |
 | CVE-2026-43341 | run-401 | fixed in-tree — monotonic `REC_HEAD`/`REC_TAIL` indexed `% RING` under `irq_save` (user copy outside `irq_save`), `x86dec::verify_patch` gate in `patch_nops`, cyclic-dir `seen` +… |
+| CVE-2026-43404 | run-691 | protected-by-design for the starvation class — voluntary preemption windows in long kernel work are the upstream mitigation shape; CVE-2026-145930 (DirtyWrap) reviewed — structura… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43432 | run-592 | fixed-pattern in-tree — completion TRB pointer equality-checked only, never dereferenced (37882 family); slot id from Enable Slot event used verbatim + range-checked vs MaxSlotsEn… |
 | CVE-2026-43441 | run-590 | fixed in-tree — udp6_tx (TX_F + build_udp6, hop-limit byte patch outside the pseudo-header, LO_Q loopback), ip6_demux UDP arm (unicast-to-us + ff02::/16, mandatory checksum, zero-… |
