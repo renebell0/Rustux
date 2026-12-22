@@ -10,12 +10,15 @@ cd "$(dirname "$0")"
 ISO=rustux-demo.iso
 OVMF=/usr/share/ovmf/OVMF.fd
 DISK=install-tgt.img
+# vcpu count — the kernel brings up every application processor
+# qemu exposes (up to 9); qemu's own default is 1.
+SMP=${SMP:-4}
 
 [ -f "$ISO" ] || { echo "missing $ISO — run: make iso"; exit 1; }
 [ -f "$OVMF" ] || { echo "missing $OVMF — install ovmf"; exit 1; }
 
 ARGS=(
-  -machine pc -m 1G -cpu qemu64,+rdrand -bios "$OVMF"
+  -machine pc -m 1G -cpu qemu64,+rdrand -smp "$SMP" -bios "$OVMF"
   -drive file="$ISO",format=raw,if=none,id=cd0,media=cdrom
   -device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0
   -netdev user,id=n0 -device e1000e,netdev=n0
