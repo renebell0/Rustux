@@ -3242,11 +3242,46 @@ pub fn cond_resched() {
     if cur == usize::MAX {
         return;
     }
-    // Pace: at most one voluntary switch per ~1ms wall time. Ticks
-    // can't advance inside kernel mode (IF masked), so wall clock
-    // via rdtsc is the only honest measure. Cheap rejection BEFORE
-    // the pick — the pick itself reaps and walks the table.
+    // Pin release FIRST — unconditional, before every gate below.
+    // Executing this frame proves any task pinned by an earlier
+    // switch on THIS cpu is fully suspended (the switching cpu is
+    // no longer running on its kstack). If the release sat behind
+    // the slice/pace gates, a rejected yield would leave the pin in
+    // place indefinitely on a monopolized cpu — and a pinned victim
+    // is undispatchable on EVERY cpu (pick_held spans all slots),
+    // the exact starvation this window exists to break.
+    unsafe { (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] = usize::MAX };
+    // Slice gate: only yield once the current task has run one full
+    // tick-equivalent of wall time since switch-in. rdtsc, NOT
+    // TICKS: TICKS only advances when cpu 0 services its timer IRQ,
+    // which kernel-mode IF masking can defer for the whole length
+    // of a kernel monopoly — keying the gate on TICKS would close
+    // it in exactly the scenario it exists to break (and inert the
+    // pre-existing teardown cond_resched windows with it).
     let hz = crate::rtc::tsc_hz();
+    if hz > 0 {
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        let t0 = SLICE_T0[cpu::cpu_slot()].load(core::sync::atomic::Ordering::Relaxed);
+        if t0 != 0 && now.wrapping_sub(t0) < hz / 100 {
+            return;
+        }
+    }
+    // Class guard: an RT/DL task must never volunteer its cpu to a
+    // lower class — that inverts the priority contract (the tick
+    // machinery already round-robins within the class). The
+    // starvation this window exists to break is a normal-class
+    // pathology; class-managed tasks keep their semantics.
+    {
+        let cls_rt = unsafe { (*core::ptr::addr_of!(TASKS)).get(cur).and_then(|s| s.as_ref()) }
+            .map(|t| klib::rt_sched::is_rt(t.sched_policy) || t.dl_admitted)
+            .unwrap_or(false);
+        if cls_rt {
+            return;
+        }
+    }
+    // Pace: at most one voluntary switch per ~1ms wall time, so a
+    // syscall loop can't churn the scheduler at syscall rate even
+    // after the slice gate opens.
     if hz > 0 {
         let now = unsafe { core::arch::x86_64::_rdtsc() };
         let last = unsafe { *core::ptr::addr_of!(KF_LAST_SWITCH) };
@@ -3282,8 +3317,13 @@ pub fn cond_resched() {
     // on the kstack. Control reaches the next line ONLY when a later
     // switch resumes this frame (kf_sp zeroed by the resume path) —
     // the initial direction diverges inside kf_post_yield.
+    KF_VOLYIELDS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     unsafe { crate::syscall::kf_yield(kfp, n) };
 }
+
+/// run-691 validation evidence: count of voluntary epilogue yields
+/// actually taken — proves the window fires (or not) in boot logs.
+pub static KF_VOLYIELDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Tail target of the kframe_yield asm — the initial direction of a
 /// voluntary preemption. Diverges into the pre-picked task: kernel
@@ -3335,7 +3375,11 @@ fn kf_resume_into(n: usize) -> ! {
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
             (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()];
-        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
+        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n;
+        SLICE_T0[cpu::cpu_slot()].store(
+            unsafe { core::arch::x86_64::_rdtsc() },
+            core::sync::atomic::Ordering::Relaxed,
+        );
     };
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
@@ -3420,6 +3464,17 @@ pub fn deliver_current(ctx: &mut UCtx) {
         // Never returns — SIGCONT makes us Runnable again later.
         block_switch();
     }
+    // Syscall-boundary preemption point (run-691): kernel frames
+    // are non-preemptible and the tick only switches CPL3 frames,
+    // so a syscall-heavy task whose userland windows are microscopic
+    // never gets preempted at all — measured: victim home cpus make
+    // ZERO picks for 300+ continuous ticks (hpicks=0 across every
+    // limbo episode) while one mkdir/pf-loop task monopolizes the
+    // cpu for its whole multi-second run. Every syscall epilogue
+    // reaches this point, so the task now offers its cpu up at each
+    // kernel boundary: cond_resched is paced (~1ms) and cheap-rejects
+    // before picking, so the common case costs a few cycles.
+    cond_resched();
 }
 
 /// Per-target signal pendent shared by kill()/kill_pgrp: pends the
@@ -9253,6 +9308,15 @@ static mut CUR_I: [usize; crate::smp::WORK_SLOTS] = [usize::MAX; crate::smp::WOR
 /// window would drop the pin on the very stack it interrupted.
 static mut HELD_PREV: [usize; crate::smp::WORK_SLOTS] = [usize::MAX; crate::smp::WORK_SLOTS];
 
+/// run-691: TICKS value at the moment this cpu's current task was
+/// last switched in. The syscall-epilogue voluntary preemption
+/// consults it so a task can only be yielded after it has crossed
+/// at least one tick boundary of continuous runtime — without the
+/// gate, syscall-loop tasks yielded at nearly every syscall and the
+/// pin-limbo behind each yield halved suite throughput.
+static SLICE_T0: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+
 /// Reap guard: true while any cpu's cursor or switch-window pin
 /// names slot i — either means a live cpu still stands on the
 /// task's kstack/pml4 and freeing either faults it.
@@ -9424,24 +9488,52 @@ fn runq_reconcile(cpu: usize) {
 /// task is re-added by reconcile if it still belongs here. The
 /// returned task leaves the queue (`on_runq` cleared): it is now
 /// running, not queued.
+/// run-691 churn forensics: pop-validity drop counters by reason —
+/// 0 valid pick, 1 stale (dead/!on_runq), 2 not-runnable, 3 dl-throttle,
+/// 4 home-mismatch, 5 mask, 6 held-pin, 7 rt-throttle. Read at the
+/// end-of-boot stats line.
+pub static POPDROP: [core::sync::atomic::AtomicU64; 8] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+
 fn runq_pop_valid(cpu: usize) -> Option<usize> {
     loop {
         let n = unsafe { (*core::ptr::addr_of_mut!(RUNQ))[cpu].pop()? } as usize;
         let valid = {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-            tasks.get(n).and_then(|s| s.as_ref()).is_some_and(|t| {
-                t.on_runq
-                    && t.state == TaskState::Runnable
-                    && !dl_is_throttled(t)
-                    && t.home_cpu as usize == cpu
-                    && t.cpu_mask & (1u64 << cpu) != 0
-                    && !pick_held(n)
+            // run-691 churn forensics: the drop reason of every pop
+            // lands in POPDROP (0=valid pick). A starving-but-
+            // churned victim fingerprints exactly one bucket.
+            match tasks.get(n).and_then(|s| s.as_ref()) {
+                None => {
+                    POPDROP[1].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    false
+                }
+                Some(t) => {
                     // A throttled RT task in the normal ring
                     // must not leak through it (run-660); the
                     // dropped entry is re-added by reconcile
                     // and picks again once unthrottled.
-                    && !rt_task_throttled(t, cpu)
-            })
+                    let reason = if !t.on_runq {
+                        1
+                    } else if t.state != TaskState::Runnable {
+                        2
+                    } else if dl_is_throttled(t) {
+                        3
+                    } else if t.home_cpu as usize != cpu {
+                        4
+                    } else if t.cpu_mask & (1u64 << cpu) == 0 {
+                        5
+                    } else if pick_held(n) {
+                        6
+                    } else if rt_task_throttled(t, cpu) {
+                        7
+                    } else {
+                        0
+                    };
+                    POPDROP[reason].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    reason == 0
+                }
+            }
         };
         if valid {
             let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
@@ -37205,6 +37297,7 @@ pub fn nt_thread_create(
     shm_pin_all(&c);
     secfilt_share(c.filtmask);
     iop_inherit(p.tgid, c.tgid);
+    BAL_COOL[slot].store(0, core::sync::atomic::Ordering::Relaxed);
     tasks[slot] = Some(c);
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     // Per-cpu run queues (run-15): enqueue the NT thread on its
@@ -74263,6 +74356,9 @@ fn spawn_idx_locked(img: &[u8], name: &str, hold: bool) -> Option<usize> {
             // spawning context's own pick finds it inline), and a
             // wrong hint costs a parked cpu only one scan.
             let kicks = t.cpu_mask & !1;
+            // A fresh task must not inherit the previous occupant's
+            // migration cooldown (BAL_COOL is per-slot).
+            BAL_COOL[i].store(0, core::sync::atomic::Ordering::Relaxed);
             *s = Some(t);
             PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             // Enqueue on the home cpu's run queue (no-op when held:
@@ -74436,7 +74532,21 @@ fn rt_tick_charge(cur: usize) {
 /// work stealing from the longest other queue, and finally the
 /// the balancer's two-pass home-first scan as a last resort, so a
 /// task the queues somehow missed can never starve.
+/// Per-cpu pick counts — run-691 limbo-episode discriminator:
+/// an episode with ~0 home-cpu picks means the cpu never
+/// reschedules (BKL convoy / deferral loss); full-rate picks with
+/// the victim still limbo would indict the queue logic itself.
+static PICKS: [core::sync::atomic::AtomicU64; crate::smp::WORK_SLOTS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::WORK_SLOTS];
+
+/// run-691 pick forensics: which stage answered — 0 DL, 1 RT,
+/// 2 normal ring/steal/fallback, 3 nothing (idle). A hot class
+/// stretch shows in buckets 0/1 dominating during episodes.
+pub static PICKSTAGE: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
 fn pick_next() -> Option<usize> {
+    PICKS[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let cur = unsafe { (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()] };
     // Reap sweep in its own scope: the runq helpers below borrow
     // TASKS themselves, so this &mut borrow must end first.
@@ -74476,8 +74586,18 @@ fn pick_next() -> Option<usize> {
     // activations, wakeup rules), then the EDF pick outranks
     // every normal-class queue below. With no admitted DL task
     // the scan finds nothing and the pick is unchanged.
+    // Reconcile EVERY pick BEFORE any class early-return (run-691):
+    // the woken/preempted task population lives in no-ring limbo,
+    // and ring maintenance is not selection — a hot DL/RT stretch
+    // must never defer it, or normal tasks stay ringless for the
+    // whole stretch even where strict priority would only delay
+    // them. The scan costs the same O(MAX_TASKS) the reap sweep at
+    // the top of this function already pays per pick, and the
+    // enqueue dedupe makes it idempotent.
+    runq_reconcile(cpu);
     dl_service();
     if let Some(n) = dl_pick_edf(cpu) {
+        PICKSTAGE[0].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         return Some(n);
     }
     // Class order (run-654): DL > RT > normal. A runnable DL/RT
@@ -74485,21 +74605,17 @@ fn pick_next() -> Option<usize> {
     // running task itself is the best RT task this returns it,
     // which is what makes FIFO non-preemptive among equals.
     if let Some(n) = rt_pick(cpu) {
+        PICKSTAGE[1].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         return Some(n);
     }
-    // Fast path: this cpu's own run queue (FIFO).
     if let Some(n) = runq_pop_valid(cpu) {
-        return Some(n);
-    }
-    // Slow path: reconcile re-adds Runnable tasks homed here that
-    // lost their queue entry, then pop again.
-    runq_reconcile(cpu);
-    if let Some(n) = runq_pop_valid(cpu) {
+        PICKSTAGE[2].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         return Some(n);
     }
     // Idle cpu: steal one Runnable task from the longest other
     // queue (initial balancing — a one-shot execution loan).
     if let Some(n) = runq_steal(cpu) {
+        PICKSTAGE[2].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         return Some(n);
     }
     // Last resort: the balancer's two-pass scan (rung 03) — home
@@ -74547,16 +74663,32 @@ fn pick_next() -> Option<usize> {
 /// Callers hold the BKL (spawn path, BSP tick), so the snapshot
 /// cannot tear against a foreign pick. The 224-entry array is
 /// ~3.5 KiB — fine on the 48 KiB kstack.
+/// Per-slot tick of the victim's last applied migration (run-691):
+/// the decision core's gap>=2 rule only damps ping-pong in a static
+/// system — under the suite's fork/block churn the runnable-only
+/// load picture is noise, and the deterministic lowest-index victim
+/// pick made the SAME task the candidate pass after pass (measured:
+/// one pid migrated 32 times in a boot, flip-flops 100ms apart).
+/// A task inside its cooldown is presented to the decision core as
+/// non-migratable (running=true — the can_migrate exclusion), so the
+/// pass picks the next-best victim instead of skipping entirely.
+static BAL_COOL: [core::sync::atomic::AtomicU64; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_TASKS];
+const BAL_COOL_TICKS: u64 = 100;
+
 fn balance_snapshot() -> [klib::smp_balance::BalanceTask; MAX_TASKS] {
     let mut views = [klib::smp_balance::BalanceTask::new(0, 0, false, false); MAX_TASKS];
     let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    let now = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
     for (i, s) in tasks.iter().enumerate() {
         if let Some(t) = s {
+            let cooling = now.wrapping_sub(BAL_COOL[i].load(core::sync::atomic::Ordering::Relaxed)) < BAL_COOL_TICKS
+                && BAL_COOL[i].load(core::sync::atomic::Ordering::Relaxed) != 0;
             views[i] = klib::smp_balance::BalanceTask::new(
                 t.cpu_mask,
                 t.home_cpu,
                 t.state == TaskState::Runnable,
-                task_held(i),
+                task_held(i) || cooling,
             );
         }
     }
@@ -74589,15 +74721,22 @@ fn balance_load() {
     };
     let (pid, from) = (t.pid, t.home_cpu);
     // Per-cpu run queues (run-15): the queue entry follows the
-    // home — drop the old ring entry before the home changes, so
-    // the task is never stranded with on_runq set but no entry
-    // (reconcile re-adds it on the new home at the next pick; the
-    // fallback scan would have found it anyway, this just keeps
-    // the queued-or-running invariant exact). No-op when the task
-    // is running (already dequeued) or blocked (never queued).
+    // home — drop the old ring entry before the home changes.
+    // No-op when the task is running (already dequeued) or blocked
+    // (never queued); a Runnable victim is re-enqueued on the new
+    // home below rather than dropped into reconcile limbo.
     runq_remove(from as usize, i);
     t.on_runq = false;
     t.home_cpu = dst;
+    // Enqueue on the destination ring NOW (run-691) — the old
+    // drop-to-reconcile-limbo discipline made every migration a
+    // potential starvation episode under congestion, and the
+    // balancer's undamped noise-chasing hit the same lowest-index
+    // victim pass after pass (measured: one pid migrated 32 times
+    // in a single boot, flip-flops 100ms apart). A migrated task
+    // keeps its place in the new home's rotation instead.
+    runq_enqueue_task(i, t);
+    BAL_COOL[i].store(crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
     BAL_MIGRATIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     crate::log::printk(format_args!(
         "rustux: smp: balance: pid={} home {}->{}",
@@ -74641,7 +74780,11 @@ pub fn launch() {
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
             (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()];
-        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
+        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n;
+        SLICE_T0[cpu::cpu_slot()].store(
+            unsafe { core::arch::x86_64::_rdtsc() },
+            core::sync::atomic::Ordering::Relaxed,
+        );
     };
     cpu::init_syscall(syscall::entry_addr());
     // run-593: rseq cpu_id follows the task from its first launch.
@@ -74734,7 +74877,11 @@ fn switch_to(n: usize) -> ! {
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
             (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()];
-        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
+        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n;
+        SLICE_T0[cpu::cpu_slot()].store(
+            unsafe { core::arch::x86_64::_rdtsc() },
+            core::sync::atomic::Ordering::Relaxed,
+        );
     };
     let (ctx, pml4, kst, kf) = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
@@ -76035,7 +76182,11 @@ fn resume_kf_irq(n: usize) -> ! {
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
             (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()];
-        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
+        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n;
+        SLICE_T0[cpu::cpu_slot()].store(
+            unsafe { core::arch::x86_64::_rdtsc() },
+            core::sync::atomic::Ordering::Relaxed,
+        );
     };
     let sp = {
         let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
@@ -76077,7 +76228,11 @@ fn resume_ctx(n: usize) -> *const UCtx {
     unsafe {
         (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] =
             (*core::ptr::addr_of!(CUR_I))[cpu::cpu_slot()];
-        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n
+        (*core::ptr::addr_of_mut!(CUR_I))[cpu::cpu_slot()] = n;
+        SLICE_T0[cpu::cpu_slot()].store(
+            unsafe { core::arch::x86_64::_rdtsc() },
+            core::sync::atomic::Ordering::Relaxed,
+        );
     };
     let t = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut().unwrap() };
     t.nswitch += 1;
@@ -76307,8 +76462,153 @@ fn progress_watchdog() {
     stall_task_dump(now.wrapping_sub(last_exit));
 }
 
+/// run-691 starvation telemetry: a Runnable task that is neither
+/// on any runq ring nor running on any cpu is in "limbo" — waiting
+/// purely on reconcile/the last-resort scan. Mid-cycle preemption
+/// limbo is bounded by one ring cycle (~the per-cpu task count in
+/// ticks); the munmaptest exit(33) evidence (read EINTR'd 30s in,
+/// writer long since exited) proves episodes ~60x that bound. Once
+/// per 100 ticks, sweep the table: stamp entry into limbo, clear on
+/// exit, and report any task continuously limbo past 300 ticks with
+/// the discriminators that split the root-cause theories — the home
+/// ring length (a long ring that never drains indicts the cycle
+/// dynamics; an empty ring with a limbo victim indicts reconcile
+/// itself) and the runnable RT/DL counts on that cpu (nonzero means
+/// possible starvation-by-design, not a bug at all). The worst age
+/// and its pid persist for the end-of-boot stats line.
+static LIMBO_STAMP: [core::sync::atomic::AtomicU64; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_TASKS];
+static LIMBO_NSW0: [core::sync::atomic::AtomicU64; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_TASKS];
+static LIMBO_PICKS0: [core::sync::atomic::AtomicU64; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_TASKS];
+static LIMBO_GEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LIMBO_WORST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LIMBO_WORST_PID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn limbo_sweep() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let now = crate::apic::TICKS.load(Relaxed);
+    let gen = now / 100;
+    if gen == LIMBO_GEN.load(Relaxed) {
+        return;
+    }
+    LIMBO_GEN.store(gen, Relaxed);
+    // Pass 1 updates stamps and collects crossing victims; pass 2
+    // reports them — the rt/dl count scan needs its own table
+    // borrow, so the mutable pass must end first.
+    let mut victims = [(0u64, [0u8; 16], 0u64, 0usize, 0u64, 0u64, 0usize, 0u64, 0u64, 0u64); 4];
+    let mut nvictims = 0usize;
+    {
+        let tasks = unsafe { &mut *core::ptr::addr_of_mut!(TASKS) };
+        for (i, s) in tasks.iter_mut().enumerate() {
+            let Some(t) = s else {
+                LIMBO_STAMP[i].store(0, Relaxed);
+                BAL_COOL[i].store(0, Relaxed);
+                continue;
+            };
+            // RT/DL class tasks never sit in the normal RUNQ —
+            // rt_pick/dl_pick_edf scan the table directly — so
+            // class membership itself is the exclusion, not
+            // throttle state (a throttled RT/DL task is class-
+            // managed too). Limbo only means something for the
+            // normal class.
+            let limbo = t.state == TaskState::Runnable
+                && !t.on_runq
+                && !task_held(i)
+                && !klib::rt_sched::is_rt(t.sched_policy)
+                && !t.dl_admitted;
+            if !limbo {
+                LIMBO_STAMP[i].store(0, Relaxed);
+                continue;
+            }
+            let stamp = LIMBO_STAMP[i].load(Relaxed);
+            if stamp == 0 {
+                LIMBO_STAMP[i].store(now.max(1), Relaxed);
+                LIMBO_PICKS0[i].store(
+                    if (t.home_cpu as usize) < crate::smp::WORK_SLOTS {
+                        PICKS[t.home_cpu as usize].load(Relaxed)
+                    } else {
+                        0
+                    },
+                    Relaxed,
+                );
+                LIMBO_NSW0[i].store(t.nswitch, Relaxed);
+                continue;
+            }
+            let age = now.saturating_sub(stamp);
+            if age > LIMBO_WORST.load(Relaxed) {
+                LIMBO_WORST.store(age, Relaxed);
+                LIMBO_WORST_PID.store(t.pid, Relaxed);
+            }
+            if age >= 300 && age < 300 + 100 && nvictims < victims.len() {
+                victims[nvictims] = (t.pid, t.name, age, t.home_cpu as usize, t.cpu_mask,
+                    LIMBO_PICKS0[i].load(Relaxed), i, LIMBO_NSW0[i].load(Relaxed),
+                    t.sched_policy as u64,
+                    (t.dl_admitted as u64) * 2 + (t.dl_throttled as u64));
+                nvictims += 1;
+            }
+        }
+    }
+    let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
+    for (pid, name, age, home, mask, picks0, sloti, nsw0, pol, dlst) in victims.iter().take(nvictims) {
+        let mut rt_run = 0usize;
+        let mut dl_run = 0usize;
+        for s2 in tasks.iter() {
+            let Some(o) = s2 else { continue };
+            if o.state != TaskState::Runnable || o.cpu_mask & (1u64 << *home) == 0 {
+                continue;
+            }
+            if klib::rt_sched::is_rt(o.sched_policy) {
+                rt_run += 1;
+            }
+            if o.dl_admitted {
+                dl_run += 1;
+            }
+        }
+        let nend = name.iter().position(|&b| b == 0).unwrap_or(16);
+        let nm = core::str::from_utf8(&name[..nend]).unwrap_or("?");
+        // What is the victim's home cpu DOING? The decisive split:
+        // a CPL3 rip in a single spinner across the episode means
+        // ticks defer on the contended BKL and no preemption ever
+        // happens; a varying kernel-side rip means long unbroken
+        // syscall sections; usize::MAX means the cpu is parked
+        // (which would indict the park/wake path instead).
+        let hcur = unsafe { (*core::ptr::addr_of!(CUR_I))[*home] };
+        let (hpid, hrip, hstate) = if hcur == usize::MAX {
+            (0u64, 0u64, 9u8)
+        } else {
+            match tasks.get(hcur).and_then(|s| s.as_ref()) {
+                Some(ht) => (ht.pid, ht.ctx.rip, ht.state as u8),
+                None => (0, 0, 8),
+            }
+        };
+        let hpicks = if (*home as usize) < crate::smp::WORK_SLOTS {
+            PICKS[*home].load(Relaxed).wrapping_sub(*picks0)
+        } else {
+            u64::MAX // corrupt home — unmeasurable, unmistakable
+        };
+        crate::log::printk(format_args!(
+            "rustux: limbo: pid={} {} age={}t home={} ringlen={} rt={} dl={} mask={:#x} hcur_pid={} hcur_rip={:#x} hcur_st={} hpicks={} onq={} vnsw={} pol={} dlst={}",
+            pid, nm, age, home, runq_len(*home), rt_run, dl_run, mask, hpid, hrip, hstate, hpicks,
+            tasks[*sloti].as_ref().is_some_and(|x| x.on_runq) as u8,
+            tasks[*sloti].as_ref().map(|x| x.nswitch).unwrap_or(0).wrapping_sub(*nsw0),
+            pol, dlst
+        ));
+    }
+}
+
+/// End-of-boot readout for the stats line: (worst limbo age in
+/// ticks, its pid) — zero/0 means no task ever sat unscheduled
+/// measurably.
+pub fn limbo_worst() -> (u64, u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    (LIMBO_WORST.load(Relaxed), LIMBO_WORST_PID.load(Relaxed))
+}
+
 fn tick_services() {
     crate::surgeon::fuzz_backstop_tick();
+    limbo_sweep();
     progress_watchdog();
     dl_service(); // DL replenishments / CBS wakeup rules
     poll_expire(); // timed poll waits age one tick
@@ -78183,6 +78483,7 @@ fn clone_vm(
     shm_pin_all(&c);
     secfilt_share(c.filtmask);
     iop_inherit(p.tgid, c.tgid);
+    BAL_COOL[slot].store(0, core::sync::atomic::Ordering::Relaxed);
     tasks[slot] = Some(c);
     PROCS_CREATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     // Per-cpu run queues (run-15): enqueue the CLONE_VM child on

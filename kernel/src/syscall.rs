@@ -713,6 +713,9 @@ extern "win64" fn handle_syscall_body(c: *mut user::UCtx) {
     // before the Linux number table reads rdi-args that aren't set.
     if user::task_is_nt() {
         ctx.rax = crate::nt::dispatch(ctx, ctx.rax as u32);
+        // NT syscalls bypass deliver_current — the boundary
+        // preemption point (run-691) has to live here for them.
+        user::cond_resched();
         return;
     }
     if user::task_is_compat() {

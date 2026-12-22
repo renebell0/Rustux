@@ -2920,6 +2920,28 @@ extern "C" fn rustux_main_inner() -> ! {
     // ring can drop them in the final exit burst (run-559).
     kdirect!(con, "rustux: tasks: {} ran, frames {} -> {} after reap{} (slab {})", queued, before, after,
         if after == before { " (zero leak)" } else { " (LEAK)" }, kalloc::slab_pages());
+    // run-691 starvation canary: worst continuous-limbo episode of
+    // the whole boot in ticks (pid of the victim) — a healthy RR
+    // cycle bounds this near the per-cpu task count; the munmaptest
+    // pathology evidence implies episodes in the thousands.
+    let (lw, lwp) = user::limbo_worst();
+    kdirect!(con, "rustux: limbo: worst={}t pid={}", lw, lwp);
+    // run-691 mechanism evidence: voluntary epilogue yields taken,
+    // and the runq pop-validity drop reasons (0 valid / 1 stale /
+    // 2 state / 3 dl / 4 home / 5 mask / 6 held / 7 rt) — a churning
+    // victim fingerprints its bucket here.
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        let vy = user::KF_VOLYIELDS.load(Relaxed);
+        let pd = &user::POPDROP;
+        kdirect!(con, "rustux: sched: volyields={} popdrop=[{},{},{},{},{},{},{},{}]",
+            vy,
+            pd[0].load(Relaxed), pd[1].load(Relaxed), pd[2].load(Relaxed), pd[3].load(Relaxed),
+            pd[4].load(Relaxed), pd[5].load(Relaxed), pd[6].load(Relaxed), pd[7].load(Relaxed));
+        let ps = &user::PICKSTAGE;
+        kdirect!(con, "rustux: sched: pickstage=[dl={},rt={},normal={},none={}]",
+            ps[0].load(Relaxed), ps[1].load(Relaxed), ps[2].load(Relaxed), ps[3].load(Relaxed));
+    }
     // UART end-of-run stats: IRQ-delivered RX bytes + drops, LSR
     // error counters (overrun/parity/framing/break), and bytes still
     // queued in the IRQ ring — the serial terminal's health line.
