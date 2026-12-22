@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1013 unique CVEs recorded.**
+**1015 unique CVEs recorded.**
 
 ## klib ports
 
@@ -534,6 +534,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2022-48633 | ports-mutex | distilled single-threaded interleaving documented: blocking instantaneous, harness delivers wake iterations; stripped ww/spin/proxy layers explicit; 447/447 corpus, gate passed, s… |
 | CVE-2022-48651 | af_packet rung (capture sockets): socket(AF_PACKET=17, SOCK_RAW\ | ring-corruption class (fixed in-run: IRQ re-entrancy guard, nested tap drops); hdr-parse class (sll parse bounded 8B+6B reads, family/ifindex gates -> EAFNOSUPPORT/ENODEV); ptr-va… |
 | CVE-2022-48721 | ports-waitqueue | scan termination/priority-ordering/poll-exclusive semantics faithful to master; harness spec excludes the re-add-while-linked misuse class explicitly |
+| CVE-2022-48732 | run-692 | protected-by-design — rom_structure_valid implements exactly the missing upstream discipline: declared-size cap against the probed window, PCIR data-structure pointer bounds-check… |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… |  |
 | CVE-2022-48797 | run-342 syscall tail — msgrcv MSG_COPY + NUMA pair (move_pages 279 / migrate_pages 256) +… |  |
 | CVE-2022-48832 | openat2+process_mrelease rung (437/448): sys_openat2 reads the 24B open_how {flags,mode,r… | kernel/src/user.rs (canon_beneath + fd_openat2 + fd_process_mrelease), kernel/src/syscall.rs (NR 437/448 + sys_openat2), kernel/user/oa2test.c, Makefile, lstest.S floor 60->61 |
@@ -1723,6 +1724,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2026-72353 | fallocate+pvec+priority+uts rung (285/295/296/140/141/170/171): fd_pxvec — shared positio… | kernel/src/user.rs (UTS statics + uts_set + sys_sethostname/setdomainname + sys_uname rewrite + fd_pxvec + fd_preadv/pwritev + sys_fallocate + pri_check + get/setpriority), kernel… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
 | CVE-2026-72379 | open(2)/openat(2) O_TMPFILE: unnamed-inode creates in the naming dir — O_TMPFILE_BIT=0o20… | tmpfile link-back / name-leak classes (CVE-2015-5706 path_openat UAF — absent: no dentry/inode split, unlinked vfiles are invisible to every lookup/getdents/link op and reclaimed… |
+| CVE-2026-72487 | run-692 | protected-by-design — rom_structure_valid implements exactly the missing upstream discipline: declared-size cap against the probed window, PCIR data-structure pointer bounds-check… |
 | CVE-2026-74264 | run-548 | fixed in-tree — WORK_Q[32] ring under bounded test-and-test-and-set WORK_LOCK (4M-spin -> counted drop), round-robin IRQ_IPI kick, work_drain batches of 8 per hlt wake with IRQ_AP… |
 | CVE-2026-74264 | run-551 | fixed in-tree — KTHR[c][KTHR_MAX=4], kthr_own_slot rsp-range scan (doubles as wrong-context guard), kthr_poll FCFS lowest-index RUNNABLE, spawn returns slot idx, wake(cpu,slot), c… |
 | CVE-2026-74344 | run-578 | N/A to the ported mechanism — klib::rbtree has no BPF/netfilter consumer and no allocator; nodes live in caller-owned pools; the stale-linkage class is closed by construction in t… |
