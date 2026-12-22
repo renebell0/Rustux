@@ -446,7 +446,8 @@ $(ESP_DISTRO_TEST): $(KERNEL) $(INITRD_DISTRO_TEST)
 
 # The NVMe + e1000e devices are not distro payload: the kernel's
 # boot selftests assert on a real MSI-X capability (nvdriver
-# msix_selftest) and a PCI expansion ROM (pci rom_selftest), so
+# msix_selftest) and prove the PCI expansion-ROM path end-to-end
+# through them (pci rom_selftest's Proven evidence line), so
 # every bootable profile carries them, exactly like `make run`.
 run-distro: $(ESP_DISTRO) $(VIRTIO_DISK)
 	$(QEMU) \

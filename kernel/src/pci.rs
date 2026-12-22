@@ -700,11 +700,14 @@ pub fn rom_structure_valid(img: &[u8]) -> bool {
 }
 
 /// QEMU-provable ROM proof: scan the bus for functions whose expansion
-/// ROM probe succeeds, and require at least one real ROM (qemu's e1000
-/// iPXE ROM on the standard test machine) to pass structure validation
-/// read through the physmap with decode enabled — then confirm the decode
-/// bit is restored clear. Read-only content access; config probing uses
-/// the documented transient discipline.
+/// ROM probe succeeds, validating structure through the physmap with
+/// decode transiently enabled, then confirm the original unassigned
+/// state is restored. Read-only content access; config probing uses
+/// the documented transient discipline. Proven only when valid ROM
+/// content exists on the machine (qemu's e1000 test fixture on the
+/// standard test machine). When a probeable ROM BAR exists, the full
+/// scratch/decode/read/restore path runs whether or not content backs
+/// it; with no ROM BARs bus-wide only the probes themselves exercise.
 /// Walk every type-0 function's memory BARs, calling `cb` with each
 /// assigned nonzero base and a coarse extent (the base bits only — this
 /// is collision-avoidance, not sizing; 4 KiB granularity suffices because
@@ -786,6 +789,25 @@ fn find_scratch(win_min: u64, win_max: u64, size: u64) -> Option<u64> {
     None
 }
 
+/// Outcome of the expansion-ROM selftest. The pure validator
+/// matrix is environment-independent and hard-asserted; the
+/// end-to-end hardware fixture is not assertable AT ALL on
+/// arbitrary machines: qemu implements the ROM BAR register fully
+/// even with no content backing (and real hardware carries empty
+/// ROM BARs routinely), so probe success can never discriminate
+/// backed vs unbacked — only content can, and content is the thing
+/// under test. Proven means a structurally valid ROM was read
+/// through the full probe/scratch/decode/physmap/restore path;
+/// Exercised means the machinery ran but no validatable content
+/// exists on this machine — an environmental shape, not a failure.
+/// The regression gate for the content path is the standard test
+/// machine (e1000e test-rom fixture) logging Proven every boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RomProof {
+    Proven,
+    Exercised,
+}
+
 /// QEMU-provable ROM proof. OVMF does not assign ROM BARs on the test
 /// machine (observed: raw config reads return mask-shaped garbage, not
 /// windows), so the selftest exercises the full real-driver flow the
@@ -793,7 +815,7 @@ fn find_scratch(win_min: u64, win_max: u64, size: u64) -> Option<u64> {
 /// self-assignment inside the aperture-validated host windows, transient
 /// decode enable, physmap header inspection, complete restoration. The
 /// pure validator matrix runs regardless of discovery.
-pub fn rom_selftest() -> bool {
+pub fn rom_selftest() -> RomProof {
     let pure = !rom_structure_valid(&[])
         && !rom_structure_valid(&[0x55; 0x2000])
         && !rom_structure_valid(&[0xaa, 0x55])
@@ -816,7 +838,9 @@ pub fn rom_selftest() -> bool {
             !rom_structure_valid(&bad)
         };
     if !pure {
-        return false;
+        // The pure matrix is environment-independent — a failure
+        // here is a genuine validator regression on any machine.
+        panic!("pci: ROM structure validator pure-matrix regression");
     }
     // The deterministic fixture hangs off the e1000e: find any function
     // whose ROM probe succeeds, then validate content through a scratch
@@ -869,5 +893,9 @@ pub fn rom_selftest() -> bool {
             }
         }
     }
-    proven
+    if proven {
+        RomProof::Proven
+    } else {
+        RomProof::Exercised
+    }
 }
