@@ -2,7 +2,7 @@ name: PR size
 
 # Label pull requests by size, ignoring generated and vendored files.
 on:
-  - pull_request_target
+  - pull_request
 
 permissions:
   contents: read
