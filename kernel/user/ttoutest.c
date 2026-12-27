@@ -41,6 +41,20 @@ int main(void) {
     setbuf(stdout, NULL);
     printf("ttoutest: TOSTOP + SIGTTOU write gate\n");
 
+    /* run-696: the destructive protocol must own the machine — with
+       TOSTOP armed on the console, any session task writing from a
+       background pgrp stops and nobody job-controls it back; in the
+       shared suite that wedges the protocol itself (parent blocked
+       on a report pipe, child Stopped forever) and can strand foreign
+       tasks mid-printf. The kernel auto-spawns every initrd ELF, so
+       the suite always queues this test — cttytest's pattern applies:
+       only the solo image (pid 1) runs it, the in-suite copy skips. */
+    if (getpid() != 1) {
+        printf("ttoutest: destructive path skipped in-suite (use make run-ttout)\n");
+        printf("ttoutest: 0 failures, done\n");
+        return 0;
+    }
+
     /* Take the console foreground — this binary IS the shell here. */
     check(tcsetpgrp(0, getpgrp()) == 0, "tcsetpgrp own pgrp");
 
