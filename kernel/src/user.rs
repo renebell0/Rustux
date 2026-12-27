@@ -74179,6 +74179,12 @@ pub fn exec(img: &[u8], ctx: &mut UCtx, args: &ExecArgs, name: &[u8]) -> bool {
         return false;
     };
     t.entry = entry;
+    crate::log::printk(format_args!(
+        "rustux: user: exec {} pid={} entry={:#x} rsp={:#x}",
+        core::str::from_utf8(&t.exe[..(t.exe_len as usize).min(t.exe.len())]).unwrap_or("?"),
+        t.pid, entry, rsp
+    ));
+    crate::log::drain_task();
     // The pml4 address is unchanged but its contents are entirely
     // new — the TLB still caches the OLD user translations and must
     // be flushed or user code could run on freed frames.
@@ -74762,7 +74768,34 @@ pub fn launch() {
     // truly holds, exactly the block_switch contract.
     let n = loop {
         if let Some(n) = pick_ready() {
-            break n;
+            // A kernel-frame-suspended pick must not be resumed here:
+            // the raw user ctx skips the live syscall continuation
+            // (the resumed image is the stale pre-syscall one with
+            // zeroed callee-saved GPRs — the run-693 desktop-boot
+            // corruption), and launch() can't take the kf_restore
+            // path because sched_launch's per-cpu unwind-frame
+            // install would be bypassed. Push it back for the AP
+            // dispatch loops, which resume kf correctly, and wait
+            // for a clean pick — a fresh pid-1 spawn always has
+            // kf_sp == 0, so the loop cannot livelock at boot.
+            let kf_live = unsafe { &*core::ptr::addr_of!(TASKS) }[n]
+                .as_ref()
+                .is_some_and(|t| t.kf_sp != 0);
+            if !kf_live {
+                break n;
+            }
+            if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[n].as_mut() } {
+                // Permanent telemetry: a kf-skip is the run-693 race
+                // window firing — its presence in a boot log proves
+                // the fix's mechanism engaged, its rarity (a few per
+                // boot at most) keeps the line cheap.
+                crate::log::printk(format_args!(
+                    "rustux: sched: launch kf-skip pid={} requeued",
+                    t.pid
+                ));
+                crate::log::drain_task();
+                runq_enqueue_and_kick(n, t);
+            }
         }
         {
             let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
@@ -74809,13 +74842,19 @@ pub fn launch() {
         load_data_sels(t);
         let pid = t.pid;
         let rip = t.ctx.rip;
+        let rsp = t.ctx.rsp;
         let ex =
             core::str::from_utf8(&t.exe[..(t.exe_len as usize).min(t.exe.len())]).unwrap_or("?");
         crate::log::printk(format_args!(
-            "rustux: sched: launch {} (pid {}) rip={:#x}",
-            ex, pid, rip
+            "rustux: sched: launch {} (pid {}) rip={:#x} rsp={:#x} kf={:#x}",
+            ex, pid, rip, rsp, t.kf_sp
         ));
         crate::log::drain_task();
+        // kf_sp is zero here by construction: the pick loop above
+        // re-queues kernel-frame-suspended picks for the AP dispatch
+        // loops instead of resuming them (run-693) — the raw user
+        // ctx is only ever a genuine user-mode image on this path.
+        debug_assert_eq!(t.kf_sp, 0);
         (&t.ctx as *const UCtx, t.pml4, t.kstack_top)
     };
     syscall::set_kstack(kst);

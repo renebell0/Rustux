@@ -552,20 +552,30 @@ extern "win64" fn report_frame(f: &mut TrapFrame, regs: *mut SavedRegs) {
                     let tn = crate::user::cur_exe();
                     let _ = writeln!(
                         u,
-                        "rustux: cpu: user fault {} task={} rip={:#x} err={:#x} cr2={:#x} -> sig {}",
-                        name, tn, f.rip, f.err, cr2, signo
+                        "rustux: cpu: user fault {} task={} rip={:#x} rsp={:#x} err={:#x} cr2={:#x} -> sig {}",
+                        name, tn, f.rip, f.rsp, f.err, cr2, signo
                     );
                     // Mirror to the framebuffer console: without this a
                     // faulting task is invisible on systems with no
                     // serial port (bare metal, VMware) — a real oops
                     // belongs on the console.
                     crate::log::printk(format_args!(
-                        "rustux: cpu: user fault {} task={} rip={:#x} err={:#x} cr2={:#x} -> sig {}",
-                        name, tn, f.rip, f.err, cr2, signo
+                        "rustux: cpu: user fault {} task={} rip={:#x} rsp={:#x} err={:#x} cr2={:#x} -> sig {}",
+                        name, tn, f.rip, f.rsp, f.err, cr2, signo
                     ));
                     crate::log::drain_task();
                     if v == 14 {
                         crate::user::dump_ranges_for_fault(f.rip, cr2);
+                    }
+                    {
+                        let rr = unsafe { &*regs };
+                        let ir2 = f as *mut TrapFrame as *const u64;
+                        let _ = writeln!(
+                            u,
+                            "rustux: cpu: fault-regs rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x} rdi={:#x} rsi={:#x} rbp={:#x} r11={:#x}",
+                            rr.rax, rr.rbx, unsafe { *ir2.sub(1) }, rr.rdx, rr.rdi, rr.rsi, unsafe { *ir2.sub(2) }, rr.r11
+                        );
+                        crate::log::drain_task();
                     }
                     // Rebuild the complete interrupted context from
                     // the stubs' saved registers — a caught
