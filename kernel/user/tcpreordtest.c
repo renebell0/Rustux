@@ -222,7 +222,8 @@ int main(void) {
 
     /* the reordered data plan: four 64-byte segments A,B,C,D filling
        seq 1001..1256, injected as A(edge), C(ahead), D(ahead deep),
-       B(gap filler), then a FIN-only at 1257. No retransmission of
+       B(gap filler), post-fin X ahead-of-edge, then the fin riding
+       a duplicate of D. No retransmission of
        anything — completion proves reassembly. */
     unsigned char pay[64];
     unsigned base = PEER_ISN + 1;
@@ -275,8 +276,27 @@ int main(void) {
     if (inject(t0, buf, pl) != 0) ok = 0;
     drain_tun(t0, buf, 60);
 
-    /* FIN-only right after the data edge */
-    pl = ip_tcp(buf, src4, dst4, SPORT, DPORT, base + 256, ackn, 0x11, NULL, 0);
+    /* post-FIN bytes sent BEFORE the fin — they sit one past the
+       current edge, so they queue in the reassembly cells as
+       ordinary ahead-of-edge data; the fin then consumes the
+       sequence number just below them, making them post-FIN octets
+       that Linux discards. Ordering them ahead of the fin is what
+       makes the check deterministic: a kernel missing the post-FIN
+       discard drains them into the stream contiguously at the next
+       read (288 bytes, verdict FAIL) instead of after-EOF timing
+       deciding whether anyone is still reading (run-698 audit CC-1). */
+    memset(pay, 'X', 32);
+    pl = ip_tcp(buf, src4, dst4, SPORT, DPORT, base + 257, ackn, 0x18, pay, 32);
+    if (inject(t0, buf, pl) != 0) ok = 0;
+    drain_tun(t0, buf, 60);
+
+    /* FIN arrives riding a WHOLLY-DUPLICATE retransmit of D — the
+       data bytes are all behind the edge, but the FIN consumes the
+       one sequence number exactly at the edge (base+256). Linux
+       tracks the FIN apart from its bytes: a stack that drops the
+       FIN with the duplicate never delivers EOF (run-698). */
+    memset(pay, 'D', 64);
+    pl = ip_tcp(buf, src4, dst4, SPORT, DPORT, base + 192, ackn, 0x19, pay, 64);
     if (inject(t0, buf, pl) != 0) ok = 0;
 
     check(ok, "all segments injected in shuffled order");

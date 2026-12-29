@@ -60758,6 +60758,7 @@ pub fn fd_socket(domain: u64, ty: u64, _proto: u64) -> u64 {
             fin_pending: false,
             fin_acked: false,
             fin_rx: false,
+            fin_wire: false,
             backlog: [usize::MAX; TCP_BACKLOG],
             blen: 0,
             parent: usize::MAX,
@@ -68190,6 +68191,12 @@ struct TcpSock {
     fin_pending: bool,
     /// Our FIN was ACKed (FinWait/LastAck bookkeeping).
     fin_acked: bool,
+    /// The peer's FIN actually arrived on the wire and consumed its
+    /// sequence number. Distinct from fin_rx: shutdown(SHUT_RD) also
+    /// latches fin_rx for reader EOF without any wire FIN — the
+    /// receive-side sequence gates must key on the wire fact only,
+    /// or a post-shutdown peer wedges in retransmission.
+    fin_wire: bool,
     /// Peer FIN'd — reads hit EOF once the buffer drains.
     fin_rx: bool,
     /// Listener: established children not yet accept()ed.
@@ -69027,6 +69034,16 @@ fn ofo_insert(ci: usize, seq: u32, payload: &[u8], fin: bool) -> bool {
 /// read paths retry when consumption frees space. Emits one ack when
 /// anything moved. Returns true when rcv_nxt advanced.
 fn ofo_drain(ci: usize, k: &mut TcpSock, ack: bool) -> bool {
+    if k.fin_wire {
+        // run-698: EOF consumed — anything still queued is post-FIN
+        // garbage by sequence construction; Linux discards post-FIN
+        // octets, so the cells are dropped rather than delivered.
+        let q = tcp_ofob(ci);
+        for c in 0..TCP_OFO_CELLS {
+            ofo_cell_clear(q, c);
+        }
+        return false;
+    }
     let mut moved = false;
     loop {
         // pick the unused-ordered cell with the smallest seq >= rcv_nxt
@@ -69081,6 +69098,14 @@ fn ofo_drain(ci: usize, k: &mut TcpSock, ack: bool) -> bool {
             if fin_now {
                 k.rcv_nxt = k.rcv_nxt.wrapping_add(1);
                 k.fin_rx = true;
+                k.fin_wire = true;
+                // EOF consumed — every cell after this is post-FIN
+                // garbage by sequence construction; drop them rather
+                // than draining bytes past the end (run-698).
+                for x in 0..TCP_OFO_CELLS {
+                    ofo_cell_clear(q, x);
+                }
+                break;
             }
         } else {
             break; // partial — the rest waits for space
@@ -69303,7 +69328,7 @@ fn tcp_rx_conn(
                 let skip = k.rcv_nxt.wrapping_sub(seq) as usize;
                 let body: &[u8] = if skip < payload.len() { &payload[skip..] } else { &[] };
                 let mut adv = 0u32;
-                if !body.is_empty() && k.rxl + body.len() <= TCP_RX_CAP {
+                if !body.is_empty() && !k.fin_wire && k.rxl + body.len() <= TCP_RX_CAP {
                     tcp_rxb(ci)[k.rxl..k.rxl + body.len()].copy_from_slice(body);
                     k.rxl += body.len();
                     adv += body.len() as u32;
@@ -69320,9 +69345,10 @@ fn tcp_rx_conn(
                 // whole segment is ours — the edge sits exactly at
                 // its end. A duplicate FIN already consumed fails
                 // that test, so nothing double-counts.
-                if fin && end == k.rcv_nxt {
+                if fin && !k.fin_wire && end == k.rcv_nxt {
                     k.rcv_nxt = k.rcv_nxt.wrapping_add(1);
                     k.fin_rx = true;
+                    k.fin_wire = true;
                     adv += 1;
                 }
                 if adv > 0 {
@@ -69353,11 +69379,44 @@ fn tcp_rx_conn(
                 // longer die here. Behind: a pure duplicate. Either
                 // way the cumulative ack answers data/fin copies so
                 // genuine holes trigger the sender's fast retransmit.
-                if seq_before(k.rcv_nxt, seq) {
-                    let ins = ofo_insert(ci, seq, payload, fin);
+                if seq_before(k.rcv_nxt, seq) && !k.fin_wire {
+                    ofo_insert(ci, seq, payload, fin);
+                }
+                // run-698: a wholly-duplicate segment can still carry
+                // the FIN — the FIN consumes the one sequence number
+                // at end, so a copy whose data bytes all duplicate
+                // already-received ones still owns it when end lands
+                // exactly on the edge. Linux tracks the FIN apart
+                // from its bytes; losing it here wedged the peer in
+                // FIN-WAIT forever (run-697 audit C3).
+                let mut fin_dup = false;
+                if fin && !k.fin_wire && end == k.rcv_nxt {
+                    k.rcv_nxt = k.rcv_nxt.wrapping_add(1);
+                    k.fin_rx = true;
+                    k.fin_wire = true;
+                    fin_dup = true;
                 }
                 if !payload.is_empty() || fin {
                     let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+                }
+                if fin_dup {
+                    // Same EOF machinery as the in-order arm — the
+                    // state move and the readiness edges are identical.
+                    if k.fin_rx && k.state == TcpState::Estab {
+                        k.state = TcpState::CloseWait;
+                    } else if k.fin_rx && k.state == TcpState::FinWait && k.fin_acked {
+                        k.state = TcpState::Closed;
+                        close_me = k.orphan;
+                        lclosed = true;
+                    }
+                    wake_tcp_recv(ci);
+                    epoll_edge(&FdKind::Tcp(ci));
+                    wake_pollers();
+                    sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
+                    // Stale queued copies are post-FIN by sequence
+                    // construction — the drain's fin_wire arm drops
+                    // them now rather than at the next read.
+                    ofo_drain(ci, k, false);
                 }
             }
             if close_me {
@@ -69480,6 +69539,7 @@ pub fn tcp_rx(
             fin_pending: false,
             fin_acked: false,
             fin_rx: false,
+            fin_wire: false,
             backlog: [usize::MAX; TCP_BACKLOG],
             blen: 0,
             parent: li,
