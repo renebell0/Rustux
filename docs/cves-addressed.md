@@ -358,6 +358,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-3665 | per-task FPU/SSE (eager fxsave/fxrstor in the context switch) | eager save+restore at every switch -- LazyFP's lazy-restore speculation class n/a by design; INIT_FX is a post-fninit capture so every task starts from a clean FPU image, exec res… |
 | CVE-2018-3665 | real-binary ABI: fs_base+arch_prctl, exec initial stack (argc/argv/envp/auxv), writev/rea… | argv==NULL discipline applied (49264): argc==0 gets the binary name as argv0 (stronger than upstream's empty string -- same "never argc<1" contract glibc relies on); exec argv/env… |
 | CVE-2018-5390 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
+| CVE-2018-5390 | run-697 | structurally immune — fixed 4-cell bounded O(4) scans, no collapse/prune machinery exists (SegmentSmack class); horizon gate + farthest-cell eviction bound wire-driven cell pinning |
 | CVE-2018-6003 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-7169 | run-431 |  |
