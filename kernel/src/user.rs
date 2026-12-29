@@ -24670,8 +24670,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             // this fd to its (fixed) iface, selecting TUN vs TAP
             // and the packet-info header. Already attached is
             // EBUSY like Linux.
-            let FdKind::Tun(ti) = &o.kind else {
-                return ENOTTY_;
+            let ti0 = match &o.kind {
+                FdKind::Tun(ti) => *ti,
+                _ => return ENOTTY_,
             };
             if !range_ok(arg, 40) || !range_ok_w(arg, 40) {
                 return EFAULT;
@@ -24684,33 +24685,94 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> u64 {
             if tun_req == tap_req {
                 return EINVAL; // exactly one of TUN/TAP
             }
+            // Linux ifr_name selection: a supplied "tun<N>"/"tap<N>"
+            // pins the iface instead of taking the open-time slot —
+            // concurrent tun users (tuntest's hardcoded 0/1/2 vs a
+            // pinning user) then coexist deterministically instead of
+            // racing first-free allocation (run-697). The pin must
+            // match the requested type and name a free, in-table
+            // slot; the fd re-keys to it and the open-time slot is
+            // released untouched.
+            let mut nm = [0u8; 16];
+            unsafe {
+                core::ptr::copy_nonoverlapping(arg as *const u8, nm.as_mut_ptr(), 16)
+            };
+            // Linux name semantics: an arbitrary custom name is
+            // accepted as-is (rustux stores nothing — the attach is
+            // a no-op naming-wise); ONLY the exact digit forms
+            // "tun<N>"/"tap<N>" pin a slot, and only when the prefix
+            // matches the requested type. Anything else is the
+            // custom-name no-op — never EINVAL (tuntest's "x"/"y"/
+            // "p0" attaches are exactly that class).
+            let pin: Option<usize> = if nm[0] == 0 {
+                None
+            } else {
+                let want_tun = &nm[0..3] == b"tun";
+                let want_tap = &nm[0..3] == b"tap";
+                let typed = (want_tun && tun_req) || (want_tap && tap_req);
+                if typed && nm[3].is_ascii_digit() && nm[4] == 0 {
+                    let sl = (nm[3] - b'0') as usize;
+                    if sl >= TUNS_N {
+                        return EINVAL;
+                    }
+                    Some(sl)
+                } else {
+                    None // custom name — accepted, no pinning
+                }
+            };
             let tuns = unsafe { &mut *core::ptr::addr_of_mut!(TUNS) };
-            let Some(tn) = tuns[*ti].as_mut() else {
+            // Already-attached is EBUSY like Linux — and the check
+            // must precede any re-key move: returning after the
+            // take() would orphan the moved entry at its new slot
+            // with the fd still naming the old one (audit verifier).
+            if tuns[ti0].as_ref().is_none_or(|t| t.used) {
+                return if tuns[ti0].is_some() {
+                    (-16i64) as u64 // EBUSY
+                } else {
+                    ENOTTY_
+                };
+            }
+            let mut fi = ti0;
+            if let Some(sl) = pin {
+                if sl != fi {
+                    if tuns[sl].is_some() {
+                        return (-16i64) as u64; // EBUSY — pinned slot taken
+                    }
+                    tuns[sl] = tuns[fi].take();
+                    fi = sl;
+                }
+            }
+            let Some(tn) = tuns[fi].as_mut() else {
                 return ENOTTY_;
             };
-            if tn.used {
-                return (-16i64) as u64; // EBUSY
-            }
             tn.tap = tap_req;
             tn.no_pi = flags & 0x1000 != 0; // IFF_NO_PI
             tn.used = true;
             // An empty requested name gets the kernel's assignment
             // echoed back ("tun0"/"tap1"); a supplied name stands
             // (we don't store it — nothing names ifaces here).
-            if unsafe { *((arg) as *const u8) } == 0 {
-                let nm = if tap_req { b"tap0" } else { b"tun0" };
-                let mut b = *nm;
-                b[3] = b'0' + *ti as u8;
+            if nm[0] == 0 {
+                let nmz = if tap_req { b"tap0" } else { b"tun0" };
+                let mut b = *nmz;
+                b[3] = b'0' + fi as u8;
                 // SAFETY: validated user window.
                 unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), arg as *mut u8, 4) };
             }
+            // re-key the fd to the pinned slot — everything after
+            // the attach resolves through the new index. Interest
+            // registered BEFORE the attach is keyed on the original
+            // slot, so its edge fires on the old index too.
+            if fi != ti0 {
+                epoll_edge(&FdKind::Tun(ti0));
+            }
+            o.kind = FdKind::Tun(fi);
             // Attach flips poll() to POLLOUT and read/write from EIO
             // to live — sibling fds (fork/SCM_RIGHTS sharers) parked
             // in poll/epoll must wake. Edge before wake like
             // pipe_write: the unlatch must precede the scan that
             // delivers, or an ET interest sees one duplicate event.
             // No SIGIO: Linux doesn't kill_fasync on TUNSETIFF.
-            epoll_edge(&FdKind::Tun(*ti));
+            epoll_edge(&FdKind::Tun(fi));
             wake_pollers();
             0
         }
@@ -68182,8 +68244,13 @@ struct TcpSock {
 /// holds no ring allocation.
 static mut CONNBUF: [usize; MAX_TCPS] = [0; MAX_TCPS];
 
-/// vmap pages per connection ring pair: 16 rx + 16 tx at 4 KiB pages.
-const TCP_RING_PAGES: u64 = ((TCP_RX_CAP + TCP_TX_CAP) / 4096) as u64;
+/// vmap pages per connection ring pair: 16 rx + 16 tx at 4 KiB pages,
+/// plus the run-697 out-of-order reassembly queue (2 pages = four
+/// 2048-byte cells, each holding one ahead-of-sequence segment).
+const TCP_OFO_CAP: usize = 8192;
+const TCP_OFO_CELLS: usize = 4;
+const TCP_OFO_CELL: usize = TCP_OFO_CAP / TCP_OFO_CELLS;
+const TCP_RING_PAGES: u64 = ((TCP_RX_CAP + TCP_TX_CAP + TCP_OFO_CAP) / 4096) as u64;
 
 fn connbuf() -> &'static mut [usize; MAX_TCPS] {
     unsafe { &mut *core::ptr::addr_of_mut!(CONNBUF) }
@@ -68198,6 +68265,42 @@ fn tcp_rxb(i: usize) -> &'static mut [u8; TCP_RX_CAP] {
 /// q is in [snd_una, snd_tail).
 fn tcp_txb(i: usize) -> &'static mut [u8; TCP_TX_CAP] {
     unsafe { &mut *((connbuf()[i] + TCP_RX_CAP) as *mut [u8; TCP_TX_CAP]) }
+}
+
+/// Out-of-order reassembly queue — 2 pages at the ring tail, four
+/// 2048-byte cells. Cell layout: seq u32 @0, len u16 @4, fin u8 @6,
+/// used u8 @7, payload @8.. — len counts payload bytes only; fin
+/// remembers the segment also carried the sequence-consuming FIN.
+/// Reordering depth beyond four segments drops like the pre-queue
+/// stack did — a bounded-loss fallback, not a wedge.
+fn tcp_ofob(i: usize) -> &'static mut [u8; TCP_OFO_CAP] {
+    unsafe { &mut *((connbuf()[i] + TCP_RX_CAP + TCP_TX_CAP) as *mut [u8; TCP_OFO_CAP]) }
+}
+
+/// RFC-793 sequence arithmetic: a is before b when the signed
+/// difference is negative — wrap-correct inside the 2^31 window.
+fn seq_before(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+fn seq_before_eq(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) <= 0
+}
+
+fn ofo_cell_r(b: &[u8], c: usize) -> (u32, usize, bool, bool) {
+    let base = c * TCP_OFO_CELL;
+    let seq = u32::from_le_bytes([b[base], b[base + 1], b[base + 2], b[base + 3]]);
+    let len = u16::from_le_bytes([b[base + 4], b[base + 5]]) as usize;
+    (seq, len, b[base + 6] != 0, b[base + 7] != 0)
+}
+fn ofo_cell_w(b: &mut [u8], c: usize, seq: u32, len: usize, fin: bool) {
+    let base = c * TCP_OFO_CELL;
+    b[base..base + 4].copy_from_slice(&seq.to_le_bytes());
+    b[base + 4..base + 6].copy_from_slice(&(len as u16).to_le_bytes());
+    b[base + 6] = fin as u8;
+    b[base + 7] = 1;
+}
+fn ofo_cell_clear(b: &mut [u8], c: usize) {
+    b[c * TCP_OFO_CELL + 7] = 0;
 }
 
 /// Claim-failure counter — the end-of-run network stats print this so
@@ -68748,6 +68851,11 @@ fn wake_tcp_recv(ci: usize) {
                     tcp_rxb(ci).copy_within(n..k.rxl, 0);
                     k.rxl -= n;
                     winup = true;
+                    // freed space can admit queued ofo cells now (audit
+                    // F6) — no inline ack: this waiter is still armed,
+                    // and the post-disarm window-update ack covers the
+                    // advanced rcv_nxt without a loopback re-entry.
+                    ofo_drain(ci, k, false);
                 }
                 t.ctx.rax = if cont { (off + n) as u64 } else { n as u64 };
             }
@@ -68805,6 +68913,185 @@ fn tcp_free(ci: usize) {
 /// Per-connection segment handling — the state machine proper.
 /// `src_mac` is the sender's link address, kept as peer_mac so
 /// replies track the freshest ARP truth.
+#[allow(clippy::too_many_arguments)]
+/// Queue an ahead-of-sequence segment into the ofo cells, trimming
+/// overlap against already-queued copies. `seq`/`payload` are the
+/// part strictly after rcv_nxt (the caller trims the straddle).
+/// False means nothing was queued — wholly redundant, over-capacity,
+/// or no free cell — and the caller falls back to drop+dup-ack,
+/// exactly the pre-queue stack's only move.
+fn ofo_insert(ci: usize, seq: u32, payload: &[u8], fin: bool) -> bool {
+    if payload.len() + 8 > TCP_OFO_CELL {
+        return false;
+    }
+    // audit F4/F5: never queue outside the receive capacity — without
+    // the bound an off-path attacker could pin all four cells with
+    // far-future junk sequence numbers (they never drain, never
+    // expire) and hold the queue disabled for the connection's life.
+    // TCP_RX_CAP rather than the instantaneous window: segments
+    // legitimately in flight before a window shrink must still land.
+    {
+        let socks = tcp_socks();
+        let Some(k) = socks[ci].as_ref() else {
+            return false;
+        };
+        let horizon = k.rcv_nxt.wrapping_add(TCP_RX_CAP as u32);
+        if !seq_before(seq, horizon) {
+            return false;
+        }
+    }
+    let mut s = seq;
+    let mut e = seq.wrapping_add(payload.len() as u32);
+    let mut fin_out = fin;
+    {
+        let q = tcp_ofob(ci);
+        for c in 0..TCP_OFO_CELLS {
+            let (cs, cl, _cf, used) = ofo_cell_r(q, c);
+            if !used {
+                continue;
+            }
+            let ce = cs.wrapping_add(cl as u32);
+            if seq_before_eq(e, cs) || seq_before_eq(ce, s) {
+                continue; // no overlap
+            }
+            if seq_before_eq(cs, s) && seq_before_eq(e, ce) {
+                return false; // wholly redundant copy
+            }
+            if seq_before_eq(s, cs) && seq_before_eq(ce, e) {
+                // the queued copy is inside us — ours is newer and
+                // at least as complete; replace it.
+                ofo_cell_clear(q, c);
+                continue;
+            }
+            if seq_before(cs, s) && seq_before(s, ce) {
+                s = ce; // trim our head
+                continue;
+            }
+            if seq_before(s, cs) && seq_before(cs, e) {
+                // trim our tail; if this copy carried the FIN at the
+                // same end position the covering cell already holds
+                // those bytes — propagate the bit when the end
+                // matches, else let the FIN's retransmit deliver it.
+                if fin_out && ce == e {
+                    let base = c * TCP_OFO_CELL;
+                    q[base + 6] = 1;
+                    fin_out = false;
+                }
+                e = cs;
+            }
+        }
+        if payload.is_empty() || !seq_before(s, e) {
+            return false; // trimmed to nothing
+        }
+        let free = match (0..TCP_OFO_CELLS).find(|&c| !ofo_cell_r(q, c).3) {
+            Some(f) => f,
+            None => {
+                // full: evict the farthest-ahead cell when the new
+                // segment is strictly closer to the edge — pinned
+                // far-future junk then yields to plausible reassembly
+                // instead of holding the queue hostage (audit F4).
+                let mut far: Option<usize> = None;
+                for c in 0..TCP_OFO_CELLS {
+                    if far.is_none() {
+                        far = Some(c);
+                        continue;
+                    }
+                    let (cs, _, _, _) = ofo_cell_r(q, c);
+                    let (bs, _, _, _) = ofo_cell_r(q, far.unwrap());
+                    if seq_before(bs, cs) {
+                        far = Some(c);
+                    }
+                }
+                let f = far.unwrap();
+                let (fs, fl, _, _) = ofo_cell_r(q, f);
+                let fe = fs.wrapping_add(fl as u32);
+                if !seq_before(e, fe) {
+                    return false; // everything queued is closer — honest drop
+                }
+                ofo_cell_clear(q, f);
+                f
+            }
+        };
+        let skip = s.wrapping_sub(seq) as usize;
+        let nlen = e.wrapping_sub(s) as usize;
+        let base = free * TCP_OFO_CELL;
+        q[base + 8..base + 8 + nlen].copy_from_slice(&payload[skip..skip + nlen]);
+        ofo_cell_w(q, free, s, nlen, fin_out);
+    }
+    true
+}
+
+/// Drain every now-contiguous cell into the rx ring. rcv_nxt may only
+/// advance for bytes actually copied into rxl, so a full app-facing
+/// queue stops the drain mid-stream — the cells stay queued and the
+/// read paths retry when consumption frees space. Emits one ack when
+/// anything moved. Returns true when rcv_nxt advanced.
+fn ofo_drain(ci: usize, k: &mut TcpSock, ack: bool) -> bool {
+    let mut moved = false;
+    loop {
+        // pick the unused-ordered cell with the smallest seq >= rcv_nxt
+        // that straddles or starts at rcv_nxt.
+        let mut pick: Option<usize> = None;
+        {
+            let q = tcp_ofob(ci);
+            for c in 0..TCP_OFO_CELLS {
+                let (cs, cl, _cf, used) = ofo_cell_r(q, c);
+                if !used || cl == 0 {
+                    continue;
+                }
+                let ce = cs.wrapping_add(cl as u32);
+                let covers = seq_before_eq(cs, k.rcv_nxt) && seq_before(k.rcv_nxt, ce);
+                let starts = cs == k.rcv_nxt;
+                if !covers && !starts {
+                    continue;
+                }
+                if pick.is_none() {
+                    pick = Some(c);
+                    continue;
+                }
+                let (bs, _, _, _) = ofo_cell_r(q, pick.unwrap());
+                if seq_before(cs, bs) {
+                    pick = Some(c);
+                }
+            }
+        }
+        let Some(c) = pick else { break };
+        let q = tcp_ofob(ci);
+        let (cs, cl, cfin, _) = ofo_cell_r(q, c);
+        let base = c * TCP_OFO_CELL;
+        let skip = k.rcv_nxt.wrapping_sub(cs) as usize;
+        let avail = cl - skip;
+        let space = TCP_RX_CAP - k.rxl;
+        if space == 0 {
+            break; // app queue full — retry at read time
+        }
+        let take = avail.min(space);
+        // the ofo tail and the rx ring are disjoint vmap regions of
+        // the same connbuf allocation — a direct copy is alias-safe.
+        tcp_rxb(ci)[k.rxl..k.rxl + take]
+            .copy_from_slice(&q[base + 8 + skip..base + 8 + skip + take]);
+        k.rxl += take;
+        k.rcv_nxt = k.rcv_nxt.wrapping_add(take as u32);
+        moved = true;
+        if take == avail {
+            // whole remainder consumed — the FIN rides only when the
+            // cell is fully ours, exactly like the in-order path.
+            let fin_now = cfin;
+            ofo_cell_clear(q, c);
+            if fin_now {
+                k.rcv_nxt = k.rcv_nxt.wrapping_add(1);
+                k.fin_rx = true;
+            }
+        } else {
+            break; // partial — the rest waits for space
+        }
+    }
+    if moved && ack {
+        let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
+    }
+    moved
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tcp_rx_conn(
     ci: usize,
@@ -68907,6 +69194,18 @@ fn tcp_rx_conn(
                     wake_pollers();
                     // Pending conn makes the listener readable.
                     sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == li));
+                    // Linux delivers payload piggybacked on the
+                    // handshake-completing ACK — the transition above
+                    // moved the connection to Estab, so re-enter for
+                    // the completing segment's data/fin exactly like
+                    // a segment that arrived after it. Depth is
+                    // bounded at one: the re-entry can never match
+                    // SynRecv again. The re-borrow pattern is the
+                    // same one tcp_seg's loopback re-entry already
+                    // uses. (run-697 — tcpreordtest exposed the drop.)
+                    if !payload.is_empty() || flags & crate::net::TCP_FIN != 0 {
+                        tcp_rx_conn(ci, _src_ip, src_mac, seq, ack, wnd, flags, payload);
+                    }
                 } else {
                     // Listener gone or backlog full — RST the child.
                     let (pm, pi, sp, dp, sn, xns) = {
@@ -68984,37 +69283,54 @@ fn tcp_rx_conn(
             }
             let mut close_me = false;
             let mut lclosed = false;
-            if seq != k.rcv_nxt {
-                // Out-of-order, duplicate, or retransmitted segment:
-                // answer with the cumulative ack like a real stack —
-                // silent drops force a full RTO per lost packet.
-                if !payload.is_empty() || flags & crate::net::TCP_FIN != 0 {
-                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
-                }
-            }
-            if seq == k.rcv_nxt {
+            // run-697 unified acceptance, wrap-aware. Three shapes:
+            //   - at/straddling the edge — trim the duplicate head,
+            //     accept the new body into rxl, then drain whatever
+            //     ofo cells are now contiguous;
+            //   - ahead of the edge — queue in the ofo cells, so a
+            //     reordered or once-lost segment no longer forces a
+            //     retransmit of everything after it;
+            //   - wholly behind — a pure duplicate.
+            // rcv_nxt only ever advances for bytes actually buffered
+            // in rxl; out-of-edge copies still answer the cumulative
+            // ack so genuine holes trigger fast retransmit.
+            let fin = flags & crate::net::TCP_FIN != 0;
+            let end = seq.wrapping_add(payload.len() as u32);
+            let at_edge = seq == k.rcv_nxt;
+            let straddles =
+                seq_before(seq, k.rcv_nxt) && seq_before(k.rcv_nxt, end) && !payload.is_empty();
+            if at_edge || straddles {
+                let skip = k.rcv_nxt.wrapping_sub(seq) as usize;
+                let body: &[u8] = if skip < payload.len() { &payload[skip..] } else { &[] };
                 let mut adv = 0u32;
-                if !payload.is_empty() && k.rxl + payload.len() <= TCP_RX_CAP {
-                    tcp_rxb(ci)[k.rxl..k.rxl + payload.len()].copy_from_slice(payload);
-                    k.rxl += payload.len();
-                    adv += payload.len() as u32;
-                } else if !payload.is_empty() {
+                if !body.is_empty() && k.rxl + body.len() <= TCP_RX_CAP {
+                    tcp_rxb(ci)[k.rxl..k.rxl + body.len()].copy_from_slice(body);
+                    k.rxl += body.len();
+                    adv += body.len() as u32;
+                } else if !body.is_empty() {
                     // In-order but our receive queue is full — the
                     // dup-ack tells the sender this copy was lost so
                     // it retransmits once the app drains the queue.
                     let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
                 }
-                if flags & crate::net::TCP_FIN != 0 {
-                    // FIN only counts once preceding bytes are ours.
-                    if adv as usize == payload.len() {
-                        adv += 1;
-                        k.fin_rx = true;
-                    }
-                }
                 if adv > 0 {
                     k.rcv_nxt = k.rcv_nxt.wrapping_add(adv);
+                }
+                // FIN consumes its one sequence number only when the
+                // whole segment is ours — the edge sits exactly at
+                // its end. A duplicate FIN already consumed fails
+                // that test, so nothing double-counts.
+                if fin && end == k.rcv_nxt {
+                    k.rcv_nxt = k.rcv_nxt.wrapping_add(1);
+                    k.fin_rx = true;
+                    adv += 1;
+                }
+                if adv > 0 {
                     let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
                 }
+                // Edge progress can un-block queued cells — the drain
+                // moves rcv_nxt further and can deliver a queued FIN.
+                let drained = ofo_drain(ci, k, true);
                 if k.fin_rx && k.state == TcpState::Estab {
                     k.state = TcpState::CloseWait;
                 } else if k.fin_rx && k.state == TcpState::FinWait && k.fin_acked {
@@ -69026,9 +69342,22 @@ fn tcp_rx_conn(
                 epoll_edge(&FdKind::Tcp(ci));
                 wake_pollers();
                 // adv==0 bare ACKs still transition FinWait->Closed —
-                // the EOF/HUP edge is a readiness change too.
-                if adv > 0 || lclosed {
+                // the EOF/HUP edge is a readiness change too. Drain-
+                // only progress (a duplicate segment un-blocking
+                // queued cells) is the same class of change.
+                if adv > 0 || lclosed || drained {
                     sigio_scan(|k| matches!(k, FdKind::Tcp(i) if *i == ci));
+                }
+            } else {
+                // Ahead: queue for reassembly — reordered copies no
+                // longer die here. Behind: a pure duplicate. Either
+                // way the cumulative ack answers data/fin copies so
+                // genuine holes trigger the sender's fast retransmit.
+                if seq_before(k.rcv_nxt, seq) {
+                    let ins = ofo_insert(ci, seq, payload, fin);
+                }
+                if !payload.is_empty() || fin {
+                    let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
                 }
             }
             if close_me {
@@ -71806,6 +72135,10 @@ fn tcp_wall_serve(t: &mut Task, k: &mut TcpSock, ci: usize, consumed: &mut bool)
             tcp_rxb(ci).copy_within(n..k.rxl, 0);
             k.rxl -= n;
             *consumed = true;
+            // freed space can admit queued ofo cells now (audit F6)
+            // — ack suppressed as in the wake path: the caller's
+            // post-disarm consumed-ack covers the advanced rcv_nxt.
+            ofo_drain(ci, k, false);
         }
         got += n as u64;
         rem -= n as u64;
@@ -72033,6 +72366,10 @@ fn tcp_recv_or_block(
                 if !peek {
                     tcp_rxb(si).copy_within(n..k.rxl, 0);
                     k.rxl -= n;
+                    // freed space can admit queued ofo cells now;
+                    // the window-update ack below then covers the
+                    // advanced edge in one emission (audit F6).
+                    ofo_drain(si, k, false);
                     // Window update: the peer's last-seen window
                     // may be 0.
                     let _ = tcp_seg(k, crate::net::TCP_ACK, &[]);
@@ -72139,6 +72476,11 @@ fn tcp_recv_or_block(
                             tcp_rxb(si).copy_within(n..k.rxl, 0);
                             k.rxl -= n;
                             winup = true;
+                            // drain into the freed space — ack
+                            // suppressed mid-service like the wake
+                            // path; the post-disarm winup ack covers
+                            // the advanced edge (audit F6).
+                            ofo_drain(si, k, false);
                         }
                         Some(n as u64)
                     }
