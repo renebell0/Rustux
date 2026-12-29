@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1015 unique CVEs recorded.**
+**1017 unique CVEs recorded.**
 
 ## klib ports
 
@@ -198,6 +198,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
 | CVE-2014-2851 | run-687 | not-applicable by architecture + protected in-tree — CVE-2019-11478 class (TCP retransmit-queue memory exhaustion): no SACK/reassembly fragmentation exists; send memory is a fixed… |
+| CVE-2014-3000 | run-698 | structurally immune — CVE-2018-6922 FreeBSD SegmentSmack analog (linear-growth reassembly CPU DoS): fixed 4-cell bounded O(4) queue, no unbounded growth exists; CVE-2014-3000 queu… |
+| CVE-2014-3000 | run-698 | structurally immune — CVE-2018-6922 FreeBSD SegmentSmack analog (linear-growth reassembly CPU DoS): fixed 4-cell bounded O(4) queue, no unbounded growth exists; CVE-2014-3000 queu… |
 | CVE-2014-3153 | CLOCK_REALTIME absolute-deadline semantics — four ABI sites accepted CLOCK_REALTIME then… |  |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
 | CVE-2014-3153 | futex2-ops+membarrier rung (454/455/456/324): sys_futex_wait — compare-then-block like FU… | kernel/src/user.rs (futex2_flags_ok + sys_futex_wait + sys_futex_wake + sys_futex_requeue + sys_membarrier + waitv res/size tightening), kernel/src/syscall.rs (NR 454/455/456/324)… |
@@ -360,6 +362,8 @@ by hand; append to the matrix and regenerate.
 | CVE-2018-5390 | run-684 | fixed/protected in-tree — TCP retx/timer classes validated by controlled-wire proof (passive SYN-ACK retx ~1.01s, duplicate active final ACK verified); capacity/orphan classes bou… |
 | CVE-2018-5390 | run-697 | structurally immune — fixed 4-cell bounded O(4) scans, no collapse/prune machinery exists (SegmentSmack class); horizon gate + farthest-cell eviction bound wire-driven cell pinning |
 | CVE-2018-6003 | ports-asn1 | verbatim VM (op-length table, CONS-bit tag matching, short/long/indefinite lengths, cons/jump stacks, END_* repetition, action callbacks via C-ABI fn pointers); machines are REAL… |
+| CVE-2018-6922 | run-698 | structurally immune — CVE-2018-6922 FreeBSD SegmentSmack analog (linear-growth reassembly CPU DoS): fixed 4-cell bounded O(4) queue, no unbounded growth exists; CVE-2014-3000 queu… |
+| CVE-2018-6922 | run-698 | structurally immune — CVE-2018-6922 FreeBSD SegmentSmack analog (linear-growth reassembly CPU DoS): fixed 4-cell bounded O(4) queue, no unbounded growth exists; CVE-2014-3000 queu… |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-7169 | run-431 |  |
 | CVE-2018-8897 | per-task fault isolation (user exceptions kill the task) | a CPL3 exception on the task's own kstack (interrupt gate -> IF clear, no nested timer) kills the task with the bare-signo wstatus instead of halting the kernel — maps #BP/#DB->TR… |
