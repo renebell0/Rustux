@@ -5,7 +5,7 @@ that covers it and the verdict. GENERATED from
 `docs/cve-matrix.md` by `tools/cve-ledger.py` — do not edit
 by hand; append to the matrix and regenerate.
 
-**1017 unique CVEs recorded.**
+**1018 unique CVEs recorded.**
 
 ## klib ports
 
@@ -876,6 +876,7 @@ by hand; append to the matrix and regenerate.
 | CVE-2024-46830 | run-555 | fixed in-tree — all entry statics per-cpu arrays, 9 hardcoded LSTAR stubs join shared body, int80/sched_launch/user_terminate/kframe_yield rdmsr-index inline, pick_next reap guard… |
 | CVE-2024-46851 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
 | CVE-2024-46851 | run-577 | fixed in-tree — all user arrays range-validated, checked arithmetic in fb/mode math, VERSION string copies capped at min(len, strlen), no uninitialized padding copied out (structs… |
+| CVE-2024-47502 | run-699 | n/a — state-machine semantics correction, no memory-safety/DoS surface change; cve-now sweep of tcp shutdown/close classes: nearest analog CVE-2024-47502 (Junos state-not-cleared… |
 | CVE-2024-47680 | block-flush rung (write-cache durability): transport flush across all three write-capable… |  |
 | CVE-2024-47680 | block-flush rung (write-cache durability): transport flush across all three write-capable… |  |
 | CVE-2024-47740 | run-501 | fixed in-tree — OpenFile.ll_allowed records ll_path_allowed() mask at mint (16 sites; fd_open/opath_mint evaluate the resolved open path = upstream f_path; synthetic kinds LL_MASK… |
