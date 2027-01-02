@@ -1,4 +1,4 @@
-# Area labels applied to pull requests by .github/workflows/labeler.yml
+# Area labels applied to pull requests by .github/scripts/pr-label.py (pr-label-request/apply workflows)
 # (actions/labeler). The 19 labels below are defined in .github/labels.yml
 # (name, color, description) and are created automatically by the label
 # sync, so no manual setup is needed:

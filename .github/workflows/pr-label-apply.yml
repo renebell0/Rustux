@@ -1,0 +1,42 @@
+name: PR label apply
+
+# Stage 2 of PR labeling (see pr-label-request.yml). workflow_run runs from
+# the default branch with a write token, so the checkout below is main's
+# trusted copy of .github/scripts/pr-label.py and .github/labeler.yml.
+# The artifact from stage 1 is untrusted: it carries only a PR number, the
+# script validates it, requires the PR head to match the workflow_run head
+# SHA, and re-fetches every labeling fact from the API. No code from the
+# fork is checked out or executed.
+on:
+  workflow_run:
+    workflows: ["PR label request"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  label:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: pr-number
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Apply area and size labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER_FILE: pr-number.txt
+        run: python3 .github/scripts/pr-label.py
