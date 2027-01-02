@@ -9665,6 +9665,14 @@ pub fn runq_audit() -> (usize, usize, usize) {
 
 /// Lifetime task creations — /proc/stat's "processes" counter.
 static PROCS_CREATED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Per-cpu user-time tick sums (slot 0 = BSP), charged at the same
+/// four sites a task's own utime is — /proc/stat's per-cpu cpuN
+/// lines read these (run-701).
+pub static CPU_UTIME: [core::sync::atomic::AtomicU64; crate::smp::MAX_APS + 1] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_APS + 1];
+/// Per-cpu system-time tick sums, same discipline as CPU_UTIME.
+pub static CPU_STIME: [core::sync::atomic::AtomicU64; crate::smp::MAX_APS + 1] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_APS + 1];
 /// Completed context switches — /proc/stat's "ctxt" counter.
 /// resume_ctx is the only switch path (launch inits CUR_I directly).
 static CTXT_SW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -43044,36 +43052,52 @@ fn proc_fill(ent: &ProcEnt, s: &mut klib::seqbuf::SeqBuf) {
             b"stat" => {
                 // Real per-task accounting: user/system tick sums,
                 // live state counts, the switch and fork counters.
-                // idle is the remainder — ticks no task owned.
-                let t = crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                // idle is the remainder — ticks no task owned. One
+                // cpuN line per online cpu (Linux show_stat shape,
+                // run-701): the aggregate is the sum of the per-cpu
+                // rows, each row's idle the remainder of that cpu's
+                // own tick total (BSP = IRQ_TIMER ticks, AP = its
+                // LAPIC tick counter).
                 let tasks = unsafe { &*core::ptr::addr_of!(TASKS) };
-                let (mut u, mut sy, mut run, mut blk) = (0u64, 0u64, 0u64, 0u64);
+                let (mut run, mut blk) = (0u64, 0u64);
                 for tk in tasks.iter().flatten() {
-                    u += tk.utime;
-                    sy += tk.stime;
                     match tk.state {
                         TaskState::Runnable => run += 1,
                         TaskState::Blocked => blk += 1,
                         _ => {}
                     }
                 }
-                let idle = t.saturating_sub(u + sy);
+                let ncpu = crate::smp::cpu_count().max(1) as usize;
+                let (mut tu, mut tsy, mut tidle) = (0u64, 0u64, 0u64);
+                for i in 0..ncpu {
+                    let u = CPU_UTIME[i].load(core::sync::atomic::Ordering::Relaxed);
+                    let sy = CPU_STIME[i].load(core::sync::atomic::Ordering::Relaxed);
+                    let idle = crate::smp::cpu_total_ticks(i).saturating_sub(u + sy);
+                    tu += u;
+                    tsy += sy;
+                    tidle += idle;
+                }
                 let cx = CTXT_SW.load(core::sync::atomic::Ordering::Relaxed);
                 let pr = PROCS_CREATED.load(core::sync::atomic::Ordering::Relaxed);
                 let btime = crate::rtc::rtc_epoch();
                 s.printf(
-                    b"cpu  %u 0 %u %u 0 0 0 0 0 0\n\
-                      cpu0 %u 0 %u %u 0 0 0 0 0 0\n\
-                      intr %u\nctxt %u\nbtime %u\n\
+                    b"cpu  %u 0 %u %u 0 0 0 0 0 0\n",
+                    &[Arg::U(tu), Arg::U(tsy), Arg::U(tidle)],
+                );
+                for i in 0..ncpu {
+                    let u = CPU_UTIME[i].load(core::sync::atomic::Ordering::Relaxed);
+                    let sy = CPU_STIME[i].load(core::sync::atomic::Ordering::Relaxed);
+                    let idle = crate::smp::cpu_total_ticks(i).saturating_sub(u + sy);
+                    s.printf(
+                        b"cpu%u %u 0 %u %u 0 0 0 0 0 0\n",
+                        &[Arg::U(i as u64), Arg::U(u), Arg::U(sy), Arg::U(idle)],
+                    );
+                }
+                s.printf(
+                    b"intr %u\nctxt %u\nbtime %u\n\
                       processes %u\nprocs_running %u\nprocs_blocked %u\n",
                     &[
-                        Arg::U(u),
-                        Arg::U(sy),
-                        Arg::U(idle),
-                        Arg::U(u),
-                        Arg::U(sy),
-                        Arg::U(idle),
-                        Arg::U(t),
+                        Arg::U(crate::apic::TICKS.load(core::sync::atomic::Ordering::Relaxed)),
                         Arg::U(cx),
                         Arg::U(btime),
                         Arg::U(pr),
@@ -76772,6 +76796,7 @@ pub fn ap_bill_stime() {
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         if t.state == TaskState::Runnable {
             t.stime += 1;
+            CPU_STIME[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -76796,6 +76821,7 @@ pub fn ap_tick(img: &mut UCtx) -> *const UCtx {
     unsafe { (*core::ptr::addr_of_mut!(HELD_PREV))[cpu::cpu_slot()] = usize::MAX };
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         t.utime += 1;
+        CPU_UTIME[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         t.ctx = *img;
         fxsave(t);
     }
@@ -77467,6 +77493,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
             if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
                 if t.state == TaskState::Runnable {
                     t.stime += 1;
+                    CPU_STIME[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 }
             }
             // RR slice charges on kernel time too (task_tick_rt
@@ -77493,6 +77520,7 @@ pub fn tick(img: &mut UCtx) -> *const UCtx {
     // ctx, the live FPU/SSE registers into its fx buffer.
     if let Some(t) = unsafe { (*core::ptr::addr_of_mut!(TASKS))[cur].as_mut() } {
         t.utime += 1;
+        CPU_UTIME[cpu::cpu_slot()].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         t.ctx = *img;
         fxsave(t);
     }

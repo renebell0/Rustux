@@ -25,7 +25,7 @@ const TRAMP_PAGE: u32 = (TRAMP_PHYS >> 12) as u32;
 /// The blob lands at the tail of the code page so every 256-byte SIPI
 /// slot NOP-slides into it.
 const CODE_OFF: usize = 0xf00;
-const MAX_APS: usize = 8;
+pub const MAX_APS: usize = 8;
 
 // Mailbox offsets inside the data page (absolute addrs in the stub).
 const P_CR3: usize = 0x9040;
@@ -1264,6 +1264,19 @@ extern "C" fn work_probe(arg: u64) -> u64 {
 
 pub fn cpu_count() -> u32 {
     N_CPUS.load(Ordering::Acquire)
+}
+
+/// Per-cpu tick total for /proc/stat idle accounting (run-701):
+/// slot 0 is the BSP (its IRQ_TIMER total, apic::TICKS), slots
+/// 1..=N_CPUS-1 are the AP LAPIC tick counters.
+pub fn cpu_total_ticks(slot: usize) -> u64 {
+    if slot == 0 {
+        crate::apic::TICKS.load(Ordering::Relaxed)
+    } else if slot <= MAX_APS {
+        AP_TICKS[slot].load(Ordering::Relaxed)
+    } else {
+        0
+    }
 }
 
 /// Affinity mask of the online cpus — one bit per slot, the default

@@ -1130,11 +1130,38 @@ int main(void) {
         n2 = fd >= 0 ? read(fd, pbuf, sizeof(pbuf) - 1) : -1;
         check(fd >= 0 && n2 > 0, "open+read /proc/stat");
         if (n2 > 0) {
+            unsigned long mask = 0;
             pbuf[n2] = 0;
             check(strncmp(pbuf, "cpu ", 4) == 0 &&
                   strstr(pbuf, "\nprocesses ") != NULL &&
                   strstr(pbuf, "ctxt") != NULL,
                   "proc/stat cpu+counts");
+            /* run-701: one cpuN line per online cpu — the count
+               must equal the affinity mask's bit count, and every
+               row must carry the full 10-field Linux shape. */
+            if (syscall(204, 0, sizeof(mask), &mask) > 0) {
+                int online = __builtin_popcountl(mask);
+                int rows = 0;
+                char *p, *save;
+                for (p = strtok_r(pbuf, "\n", &save); p;
+                     p = strtok_r(NULL, "\n", &save)) {
+                    if (p[0] == 'c' && p[1] == 'p' && p[2] == 'u' &&
+                        p[3] >= '0' && p[3] <= '9') {
+                        int f = 0;
+                        char *q = p;
+                        rows++;
+                        while (*q) {
+                            if (*q == ' ') f++;
+                            q++;
+                        }
+                        /* cpuN + 10 numeric fields (user nice system
+                           idle iowait irq softirq steal guest
+                           guest_nice) -> 10 single-space separators */
+                        check(f == 10, "proc/stat cpuN full field set");
+                    }
+                }
+                check(rows == online, "proc/stat cpuN rows == online cpus");
+            }
         }
         if (fd >= 0) close(fd);
 
