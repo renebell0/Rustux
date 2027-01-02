@@ -26,3 +26,4 @@ kernel/user/gsp-big.bin
 tools/jbd2-hosttest/target/
 
 tools/ext2w-hosttest/target/
+.prwork/
