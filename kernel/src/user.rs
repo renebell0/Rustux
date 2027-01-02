@@ -69357,9 +69357,9 @@ fn tcp_rx_conn(
                 // Edge progress can un-block queued cells — the drain
                 // moves rcv_nxt further and can deliver a queued FIN.
                 let drained = ofo_drain(ci, k, true);
-                if k.fin_rx && k.state == TcpState::Estab {
+                if k.fin_wire && k.state == TcpState::Estab {
                     k.state = TcpState::CloseWait;
-                } else if k.fin_rx && k.state == TcpState::FinWait && k.fin_acked {
+                } else if k.fin_wire && k.state == TcpState::FinWait && k.fin_acked {
                     k.state = TcpState::Closed;
                     close_me = k.orphan;
                     lclosed = true;
@@ -69402,9 +69402,9 @@ fn tcp_rx_conn(
                 if fin_dup {
                     // Same EOF machinery as the in-order arm — the
                     // state move and the readiness edges are identical.
-                    if k.fin_rx && k.state == TcpState::Estab {
+                    if k.fin_wire && k.state == TcpState::Estab {
                         k.state = TcpState::CloseWait;
-                    } else if k.fin_rx && k.state == TcpState::FinWait && k.fin_acked {
+                    } else if k.fin_wire && k.state == TcpState::FinWait && k.fin_acked {
                         k.state = TcpState::Closed;
                         close_me = k.orphan;
                         lclosed = true;
